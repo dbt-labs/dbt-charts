@@ -8,35 +8,16 @@ disagreed on casing in any theme that set ``style.title.font.case``.
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.config import (
-    get_config,
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
+from typing import Any
 
-from .._engine_render import render_table_svg
+from .._engine_render import render_chart_svg
+from .._svg_texts import svg_texts
 
 
-def _resolved_style_with_title_case(case: str) -> tuple:
-    """Build resolved (ResolvedStyle, ChartStyleContext) with the given title.font.case."""
-    get_config()  # ensure settings initialized
-    new_font = get_theme_style().title.font.model_copy(update={"case": case})
-    new_title = get_theme_style().title.model_copy(update={"font": new_font})
-    new_style = get_theme_style().model_copy(update={"title": new_title})
-    return resolve_style_and_context(new_style)
-
-
-def _make_table_chart(title: str):
-    from dbt_charts.core.compile.models.chart.normalized import TableChart
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-    return TableChart(
-        id="tbl_test",
-        type="table",
-        title=title,
-        query=SqlQuery(sql="SELECT 1", source="test_db"),
-    )
+def _title_case(
+    case: str,
+) -> dict[str, Any]:  # type-state: explicit_any — board style YAML
+    return {"title": {"font": {"case": case}}}
 
 
 class TestTableTitleCaseTransform:
@@ -44,46 +25,30 @@ class TestTableTitleCaseTransform:
 
     _data = [{"col_a": "x", "col_b": 1}]
 
+    def _render(self, title: str, case: str) -> str:
+        return render_chart_svg(
+            {"type": "table", "title": title},
+            self._data,
+            width=720.0,
+            style=_title_case(case),
+        )
+
     def test_upper_case_title_renders_in_uppercase(self) -> None:
         """style.title.font.case='upper' uppercases the table title in the SVG."""
-
-        board_rs, board_ctx = _resolved_style_with_title_case("upper")
-        chart = resolve(
-            _make_table_chart("hello world"),
-            self._data,
-            chart_style_context=board_ctx,
-        )
-        svg = render_table_svg(
-            chart,
-            self._data,
-            720.0,
-            board_style=board_rs,
-        )
-        assert "HELLO WORLD" in svg, (
+        painted = [t.text for t in svg_texts(self._render("hello world", "upper"))]
+        assert "HELLO WORLD" in painted, (
             "Table title must uppercase when style.title.font.case=='upper'. "
             "The Vega chart path applies this via apply_case in set_chart_title; "
             "the table path must agree."
         )
-        assert "hello world" not in svg.replace(">HELLO WORLD<", ""), (
-            "Table SVG still contains lowercase 'hello world' outside the "
+        assert "hello world" not in painted, (
+            "Table SVG still paints lowercase 'hello world' beside the "
             "uppercased title — case transform was not applied."
         )
 
     def test_title_case_renders_in_title_case(self) -> None:
         """style.title.font.case='title' produces Title Case (Chicago/Gruber)."""
-
-        board_rs, board_ctx = _resolved_style_with_title_case("title")
-        chart = resolve(
-            _make_table_chart("the rise of dashboards"),
-            self._data,
-            chart_style_context=board_ctx,
-        )
-        svg = render_table_svg(
-            chart,
-            self._data,
-            720.0,
-            board_style=board_rs,
-        )
+        svg = self._render("the rise of dashboards", "title")
         # 'the' is a stopword that Chicago title-case lowercases except as
         # first word — full input lowercased should not appear verbatim.
         assert "The Rise of Dashboards" in svg, (
@@ -93,19 +58,7 @@ class TestTableTitleCaseTransform:
 
     def test_none_case_leaves_title_unchanged(self) -> None:
         """style.title.font.case='none' (default) emits the authored string."""
-
-        board_rs, board_ctx = _resolved_style_with_title_case("none")
-        chart = resolve(
-            _make_table_chart("hello world"),
-            self._data,
-            chart_style_context=board_ctx,
-        )
-        svg = render_table_svg(
-            chart,
-            self._data,
-            720.0,
-            board_style=board_rs,
-        )
+        svg = self._render("hello world", "none")
         assert "hello world" in svg
         assert "HELLO WORLD" not in svg
 
@@ -115,52 +68,19 @@ class TestSparkTitleCaseTransform:
 
     _data = [{"k": "a", "v": 1}, {"k": "b", "v": 2}]
 
-    def _make_spark_chart(self, title: str):
-        from dbt_charts.core.compile.models.chart.normalized import SparkBarChart
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        return SparkBarChart(
-            id="spk_test",
-            type="spark_bar",
-            title=title,
-            x="v",
-            y="k",
-            query=SqlQuery(sql="SELECT 1", source="test_db"),
+    def _render(self, case: str) -> str:
+        return render_chart_svg(
+            {"type": "spark_bar", "title": "spark narrow", "x": "v", "y": "k"},
+            self._data,
+            width=400.0,
+            style=_title_case(case),
         )
 
     def test_title_case_renders_in_title_case(self) -> None:
-        from .._engine_render import render_spark_bar_svg
-
-        board_rs, board_ctx = _resolved_style_with_title_case("title")
-        chart = resolve(
-            self._make_spark_chart("spark narrow"),
-            self._data,
-            chart_style_context=board_ctx,
-        )
-        svg = render_spark_bar_svg(
-            chart,
-            self._data,
-            width=400.0,
-            board_style=board_rs,
-        )
-        assert "Spark Narrow" in svg, (
+        assert "Spark Narrow" in self._render("title"), (
             "Spark title must apply Chicago title-case when "
             "style.title.font.case=='title' (matches chart and table)."
         )
 
     def test_upper_case_renders_in_uppercase(self) -> None:
-        from .._engine_render import render_spark_bar_svg
-
-        board_rs, board_ctx = _resolved_style_with_title_case("upper")
-        chart = resolve(
-            self._make_spark_chart("spark narrow"),
-            self._data,
-            chart_style_context=board_ctx,
-        )
-        svg = render_spark_bar_svg(
-            chart,
-            self._data,
-            width=400.0,
-            board_style=board_rs,
-        )
-        assert "SPARK NARROW" in svg
+        assert "SPARK NARROW" in self._render("upper")

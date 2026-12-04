@@ -1,8 +1,8 @@
-//! The render-time warnings production reads off a chart's spec and rows after resolve:
+//! The render-time warnings the engine reads off a chart's spec and rows after resolve:
 //! `WARN-REDUNDANT-ENCODING`, `WARN-TREND-ON-BARS` and `WARN-SCATTER-STACKED-IN-COLUMNS`, and the
 //! `ERR-SCATTER-MULTI-Y-NOT-NUMERIC` and scatter `ERR-ANNOTATION-INVALID` refusals resolve raises.
 //! They read the authored chart and its rows, never a family's bound plot, so every family shares
-//! them. Each returns the code, params and path production's detector did.
+//! them. Each returns the code, params and path the engine's detector did.
 
 use board_model::chart::annotation::Annotation;
 use board_model::style::bar::StackMode;
@@ -15,11 +15,11 @@ use std::collections::HashSet;
 use crate::column_kind::{field_channel, y_is_numeric, ChannelType, Role};
 use column_types::{ColumnTypes, Dataset, QueryCut};
 
-/// Production's `_MAX_DISTINCT` and `_MIN_POINTS_PER_VALUE`.
+/// Limits on distinct values and on points per value.
 const MAX_DISTINCT: usize = 5;
 const MIN_POINTS_PER_VALUE: usize = 4;
 
-/// Production's `_MAX_CATEGORIES` (`too_many_x_categories.py`).
+/// The category limit of `too_many_x_categories`.
 const MAX_X_CATEGORIES: usize = 50;
 
 const LEGEND_CHANNELS: [&str; 3] = ["color", "size", "shape"];
@@ -40,7 +40,7 @@ pub(crate) fn cartesian(chart: &Chart) -> Option<&CartesianChartFields> {
     }
 }
 
-/// `redundant_encoding.py`: one warning per field bound to two or more of a chart's channels.
+/// `redundant_encoding`: one warning per field bound to two or more of a chart's channels.
 pub fn redundant_encoding(id: &str, chart: &Chart) -> Vec<Diagnostic> {
     let mut bound: Vec<(&str, Vec<&'static str>)> = Vec::new();
     fn bind<'a>(bound: &mut Vec<(&'a str, Vec<&'static str>)>, field: &'a str, channel: &'static str) {
@@ -153,7 +153,7 @@ fn is_bar_trend(chart: &Chart, y_column: Option<&str>) -> bool {
     layers.iter().map(layer_y).find(|(_, y)| *y == Some(column)).is_some_and(|(bar, _)| bar)
 }
 
-/// `bar_centered_no_baseline.py`: one warning per bar or funnel chart whose resolved stack is `center`, read off the chart
+/// `bar_centered_no_baseline`: one warning per bar or funnel chart whose resolved stack is `center`, read off the chart
 /// alone, so a chart with no rows warns too. A `y_start:` bar resolves to no stack.
 pub fn centered_no_baseline(id: &str, chart: &Chart) -> Option<Diagnostic> {
     let (Chart::Bar(bar) | Chart::Funnel(bar)) = chart else { return None };
@@ -162,7 +162,7 @@ pub fn centered_no_baseline(id: &str, chart: &Chart) -> Option<Diagnostic> {
     })
 }
 
-/// `bar_category_ticks.py`: a vertical bar chart whose category axis draws a tick under every bar. The caller reads the resolved
+/// `bar_category_ticks`: a vertical bar chart whose category axis draws a tick under every bar. The caller reads the resolved
 /// `axis_x.ticks.visible` and the x scale's kind, which only the bar's bind has.
 pub fn bar_category_ticks(id: &str) -> Diagnostic {
     Diagnostic::new(&codes::WARN_BAR_CATEGORY_TICKS, []).with_sink_param("chart_id", id.into()).at_path(ModelPath(vec!["charts".into(), id.into(), "style".into(), "axis_x".into(), "ticks".into(), "visible".into()]))
@@ -189,7 +189,7 @@ fn bar_trend_indices(chart: &Chart) -> Vec<usize> {
         .collect()
 }
 
-/// `trend_on_bars.py`: one warning per `trend` annotation that fits a bar mark.
+/// `trend_on_bars`: one warning per `trend` annotation that fits a bar mark.
 pub fn trend_on_bars(id: &str, chart: &Chart) -> Vec<Diagnostic> {
     bar_trend_indices(chart)
         .into_iter()
@@ -197,7 +197,7 @@ pub fn trend_on_bars(id: &str, chart: &Chart) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// `scatter_stacked_in_columns.py`: a numeric x or y of at most five distinct values with four
+/// `scatter_stacked_in_columns`: a numeric x or y of at most five distinct values with four
 /// or more points each draws columns of dots.
 pub fn stacked_in_columns(id: &str, chart: &ScatterChart, rows: &[Map<String, Value>]) -> Vec<Diagnostic> {
     let y = match &chart.cartesian.y {
@@ -232,7 +232,7 @@ pub fn stacked_in_columns(id: &str, chart: &ScatterChart, rows: &[Map<String, Va
     .collect()
 }
 
-/// `pie_dominant_segment.py` for a pie the engine did not bind: the one law, [`crate::pie::dominant_slice`], over the rows' positive theta values.
+/// `pie_dominant_segment` for a pie the engine did not bind: the one law, [`crate::pie::dominant_slice`], over the rows' positive theta values.
 pub fn pie_dominant_segment(id: &str, chart: &Chart, rows: &[Map<String, Value>]) -> Option<Diagnostic> {
     let (Chart::Pie(pie) | Chart::Donut(pie)) = chart else {
         return None;
@@ -242,7 +242,7 @@ pub fn pie_dominant_segment(id: &str, chart: &Chart, rows: &[Map<String, Value>]
     crate::pie::dominant_slice(&thetas, theta).map(|dominant| dominant.warning(id))
 }
 
-/// `too_many_x_categories.py`: an x of more than 50 distinct values (a null is one) on a categorical axis, or on a bar's temporal
+/// `too_many_x_categories`: an x of more than 50 distinct values (a null is one) on a categorical axis, or on a bar's temporal
 /// one (`temporal`), whose own wording and fix say only that the bands are too thin: a temporal axis thins its own tick labels, and
 /// its fix is a coarser grain, not a top-N filter.
 pub fn too_many_x_categories(
@@ -334,10 +334,10 @@ pub enum Series<'a> {
     },
 }
 
-/// A reader tells about eight hues apart (`_READABLE_CATEGORIES` in `too_many_color_categories.py`).
+/// A reader tells about eight hues apart, the limit of `too_many_color_categories`.
 const READABLE_CATEGORIES: usize = 8;
 
-/// `too_many_color_categories.py` for a cartesian chart: more distinct series than `max(palette, 8)` colors, over a column that
+/// `too_many_color_categories` for a cartesian chart: more distinct series than `max(palette, 8)` colors, over a column that
 /// reads as categories (`infer_vega_type`: a number or a date draws a ramp) or a wide fold's measures. `palette_len` is the chart's own palette; an
 /// empty one is legal and recycles nothing, so it never warns.
 pub fn too_many_color_categories(
@@ -395,7 +395,7 @@ pub fn too_many_color_categories(
     (distinct > max_categories).then(|| excess_warning(id, key, field, distinct, max_categories))
 }
 
-/// `query_returned_zero_rows.py`: the chart's query came back empty without a limit having cut it to nothing.
+/// `query_returned_zero_rows`: the chart's query came back empty without a limit having cut it to nothing.
 pub fn zero_rows_warning(id: &str) -> Diagnostic {
     diag::warn_query_returned_zero_rows(id).at_path(at(id, "query"))
 }
@@ -407,7 +407,7 @@ pub fn excess_warning(id: &str, key: &str, field: &str, distinct: usize, max_cat
         .with_field(field)
 }
 
-/// `series_labels_repeat_word.py`: every label of a multi-series chart shares a leading or trailing word that belongs in the title or
+/// `series_labels_repeat_word`: every label of a multi-series chart shares a leading or trailing word that belongs in the title or
 /// `y_label`. The labels are a wide chart's measure labels (a wide chart crossed with a `color:` dimension is skipped: its labels are
 /// composites) or a `color:` column's distinct values, which fire only when the title or `y_label` already says the word.
 pub fn series_labels_repeat_word(id: &str, fields: &CartesianChartFields, series: Option<Series<'_>>, dataset: &Dataset) -> Option<Diagnostic> {
@@ -514,7 +514,7 @@ pub fn query_result_truncated(chart: Option<&str>, cut: &QueryCut) -> Diagnostic
     }
 }
 
-/// `y_encoding_mostly_null.py`: one warning per `y` measure that is null (or absent) in more than half of a non-empty
+/// `y_encoding_mostly_null`: one warning per `y` measure that is null (or absent) in more than half of a non-empty
 /// query result's `rows`, in authored order. Any cartesian family may call it; a zero-row result is
 /// `WARN-QUERY-RETURNED-ZERO-ROWS`'s.
 pub fn y_encoding_mostly_null(id: &str, fields: &CartesianChartFields, rows: &[Map<String, Value>]) -> Vec<Diagnostic> {
@@ -540,8 +540,8 @@ pub fn y_encoding_mostly_null(id: &str, fields: &CartesianChartFields, rows: &[M
         .collect()
 }
 
-/// `resolve/chart/scatter.py`'s refusals: a non-numeric measure in a list `y`, and an annotation
-/// on a temporal `y`. `Ok(Some(_))` is production's error for the chart; `Err` is a column the
+/// Python's refusals: a non-numeric measure in a list `y`, and an annotation
+/// on a temporal `y`. `Ok(Some(_))` is the engine's error for the chart; `Err` is a column the
 /// engine cannot classify.
 pub fn scatter_invalid(id: &str, chart: &ScatterChart, types: &ColumnTypes, rows: &[Map<String, Value>]) -> Result<Option<Diagnostic>, Diagnostic> {
     match &chart.cartesian.y {
@@ -560,7 +560,7 @@ pub fn scatter_invalid(id: &str, chart: &ScatterChart, types: &ColumnTypes, rows
     Ok(None)
 }
 
-/// `temporal_single_point.py`: a line or area whose x draws on a temporal scale over exactly one row says a one-point line
+/// `temporal_single_point`: a line or area whose x draws on a temporal scale over exactly one row says a one-point line
 /// conveys no trend. An x the dataset does not declare is the chart's own error, not this warning.
 pub fn temporal_single_point(id: &str, chart: &Chart, dataset: &Dataset) -> Option<Diagnostic> {
     let (kind, cartesian) = match chart {
@@ -580,7 +580,7 @@ pub fn temporal_single_point(id: &str, chart: &Chart, dataset: &Dataset) -> Opti
     })
 }
 
-/// The warnings production's render-time detectors raise from the authored chart alone, with no row read: a field bound to two
+/// The warnings the engine's render-time detectors raise from the authored chart alone, with no row read: a field bound to two
 /// channels, a trend on bars, a centered stack, a second y scale.
 pub fn spec(id: &str, chart: &Chart) -> Vec<Diagnostic> {
     let mut out = redundant_encoding(id, chart);
@@ -590,7 +590,7 @@ pub fn spec(id: &str, chart: &Chart) -> Vec<Diagnostic> {
     out
 }
 
-/// Whether the chart names an `x`, `y` or `color` column its query's result lacks, which production's resolve raises
+/// Whether the chart names an `x`, `y` or `color` column its query's result lacks, which the engine's resolve raises
 /// (`ERR-CHART-COLUMN-NOT-IN-RESULT`) before any detector runs.
 pub fn names_missing_column(chart: &Chart, dataset: &Dataset) -> bool {
     let Some(fields) = cartesian(chart) else { return false };
@@ -603,7 +603,7 @@ pub fn names_missing_column(chart: &Chart, dataset: &Dataset) -> bool {
     named.into_iter().any(|column| dataset.schema.get(column).is_err())
 }
 
-/// The warnings production's render-time detectors raise for the chart `chart`, named `id`,
+/// The warnings the engine's render-time detectors raise for the chart `chart`, named `id`,
 /// over the `dataset` it reads, if it reads one.
 pub fn data(id: &str, chart: &Chart, dataset: Option<&Dataset>) -> Vec<Diagnostic> {
     let mut out = Vec::new();
@@ -613,7 +613,7 @@ pub fn data(id: &str, chart: &Chart, dataset: Option<&Dataset>) -> Vec<Diagnosti
     out
 }
 
-/// `wide_measure_label_collision.py`: one warning per label two measures of a wide `y: [..]` derive alike, from the authored list and the chart's
+/// `wide_measure_label_collision`: one warning per label two measures of a wide `y: [..]` derive alike, from the authored list and the chart's
 /// `field_labels` alone. A list whose labels refuse outright is the error `WideY::check` raises where the chart binds, not this warning.
 pub fn wide_measure_label_collisions(id: &str, chart: &Chart) -> Vec<Diagnostic> {
     let (
@@ -644,7 +644,7 @@ pub fn wide_measure_label_collisions(id: &str, chart: &Chart) -> Vec<Diagnostic>
         .unwrap_or_default()
 }
 
-/// `dual_axis_competing_scales.py`: one warning per layered chart with a layer on a y scale of its own. The engine makes y
+/// `dual_axis_competing_scales`: one warning per layered chart with a layer on a y scale of its own. The engine makes y
 /// independent whenever any layer pins `axis_y.position`, even one without a `y` (skipped when drawn); the named layer is the first
 /// pinned layer with a `y`, else the first with a `y`, and a chart where no layer has a `y` draws nothing on a second scale and stays
 /// silent. It anchors on the first authored pin and relates the chart's own `y`, and the named layer's when that is another layer.
@@ -681,7 +681,7 @@ pub fn dual_axis_competing_scales(id: &str, chart: &Chart) -> Option<Diagnostic>
     Some(warning)
 }
 
-/// `validation.py::_plot_key_fields`: the columns a `chart_type` chart over `x`, the measures `ys` and the
+/// The columns a `chart_type` chart over `x`, the measures `ys` and the
 /// series column `color` holds one row per key of. A bar keys on its category, the x when every measure is a
 /// number on a non-number x, the y when one category y lies along a number x; a line or an area keys on its x
 /// when every measure is a number. Any other shape keys on nothing.
@@ -709,7 +709,7 @@ pub fn plot_key_fields(chart_type: &str, types: &ColumnTypes, rows: &[Map<String
     Ok(fields)
 }
 
-/// `validation.py::_forms_gapless_integer_run`: whole numbers that cover every integer between their min and max exactly once,
+/// Whole numbers that cover every integer between their min and max exactly once,
 /// the shape `GROUP BY` makes.
 fn gapless_integer_run(values: &[Option<&Value>]) -> bool {
     if values.len() < 5 {
@@ -726,7 +726,7 @@ fn gapless_integer_run(values: &[Option<&Value>]) -> bool {
     whole.last().zip(whole.first()).is_some_and(|(max, min)| max - min + 1 == whole.len() as i64)
 }
 
-/// `validation.py::validate_raw_rows_for_histogram`'s pre-aggregated arm: `ERR-HISTOGRAM-PREAGGREGATED` when a histogram's `x`
+/// `validate_raw_rows_for_histogram`'s pre-aggregated arm: `ERR-HISTOGRAM-PREAGGREGATED` when a histogram's `x`
 /// forms a gapless run of whole numbers beside a numeric column it does not use, the one-row-per-bucket shape of `GROUP BY x`.
 /// `rows` holds at least one row.
 pub fn histogram_preaggregated(chart_id: &str, x: &str, color: Option<&str>, types: &ColumnTypes, rows: &[Map<String, Value>]) -> Result<(), Diagnostic> {
@@ -745,9 +745,9 @@ pub fn histogram_preaggregated(chart_id: &str, x: &str, color: Option<&str>, typ
     Err(Diagnostic::new(&codes::ERR_HISTOGRAM_PREAGGREGATED, [("chart_id", serde_json::json!(chart_id)), ("count_fields", serde_json::json!(count_fields.join(", "))), ("field", serde_json::json!(x))]))
 }
 
-/// `validation.py::validate_preaggregated_data` over one panel's `rows`: `ERR-BAR-DUPLICATE-ROWS` when two
+/// `validate_preaggregated_data` over one panel's `rows`: `ERR-BAR-DUPLICATE-ROWS` when two
 /// rows share a key of `fields` (Python's equality: `1 == 1.0 == True`), previewing the first three
-/// duplicated keys in first-seen order. `chart_type` is the type as production titles it (`Line`).
+/// duplicated keys in first-seen order. `chart_type` is the type titles it (`Line`).
 pub fn duplicate_rows(chart_id: &str, chart_type: &str, fields: &[String], rows: &[Map<String, Value>]) -> Result<(), Diagnostic> {
     use crate::rows::{py_scalar_key, PyKey};
     if fields.is_empty() {
@@ -776,13 +776,13 @@ pub fn duplicate_rows(chart_id: &str, chart_type: &str, fields: &[String], rows:
     Err(diag::err_bar_duplicate_rows(chart_type, chart_id, fields.join(", "), preview.join("; ")))
 }
 
-/// Whether production raises `error` while the engine measures a callout or spark_bar in its cell: the chart
-/// had resolved, so its error card's title keeps the root board's fonts (`_sizing_render_failed`).
+/// Whether `error` is raised while a callout or spark_bar is measured in its cell: the chart
+/// had resolved, so its error card's title keeps the root board's fonts.
 pub fn raised_at_measure(error: &Diagnostic) -> bool {
     [diagnostic::codes::ERR_SPARK_BAR_VALUE_FIELD_NOT_FOUND.id, diagnostic::codes::ERR_SPARK_BAR_VALUE_NOT_NUMERIC.id, diagnostic::codes::ERR_IMAGE_REF_UNRESOLVED.id].contains(&error.code)
 }
 
-/// Whether production's width measure raises `error` as well as its draw: `measure_table_natural_width` runs only the rows check and
+/// Whether the engine's width measure raises `error` as well as its draw: `measure_table_natural_width` runs only the rows check and
 /// the bind (`natural_width_in_scope`), so a table failing one of these keeps its configured width. Every other table failure
 /// (a link, spark, color, spanner or swatch check) is raised at draw, after the measure hugged the table to a natural width.
 pub fn raised_at_table_measure(error: &Diagnostic) -> bool {
@@ -803,22 +803,22 @@ pub fn raised_at_table_measure(error: &Diagnostic) -> bool {
     .any(|code| error.code == code.id)
 }
 
-/// Whether production raises `error` while it resolves a table, before any measure: a sign placement a table cannot carry, a percent
+/// Whether the engine raises `error` while it resolves a table, before any measure: a sign placement a table cannot carry, a percent
 /// range, or any exception its resolve raises (a d3 spec error). Its slot keeps the configured width.
 pub fn raised_at_table_resolve(error: &Diagnostic) -> bool {
     use diagnostic::codes;
     error.is_raised_by_resolve() || crate::table_text_format::is_numbers_under_text_name(error) || [&codes::ERR_FORMAT_SIGN_PLACEMENT_TABLE_UNSUPPORTED, &codes::ERR_PERCENT_RANGE].iter().any(|code| error.code == code.id)
 }
 
-/// Whether production raises `error` only while the engine builds the table at render, where its error card is banded by the table's
+/// Whether `error` is raised only while the table is built at render, where its error card is banded by the table's
 /// drawn title block, subtitle included (`table_title_geometry`): every `ERR-TABLE-` check but the one Python also raises while it
-/// resolves the table, a number under a text format name (`_text_link_field`). Execute's missing schema table never reaches here: it
+/// resolves the table, a number under a text format name. Execute's missing schema table never reaches here: it
 /// fails the chart before it resolves.
 pub fn raised_at_table_render(error: &Diagnostic) -> bool {
     error.code.starts_with("ERR-TABLE-") && error.code != diagnostic::codes::ERR_TABLE_NOT_FOUND.id && !crate::table_text_format::is_numbers_under_text_name(error)
 }
 
-/// The detectors whose warnings a chart reports beside an error production raised after they ran.
+/// The detectors whose warnings a chart reports beside an error raised after they ran.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Detector {
     /// The detectors that read the authored chart alone ([`spec`]).
@@ -833,7 +833,7 @@ pub enum Detector {
     Data,
 }
 
-/// For each error production raises after its data detectors ran (`validate_color_series` at render, a layer's all-null color, a text
+/// For each error the engine raises after its data detectors ran (`validate_color_series` at render, a layer's all-null color, a text
 /// measure, a bar's repeated rows), the detectors that still report beside it. The color errors keep them all; main's Python warns
 /// beside the other two with the spec-level and legend-values detectors only.
 const AFTER_ERROR: [(&str, &[Detector]); 6] = [
@@ -845,7 +845,7 @@ const AFTER_ERROR: [(&str, &[Detector]); 6] = [
     (diagnostic::codes::ERR_BAR_DUPLICATE_ROWS.id, &[Detector::Spec, Detector::LegendValues]),
 ];
 
-/// Whether production raises `error` after its data detectors ran over the chart's rows, so the chart reports their warnings ahead of it.
+/// Whether the engine raises `error` after its data detectors ran over the chart's rows, so the chart reports their warnings ahead of it.
 pub fn raised_after_detectors(error: &Diagnostic) -> bool {
     AFTER_ERROR.iter().any(|(code, _)| error.code == *code)
 }
@@ -855,7 +855,7 @@ pub fn keeps(code: &str, detector: Detector) -> bool {
     AFTER_ERROR.iter().any(|(error, kept)| *error == code && kept.contains(&detector))
 }
 
-/// Whether production raises `error` while it renders a plot, after sizing placed the chart as one: the
+/// Whether the engine raises `error` while it renders a plot, after sizing placed the chart as one: the
 /// error card then takes the plot's slot, not the board's width (`cartesian_errors.rs`). A custom chart's
 /// template fails the same way: its card takes the slot of the chart's aspect-ratio box.
 pub fn raised_at_render(error: &Diagnostic) -> bool {
@@ -863,15 +863,15 @@ pub fn raised_at_render(error: &Diagnostic) -> bool {
     [&codes::ERR_CHART_MEASURE_IS_TEXT, &codes::ERR_BAR_DUPLICATE_ROWS, &codes::ERR_BAR_NORMALIZE_NEEDS_COLOR, &codes::ERR_BAR_NORMALIZE_NO_SHARE, &codes::ERR_BAR_NORMALIZE_TOTAL_LABELS, &codes::ERR_BAR_GROUPED_TIME_SUPPORT_TABLE, &codes::ERR_BAR_HORIZONTAL_TOP_AXIS_COMBO, &codes::ERR_HISTOGRAM_PREAGGREGATED, &codes::ERR_STEP_BAND_MULTI_SERIES, &codes::ERR_BAND_STEP_MULTI_METRIC, &codes::ERR_CUSTOM_RENDER, &codes::ERR_CUSTOM_SVG, &codes::ERR_COLOR_NULL_SERIES, &codes::ERR_LEGEND_ALIGN_UNSUPPORTED, &codes::ERR_CHART_PAINTED_NO_MARKS, &codes::ERR_LABELS_FIELD_NOT_FOUND, &codes::ERR_SPAN_MIDDLE_ALIGNED_LABELS, &codes::ERR_STACKED_MIDDLE_ALIGNED_LABELS, &codes::ERR_ANNOTATION_UNSUPPORTED, &codes::ERR_PATTERN_FALLBACK_FLAT].iter().any(|code| error.code == code.id) || crate::x_errors::is_x_error(error) || crate::mirror::is_render_error(error) || crate::layer_checks::is_render_error(error)
 }
 
-/// How far a stack group's total may sit from 1 and still read as a share (`_SUMS_TO_ONE_TOLERANCE`): a share rounded for display
+/// How far a stack group's total may sit from 1 and still read as a share: a share rounded for display
 /// accumulates its error per segment, a raw count lands orders of magnitude away.
 const SUMS_TO_ONE_TOLERANCE: f64 = 0.05;
 
-/// What counts as a zero total, where a share is undefined (`_ZERO_EPSILON`): float epsilon, so a per-mille measure summing to
+/// What counts as a zero total, where a share is undefined: float epsilon, so a per-mille measure summing to
 /// 0.008 is still reported.
 const ZERO_EPSILON: f64 = 1e-9;
 
-/// `normalize_percent_format_reads_raw_value.py`: a normalized stack whose measure format carries a percent sign reads the RAW value
+/// `normalize_percent_format_reads_raw_value`: a normalized stack whose measure format carries a percent sign reads the RAW value
 /// in its hover rows and labels, so a count of 20 prints as `2000%`. The first (panel, x) group whose signed raw total is neither
 /// zero nor within [`SUMS_TO_ONE_TOLERANCE`] of 1 is the proof. `panels` are the row indices of each small-multiples panel, `field`
 /// the measure name the message shows (a wide chart's measures joined) and `value_field` the column the sums read.
@@ -889,26 +889,7 @@ pub fn normalize_percent_reads_raw(id: &str, format: &str, field: &str, (x_field
     Some(diag::warn_normalize_percent_format_reads_raw_value(id, format, field, d3rs::py_float::format_g(total)).at_path(at(id, "style.axis_y.labels.format")).with_field(field))
 }
 
-/// `raise_missing_chart_column` over a bar, line, area or scatter's `tooltip:` columns: the first naming a column its query's rows lack. A
-/// result with no column passes.
-pub fn tooltip_missing_column(styles: &crate::board::ChartStyles, chart: &Chart, run: &crate::run::RunResult, id: &board_model::ids::ChartId) -> Result<Option<Diagnostic>, Diagnostic> {
-    let tooltip = match chart {
-        Chart::Bar(c) => &c.tooltip.tooltip,
-        Chart::Line(c) => &c.tooltip.tooltip,
-        Chart::Area(c) => &c.tooltip.tooltip,
-        Chart::Scatter(c) => &c.tooltip.tooltip,
-        _ => return Ok(None),
-    };
-    let Some(query) = crate::query_id(chart)? else { return Ok(None) };
-    let rows = &run.dataset(query, id)?.rows;
-    let mut available: Vec<&str> = rows.iter().flat_map(|row| row.keys().map(String::as_str)).collect();
-    available.sort_unstable();
-    available.dedup();
-    let missing = tooltip.iter().enumerate().find(|(_, entry)| !available.is_empty() && !available.contains(&entry.column.as_str()));
-    missing.map(|(i, entry)| Ok(diag::err_chart_column_not_in_result(styles.public_id(id)?, format!("tooltip[{i}]"), entry.column.as_str(), query.name().as_str().to_string(), available))).transpose()
-}
-
-/// The error production raises on `chart`'s own rows that the engine refuses the chart for before it can name it: a plotted measure that is text
+/// The error the engine raises on `chart`'s own rows that the engine refuses the chart for before it can name it: a plotted measure that is text
 /// (`ERR-CHART-MEASURE-IS-TEXT`) or a bar's category in more than one row (`ERR-BAR-DUPLICATE-ROWS`), both in [`AFTER_ERROR`].
 pub fn refused_error(chart: &Chart, dataset: &Dataset) -> Option<&'static str> {
     use crate::column_kind::{field_channel, Role};

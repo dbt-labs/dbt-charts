@@ -11,19 +11,11 @@ contracts have been replaced with tests for the new equal-distribution contract.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-
-_BOARD_STYLE = resolve_chart_style_context(get_theme_style())
+from ._engine_render import render_chart_svg
 
 # ---------------------------------------------------------------------------
 # Shared test data
@@ -57,11 +49,18 @@ _PIPELINE_DATA = [
 ]
 
 
-def _make_table_chart(make_chart, style: dict | None = None):
+def _table_svg(width: int, data: list[dict[str, Any]], style: dict[str, Any]) -> str:
     # Floors and truncation are what a slot imposes under `fit`; `scroll`
     # gives the columns their width instead.
-    style = {"column_layout": {"overflow": "fit"}, **(style or {})}
-    return make_chart("table", x=None, y=None, style=style)
+    chart = {
+        "type": "table",
+        "style": {"column_layout": {"overflow": "fit"}, **style},
+    }
+    return render_chart_svg(chart, data, width=width)
+
+
+def _svg_widths(svg: str) -> list[float]:
+    return [float(w) for w in re.findall(r'<svg[^>]*\bwidth="([\d.]+)"', svg)]
 
 
 # ---------------------------------------------------------------------------
@@ -77,14 +76,15 @@ def _make_table_chart(make_chart, style: dict | None = None):
 class TestElasticColumnsTruncateWhenSqueezed:
     """Text columns squeezed below content_floor show ellipsis in rendered SVG."""
 
-    def test_elastic_text_shows_ellipsis_at_tight_width(self, make_chart):
+    def test_elastic_text_shows_ellipsis_at_tight_width(self):
         """At a very tight width with wrap: 1, elastic columns truncate with ellipsis."""
-        from ._engine_render import render_table_svg
-
-        chart = _make_table_chart(
-            make_chart,
-            style={
-                "table": {"max_lines": 1},
+        # 260px: tight enough that the cascade reduces font to 11px and elastic
+        # columns still can't hold the longest text without truncation.
+        svg = _table_svg(
+            260,
+            _PIPELINE_DATA,
+            {
+                "max_lines": 1,
                 "columns": {
                     "opportunity": {},
                     "account": {},
@@ -96,15 +96,6 @@ class TestElasticColumnsTruncateWhenSqueezed:
                     "probability": {"visible": False},
                 },
             },
-        )
-        # 260px: tight enough that the cascade reduces font to 11px and elastic
-        # columns still can't hold the longest text without truncation.
-        chart = resolve(chart, _PIPELINE_DATA, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            _PIPELINE_DATA,
-            width=260,
-            board_style=resolve_style(get_theme_style()),
         )
 
         has_ellipsis = "…" in svg
@@ -122,10 +113,8 @@ class TestElasticColumnsTruncateWhenSqueezed:
 class TestSVGFitsTileBoundary:
     """SVG width never exceeds available_width regardless of column content type."""
 
-    def test_svg_stays_at_available_width_with_date_columns(self, make_chart):
-        """Many date columns in a narrow tile: SVG stays at tile width."""
-        from ._engine_render import render_table_svg
-
+    def test_svg_stays_at_available_width_with_date_columns(self):
+        """Many date columns in a narrow tile: nothing is wider than the board."""
         data = [
             {
                 "d1": "2024-01-15",
@@ -135,9 +124,10 @@ class TestSVGFitsTileBoundary:
                 "d5": "2024-05-15",
             }
         ]
-        chart = _make_table_chart(
-            make_chart,
-            style={
+        svg = _table_svg(
+            200,
+            data,
+            {
                 "columns": {
                     "d1": {"visible": True},
                     "d2": {},
@@ -147,20 +137,11 @@ class TestSVGFitsTileBoundary:
                 }
             },
         )
-        available_width = 200
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=available_width,
-            board_style=resolve_style(get_theme_style()),
-        )
 
-        svg_width_m = re.search(r'<svg[^>]*\bwidth="([^"]+)"', svg)
-        assert svg_width_m is not None, "Could not find SVG width attribute"
-        actual_width = float(svg_width_m.group(1))
-        assert actual_width <= available_width + 0.5, (
-            f"SVG width {actual_width:.1f}px exceeds tile width {available_width}px — "
+        widths = _svg_widths(svg)
+        assert widths, "Could not find SVG width attribute"
+        assert max(widths) <= widths[0] + 0.5, (
+            f"an SVG of {max(widths):.1f}px exceeds the {widths[0]:.1f}px board — "
             f"table must fit within tile boundaries."
         )
 
@@ -174,13 +155,12 @@ class TestNoTextOverflowAcrossWidths:
     """For a mixed table, no text overflows its cell at any tested width."""
 
     @pytest.mark.parametrize("width", [300, 400, 500, 600, 800, 1120])
-    def test_no_overflow_at_width(self, make_chart, width: int):
+    def test_no_overflow_at_width(self, width: int):
         """Every text element stays within its cell's content band."""
-        from ._engine_render import render_table_svg
-
-        chart = _make_table_chart(
-            make_chart,
-            style={
+        svg = _table_svg(
+            width,
+            _PIPELINE_DATA,
+            {
                 "columns": {
                     "opportunity": {},
                     "account": {},
@@ -191,25 +171,17 @@ class TestNoTextOverflowAcrossWidths:
                 }
             },
         )
-        chart = resolve(chart, _PIPELINE_DATA, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            _PIPELINE_DATA,
-            width=width,
-            board_style=resolve_style(get_theme_style()),
-        )
 
-        # Find the SVG root width (background rect omitted when table has no explicit background)
-        svg_width_m = re.search(r'<svg[^>]*\bwidth="([^"]+)"', svg)
-        assert svg_width_m, "Could not find SVG width"
-        actual_width = float(svg_width_m.group(1))
+        widths = _svg_widths(svg)
+        assert widths, "Could not find SVG width"
+        actual_width = widths[0]
 
-        # Verify all text elements fit within the table width (basic sanity)
+        # Verify all text elements fit within the board width (basic sanity)
         for m in re.finditer(r'<text\s[^>]*x="([^"]+)"', svg):
             x = float(m.group(1))
             assert x <= actual_width + 1.0, (
                 f"At width={width}, text element x={x:.1f} exceeds "
-                f"table width {actual_width:.1f}"
+                f"board width {actual_width:.1f}"
             )
 
 

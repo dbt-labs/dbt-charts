@@ -79,7 +79,7 @@ pub use leaf::{
     SetLeaves, Slot, Spell, ToAuthored, ToPatch,
 };
 pub use parse::{
-    nearest, render_path, variant_keys, Cx, Hint, MapRead, Parse, ParseError, Retired, Retirement,
+    nearest, only_one_of, render_path, variant_keys, Cx, Hint, MapRead, Parse, ParseError, Retired, Retirement,
     Seg, SourceMap, Walk,
 };
 pub use serde_json;

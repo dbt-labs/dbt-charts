@@ -13,17 +13,12 @@ Scenario: a symlinked directory under charts/ brings in arbitrary .md files
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.serve.server import create_server
-
-# ---------------------------------------------------------------------------
-# Shared test content
-# ---------------------------------------------------------------------------
 
 _TASK_MD = """\
 ---
@@ -61,11 +56,6 @@ def _make_prose_project(tmp_path: Path, *, metadata_table: bool = False) -> Path
         )
 
     return project
-
-
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
 
 
 class TestSymlinkedMarkdownServe:
@@ -146,38 +136,6 @@ class TestSymlinkedMarkdownServe:
         # The metadata table should appear in the rendered HTML
         assert "status" in response.text
         assert "in_progress" in response.text
-
-
-class TestProseMarkdownCompileDirect:
-    """Unit tests: .md files with arbitrary frontmatter compile cleanly."""
-
-    def test_task_md_in_boards_dir_compiles(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        from dbt_charts.core.compile.compiler import compile_file
-
-        p = tmp_path / "charts" / "task.md"
-        p.parent.mkdir()
-        p.write_text(_TASK_MD)
-        project = local_project(tmp_path)
-        result = compile_file(project.path("charts/task.md").read_board())
-        assert result.success, f"Compile errors: {result.errors}"
-
-    def test_task_md_has_no_extra_field_errors(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        """The ERR-EXTRA-FIELD error must not appear for task-style frontmatter."""
-        from dbt_charts.core.compile.compiler import compile_file
-
-        p = tmp_path / "charts" / "task.md"
-        p.parent.mkdir()
-        p.write_text(_TASK_MD)
-        project = local_project(tmp_path)
-        result = compile_file(project.path("charts/task.md").read_board())
-        error_text = " ".join(str(e) for e in result.errors).lower()
-        assert "extra" not in error_text or "field" not in error_text, (
-            f"Got extra-field errors: {result.errors}"
-        )
 
 
 class TestDirectoryListingFiltersNonBoardFiles:

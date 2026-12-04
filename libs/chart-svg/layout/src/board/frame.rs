@@ -1,5 +1,5 @@
 //! The board's root `<svg>`: its identity attributes and the theme facts the hover runtime reads off
-//! it (`boards.py::_render_board_svg`, `chart_interactivity.py::hover_runtime_attributes`).
+//! it (`hover_runtime_attributes`).
 
 use board_model::facet::FontWeightValue;
 use d3rs::py_float::float_repr;
@@ -78,7 +78,7 @@ fn weight(w: &FontWeightValue) -> String {
     }
 }
 
-/// `_build_tooltip_style_dict`.
+/// The tooltip theme facts, as the JSON the hover runtime reads.
 fn tooltip_json(style: &StylePatch) -> Result<String, Diagnostic> {
     let t = &style.charts.tooltip;
     let p = &t.padding;
@@ -130,7 +130,7 @@ fn tooltip_json(style: &StylePatch) -> Result<String, Diagnostic> {
     ]))
 }
 
-/// `_build_hover_emphasis_dict`.
+/// The hover-emphasis theme facts, as the JSON the hover runtime reads.
 fn hover_json(style: &StylePatch) -> Result<String, Diagnostic> {
     let h = &style.charts.hover_emphasis;
     Ok(object(&[
@@ -148,7 +148,7 @@ mod tests {
     use super::*;
     use board_model::facet::Color;
 
-    /// The board's data attributes are JSON the host parses and the sweep compares byte for byte with production's
+    /// The board's data attributes are JSON the host parses and the sweep compares byte for byte with
     /// `json.dumps`: `", "` and `": "` throughout, the dash array included.
     #[test]
     fn the_hover_emphasis_blob_reads_as_json_dumps_writes_it() {

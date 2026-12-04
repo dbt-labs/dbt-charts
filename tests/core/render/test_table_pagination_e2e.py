@@ -4,7 +4,7 @@ Every existing pagination test calls render_table_svg(..., variables=...)
 directly, which is exactly what hid the defect this file pins: production
 never threads variables through render_svg_family, so a real render() always
 painted page 1 regardless of the ``{chart_id}_page`` a host set. These tests
-go through compile() -> render() -- the seam a live host (dct serve, Cloud)
+go through plan -> render() -- the seam a live host (dct serve, Cloud)
 actually uses -- so a regression in that plumbing fails here even though it
 is invisible to a direct render_table_svg() call.
 """
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import re
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 from dbt_charts.core.render.controls import controls_stylesheet
 
@@ -42,9 +41,8 @@ rows:
 """
 
 
-def _make_executor(board: object, query_registry: object, rows: list[dict[str, str]]):
-    mock_registry = scripted_env(ScriptedBackend(rows))
-    return Run(board, env=mock_registry)
+def _make_executor(board: str, rows: list[dict[str, str]]) -> Run:
+    return Run(board, env=scripted_env(ScriptedBackend(rows)))
 
 
 def _find_active_page_text(svg: str) -> str:
@@ -60,15 +58,12 @@ def test_variables_page_reaches_the_table_renderer() -> None:
     render() paints, not just what a direct render_table_svg(variables=...)
     call does.
     """
-    result = compile(_BOARD_YAML)
-    assert result.success and result.board is not None, result.errors
     rows = [
         {"name": f"row_{i}"} for i in range(1, 13)
     ]  # 12 rows, page_rows=5 -> 3 pages
-    executor = _make_executor(result.board, result.query_registry, rows)
+    executor = _make_executor(_BOARD_YAML, rows)
 
     render_result = render(
-        result.board,
         executor.ctx,
         executor.ledger,
         format="svg",
@@ -95,14 +90,10 @@ def test_paginator_glyph_uses_a_class_not_a_presentation_attribute() -> None:
     (interaction never lives inside a board), so the glyph in the SVG carries
     only the class.
     """
-    result = compile(_BOARD_YAML)
-    assert result.success and result.board is not None, result.errors
     rows = [{"name": f"row_{i}"} for i in range(1, 13)]
-    executor = _make_executor(result.board, result.query_registry, rows)
+    executor = _make_executor(_BOARD_YAML, rows)
 
-    render_result = render(
-        result.board, executor.ctx, executor.ledger, format="svg", controls=True
-    )
+    render_result = render(executor.ctx, executor.ledger, format="svg", controls=True)
     assert render_result.board_error is None, render_result.board_error
     svg = render_result.output
     assert isinstance(svg, str)
@@ -133,17 +124,11 @@ def test_paginator_label_is_inert_to_selection() -> None:
     the host stylesheet targets instead -- interaction never ships inline in a
     board.
     """
-    result = compile(_BOARD_YAML)
-    assert result.success and result.board is not None, result.errors
     rows = [{"name": f"row_{i}"} for i in range(1, 106)]  # 21 pages: past the cap
-    executor = _make_executor(result.board, result.query_registry, rows)
+    executor = _make_executor(_BOARD_YAML, rows)
 
-    live = render(
-        result.board, executor.ctx, executor.ledger, format="svg", controls=True
-    ).output
-    static = render(
-        result.board, executor.ctx, executor.ledger, format="svg", controls=False
-    ).output
+    live = render(executor.ctx, executor.ledger, format="svg", controls=True).output
+    static = render(executor.ctx, executor.ledger, format="svg", controls=False).output
     assert isinstance(live, str) and isinstance(static, str)
 
     assert re.search(
@@ -170,17 +155,13 @@ def test_a_live_table_with_a_few_wrapping_rows_keeps_its_page_size() -> None:
         "      pagination:",
         "      columns:\n        note:\n          width: 80\n      pagination:",
     ).replace("page_rows: 5", "page_rows: 10")
-    result = compile(board_yaml)
-    assert result.success and result.board is not None, result.errors
     rows = [
         {"name": f"row_{i}", "note": "word " * 40 if i % 7 == 3 else "ok"}
         for i in range(1, 31)
     ]
-    executor = _make_executor(result.board, result.query_registry, rows)
+    executor = _make_executor(board_yaml, rows)
 
-    render_result = render(
-        result.board, executor.ctx, executor.ledger, format="svg", controls=True
-    )
+    render_result = render(executor.ctx, executor.ledger, format="svg", controls=True)
     assert render_result.board_error is None, render_result.board_error
     assert isinstance(render_result.output, str)
 

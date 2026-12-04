@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import difflib
 import re
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import sqlglot
 import sqlglot.errors
 from sqlglot import exp
-
-from dbt_charts.core.compile.parse.yaml_error_formatter import nearest_names
 
 if TYPE_CHECKING:
     import duckdb
@@ -18,6 +18,32 @@ if TYPE_CHECKING:
 _MISSING_COLUMN_RE = re.compile(
     r'(?:Referenced column|does not have a column named) "([^"]+)"'
 )
+
+
+def _name_key(name: str) -> str:
+    """The comparison form of an identifier: case, spaces and hyphens ignored."""
+    return re.sub(r"[\s-]+", "_", name.strip().lower())
+
+
+def nearest_names(
+    name: str,
+    candidates: Sequence[str],
+    *,
+    limit: int = 3,
+    cutoff: float = 0.6,
+) -> list[str]:
+    """The *candidates* closest to *name*, best first, in their original spelling.
+
+    Names that differ only by case, spaces, hyphens or underscores compare equal,
+    so ``total_jobs`` finds ``"Total Jobs"``.
+    """
+    by_key: dict[str, str] = {}
+    for candidate in candidates:
+        by_key.setdefault(_name_key(candidate), candidate)
+    matches = difflib.get_close_matches(
+        _name_key(name), list(by_key), n=limit, cutoff=cutoff
+    )
+    return [by_key[match] for match in matches]
 
 
 def _quoted(column: str) -> str:

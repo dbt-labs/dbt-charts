@@ -8,9 +8,8 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
-from dbt_charts.core.compile.schema.introspection import introspect
-from dbt_charts.core.compile.schema.renderers.json_schema import render_yaml_schema
-from dbt_charts.core.compile.schema.renderers.yaml_schema_catalog import (
+from dbt_charts.core.board_grammar import board_json_schema
+from dbt_charts.core.schema_catalog import (
     BOARD_SCHEMA_URL,
 )
 
@@ -33,7 +32,7 @@ BOARD_FILES = sorted(
 
 @pytest.fixture(scope="module")
 def validator() -> Draft202012Validator:
-    return Draft202012Validator(render_yaml_schema(introspect()))
+    return Draft202012Validator(board_json_schema())
 
 
 @pytest.mark.parametrize(

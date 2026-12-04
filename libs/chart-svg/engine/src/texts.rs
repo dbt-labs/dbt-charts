@@ -1,6 +1,6 @@
-//! A board's title and text with their Jinja filled from the run's variables, as production fills them
+//! A board's title and text with their Jinja filled from the run's variables
 //! before it draws (`resolve_display_text`): every layout stage then reads the words that draw. Only a
-//! drawn board is filled: production resolves the open tab's pane alone (`render_tabs_layout`) and
+//! drawn board is filled: the open tab's pane alone is resolved (`render_tabs_layout`) and
 //! no hidden item or collapsed section, so their words never refuse the board. A text
 //! that reads a query defined in another file is refused by name: the engine fills no data there. The `format`
 //! filter reads the board's `style.formats` aliases.
@@ -19,9 +19,9 @@ use layout::board::prose::has_template_syntax;
 
 use crate::facts::EngineFacts;
 
-/// What sizing reads of a board whose title or text reads query data, which production does not
-/// resolve before the render (`text_needs_render_data`): each one's literal words
-/// (`template_literal_text`, fenced code kept as written). Production sizes a board by what its author
+/// What sizing reads of a board whose title or text reads query data, which is not
+/// resolved before the render (`text_needs_render_data`): each one's literal words
+/// (`template_literal_text`, fenced code kept as written). A board is sized by what its author
 /// wrote, so a template that fills to nothing still asks for its width.
 #[derive(Debug, Default)]
 pub(crate) struct ReadsData {
@@ -164,7 +164,7 @@ fn drawn_boards(body: &BoardBody, at: &ItemId, drawn: &DrawnSet, out: &mut BTree
 }
 
 fn fill(body: &mut BoardBody, shown: &BTreeSet<BoardId>, drawn: &DrawnSet, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts, verdicts: &mut Verdicts) -> Result<(), Diagnostic> {
-    // Production decides a title and a text by what the author wrote (`if board.title:`; the model
+    // A title and a text are decided by what the author wrote (`if board.title:`; the model
     // holds no authored empty one), so one a template fills to nothing is still drawn, as an empty
     // heading or text.
     if !shown.contains(&body.id) {
@@ -189,10 +189,12 @@ fn fill(body: &mut BoardBody, shown: &BTreeSet<BoardId>, drawn: &DrawnSet, style
     fill_layout(&mut body.layout, shown, drawn, styles, run, facts, verdicts)
 }
 
-/// Production resolves the open tab's pane alone, its own text included, and the open pane of a tabs layout written in it.
+/// The open tab's pane is resolved alone, its own text included, and so is the open pane of a tabs
+/// layout written in it.
 fn fill_open_pane(layout: &mut Layout, owner: &BoardId, drawn: &DrawnSet, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts, verdicts: &mut Verdicts) -> Result<(), Diagnostic> {
     let (Layout::Tabs(tabs), Some(open)) = (layout, drawn.active_tab(owner)) else { return Ok(()) };
-    // Production measures every pane's text for the tabs' width, so the closed ones are rendered, and drawn down, as well.
+    // Every pane's text is measured for the tabs' width, so the closed ones are rendered, and drawn
+    // down, as well.
     for (index, other) in tabs.values().enumerate().filter(|(index, _)| *index != open) {
         if let Some(text) = other.body.text.as_ref().filter(|text| has_template_syntax(text.as_str())) {
             let closed = owner.pane(index);

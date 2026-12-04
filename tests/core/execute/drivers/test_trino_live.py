@@ -12,12 +12,12 @@ import threading
 
 import pytest
 
-from dbt_charts.core.compile.models.source import TrinoSourceConfig
 from dbt_charts.core.connections import bulk_schema_for_config
 from dbt_charts.core.dialects import get_dialect
 from dbt_charts.core.execute.drivers import open_driver
 from dbt_charts.core.execute.query_result import resolve_effective_row_limit
 from dbt_charts.core.execute.result import arrow_to_query_result
+from dbt_charts.core.sources.models import TrinoSourceConfig
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("DCT_TRINO_HOST"),

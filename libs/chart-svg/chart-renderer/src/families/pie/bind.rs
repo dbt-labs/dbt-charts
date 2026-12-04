@@ -24,7 +24,7 @@ pub struct Bound<'a> {
     pub(crate) wheel: Wheel,
     pub(crate) attached: Option<Attached>,
     /// The drawing fades under the placeholder overlay. Neither an empty result (the dispatch
-    /// draws it as the empty chart) nor an attached table (production composes it unfaded) does.
+    /// draws it as the empty chart) nor an attached table (the engine composes it unfaded) does.
     pub(crate) faded: bool,
 }
 
@@ -79,7 +79,7 @@ pub(crate) struct Heading {
     pub(crate) color: String,
 }
 
-/// The legend table beside or below the wheel: a table over the rows production's
+/// The legend table beside or below the wheel: a table over the rows the engine's
 /// `project_pie_table_rows` synthesizes.
 pub(crate) struct Attached {
     pub(crate) placement: Placement,
@@ -170,10 +170,8 @@ fn bind_slices(
     category_scale: Option<&CategoryColorScale>,
     patches: Vec<MarkPatch>,
 ) -> Result<Vec<Slice>, String> {
-    // The tooltip's value title doesn't vary per slice (`features/structured_tooltip.py::
-    // _pie_roles`'s `format_display_text(chart.theta, ..., font=chart.legend.title.font)`);
-    // no `tooltip_format` means no aria-labels for this chart, same gate as bar's own
-    // `tooltip_labels`.
+    // The tooltip's value title doesn't vary per slice; no `tooltip_format` means no aria-labels
+    // for this chart, same gate as bar's own `tooltip_labels`.
     let value_title = if !r.style.tooltip_format.spec.is_empty() {
         let case = pie_legend_title_case(&r.legend)?;
         Some(crate::common::field_display_text(&r.theta, &r.field_labels, case)?)
@@ -294,7 +292,7 @@ fn bind_labels(
             total,
         })?;
         // The board slot when bound, a pure function of the row's own value, same as the
-        // wedge's fill. Production reads `labels.font.color` only when there is no color
+        // wedge's fill. The engine reads `labels.font.color` only when there is no color
         // key: a color channel always inks with the dark companions, by board slot or,
         // unbound, by row position.
         let via_scale = match (category_scale, color_field) {
@@ -425,8 +423,8 @@ fn bind_attached(
     total: f64,
 ) -> Result<Attached, Diagnostic> {
     let (placement, align) = (attached.placement.as_str(), attached.align.as_str());
-    // `LegendEdge` and `LegendAlign` (compile/models/style/theme.py) are the only values
-    // `compose_attached_table_svg` indexes; anything else is not a production payload.
+    // Python's `LegendEdge` and `LegendAlign` are the only values
+    // `compose_attached_table_svg` indexes; anything else is not a valid payload.
     let (placement_kind, align_kind) = match (placement, align) {
         ("top", "start") => (Placement::Top, Align::Start),
         ("top", "center") => (Placement::Top, Align::Center),
@@ -501,7 +499,7 @@ fn bind_attached(
 }
 
 /// The attached table's rows: swatch, share, name, value per frozen row index —
-/// production's `project_pie_table_rows`. The share is the slice label's own `.0%` spec.
+/// The share is the slice label's own `.0%` spec.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn project_pie_table_rows(
     payload: &Payload,

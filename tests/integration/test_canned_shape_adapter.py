@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import sqlglot.errors
 
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
+from dbt_charts.core.query.normalized import SqlQuery
 
 from .canned_shape_adapter import canned_row_for_sql
 

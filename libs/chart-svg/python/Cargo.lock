@@ -520,14 +520,17 @@ dependencies = [
  "layout",
  "mdsvg",
  "measure",
+ "migrate",
  "model-core",
  "normalize",
  "print",
+ "project",
  "regex",
  "roxmltree 0.20.0",
  "scene",
  "serde",
  "serde_json",
+ "sha2",
  "template",
 ]
 
@@ -1117,6 +1120,7 @@ checksum = "5449c8c750f1a07ea702bbd212bd999fceece9b3d1508b17023b3e174583124b"
 name = "migrate"
 version = "0.0.1"
 dependencies = [
+ "diagnostic",
  "fancy-regex",
  "indexmap",
  "serde_json",
@@ -2130,6 +2134,7 @@ dependencies = [
  "d3rs",
  "dbt-yaml",
  "diagnostic",
+ "fancy-regex",
  "indexmap",
  "regex",
  "serde_json",

@@ -9,15 +9,6 @@ libs/playground/tests/js/chart-interactivity-runtime.test.js.
 
 from __future__ import annotations
 
-from typing import Any
-
-
-def _resolved_style() -> Any:
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-    return resolve_style(get_theme_style("stark"))
-
 
 def test_the_source_is_static_and_carries_no_placeholders() -> None:
     from dbt_charts.core.render.chart_interactivity import hover_runtime_source
@@ -42,29 +33,6 @@ def test_the_source_is_safe_inside_an_inline_script_tag() -> None:
     assert "<!--" not in source
 
 
-def test_the_board_root_publishes_the_theme_facts() -> None:
-    from dbt_charts.core.render.chart_interactivity import hover_runtime_attributes
-
-    attrs = hover_runtime_attributes(_resolved_style())
-
-    assert 'data-dbt-font-family="' in attrs
-    assert 'data-dbt-tooltip-style="' in attrs
-    assert 'data-dbt-hover-emphasis="' in attrs
-
-
-def test_the_board_root_publishes_both_comment_tints() -> None:
-    from dbt_charts.core.render.chart_interactivity import hover_runtime_attributes
-
-    resolved = _resolved_style()
-
-    attrs = hover_runtime_attributes(resolved)
-
-    assert f'data-dbt-comment-highlight="{resolved.comments.highlight}"' in attrs
-    assert (
-        f'data-dbt-comment-highlight-new="{resolved.comments.highlight_new}"' in attrs
-    )
-
-
 def test_null_display_is_the_shared_constant_not_a_js_literal() -> None:
     """formatValue()'s null case must read the substituted NULL_DISPLAY value,
     not a hardcoded JS literal -- the tooltip surface is the one place a null
@@ -87,18 +55,6 @@ def test_a_rendered_board_carries_the_facts_and_no_script() -> None:
 
     assert "<script" not in svg
     assert 'data-dbt-tooltip-style="' in svg
-
-
-def test_tooltip_style_blob_carries_swatch() -> None:
-    """The swatch size/shape is a cascade value in the published style blob,
-    not a hardcoded literal in the runtime."""
-    from dbt_charts.core.render.chart_interactivity import _build_tooltip_style_dict
-
-    blob = _build_tooltip_style_dict(_resolved_style())
-
-    assert "swatch" in blob
-    assert blob["swatch"]["size"] > 0
-    assert "radius" in blob["swatch"]
 
 
 def test_multi_chart_board_isolates_shared_x_marks_per_chart() -> None:

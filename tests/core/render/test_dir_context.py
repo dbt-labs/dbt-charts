@@ -24,7 +24,7 @@ from unittest.mock import patch
 
 import pytest
 
-from dbt_charts.core.compile.errors import CompilationError
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.project import Project, ProjectDirectory
 
 # ---------------------------------------------------------------------------
@@ -383,7 +383,7 @@ class TestBuildDirContext:
         self, tmp_path: Path, local_project: Callable[..., Project]
     ) -> None:
         """Tree depth is bounded — very deep nesting is truncated."""
-        from dbt_charts.core.compile.config import get_inspector_config
+        from dbt_charts.core.config import get_inspector_config
         from dbt_charts.core.render.dir_context import lazy_dir_context
 
         project_root = tmp_path / "project"
@@ -794,122 +794,6 @@ class TestRendererUsesLazyDirContext:
 # ---------------------------------------------------------------------------
 
 
-class TestBuiltinVariables:
-    """render() accepts builtin_variables merged UNDER user variables."""
-
-    def test_render_accepts_builtin_variables(
-        self, local_project: Callable[..., Project]
-    ) -> None:
-        """render() must accept a builtin_variables kwarg and expose its values in templates."""
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.execute.env import make_exec_env
-        from dbt_charts.core.render.renderer import render
-
-        from ..._run import Run
-
-        result = compile("title: Test\ntext: val={{ builtin_key }}\n")
-        assert result.board is not None
-        executor = Run(
-            result.board,
-            env=make_exec_env(project=local_project(Path())),
-            result_cache=None,
-        )
-        render_result = render(
-            result.board,
-            executor.ctx,
-            executor.ledger,
-            builtin_variables={"builtin_key": "hello"},
-        )
-        assert render_result.output is not None
-        assert "val=hello" in str(render_result.output)
-
-    def test_builtin_variables_sit_under_user_variables(
-        self, local_project: Callable[..., Project]
-    ) -> None:
-        """User-declared variable defaults shadow builtin_variables (builtin goes in first)."""
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.execute.env import make_exec_env
-        from dbt_charts.core.render.renderer import render
-
-        from ..._run import Run
-
-        result = compile(
-            "title: Precedence\ntext: val={{ my_var }}\n"
-            "variables:\n  my_var:\n    default: from_var\n"
-        )
-        assert result.board is not None
-        executor = Run(
-            result.board,
-            env=make_exec_env(project=local_project(Path())),
-            result_cache=None,
-        )
-        # builtin supplies "from_builtin"; user registry default "from_var" must win
-        render_result = render(
-            result.board,
-            executor.ctx,
-            executor.ledger,
-            builtin_variables={"my_var": "from_builtin"},
-        )
-        assert render_result.output is not None
-        assert "val=from_var" in str(render_result.output)
-
-    def test_runtime_variables_shadow_builtin_variables(
-        self, local_project: Callable[..., Project]
-    ) -> None:
-        """Runtime variables= passed by the caller shadow builtin_variables values.
-
-        Guards the merge order: {**builtin_variables, **merged_variables} — a reversed
-        merge would only be caught by the registry-default test above for one of the
-        two precedence layers.
-        """
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.execute.env import make_exec_env
-        from dbt_charts.core.render.renderer import render
-
-        from ..._run import Run
-
-        result = compile("title: Runtime Shadow\ntext: val={{ my_var }}\n")
-        assert result.board is not None
-        executor = Run(
-            result.board,
-            env=make_exec_env(project=local_project(Path())),
-            result_cache=None,
-        )
-        # builtin supplies "from_builtin"; runtime caller passes "from_url" — must win
-        render_result = render(
-            result.board,
-            executor.ctx,
-            executor.ledger,
-            variables={"my_var": "from_url"},
-            builtin_variables={"my_var": "from_builtin"},
-        )
-        assert render_result.output is not None
-        assert "val=from_url" in str(render_result.output)
-
-    def test_none_builtin_variables_is_valid(
-        self, local_project: Callable[..., Project]
-    ) -> None:
-        """builtin_variables=None must work the same as omitting it."""
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.execute.env import make_exec_env
-        from dbt_charts.core.render.renderer import render
-
-        from ..._run import Run
-
-        result = compile("title: Test\ntext: val={{ builtin_key }}\n")
-        assert result.board is not None
-        executor = Run(
-            result.board,
-            env=make_exec_env(project=local_project(Path())),
-            result_cache=None,
-        )
-        # builtin_key is undefined — Jinja renders '' for undefined
-        render_result = render(
-            result.board, executor.ctx, executor.ledger, builtin_variables=None
-        )
-        assert render_result.output is not None
-
-
 class TestDirContextThroughCallers:
     """Behavior-preservation: dir-context injection reaches render via both callers."""
 
@@ -1055,29 +939,6 @@ class TestDirContextThroughCallers:
 
 
 class TestDirectoryListing:
-    """The listing page a host shows for a directory with no index board."""
-
-    def test_lists_folders_first_then_boards_under_an_up_link(
-        self, tmp_path: Path, local_project: Callable[..., Project]
-    ) -> None:
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.render.dir_context import directory_listing
-
-        (tmp_path / "charts" / "sales" / "emea").mkdir(parents=True)
-        (tmp_path / "charts" / "sales" / "trend.yml").write_text("title: Trend\n")
-        project = local_project(tmp_path)
-
-        board_text, variables = directory_listing(
-            [project.directory("charts/sales")], "sales"
-        )
-
-        assert variables == {
-            "directory_title": "/sales",
-            "listing_markdown": "- [../](/)\n- [emea/](/sales/emea/)\n"
-            "- [trend.yml](/sales/trend)",
-        }
-        assert compile(board_text).board is not None
-
     def test_the_root_listing_has_no_up_link(
         self, tmp_path: Path, local_project: Callable[..., Project]
     ) -> None:
@@ -1236,3 +1097,71 @@ class TestDirectoryListing:
 
         assert exc.value.line == 5
         assert "server.nav_order['gone'] names a folder" in str(exc.value)
+
+
+class TestBuiltinVariables:
+    """Host-supplied built-ins sit under the board's own variables and the caller's."""
+
+    @staticmethod
+    def _text(
+        board: str,
+        local_project: Callable[..., Project],
+        **kwargs: dict[str, str] | None,
+    ) -> str:
+        from dbt_charts.core.execute.env import make_exec_env
+        from dbt_charts.core.render.renderer import render
+
+        from ..._run import Run
+
+        executor = Run(
+            board,
+            env=make_exec_env(project=local_project(Path())),
+            result_cache=None,
+        )
+        result = render(executor.ctx, executor.ledger, **kwargs)
+        assert result.output is not None
+        return str(result.output)
+
+    def test_a_builtin_is_readable_in_text(
+        self, local_project: Callable[..., Project]
+    ) -> None:
+        out = self._text(
+            "title: Test\ntext: val={{ builtin_key }}\n",
+            local_project,
+            builtin_variables={"builtin_key": "hello"},
+        )
+
+        assert "val=hello" in out
+
+    def test_a_declared_variable_shadows_a_builtin(
+        self, local_project: Callable[..., Project]
+    ) -> None:
+        out = self._text(
+            "title: Precedence\ntext: val={{ my_var }}\n"
+            "variables:\n  my_var:\n    default: from_var\n",
+            local_project,
+            builtin_variables={"my_var": "from_builtin"},
+        )
+
+        assert "val=from_var" in out
+
+    def test_a_runtime_variable_shadows_a_builtin(
+        self, local_project: Callable[..., Project]
+    ) -> None:
+        out = self._text(
+            "title: Runtime Shadow\ntext: val={{ my_var }}\n",
+            local_project,
+            variables={"my_var": "from_url"},
+            builtin_variables={"my_var": "from_builtin"},
+        )
+
+        assert "val=from_url" in out
+
+    def test_no_builtins_is_the_same_as_omitting_them(
+        self, local_project: Callable[..., Project]
+    ) -> None:
+        board = "title: T\ntext: hello\n"
+
+        assert self._text(board, local_project, builtin_variables=None) == self._text(
+            board, local_project
+        )

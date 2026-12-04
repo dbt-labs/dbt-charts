@@ -1,7 +1,6 @@
 //! Heatmap layout: every pixel decision. Vega's `autosize: fit` negotiation (`vega_fit::fit_plot`)
 //! runs over the plot rect, both axes' label ink and the right gradient legend's box; the cell
-//! colors and the legend's labeled ticks come off ONE production tick ladder
-//! (`emitters/_channels.py`).
+//! colors and the legend's labeled ticks come off ONE the engine tick ladder.
 //!
 //! Unsupported → clear Err:
 //! - a vertical gradient legend above or below the plot, or a right-hand y
@@ -60,7 +59,7 @@ struct YEdge<'a> {
 
 /// The calendar labels a date-valued y band axis paints, or `None` for a
 /// category y (also a date column with no detectable calendar grain, which
-/// production leaves as raw band values), and the `labelSeparation` of the
+/// the engine leaves as raw band values), and the `labelSeparation` of the
 /// Vega greedy overlap pass the leftovers go through when even the coarsest
 /// cadence collides. Refuses by name every date-y setting the ladder does
 /// not model.
@@ -168,7 +167,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     let x_label_family = ax_x.labels.font.family_or("sans-serif");
     // Heatmap's x is always an ordinal band (`resolve_cartesian_x_type`'s
     // own heatmap branch pins it), so it runs bar's ordinal overlap ladder
-    // over the slot width -- production's `resolve_axis_x_overlap` with
+    // over the slot width, with
     // `chart_width=box.width`.
     let x_angle = vega_fit::normalize_angle(match ax_x.labels.angle {
         _ if x_dates.is_some() => 0.0,
@@ -233,17 +232,14 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
             None => y_label_ws.iter().map(|&w| (w, 0)).collect(),
         }
     };
-    // An own-side `labels.align` (`left` on a left axis, `right` on a right
-    // one) grows the row labels back ACROSS the axis line, which Vega-Lite's
-    // own fit estimate does not reserve for. Rather than leave them over the
-    // plot, production measures the exact nominal row labels and bakes
-    // `labelPadding = max_width + 4`, capped at the label limit
-    // (`vl_field_maps.py::measure_axis_to_vl`); Vega then anchors every label
-    // at -labelPadding. An align it cannot measure from, `center` or an
-    // upper/lower `font.case` (which renders through a `labelExpr` the
-    // measurement can't see), drops back to Vega-Lite's away-side default
-    // (`_fallback_reversed_label_align`). A date y paints a `labelExpr` too,
-    // so it always takes the away-side default.
+    // An own-side `labels.align` (`left` on a left axis, `right` on a right one) grows the row
+    // labels back ACROSS the axis line, which Vega-Lite's own fit estimate does not reserve for.
+    // Rather than leave them over the plot, the engine measures the exact nominal row labels and
+    // bakes `labelPadding = max_width + 4`, capped at the label limit; Vega then anchors every
+    // label at -labelPadding. An align it cannot measure from, `center` or an upper/lower
+    // `font.case` (which renders through a `labelExpr` the measurement can't see), drops back to
+    // Vega-Lite's away-side default. A date y paints a `labelExpr` too, so it always takes the
+    // away-side default.
     let y_right = ax_y.position.as_deref() == Some("right");
     let own_align = if y_right { "right" } else { "left" };
     let y_own_side = y_labels_own_side(ax_y, y_dates.is_some());
@@ -426,7 +422,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
 
     // ── Title ─────────────────────────────────────────────────────────────
     // Heatmap is a plain unit spec here -- a `multiples` chart took
-    // `heatmap_facet::render` -- no concat -- so `_render_vl_artifact` runs `apply_title_overflow_to_spec`
+    // `heatmap_facet::render` -- no concat -- so render vl artifact runs `apply_title_overflow_to_spec`
     // over it like every other non-hconcat family: the compiled spec carries
     // the pass's own `title.limit` (568 on a 600-wide card with 16px padding).
     // Same law, same helper as pie and both line arms.
@@ -691,7 +687,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
                 }
             }
         }
-        // The ghost axis carries no title (`mirror_axis.py` nulls it).
+        // The ghost axis carries no title.
         if edge_idx == 0 {
             items.extend(crate::common::axis_title_rotated(
                 &y_title_text,

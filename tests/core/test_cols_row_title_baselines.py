@@ -7,14 +7,12 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.board.normalized import TitleShift
-from dbt_charts.core.compile.resolve.style.board import resolve_style
+from dbt_charts.core.engine.style_facts import theme_style
 
-from .._svg_normalize import normalize_same_run_svg
 from ._svg_render import render_board_to_svg
 
 _NS = "{http://www.w3.org/2000/svg}"
+
 _TRANSLATE = re.compile(r"translate\(\s*([-\d.e]+)[ ,]+([-\d.e]+)\s*\)")
 
 
@@ -76,9 +74,7 @@ rows:
 """
 
 
-_STYLE = resolve_style(get_theme_style())
-_CARD_PADDING = float(_STYLE.frame.card_padding)
-
+_CARD_PADDING = float(theme_style(None)["frame"]["card_padding"])
 
 _MIN_TITLE_SIZE = 11.0
 
@@ -247,23 +243,6 @@ def test_one_chart_in_two_rows_gets_each_rows_own_band() -> None:
         return tops[-1 if last else 0] - positions[-1 if last else 0]
 
     assert narrow_gap(svg, last=True) == narrow_gap(second_row_only, last=True)
-
-
-def test_title_shift_rejects_unknown_fields() -> None:
-    with pytest.raises(ValueError, match="bodydy"):
-        TitleShift.model_validate({"title_dy": 3.0, "bodydy": 5.0})
-
-
-def _chart_block(svg: str, chart_id: str) -> str:
-    """The wrapper group a chart is drawn in, through its closing tag."""
-    start = svg.index(f'id="chart-{chart_id}"')
-    start = svg.rfind("<g", 0, start)
-    depth = 0
-    for tag in re.finditer(r"<g\b|</g>", svg[start:]):
-        depth += 1 if tag[0] == "<g" else -1
-        if depth == 0:
-            return normalize_same_run_svg(svg[start : start + tag.end()])
-    raise AssertionError(f"chart {chart_id} block never closes")
 
 
 def _chart_bottoms(svg: str, chart_id: str) -> list[float]:

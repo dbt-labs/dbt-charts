@@ -3,7 +3,7 @@
 //! canvas-colored backdrop and the series' translucent fill. The edge line is a line's
 //! ([`super::lines`]).
 //!
-//! Production paints a single series' area as backdrop, halo line, fill, zero rule, edge line (the
+//! A single series' area paints as backdrop, halo line, fill, zero rule, edge line (the
 //! rule after the edge when the edge is a canvas-colored separator, so it does not notch the rule
 //! where the series runs along zero). A stack paints each band as one path, the fill outlined by the
 //! perimeter stroke, and knocks the stack's outer edge out when that stroke is the canvas's.
@@ -32,7 +32,7 @@ pub fn fill_attrs(fill: &str, opacity: f64, pattern_ink: Option<&str>) -> Attrs 
     Attrs::new().set("fill", fill).num("fill-opacity", opacity).quick_some("data-dbt-ink", pattern_ink)
 }
 
-/// The area of `runs` down to `floor`, as the group production wraps it in: the shape every fill and
+/// The area of `runs` down to `floor`, as the group it is wrapped in: the shape every fill and
 /// the backdrop share. `anchor` wraps the path when the series links.
 pub fn area(role: Role, runs: &[Vec<(f64, f64)>], floor: f64, curve: Curve, attrs: Attrs, layer: &str, anchor: impl FnOnce(Node) -> Node) -> Node {
     connected_group("area", layer, vec![anchor(Node::path(role, scene_path(&area_path(runs, floor, curve)), attrs))])

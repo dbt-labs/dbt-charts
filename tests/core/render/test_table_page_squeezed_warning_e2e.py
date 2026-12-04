@@ -1,15 +1,12 @@
 """End-to-end: TABLE_PAGE_SQUEEZED surfaces from render() for a table whose
 layout slot is shorter than the page its own pagination settled on.
 
-Proves the full seam — the table renderer records the squeeze at the point the
-slot overrides its page size, renderer.py threads that capture into the
-WarningContext, and the detector's warning lands on RenderResult.warnings —
-and that a table whose slot fits its page stays silent.
+Proves the full seam — the engine's finished warning lands on
+RenderResult.warnings — and that a table whose slot fits its page stays silent.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -20,11 +17,8 @@ def _rows(n: int) -> list[dict[str, object]]:
     return [{"name": f"row_{i}", "value": i} for i in range(1, n + 1)]
 
 
-def _make_executor(
-    board: object, query_registry: object, rows: list[dict[str, object]]
-):
-    mock_registry = scripted_env(ScriptedBackend(rows))
-    return Run(board, env=mock_registry)
+def _make_executor(board: str, rows: list[dict[str, object]]) -> Run:
+    return Run(board, env=scripted_env(ScriptedBackend(rows)))
 
 
 def _board(slot_height: str) -> str:
@@ -51,10 +45,8 @@ rows:
 
 
 def _warnings(board_yaml: str, n_rows: int):
-    result = compile(board_yaml)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows(n_rows))
-    return render(result.board, executor.ctx, executor.ledger, format="svg").warnings
+    executor = _make_executor(board_yaml, _rows(n_rows))
+    return render(executor.ctx, executor.ledger, format="svg").warnings
 
 
 def test_a_slot_too_short_for_the_page_warns() -> None:
@@ -111,12 +103,8 @@ def _wrapping_rows(n: int) -> list[dict[str, object]]:
 
 def test_an_auto_sized_table_with_wrapping_rows_is_silent() -> None:
     """The sizer reserves the renderer's wrapped row heights, so nothing squeezes."""
-    result = compile(_AUTO_HEIGHT_WRAPPING)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _wrapping_rows(30))
-    warnings = render(
-        result.board, executor.ctx, executor.ledger, format="svg"
-    ).warnings
+    executor = _make_executor(_AUTO_HEIGHT_WRAPPING, _wrapping_rows(30))
+    warnings = render(executor.ctx, executor.ledger, format="svg").warnings
 
     assert "WARN-TABLE-PAGE-SQUEEZED" not in {w.code for w in warnings}
 
@@ -141,10 +129,8 @@ rows:
   - bad
   - good
 """
-    result = compile(board)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows(3))
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    executor = _make_executor(board, _rows(3))
+    rendered = render(executor.ctx, executor.ledger, format="svg")
 
     assert rendered.output is not None
     assert "row_3" in rendered.output

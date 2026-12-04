@@ -48,7 +48,6 @@ _STDLIB = set(sys.stdlib_module_names)
 # look up by canonical form directly.
 _PYPI_TO_IMPORT_NAMES: dict[str, list[str]] = {
     "pyyaml": ["yaml"],
-    "vl_convert_python": ["vl_convert"],
     "dbt_adapters": ["dbt"],
     "dbt_duckdb": ["dbt"],
     "dbt_core": ["dbt"],

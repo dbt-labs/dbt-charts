@@ -20,7 +20,8 @@ from dbt_charts.core.execute.lookup import lookup, memo_key
 from dbt_charts.core.execute.plan import QueryRun
 from dbt_charts.core.execute.query_plan import PlannedCache, PlannedSqlQuery
 
-from ..._lookup import planned_query, sql_entry
+from ..._lookup import planned_query
+from ..._plans import sql_entry
 from ..._results import rows_result
 
 KEY = ("s", "q", "v")
@@ -175,7 +176,7 @@ def test_store_hit_carries_the_writes_own_truncation() -> None:
 def test_a_stored_byte_cut_outranks_a_row_cut_from_a_lowered_ceiling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("dbt_charts.core.compile.config.resolve_max_rows", lambda: 1)
+    monkeypatch.setattr("dbt_charts.core.config.resolve_max_rows", lambda: 1)
     stored = _stored([{"a": 1}, {"a": 2}], "max_result_bytes")
     hit = _run(_probe(_query()), FakeCache(stored)).hits["q"]
     assert hit.result.rows == [{"a": 1}]
@@ -185,9 +186,7 @@ def test_a_stored_byte_cut_outranks_a_row_cut_from_a_lowered_ceiling(
 def test_a_byte_cut_from_a_lowered_budget_outranks_a_stored_row_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "dbt_charts.core.compile.config.resolve_max_result_bytes", lambda: 10
-    )
+    monkeypatch.setattr("dbt_charts.core.config.resolve_max_result_bytes", lambda: 10)
     stored = _stored([{"a": 1}, {"a": 2}], "max_rows")
     hit = _run(_probe(_query()), FakeCache(stored)).hits["q"]
     assert hit.result.rows == [{"a": 1}]
@@ -203,7 +202,7 @@ def test_a_stored_truncated_incremental_entry_refreshes_in_full() -> None:
 def test_store_hit_over_a_lowered_ceiling_carries_the_truncation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("dbt_charts.core.compile.config.resolve_max_rows", lambda: 1)
+    monkeypatch.setattr("dbt_charts.core.config.resolve_max_rows", lambda: 1)
     found = _run(_probe(_query()), FakeCache(_hit([{"a": 1}, {"a": 2}])))
     hit = found.hits["q"]
     assert hit.result.rows == [{"a": 1}]

@@ -2,7 +2,7 @@
 //!
 //! The engine's draw route is the bind's alone. Where chart-renderer draws every chart (the `legacy` mode, an engine refusal in `auto`)
 //! the engine's bind still runs over the board for the diagnostics it decides, and chart-renderer's payload feed
-//! (`chart_renderer::label_site::bound_warnings`) raises, for each chart of the families [`PAYLOAD_FED`] names, the codes it lists from the same
+//! raises, for each chart of the families [`PAYLOAD_FED`] names, the codes it lists from the same
 //! laws over its resolved payload. That feed sees the card's width and the baked axes of a chart the engine refused, so it speaks for those
 //! and the bind stays silent.
 

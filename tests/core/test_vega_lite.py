@@ -9,22 +9,12 @@ Arc/pie tests: see test_vega_lite_arc.py
 Table/error handling tests: see test_vega_lite_table.py
 """
 
-import pytest
-from pydantic import TypeAdapter as _TypeAdapter
+import re
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.chart.normalized import Chart
-from dbt_charts.core.compile.models.primitives import FormatTable
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-)
-
-_CHART_ADAPTER: _TypeAdapter[Chart] = _TypeAdapter(Chart)
+from dbt_charts.core.models.primitives import FormatTable
 from dbt_charts.core.render.utils import slug_to_text
 
-from ._engine_render import render_chart_svg
-
-_BOARD_CONTEXT = resolve_chart_style_context(get_theme_style())
+from ._engine_render import render_chart_result
 
 
 class TestSlugToText:
@@ -87,51 +77,48 @@ class TestSlugToText:
 class TestSingleChartPropertyValidation:
     """Tests for single-chart mark and encoding property validation."""
 
-    def test_bar_chart_errors_on_duplicate_categories(self, make_chart):
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
-
-        chart = make_chart("bar", x="product", y="revenue")
+    def test_bar_chart_errors_on_duplicate_categories(self):
         data = [
             {"product": "Widget A", "revenue": 100},
             {"product": "Widget A", "revenue": 150},
         ]
 
-        with pytest.raises(
-            ChartDataError, match="requires pre-aggregated data with at most one row"
-        ):
-            render_chart_svg(chart, data)
+        result = render_chart_result(
+            {"type": "bar", "x": "product", "y": "revenue"}, data
+        )
 
-    def test_bar_chart_errors_on_duplicate_category_series(self, make_chart):
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
+        (error,) = result.chart_errors
+        assert "requires pre-aggregated data with at most one row" in error.message
 
-        chart = make_chart("bar", x="product", y="revenue", color="region")
+    def test_bar_chart_errors_on_duplicate_category_series(self):
         data = [
             {"product": "Widget A", "region": "North", "revenue": 100},
             {"product": "Widget A", "region": "North", "revenue": 150},
         ]
 
-        with pytest.raises(
-            ChartDataError, match="one row per plotted key \\(product, region\\)"
-        ):
-            render_chart_svg(chart, data)
+        result = render_chart_result(
+            {"type": "bar", "x": "product", "y": "revenue", "color": "region"}, data
+        )
+
+        (error,) = result.chart_errors
+        assert re.search(r"one row per plotted key \(product, region\)", error.message)
 
 
 class TestGenerateLineChart:
     """Tests for line chart generation."""
 
-    def test_line_chart_errors_on_duplicate_x_without_series(self, make_chart):
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
-
-        chart = make_chart("line", x="date", y="revenue")
+    def test_line_chart_errors_on_duplicate_x_without_series(self):
         data = [
             {"date": "2024-01-01", "revenue": 10},
             {"date": "2024-01-01", "revenue": 20},
         ]
 
-        with pytest.raises(
-            ChartDataError, match="Line chart 'test_line' requires pre-aggregated data"
-        ):
-            render_chart_svg(chart, data)
+        result = render_chart_result(
+            {"type": "line", "x": "date", "y": "revenue"}, data
+        )
+
+        (error,) = result.chart_errors
+        assert "Line chart 'c' requires pre-aggregated data" in error.message
 
 
 class TestGenerateScatterChart:
@@ -166,7 +153,7 @@ class TestFormatKpiParts:
     )
 
     def test_currency_format(self):
-        from dbt_charts.core.compile.format_value import format_kpi_parts
+        from dbt_charts.core.format_value import format_kpi_parts
 
         prefix, number, suffix = format_kpi_parts(
             1234567.89, "currency_full", self._FORMATS
@@ -176,7 +163,7 @@ class TestFormatKpiParts:
         assert suffix == ""
 
     def test_percent_format(self):
-        from dbt_charts.core.compile.format_value import format_kpi_parts
+        from dbt_charts.core.format_value import format_kpi_parts
 
         prefix, number, suffix = format_kpi_parts(0.123, "percent", self._FORMATS)
         assert prefix == ""
@@ -184,7 +171,7 @@ class TestFormatKpiParts:
         assert suffix == "%"
 
     def test_compact_format(self):
-        from dbt_charts.core.compile.format_value import format_kpi_parts
+        from dbt_charts.core.format_value import format_kpi_parts
 
         prefix, number, suffix = format_kpi_parts(1500000, "number", self._FORMATS)
         assert prefix == ""
@@ -192,8 +179,8 @@ class TestFormatKpiParts:
         assert suffix == "M"
 
     def test_format_config_prefix_suffix(self):
-        from dbt_charts.core.compile.format_value import format_kpi_parts
-        from dbt_charts.core.compile.models.primitives import FormatConfig
+        from dbt_charts.core.format_value import format_kpi_parts
+        from dbt_charts.core.models.primitives import FormatConfig
 
         prefix, number, suffix = format_kpi_parts(
             1234, FormatConfig(spec=",.0f", prefix="$", suffix=" USD")
@@ -204,7 +191,7 @@ class TestFormatKpiParts:
 
     def test_no_format(self):
         # KPI path (no default_format): below-threshold exact-digit fallback.
-        from dbt_charts.core.compile.format_value import format_kpi_parts
+        from dbt_charts.core.format_value import format_kpi_parts
 
         prefix, number, suffix = format_kpi_parts(42000, None)
         assert prefix == ""
@@ -212,14 +199,14 @@ class TestFormatKpiParts:
         assert suffix == ""
 
     def test_none_value(self):
-        from dbt_charts.core.compile.format_value import format_kpi_parts
+        from dbt_charts.core.format_value import format_kpi_parts
 
         prefix, number, suffix = format_kpi_parts(None, "currency", self._FORMATS)
         assert number == "\u2014"
 
     def test_percent_number_format(self):
         # percent_number: value is already the whole-number percent (no \u00d7100)
-        from dbt_charts.core.compile.format_value import format_kpi_parts, format_value
+        from dbt_charts.core.format_value import format_kpi_parts, format_value
 
         prefix, number, suffix = format_kpi_parts(12.8, "percent_number")
         assert prefix == ""
@@ -230,7 +217,7 @@ class TestFormatKpiParts:
         assert format_value(0.128, "percent_number") == "0.1%"  # NOT "12.8%"
 
     def test_percent_number_delta_format(self):
-        from dbt_charts.core.compile.format_value import format_value
+        from dbt_charts.core.format_value import format_value
 
         assert format_value(3.2, "percent_number_delta") == "+3.2%"
         # PREDEFINED_NATIVE bypasses d3_format, so its own lambda is
@@ -238,7 +225,7 @@ class TestFormatKpiParts:
         assert format_value(-1.4, "percent_number_delta") == "−1.4%"
 
     def test_percent_number_none(self):
-        from dbt_charts.core.compile.format_value import format_kpi_parts, format_value
+        from dbt_charts.core.format_value import format_kpi_parts, format_value
 
         assert format_value(None, "percent_number") == "\u2014"
         _, number, _ = format_kpi_parts(None, "percent_number")

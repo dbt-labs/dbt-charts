@@ -1,4 +1,4 @@
-//! The SQL guard of the query pass (`normalize/queries.py`): each SQL query goes to the injected
+//! The SQL guard of the query pass: each SQL query goes to the injected
 //! [`SqlAnalysis`] once, and what comes back is applied as Python applies it. An authoring lint or
 //! a mutating statement refuses the board; an unparseable body the host could place stays a
 //! warning on the query and compile goes on. Variable dependencies are read here from the Jinja
@@ -16,7 +16,7 @@ use model_core::Tri;
 use project::ProjectPath;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use template::Kind;
+use template::{IdentifierArg, Kind};
 
 type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 
@@ -36,6 +36,15 @@ pub struct QueryFacts {
     pub variable_deps: BTreeSet<String>,
     /// The queries its `sql` and `setup_sql` embed as `queries.<name>`, by the name written.
     pub embeds: BTreeSet<String>,
+    /// What each `identifier(...)` call in its `sql` was given. `setup_sql` has no such helper.
+    pub identifier_calls: Vec<IdentifierArg>,
+}
+
+/// What `variable_deps` reads of a query's two SQL texts.
+struct Reads {
+    variables: BTreeSet<String>,
+    embeds: BTreeSet<String>,
+    identifier_calls: Vec<IdentifierArg>,
 }
 
 /// Python's `extract_sql_variable_dependencies`. A template the parser rejects, or one it cannot
@@ -45,9 +54,10 @@ fn variable_deps(
     query: &str,
     sql: &str,
     setup_sql: Option<&str>,
-) -> Result<(BTreeSet<String>, BTreeSet<String>), CompileError> {
-    let (mut deps, mut embeds) = (BTreeSet::new(), BTreeSet::new());
-    for text in std::iter::once(sql).chain(setup_sql.filter(|s| !s.is_empty())) {
+) -> Result<Reads, CompileError> {
+    let mut reads = Reads { variables: BTreeSet::new(), embeds: BTreeSet::new(), identifier_calls: Vec::new() };
+    let texts = std::iter::once((sql, true)).chain(setup_sql.filter(|s| !s.is_empty()).map(|s| (s, false)));
+    for (text, is_sql) in texts {
         if !text.contains("{{") && !text.contains("{%") {
             continue;
         }
@@ -74,10 +84,15 @@ fn variable_deps(
                 "query '{query}': variable dependencies not read: {why}"
             )));
         }
-        deps.extend(info.variables);
-        embeds.extend(info.queries);
+        let mut variables = info.variables;
+        if is_sql && info.identifier_helper {
+            variables.remove("identifier");
+            reads.identifier_calls = info.identifier_calls;
+        }
+        reads.variables.extend(variables);
+        reads.embeds.extend(info.queries);
     }
-    Ok((deps, embeds))
+    Ok(reads)
 }
 
 fn lint_error(name: &str, field: &str, lint: &Lint) -> Diagnostic {
@@ -209,6 +224,9 @@ pub fn analyze_queries(
             SqlOutcome::Refused(why) => {
                 return Err(CompileError::internal(format!("query '{key}': {why}")))
             }
+            SqlOutcome::NotRecorded => {
+                return Err(CompileError::Invalid(vec![diag::err_sql_not_recorded(request.sql)]))
+            }
             SqlOutcome::Analyzed(a) => {
                 if let Some(e) = fatal(key, &a) {
                     return Err(e);
@@ -222,13 +240,15 @@ pub fn analyze_queries(
                 SqlFacts::ParseError(e)
             }
         };
-        let (variable_deps, embeds) = variable_deps(key, request.sql, request.setup_sql)?;
+        let Reads { variables: variable_deps, embeds, identifier_calls } =
+            variable_deps(key, request.sql, request.setup_sql)?;
         facts.insert(
             query_id(key, file).map_err(CompileError::Hoist)?,
             QueryFacts {
                 sql,
                 variable_deps,
                 embeds,
+                identifier_calls,
             },
         );
     }

@@ -1,5 +1,5 @@
 //! The width of a bar on a continuous x, one law for the bind that sizes it, the layout that draws it
-//! and the renderer production runs (`bar.rs::ContinuousWidth`).
+//! and the renderer the engine runs (`bar.rs::ContinuousWidth`).
 
 /// Vega-Lite's default view step (20 px) less two: the width of a bar on a point scale.
 pub const VIEW_STEP_BAR_SIZE: f64 = 18.0;

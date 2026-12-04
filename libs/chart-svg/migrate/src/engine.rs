@@ -234,17 +234,17 @@ fn theme_needs_recheck(doc: &Node) -> bool {
     };
     let names: Vec<String> = current_grammar()
         .and_then(|g| {
-            g.root()
-                .get("properties")?
-                .get("theme")?
-                .get("enum")?
-                .as_array()
-                .cloned()
+            let theme = g.root().get("properties")?.get("theme")?;
+            Some(
+                g.branches(theme)
+                    .iter()
+                    .filter_map(|b| b.get("enum")?.as_array())
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect(),
+            )
         })
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|v| v.as_str().map(str::to_string))
-        .collect();
+        .unwrap_or_default();
     !names.iter().any(|n| n == theme)
 }
 

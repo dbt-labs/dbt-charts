@@ -24,9 +24,9 @@ const PASSTHROUGH_PREFIXES: &[&str] =
     &["http://", "https://", "mailto:", "#", "?", "command:", "cursor://", "vscode://", "file://"];
 const BOARD_SUFFIXES: &[&str] = &[".yml", ".yaml", ".md", ".markdown"];
 
-/// `links.py::link_scheme`: the scheme a browser navigates `href` with, `None` when relative. WHATWG
-/// parsing strips leading C0 controls and spaces (U+0000-U+0020) and removes tab, LF and CR anywhere
-/// before the scheme is read, and folds case (`links.py:34`, `_SCHEME_RE` `[a-z][a-z0-9+.\-]*(?=:)`).
+/// The scheme a browser navigates `href` with, `None` when relative. WHATWG parsing strips leading
+/// C0 controls and spaces (U+0000-U+0020) and removes tab, LF and CR anywhere before the scheme is
+/// read, and folds case (the scheme is `[a-z][a-z0-9+.\-]*(?=:)`).
 pub fn link_scheme(href: &str) -> Option<String> {
     let normalized: String = href
         .trim_start_matches(|c: char| c <= ' ')
@@ -44,8 +44,8 @@ pub fn link_scheme(href: &str) -> Option<String> {
     normalized[end..].starts_with(':').then(|| normalized[..end].to_string())
 }
 
-/// `svg_utils.checked_href` (`svg_utils.py:80-95`): `href` unchanged when it has no scheme or an
-/// `http`, `https` or `mailto` one (`links.py:24`), else `ERR-LINK-SCHEME-UNSAFE-AT-RENDER` naming
+/// `svg_utils.checked_href`: `href` unchanged when it has no scheme or an
+/// `http`, `https` or `mailto` one, else `ERR-LINK-SCHEME-UNSAFE-AT-RENDER` naming
 /// the href and its scheme. Every href sink re-validates here, whatever compile-time validation saw.
 pub fn checked_href(href: &str) -> Result<&str, Diagnostic> {
     match link_scheme(href) {
@@ -236,7 +236,7 @@ mod tests {
 
     /// Expected values are `board_links.rewrite_board_links`' own output.
     #[test]
-    fn board_links_in_text_are_rewritten_as_production_does() {
+    fn board_links_in_text_are_rewritten_as_recorded() {
         let text = "see [orders](/sales/orders) and [rel](../ops/x.yml?a=1#f) ![img](/pic.png) [ext](https://e.com) [q](?v=1) [h](#top)";
         let anchors = r#"<a class="x" href="/sales/orders">o</a> <A href="/b">x</A> <a href="https://e.com">e</a>"#;
         let table = [
@@ -293,8 +293,8 @@ mod tests {
 /// (`?name={{ channel }}`) that sets a board variable.
 pub const MARK_CHANNELS: &[&str] = &["x", "y", "color", "theta"];
 
-/// A link template's law: each `{{ name }}` placeholder becomes `value(name)` percent-encoded
-/// (`_vega_encode_field`); a `{{` that opens no placeholder stays literal and is retried one
+/// A link template's law: each `{{ name }}` placeholder becomes `value(name)` percent-encoded;
+/// a `{{` that opens no placeholder stays literal and is retried one
 /// character later, so `{{ {{ x }}` still fills its inner placeholder. `value` decides what a name
 /// reads: a channel, else the row's column of that name.
 pub fn expand_channels<E>(template: &str, mut value: impl FnMut(&str) -> Result<String, E>) -> Result<String, E> {
@@ -328,10 +328,16 @@ pub fn placeholder_at(s: &str) -> Option<(&str, usize)> {
 
 /// The row's `column` as a link prints it; a column the row lacks is refused, never left as text.
 pub fn row_column(row: &serde_json::Map<String, serde_json::Value>, column: &str) -> Result<String, Diagnostic> {
-    match row.get(column) {
+    match row_cell(row, column)? {
         Some(value) => js_string(Some(value)),
-        None => Err(Diagnostic::refused(unknown_placeholder(column))),
+        None => Err(diag::err_link_placeholder_unknown(column)),
     }
+}
+
+/// The row's cell of the column a placeholder names, in the spelling the row has it (`match_column`).
+pub fn row_cell<'a>(row: &'a serde_json::Map<String, serde_json::Value>, column: &str) -> Result<Option<&'a serde_json::Value>, Diagnostic> {
+    let columns: Vec<&str> = row.keys().map(String::as_str).collect();
+    Ok(crate::column_refs::match_column(column, &columns, &format!("link placeholder {}", diagnostic::py_str_repr(column)))?.and_then(|spelled| row.get(spelled)))
 }
 
 /// The refusal for a placeholder naming neither a channel the chart encodes nor a column of its row.
@@ -339,7 +345,7 @@ pub fn unknown_placeholder(name: &str) -> String {
     format!("link placeholder '{{{{ {name} }}}}' names no channel the chart encodes and no column of its query")
 }
 
-/// `_vega_encode_field`'s replace chain (`click_interactivity.py`): the ASCII delimiters that corrupt
+/// The replace chain (`click_interactivity`): the ASCII delimiters that corrupt
 /// a `?col=value` query string, `%` first so no later `%XX` is escaped again. Non-ASCII passes
 /// through; a browser encodes it on navigation.
 pub fn vega_encode_field(s: &str) -> String {
@@ -399,7 +405,7 @@ pub fn setter(template: &str) -> Option<(&str, &'static str)> {
 }
 
 /// The select, radio or multiselect variable `name` that `body` or a board nested in it, in any tab, declares: the
-/// variables whose options a linked legend lists whole (`linked_variable_options` walks `board_tree`).
+/// variables whose options a linked legend lists whole.
 pub fn choice_variable<'a>(body: &'a BoardBody, name: &str) -> Option<&'a board_model::variable::Variable> {
     body.variables
         .get(name)
@@ -435,7 +441,7 @@ impl<'a> LinkField<'a> {
     }
 }
 
-/// The columns a mark's link channels read (`_channel_field`, `click_interactivity.py`); a channel the
+/// The columns a mark's link channels read (`click_interactivity`); a channel the
 /// chart does not encode is `None`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LinkFields<'a> {
@@ -467,7 +473,7 @@ impl LinkFields<'_> {
 }
 
 /// `ERR-LINK-CHANNEL-NOT-ENCODED` for the first placeholder of `template` naming a channel a cartesian chart does not
-/// encode (`cartesian_errors::check`): production raises it before it draws anything, as the chart's error.
+/// encode (`cartesian_errors::check`): the engine raises it before it draws anything, as the chart's error.
 pub fn require_encoded(template: &str, encoded: Encoded, chart_id: &str) -> Result<(), Diagnostic> {
     let mut missing = None;
     let _ = expand_channels(template, |channel| {
@@ -491,8 +497,8 @@ pub fn require_encoded(template: &str, encoded: Encoded, chart_id: &str) -> Resu
 }
 
 /// `template` filled from `row` (`_build_href_calc_expr`): the one per-datum link law every family's marks
-/// share. A placeholder naming a channel the chart does not encode refuses with production's words. A date x
-/// floored to its time bucket still links the date it carried (`wide::RAW_X`).
+/// share, over a template [`require_encoded`] passed. A date x floored to its time bucket still links the date it
+/// carried (`wide::RAW_X`).
 pub fn row_link(template: &str, fields: &LinkFields<'_>, row: &serde_json::Map<String, serde_json::Value>) -> Result<String, Diagnostic> {
     expand_channels(template, |channel| {
         let field = match channel {
@@ -502,7 +508,7 @@ pub fn row_link(template: &str, fields: &LinkFields<'_>, row: &serde_json::Map<S
             "theta" => fields.theta,
             column => return row_column(row, column),
         }
-        .ok_or_else(|| Diagnostic::refused(format!("link template references channel '{{{{ {channel} }}}}' but chart has no '{channel}' encoding assigned")))?;
+        .ok_or_else(|| diag::err_internal(format!("link channel '{channel}' reached `row_link` unencoded, which `require_encoded` refuses first")))?;
         let cell = if channel == "x" { row.get(crate::wide::RAW_X).or_else(|| row.get(field.name)) } else { row.get(field.name) };
         match field.text {
             LinkText::Raw => js_string(cell),
@@ -539,7 +545,7 @@ mod channel_tests {
 
     /// The one per-datum link law (`DatumLink::href`): each channel prints its column raw, as a date, or from a day
     /// number; a date x floored to its bucket links the date it carried; a channel the mark does not encode refuses
-    /// with production's words.
+    /// with the engine's words.
     #[test]
     fn a_rows_link_fills_each_channel_as_its_field_prints() {
         let row: serde_json::Map<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
@@ -558,8 +564,7 @@ mod channel_tests {
         for (fields, template, expected) in cases {
             assert_eq!(row_link(template, &fields, &row).unwrap(), expected, "{template}");
         }
-        let missing = row_link("/{{ theta }}", &LinkFields::default(), &row).unwrap_err().to_string();
-        assert_eq!(missing, "link template references channel '{{ theta }}' but chart has no 'theta' encoding assigned");
+        assert_eq!(row_link("/{{ nope }}", &LinkFields::default(), &row).unwrap_err().code, diagnostic::codes::ERR_LINK_PLACEHOLDER_UNKNOWN.id);
         let fields = LinkFields { x: field("x", LinkText::Raw), y: field("y", LinkText::Raw), ..Default::default() };
         assert!(require_encoded("/{{ x }}?v={{ y }}", fields.encoded(), "c").is_ok());
         let error = require_encoded("/{{ x }}/{{ color }}/{{ theta }}", fields.encoded(), "c").unwrap_err();

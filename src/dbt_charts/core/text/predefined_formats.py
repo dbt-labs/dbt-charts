@@ -28,8 +28,7 @@ from __future__ import annotations
 
 import json
 import math
-import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Any, Literal, NamedTuple
 
@@ -103,11 +102,10 @@ class PredefinedTimeFormat(StrEnum):
     date_week = "date_week"
 
 
-# The date grain each ``date_<grain>`` name labels, keyed by the calendar unit
-# ``detect_time_unit`` returns. An engine ``date_<grain>`` carries no strftime
-# spec: it means the engine's own labels for that grain (a year context row,
-# fiscal quarter numbering), which no single spec expresses. Only a board's
-# redefinition is a spec.
+# The date grain each ``date_<grain>`` name labels, keyed by the calendar unit.
+# An engine ``date_<grain>`` carries no strftime spec: it means the engine's
+# own labels for that grain (a year context row, fiscal quarter numbering),
+# which no single spec expresses. Only a board's redefinition is a spec.
 GRAIN_FORMAT_NAMES: dict[str, str] = {
     "year": PredefinedTimeFormat.date_year,
     "yearquarter": PredefinedTimeFormat.date_quarter,
@@ -241,19 +239,6 @@ class NativeFormat(NamedTuple):
 def js_str(text: str) -> str:
     """``text`` as a single-quoted Vega expression string literal."""
     return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
-def template_expr(template: str, slots: Mapping[str, str]) -> str:
-    """A Vega expression that builds ``template``, each ``{name}`` filled by
-    the Vega expression ``slots[name]``."""
-    names = re.findall(r"\{(\w+)\}", template)
-    pieces = ["''"] if names and template.startswith("{") else []
-    for index, piece in enumerate(re.split(r"\{\w+\}", template)):
-        if piece:
-            pieces.append(js_str(piece))
-        if index < len(names):
-            pieces.append(slots[names[index]])
-    return " + ".join(pieces)
 
 
 def _word(message_id: str) -> str:

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Any, cast
 
 import pytest
 
-from dbt_charts.core.compile.template.parameterized import DateRangeFilter
-from dbt_charts.core.execute.date_range_axis import proven_range
+from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
+from dbt_charts.core.execute.date_range_axis import proven_range, x_date_ranges
+from dbt_charts.core.template.parameterized import DateRangeFilter
 
 _MARCH = (date(2026, 3, 1), date(2026, 3, 31))
 _BETWEEN = "CAST({col} AS DATE) BETWEEN '2026-03-01' AND '2026-03-31'"
@@ -277,3 +279,25 @@ def test_a_bound_computed_from_the_recorded_dates_proves_nothing(
         "SELECT p.created_at AS d FROM prior p"
     )
     assert proven_range(sql, dialect, "d", [_filter()]) is None
+
+
+class _Results:
+    """A provider holding one filtered query `q` and one unfiltered `u`."""
+
+    plan: dict[str, Any] = {"queries": {"q": {}, "u": {}}}
+
+    def render_with_range_filters(
+        self, key: str, variables: object
+    ) -> tuple[str, str, list[DateRangeFilter]] | None:
+        if key == "u":
+            return None
+        sql = f"SELECT created_at AS d, n FROM orders WHERE {_where()}"
+        return sql, "duckdb", [_filter()]
+
+    def execute_query(self, key: str, variables: object) -> list[dict[str, object]]:
+        return [{"d": "2026-03-02", "n": 1}]
+
+
+def test_each_query_column_carries_the_range_it_is_proven_to() -> None:
+    results = cast(ResolveDataProvider, _Results())
+    assert x_date_ranges(results, {}) == {"q": {"d": _MARCH}}

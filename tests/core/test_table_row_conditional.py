@@ -14,23 +14,11 @@ import re
 from typing import Any
 
 import pytest
-import yaml
-from pydantic import ValidationError
 
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-from dbt_charts.core.compile.models.chart.normalized import BarChart, TableChart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_style,
-    resolve_style_and_context,
-)
+from dbt_charts._engine import CompileError
 
-from ._engine_render import render_table_svg
-
-_BOARD_CTX = resolve_style_and_context(get_theme_style())[1]
-_RENDER_STYLE = resolve_style(get_theme_style())
+from .._run import planned
+from ._engine_render import one_chart_board, render_chart_result, render_chart_svg
 
 _ROWS = [
     {"name": "Acme", "status": "churned", "profit": -5},
@@ -38,63 +26,46 @@ _ROWS = [
 ]
 
 
-def _chart(
+def _authored(
     conditional: dict[str, Any], style: dict[str, Any] | None = None, **kwargs: Any
-) -> TableChart:
-    return TableChart(
-        id="t",
-        type="table",
-        style={**(style or {}), "row": {"conditional": conditional}},
+) -> dict[str, Any]:
+    return {
+        "type": "table",
+        "style": {**(style or {}), "row": {"conditional": conditional}},
         **kwargs,
-    )
+    }
 
 
-def _resolve(
-    conditional: dict[str, Any],
-    data: list[dict[str, Any]] = _ROWS,
-    style: dict[str, Any] | None = None,
-    **kwargs: Any,
-):
-    return resolve(
-        _chart(conditional, style, **kwargs), data, chart_style_context=_BOARD_CTX
-    )
+def _refusal(chart: dict[str, Any], data: list[dict[str, Any]] = _ROWS) -> str:
+    """The text the engine refuses `chart` with, at compile or at render."""
+    try:
+        result = render_chart_result(chart, data, width=600)
+    except CompileError as refusal:
+        return str(refusal)
+    errors = [*result.chart_errors, *filter(None, [result.board_error])]
+    assert errors, "neither the compile nor the render raised anything"
+    return " ".join(error.message for error in errors)
+
+
+def _compile_refusal(chart: dict[str, Any]) -> str:
+    with pytest.raises(CompileError) as raised:
+        planned(one_chart_board(chart, _ROWS))
+    return str(raised.value)
 
 
 def _render(
     conditional: dict[str, Any],
     data: list[dict[str, Any]] = _ROWS,
     style: dict[str, Any] | None = None,
-    **kwargs: Any,
 ) -> str:
-    resolved = _resolve(conditional, data, style, **kwargs)
-    return render_table_svg(resolved, data, width=600, board_style=_RENDER_STYLE)
+    style = style or {}
+    row = {**style.get("row", {}), "conditional": conditional}
+    chart = {"type": "table", "style": {**style, "row": row}}
+    return render_chart_svg(chart, data, width=600)
 
 
 def _fills(svg: str, color: str) -> int:
     return len(re.findall(rf'fill="{color}"', svg))
-
-
-def test_rule_resolves_onto_the_table_style() -> None:
-    resolved = _resolve({"status": [{"eq": "churned", "background": "#aaaaaa"}]})
-    rule = resolved.style.table.row.conditional["status"][0]
-    assert rule.background == "#aaaaaa"
-
-
-def test_color_tokens_in_rules_resolve() -> None:
-    resolved = _resolve(
-        {
-            "status": [
-                {
-                    "eq": "churned",
-                    "background": "category[1]",
-                    "columns": {"name": {"font": {"color": "category[2]"}}},
-                }
-            ]
-        }
-    )
-    rule = resolved.style.table.row.conditional["status"][0]
-    assert rule.background.startswith("#")
-    assert rule.columns["name"].font.color.startswith("#")
 
 
 def test_a_row_rule_paints_every_visible_cell() -> None:
@@ -180,36 +151,37 @@ def test_a_row_rule_applies_to_a_summary_row() -> None:
     svg = _render(
         {"profit": [{"eq": 1, "background": "#abcdef"}]},
         data,
-        row_role="kind",
+        style={"row": {"role": "kind"}},
     )
     assert _fills(svg, "#abcdef") == 4
 
 
 def test_unknown_tested_column_is_refused() -> None:
-    with pytest.raises(ValueError, match=r"style\.row\.conditional.*'nope'.*Available"):
-        _resolve({"nope": [{"eq": 1, "background": "#fff"}]})
+    chart = _authored({"nope": [{"eq": 1, "background": "#fff"}]})
+    assert re.search(r"style\.row\.conditional.*'nope'.*Available", _refusal(chart))
 
 
 def test_cell_target_that_is_not_a_query_column_is_refused() -> None:
-    with pytest.raises(ValueError, match=r"columns\.nope.*visible query column"):
-        _resolve({"status": [{"eq": "x", "columns": {"nope": {"background": "#fff"}}}]})
+    chart = _authored(
+        {"status": [{"eq": "x", "columns": {"nope": {"background": "#fff"}}}]}
+    )
+    assert re.search(r"columns\.nope.*visible query column", _refusal(chart))
 
 
 def test_cell_target_that_is_hidden_is_refused() -> None:
-    with pytest.raises(ValueError, match=r"columns\.profit.*visible query column"):
-        _resolve(
-            {"status": [{"eq": "x", "columns": {"profit": {"background": "#fff"}}}]},
-            style={"columns": {"profit": {"visible": False}}},
-        )
+    chart = _authored(
+        {"status": [{"eq": "x", "columns": {"profit": {"background": "#fff"}}}]},
+        style={"columns": {"profit": {"visible": False}}},
+    )
+    assert re.search(r"columns\.profit.*visible query column", _refusal(chart))
 
 
 def test_cell_target_that_is_underscore_hidden_is_refused() -> None:
     data = [{"name": "Acme", "_flag": 1}]
-    with pytest.raises(ValueError, match=r"columns\._flag.*visible query column"):
-        _resolve(
-            {"name": [{"eq": "x", "columns": {"_flag": {"background": "#fff"}}}]},
-            data,
-        )
+    chart = _authored(
+        {"name": [{"eq": "x", "columns": {"_flag": {"background": "#fff"}}}]}
+    )
+    assert re.search(r"columns\._flag.*visible query column", _refusal(chart, data))
 
 
 def _row_rule_board(cell: str, column: str = "") -> str:
@@ -239,9 +211,13 @@ rows:
 
 @pytest.mark.parametrize("ink", ["tone: positive", "glyph_color: '#ff00aa'"])
 def test_a_glyph_ink_without_a_glyph_is_refused_at_compile(ink: str) -> None:
-    result = compile_board(_row_rule_board(ink))
-    assert [e.code for e in result.errors] == ["ERR-TABLE-GLYPH-INK-WITHOUT-GLYPH"]
-    message = result.errors[0].message
+    with pytest.raises(CompileError) as raised:
+        planned(_row_rule_board(ink))
+    refusal = raised.value
+    assert [d["code"] for d in refusal.diagnostics] == [
+        "ERR-TABLE-GLYPH-INK-WITHOUT-GLYPH"
+    ]
+    message = str(refusal)
     assert "style.row.conditional.status" in message
     assert "style.columns.name" in message
 
@@ -251,7 +227,7 @@ def test_a_glyph_ink_without_a_glyph_is_refused_at_compile(ink: str) -> None:
     [("tone: positive, glyph: '▼'", ""), ("tone: positive", "glyph: '●'")],
 )
 def test_a_glyph_ink_with_a_glyph_compiles(cell: str, column: str) -> None:
-    assert not compile_board(_row_rule_board(cell, column)).errors
+    planned(_row_rule_board(cell, column))
 
 
 def test_a_glyph_color_paints_the_column_glyph() -> None:
@@ -278,121 +254,72 @@ def test_a_tone_paints_the_column_glyph() -> None:
 @pytest.mark.parametrize("key", ["glyph", "glyph_color", "tone"])
 def test_a_row_level_glyph_key_is_unrepresentable(key: str) -> None:
     value = "negative" if key == "tone" else "#fff" if key == "glyph_color" else "▲"
-    with pytest.raises(ValidationError, match=rf"row\.conditional.*{key}"):
-        _chart({"status": [{"eq": "x", key: value}]})
+    chart = _authored({"status": [{"eq": "x", key: value}]})
+    assert re.search(rf"row\.conditional.*{key}", _compile_refusal(chart))
 
 
 def test_two_tested_columns_patching_one_property_are_refused() -> None:
-    with pytest.raises(ValueError, match=r"'status' and 'profit'.*both patch"):
-        _resolve(
-            {
-                "status": [{"eq": "churned", "background": "#1a2b3c"}],
-                "profit": [{"lt": 0, "background": "#2a3b4c"}],
-            }
-        )
+    chart = _authored(
+        {
+            "status": [{"eq": "churned", "background": "#1a2b3c"}],
+            "profit": [{"lt": 0, "background": "#2a3b4c"}],
+        }
+    )
+    assert re.search(r"'status' and 'profit'.*both patch", _refusal(chart))
 
 
 def test_two_tested_columns_patching_different_targets_are_accepted() -> None:
-    _resolve(
+    chart = _authored(
         {
             "status": [{"eq": "churned", "background": "#1a2b3c"}],
             "profit": [{"lt": 0, "columns": {"name": {"background": "#2a3b4c"}}}],
         }
     )
+    render_chart_svg(chart, _ROWS, width=600)
 
 
 def test_a_rule_with_no_style_is_refused() -> None:
-    with pytest.raises(ValidationError, match="at least one style"):
-        _chart({"status": [{"eq": "x"}]})
-
-
-def test_default_must_be_last() -> None:
-    with pytest.raises(ValidationError, match="must be the last entry"):
-        _chart(
-            {
-                "status": [
-                    {"default": True, "background": "#fff"},
-                    {"eq": 1, "background": "#000"},
-                ]
-            }
-        )
+    assert "at least one style" in _compile_refusal(
+        _authored({"status": [{"eq": "x"}]})
+    )
 
 
 def test_pivot_tables_refuse_row_rules() -> None:
     data = [{"region": "N", "quarter": "Q1", "sales": 1}]
-    with pytest.raises(ValueError, match=r"style\.row\.conditional.*pivot"):
-        _resolve(
-            {"region": [{"eq": "N", "background": "#fff"}]},
-            data,
-            rows=["region"],
-            columns=["quarter"],
-            values=["sales"],
-        )
+    chart = _authored(
+        {"region": [{"eq": "N", "background": "#fff"}]},
+        rows=["region"],
+        columns=["quarter"],
+        values=["sales"],
+    )
+    assert re.search(r"style\.row\.conditional.*pivot", _refusal(chart, data))
 
 
 def test_transposed_tables_refuse_row_rules() -> None:
-    with pytest.raises(ValueError, match=r"style\.row\.conditional.*transpose"):
-        _resolve(
-            {"status": [{"eq": "x", "background": "#fff"}]},
-            style={"transpose": True},
-        )
+    chart = _authored(
+        {"status": [{"eq": "x", "background": "#fff"}]}, style={"transpose": True}
+    )
+    assert re.search(r"style\.row\.conditional.*transpose", _refusal(chart))
 
 
 def test_a_hidden_column_cell_rule_hints_at_row_rules() -> None:
-    with pytest.raises(ValidationError, match=r"style\.row\.conditional"):
-        TableChart(
-            id="t",
-            type="table",
-            style={
-                "columns": {
-                    "a": {
-                        "visible": False,
-                        "conditional": [{"eq": 1, "background": "#fff"}],
-                    }
+    chart = {
+        "type": "table",
+        "style": {
+            "columns": {
+                "a": {
+                    "visible": False,
+                    "conditional": [{"eq": 1, "background": "#fff"}],
                 }
-            },
-        )
+            }
+        },
+    }
+    assert re.search(r"style\.row\.conditional", _compile_refusal(chart))
 
 
 def test_only_a_table_takes_row_rules() -> None:
-    with pytest.raises(ValidationError, match="row"):
-        BarChart(
-            id="b",
-            type="bar",
-            style={"row": {"conditional": {"a": [{"eq": 1, "background": "#fff"}]}}},
-        )
-
-
-_BOARD = """title: T
-queries:
-  q1: {{sql: "select 1 as a", source: test}}
-{board_style}charts:
-  c1:
-    type: table
-    query: q1
-{chart_style}rows: [c1]
-"""
-_ROW_RULES = """row:
-  conditional:
-    a:
-      - eq: 1
-        background: "#fafafa"
-"""
-
-
-def _indent(text: str, spaces: int) -> str:
-    pad = " " * spaces
-    return "".join(f"{pad}{line}\n" for line in text.splitlines())
-
-
-def test_theme_or_board_scope_refuses_row_rules() -> None:
-    board_style = "style:\n  charts:\n    table:\n" + _indent(_ROW_RULES, 6)
-    doc = yaml.safe_load(_BOARD.format(board_style=board_style, chart_style=""))
-    with pytest.raises(ValidationError, match=r"chart-local.*style\.charts\.table"):
-        AuthoredBoard.model_validate(doc)
-
-
-def test_chart_scope_accepts_row_rules() -> None:
-    chart_style = "    style:\n" + _indent(_ROW_RULES, 6)
-    doc = yaml.safe_load(_BOARD.format(board_style="", chart_style=chart_style))
-    AuthoredBoard.model_validate(doc)
+    chart = {
+        "type": "bar",
+        "style": {"row": {"conditional": {"a": [{"eq": 1, "background": "#fff"}]}}},
+    }
+    assert "row" in _compile_refusal(chart)

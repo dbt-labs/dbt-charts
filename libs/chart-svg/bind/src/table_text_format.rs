@@ -1,5 +1,4 @@
-//! The `email` / `url` formats on a table column (`chart-renderer/src/families/table/text_format.rs`,
-//! `compile/resolve/chart/_table.py:_text_link_field`): the column prints its cells as written, a blank cell is a
+//! The `email` / `url` formats on a table column (`chart-renderer/src/families/table/text_format.rs`): the column prints its cells as written, a blank cell is a
 //! null (the null dash, never a link: a blank string would link a bare `mailto:`), and the link the name implies
 //! is the column's `link`, below an authored one and the filter link.
 
@@ -49,14 +48,14 @@ fn numbers_remedy(name: &str) -> String {
     format!("`{name}` formats text, but this column holds numbers.")
 }
 
-/// Whether `error` is [`numbers_under_text_name`]'s, the one `ERR-TABLE-FORMAT-KIND-MISMATCH` production raises while it resolves the
-/// table (`_text_link_field`); a date column's format of the wrong kind raises the same code at render.
+/// Whether `error` is [`numbers_under_text_name`]'s, the one `ERR-TABLE-FORMAT-KIND-MISMATCH` the engine raises while it resolves the
+/// table; a date column's format of the wrong kind raises the same code at render.
 pub fn is_numbers_under_text_name(error: &Diagnostic) -> bool {
     error.code == diagnostic::codes::ERR_TABLE_FORMAT_KIND_MISMATCH.id
         && error.params.get("fmt").and_then(|name| name.as_str()).is_some_and(|name| error.params.get("remedy").and_then(|remedy| remedy.as_str()) == Some(numbers_remedy(name).as_str()))
 }
 
-/// `_text_link_field`: the `link` an `email` column bakes (`{{ column | urlencode }}` is `quote_plus`) or a `url`
+/// The `link` an `email` column bakes (`{{ column | urlencode }}` is `quote_plus`) or a `url`
 /// column's own name, which `resolve_cell_link` reads as that column's value.
 pub fn link_template(format: &str, column: &str) -> String {
     if format == "email" {

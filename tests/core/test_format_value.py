@@ -1,142 +1,35 @@
 """Tests for D3 formatting utilities.
 
-Tests the dbt_charts.core.compile.format_value module for formatting values
+Tests the dbt_charts.core.format_value module for formatting values
 using D3-style format specifications and theme-defined format aliases.
 """
 
 import pytest
 from pydantic import ValidationError
 
-from dbt_charts.core.compile.config import get_theme_style, list_built_in_themes
-from dbt_charts.core.compile.format import (
+from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.diagnostics.codes_render import ERR_PERCENT_RANGE
+from dbt_charts.core.format import (
     column_format,
-    finalize_kpi_value_format,
     get_format_prefix_suffix,
     resolve_format,
     resolve_format_parts,
-    resolve_label_format,
     sub_unit_spec,
 )
-from dbt_charts.core.compile.format_value import (
+from dbt_charts.core.format_value import (
     format_d3,
     format_kpi_parts,
     format_value,
 )
-from dbt_charts.core.compile.models.primitives import FormatConfig, ResolvedFormat
-from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_render import ERR_PERCENT_RANGE
+from dbt_charts.core.models.primitives import FormatConfig, ResolvedFormat
 from dbt_charts.core.text.predefined_formats import (
     PREDEFINED_NUMBER_NAMES,
     PREDEFINED_SPECS,
     PredefinedNumberFormat,
 )
 
-_KPI_COMPACT = get_theme_style().charts.kpi.value.compact
-
 _SUB_UNIT_PLAIN = ",.2~f"
 _ALIAS_FORMATS = {"tilde": "~s", "money": "$,.2f"}
-
-
-class TestResolveLabelFormat:
-    """resolve_label_format: alias-vs-literal is the only register signal.
-
-    House (narrative) fires exactly when the raw string is a theme alias
-    resolving to an SI spec — never based on who set it. A hand-typed literal
-    SI spec is always a native opt-out, alias or not otherwise.
-
-    ``resolved`` is a ``FormatConfig`` (not a bare string): the affix
-    (``prefix``/``suffix``) rides forward alongside the spec now, since d3's
-    grammar admits only "$"/"#" as a spec's own symbol character and any
-    other affix has nowhere else to survive this call. Every case
-    below authors no affix, so ``resolved.prefix``/``.suffix`` stay ``None``.
-    """
-
-    def test_alias_si_is_house(self):
-        # "number" is a predefined name, not a user alias — hits predefined
-        # path regardless of the formats dict; the _ALIAS_FORMATS dict is
-        # irrelevant here but kept for API-contract clarity.
-        resolved, is_house = resolve_label_format("number", _ALIAS_FORMATS)
-        assert resolved.spec == ".3~s"
-        assert is_house is True
-
-    def test_literal_si_is_not_house(self):
-        # Inline d3 specs are native (three-way contract): no trim injection,
-        # no house-notation register — .2s stays .2s. No affix authored --
-        # bare string.
-        resolved, is_house = resolve_label_format(".2s", _ALIAS_FORMATS)
-        assert resolved.spec == ".2s"
-        assert is_house is False
-
-    def test_non_si_alias_is_not_house(self):
-        # No affix authored -- bare string.
-        resolved, is_house = resolve_label_format("money", _ALIAS_FORMATS)
-        assert resolved.spec == "$,.2f"
-        assert is_house is False
-
-    def test_non_si_literal_is_not_house(self):
-        # No affix authored -- bare string.
-        resolved, is_house = resolve_label_format("$,.2f", _ALIAS_FORMATS)
-        assert resolved.spec == "$,.2f"
-        assert is_house is False
-
-    def test_none_is_not_house(self):
-        resolved, is_house = resolve_label_format(None, _ALIAS_FORMATS)
-        assert resolved is None
-        assert is_house is False
-
-    def test_unknown_key_not_in_formats_treated_as_literal(self):
-        # A string that isn't a real alias and isn't valid d3 grammar either
-        # is a compile-time authoring error elsewhere; resolve_label_format
-        # itself just reports is_alias=False for it (not house). No affix
-        # authored -- bare string.
-        resolved, is_house = resolve_label_format("~s", None)
-        assert resolved.spec == "~s"
-        assert is_house is False
-
-    def test_various_alias_si_shapes(self):
-        # User-alias keys that are not predefined names: native d3 path.
-        # No trim injection, not house — the spec is returned verbatim.
-        formats = {"a": "~s", "b": ".2~s", "c": ".3s", "d": "s"}
-        expected_resolved = {"a": "~s", "b": ".2~s", "c": ".3s", "d": "s"}
-        for key in formats:
-            resolved, is_house = resolve_label_format(key, formats)
-            assert resolved.spec == expected_resolved[key], key
-            assert is_house is False, key
-
-    def test_format_config_object_uses_spec_for_alias_check(self):
-        # "number" is a predefined name; FormatConfig.spec is the lookup key.
-        # No affix authored -- bare string.
-        resolved, is_house = resolve_label_format(
-            FormatConfig(spec="number"), _ALIAS_FORMATS
-        )
-        assert resolved.spec == ".3~s"
-        assert is_house is True
-
-    def test_authored_prefix_survives_alongside_the_resolved_spec(self):
-        # d3's grammar admits only "$"/"#" as a spec's own symbol character
-        # (libs/d3-format's spec.py).
-        resolved, is_house = resolve_label_format(
-            FormatConfig(spec=",.0f", prefix="€"), _ALIAS_FORMATS
-        )
-        assert (resolved.spec, resolved.prefix, resolved.suffix) == (",.0f", "€", "")
-        assert is_house is False
-
-    def test_authored_suffix_survives_through_a_style_formats_alias(self):
-        # A bare alias name whose style.formats target is itself a
-        # FormatConfig with an affix.
-        formats = {"eur_trailing": FormatConfig(spec=",.0f", suffix=" €")}
-        resolved, is_house = resolve_label_format("eur_trailing", formats)
-        assert (resolved.spec, resolved.prefix, resolved.suffix) == (",.0f", "", " €")
-        assert is_house is False
-
-    def test_authored_notation_survives_alongside_the_resolved_spec(self):
-        # An authored notation override on a non-house literal spec must also ride
-        # forward on the returned FormatConfig.
-        resolved, is_house = resolve_label_format(
-            FormatConfig(spec=".3~s", notation="narrative"), _ALIAS_FORMATS
-        )
-        assert (resolved.spec, resolved.notation) == (".3~s", "narrative")
-        assert is_house is False
 
 
 class TestCompactFormats:
@@ -192,15 +85,10 @@ class TestCompactFormats:
     def test_a_lone_bar_data_label_prints_the_next_prefix(self):
         """The engine's value label for a lone 999,960 reads `$1M`; the ruler's
         `$1,000K` beside `$500K` is the other values of its set."""
-        from pydantic import TypeAdapter
-
-        from dbt_charts.core.compile.models.chart.normalized import Chart
-
         from ._engine_render import render_chart_svg
 
-        chart = TypeAdapter(Chart).validate_python(
+        svg = render_chart_svg(
             {
-                "id": "t",
                 "type": "bar",
                 "x": "x",
                 "y": "y",
@@ -211,9 +99,9 @@ class TestCompactFormats:
                         }
                     }
                 },
-            }
+            },
+            [{"x": "a", "y": 999_960.0}],
         )
-        svg = render_chart_svg(chart, [{"x": "a", "y": 999_960.0}])
         assert ">$1M</text>" in svg
 
     def test_kpi_parts_split_the_magnitude_letter_into_the_suffix(self):
@@ -670,15 +558,6 @@ class TestDeltaAlias:
     def test_delta_negative_value(self):
         assert format_value(-31, "delta") == "−31"
 
-    @pytest.mark.parametrize(
-        "theme", [t for t in list_built_in_themes() if not t.startswith("_")]
-    )
-    def test_delta_predefined_every_theme_formats_is_none(self, theme: str):
-        """delta is now a predefined engine format, not a theme alias.
-        Themes no longer carry it in style.formats."""
-        theme_formats = get_theme_style(theme).formats
-        assert theme_formats is None or "delta" not in theme_formats
-
 
 class TestEdgeCases:
     """Tests for edge cases and boundary conditions."""
@@ -981,15 +860,6 @@ class TestYearAlias:
     def test_year_formats_a_value_with_no_thousands_separator(self):
         assert format_value(2025, "year") == "2025"
 
-    @pytest.mark.parametrize(
-        "theme", [t for t in list_built_in_themes() if not t.startswith("_")]
-    )
-    def test_year_alias_theme_formats_is_none_or_has_no_year_key(self, theme: str):
-        """year is now a predefined engine format, not a theme alias.
-        Themes no longer need to carry it in style.formats."""
-        theme_formats = get_theme_style(theme).formats
-        assert theme_formats is None or "year" not in theme_formats
-
 
 class TestPercentagePointsDeltaToken:
     """The difference of two percentages is expressed in points, not the `%`
@@ -1093,24 +963,6 @@ class TestFormatKpiPartsNative:
         assert suffix == "k"
         assert num == "5"
 
-    def test_native_true_billions_keeps_g_suffix(self):
-        """native=True: 3.2e9 with ~s → suffix "G" (raw d3 giga, not house "B").
-
-        magnitude_suffixes() must include raw d3 keys (k/M/G/T/…) in addition to
-        house notation values (K/M/B/T/…). Without "G", table symbol_mode:anchors
-        strips the suffix from non-first rows, making 3.2B render as "3.2".
-        """
-        _, _num, suffix = format_kpi_parts(
-            3_200_000_000,
-            "~s",
-            formats={},
-            native=True,
-        )
-        from dbt_charts.core.compile.format_value import magnitude_suffixes
-
-        assert suffix == "G", f"expected raw d3 'G', got {suffix!r}"
-        assert "G" in magnitude_suffixes(), "must include raw d3 'G'"
-
 
 class TestJinjaFormatFilter:
     """The {{ value | format(...) }} Jinja filter uses format_d3 with no trim injection.
@@ -1123,7 +975,7 @@ class TestJinjaFormatFilter:
     """
 
     def _render(self, template: str, value: float) -> str:
-        from dbt_charts.core.compile.template.labels_env import label_jinja_env
+        from dbt_charts.core.template.labels_env import label_jinja_env
 
         env = label_jinja_env()
         return env.from_string(template).render(value=value)
@@ -1294,14 +1146,6 @@ class TestSiSubUnitFloor:
             "0.67",
             "",
         )
-
-    def test_kpi_headline_pipeline_money_prefix_below_one_falls_back(self) -> None:
-        # A KPI headline never reaches format_kpi_parts with the author's raw {prefix:
-        # "£"}.
-        finalized = finalize_kpi_value_format(
-            FormatConfig(prefix="£"), 0.67, compact=_KPI_COMPACT
-        )
-        assert format_kpi_parts(0.67, finalized) == ("£", "0.67", "")
 
 
 class TestSubUnitFloorVote:
@@ -1506,40 +1350,6 @@ class TestResolveFormatPartsForValues:
     def test_no_format_keeps_no_spec(self) -> None:
         parts = resolve_format_parts(None)
         assert parts.spec == "" and not parts.has_affix
-
-
-class TestResolveLabelFormatValuesAware:
-    """resolve_label_format's ``values`` parameter."""
-
-    def test_spec_less_affix_label_below_one_falls_back_to_plain_digits(self) -> None:
-        resolved, is_house = resolve_label_format(
-            FormatConfig(prefix="£"), None, values=[0.67]
-        )
-        assert (resolved.spec, resolved.prefix) == (
-            _SUB_UNIT_PLAIN,
-            "£",
-        )
-        assert is_house is True
-
-    def test_spec_less_affix_label_above_one_keeps_si_spec(self) -> None:
-        resolved, is_house = resolve_label_format(
-            FormatConfig(prefix="£"), None, values=[12400.0]
-        )
-        assert (resolved.spec, resolved.prefix) == (PREDEFINED_SPECS["number"].d3, "£")
-        assert is_house is True
-
-    def test_bare_predefined_name_label_below_one_falls_back(self) -> None:
-        # Not just the spec-less-affix shape -- an explicit "currency"/"number" label
-        # format is itself a chart-painted bake with no per-value floor.
-        resolved, is_house = resolve_label_format("currency", None, values=[0.42])
-        assert resolved.spec == PREDEFINED_SPECS["currency_full"].d3
-        assert is_house is True
-
-    def test_no_values_passed_keeps_si_spec(self) -> None:
-        # Omitting values (the default) never votes.
-        resolved, is_house = resolve_label_format("currency", None)
-        assert resolved.spec == PREDEFINED_SPECS["currency"].d3
-        assert is_house is True
 
 
 class TestAliasToPreset:

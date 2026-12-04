@@ -1,5 +1,5 @@
 //! The legend slot's priority list: `chart.key.legend`, `family.key.legend`, then the board's
-//! total `charts.key.legend`; `merge_chart_style`'s walk (`resolve/style/chart_style.py`). Every
+//! total `charts.key.legend`; `merge_chart_style`'s walk. Every
 //! family's legend shares `LegendStyleBase`, whose `limit`, `values`, `columns`, `label.font.size`,
 //! `symbol.shape`, `symbol.fill`, `direction` and `title.visible` leaves are walked here
 //! (`walked_legend`), the box leaves (`background`, `opacity`, `padding`, `border`, `label.halo`) among them; the placement (`position.edge`, `align`, `overlay`) is walked leaf by leaf over the
@@ -26,7 +26,7 @@ pub fn legend_ladder<'a>(tiers: &Tiers<'a>) -> Ladder<Rung<'a, LegendStyleBase>>
 }
 
 /// The board's total legend with every leaf this slot walks taken from the walk, the tiers' named fonts expanded first.
-/// `own_as_written` is the emoji family the chart's own tier is expanded without: production merges a geo chart's own
+/// `own_as_written` is the emoji family the chart's own tier is expanded without: the engine merges a geo chart's own
 /// legend straight onto the board's family style, so it never takes the emoji pass.
 pub fn walked_legend(tiers: &Tiers<'_>, fonts: &IndexMap<String, NamedFont>, (own_at, family_at): (&str, &str), own_as_written: Option<&str>) -> Result<Option<LegendStyleBase>, Diagnostic> {
     let own = match own_as_written {

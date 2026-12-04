@@ -52,15 +52,12 @@ exclude = [
     "markdown",
     # Import-name vs PyPI-name skews. The PyPI package is declared in
     # dbt-charts/pyproject.toml; the importable top-level differs.
-    #   vl-convert-python  → import vl_convert
     #   dbt-adapters       → import dbt.adapters (namespace package)
     #   dbt-common         → import dbt_common (transitive dep of dbt-adapters)
     #   dbt-core           → import dbt.parser/dbt.contracts (same bare `dbt`
     #                        namespace as dbt-adapters — tach can't tell which
     #                        of the two declared dists a `dbt.*` import
     #                        satisfies, so both need this carve-out)
-    "vl_convert",
-    "vl_convert_python",
     "dbt_adapters",
     "dbt_common",
     "dbt_core",
@@ -155,23 +152,20 @@ exclude = [
 [[modules]]
 path = "dbt_charts.core"
 layer = "core"
-# dbt_charts.core.compile is now its own module (below) with a restricted
-# depends_on that excludes render/execute — everything else under the
-# dbt_charts.core blanket (board.py, __init__.py, connections.py, execute/,
-# render/, serve/, inspect/) legitimately imports compile's resolved types.
+# Everything under this blanket (board.py, __init__.py, connections.py, execute/,
+# render/, serve/, inspect/ and the board infrastructure that moved out of
+# the retired compile package) is unchecked against render/execute here; the infrastructure's
+# no-render/execute/inspect rule is enforced by tests/core/test_layering.py.
 depends_on = [
     "dbt_charts.core.attribution",
     "dbt_charts.core.aliases",
     "dbt_charts.core.colors",
     "dbt_charts.core.column_types",
     "dbt_charts.core.diagnostics",
-    "dbt_charts.core.compile",
     "dbt_charts.core.dbt_manifest",
     "dbt_charts.core.font_measure",
     "dbt_charts.core.fonts",
     "dbt_charts.core.link_keys",
-    "dbt_charts.core.links",
-    "dbt_charts.core.numeric",
     "dbt_charts.core.constants",
     "dbt_charts.core.utils",
     "dbt_charts.core.text",
@@ -211,14 +205,6 @@ layer = "core"
 depends_on = ["dbt_charts.core.diagnostics"]
 
 [[modules]]
-path = "dbt_charts.core.links"
-layer = "core"
-# leaf node — link-scheme safety (link_scheme/is_safe_href) shared by
-# compile and render, same shape as colors.py above; see the module
-# docstring in core/links.py.
-depends_on = []
-
-[[modules]]
 path = "dbt_charts.core.link_keys"
 layer = "core"
 # leaf node: identity-key selection from column metadata, shared by compile's
@@ -246,7 +232,7 @@ depends_on = ["dbt_charts.core.fonts"]   # one strict measurer/cache shared by c
 [[modules]]
 path = "dbt_charts.core.text"
 layer = "core"
-depends_on = ["dbt_charts.core.utils", "dbt_charts.core.numeric"]   # case.py uses slug_to_text; numeral_scale.py reads ladder_step; no compile/render/execute deps
+depends_on = ["dbt_charts.core.utils"]   # case.py uses slug_to_text; no compile/render/execute deps
 
 [[modules]]
 path = "dbt_charts.core.utils"
@@ -270,14 +256,6 @@ layer = "core"
 depends_on = []
 
 [[modules]]
-path = "dbt_charts.core.numeric"
-layer = "core"
-# Leaf node — the generic d3-style "nice step" tick primitive (nice_tick_values),
-# zero dbt charts-specific types. compile/resolve/chart/_domain.py bakes real axis
-# ticks with it.
-depends_on = []
-
-[[modules]]
 path = "dbt_charts.core.dbt_manifest"
 layer = "core"
 # Leaf node — manifest loading, validation gate, and RefIndex derivation.
@@ -285,37 +263,6 @@ layer = "core"
 # The dbt.contracts import is function-local so dbt_manifest.py itself
 # has no heavy top-level imports, keeping the leaf character.
 depends_on = ["dbt_charts.core.diagnostics"]
-
-[[modules]]
-path = "dbt_charts.core.compile"
-layer = "core"
-# Remaining compile -> {project, project_roots, inspect} edges (and the
-# DbtAdapter/DbtBackend/_read_target_dict compile->execute edges in
-# sources/detection.py, which are real adapter-class usage, not relocatable
-# leaf behavior) are real, pre-existing accepted debt — not addressed here.
-# (normalize/queries.py's edge left with the MetricFlow lowering removal.)
-# Each site carries an inline `# tach-ignore(...)` with its own rationale
-# rather than a depends_on entry, since project/etc. are not carved into their
-# own tach modules yet — doing so risks reintroducing cycles (e.g. project.py
-# already imports compile.config). Tracked separately. `fonts` is NOT accepted
-# debt — it's a leaf module (see core/AGENTS.md's module-dependency-direction
-# section), so it's a real depends_on entry instead of a tach-ignore site.
-depends_on = [
-    "dbt_charts.core.aliases",
-    "dbt_charts.core.attribution",
-    "dbt_charts.core.colors",
-    "dbt_charts.core.column_types",
-    "dbt_charts.core.diagnostics",
-    "dbt_charts.core.font_measure",
-    "dbt_charts.core.link_keys",
-    "dbt_charts.core.links",
-    "dbt_charts.core.numeric",
-    "dbt_charts.core.constants",
-    "dbt_charts.core.fonts",
-    "dbt_charts.core.text",
-    "dbt_charts.core.utils",
-    "dbt_charts.core.dialects",
-]
 
 [[modules]]
 path = "dbt_charts.agent_api"
@@ -369,11 +316,11 @@ depends_on = []
 # CLI composition root so construction is confined to dbt_charts.cli: core/agent_api/ai
 # may reference it only under TYPE_CHECKING (tach ignores type-only imports), so a
 # runtime FilesystemProject(...) below the CLI fails `tach check`. This module is the
-# one sanctioned cli->core edge: it builds the fs Project from core's project/compile
+# one sanctioned cli->core edge: it builds the fs Project from core's project
 # primitives.
 [[modules]]
 path = "dbt_charts.cli.filesystem_project"
-depends_on = ["dbt_charts.core", "dbt_charts.core.compile"]
+depends_on = ["dbt_charts.core"]
 
 # project_session.py holds the ProjectSession runtime object (lifecycle + verb
 # forwarders). `unchecked = true` because dbt-charts/src/dbt_charts/agent_api/__init__.py

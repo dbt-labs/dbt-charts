@@ -4,7 +4,7 @@
 //! matched. A rule paints the card's background, the headline's and the label's font color and
 //! weight, and the support row's font color, weight and tone; a font that extends a named font takes
 //! that font's color and weight under its own. A rule color is a hex color, `transparent` or `none`,
-//! as production sanitizes it. A rule over an aggregate is the author's error (`aggregate_operand`),
+//! sanitizes it. A rule over an aggregate is the author's error (`aggregate_operand`),
 //! raised before any rule is read.
 
 use board_model::chart::annotation::AggregateFn;
@@ -63,10 +63,12 @@ fn same_kind_eq(value: Option<&Value>, want: &Value) -> bool {
     matches!(value, Value::Bool(_)) == matches!(want, Value::Bool(_)) && loose_eq(value, want)
 }
 
-/// A cell a date operand orders, as days since the epoch: a date or timestamp text, else
-/// `ERR-CONDITIONAL-NOT-A-DATE` naming `column`.
+/// A cell a date operand orders, as days since the epoch: a date or timestamp text, or a year-shaped integer as the
+/// first of that year, else `ERR-CONDITIONAL-NOT-A-DATE` naming `column`.
 pub fn date_cell_day(column: &str, cell: &Value) -> Result<f64, Diagnostic> {
-    cell.as_str().and_then(crate::time_axis::date_text_day).ok_or_else(|| {
+    let year = crate::column_kind::is_year_number(cell).then(|| cell.as_f64()).flatten();
+    let day = year.map(|year| d3rs::calendar::days_from_civil(year as i32, 1, 1) as f64);
+    day.or_else(|| cell.as_str().and_then(crate::time_axis::date_text_day)).ok_or_else(|| {
         Diagnostic::new(
             &diagnostic::codes::ERR_CONDITIONAL_NOT_A_DATE,
             [("column", Value::String(column.to_string())), ("value", cell.clone())],
@@ -97,7 +99,7 @@ fn matches(p: &Predicate, column: &str, value: Option<&Value>, family: &str) -> 
     }
     if let Some(candidates) = &p.r#in {
         if candidates.0.iter().any(|c| matches!(c.0, Value::Array(_) | Value::Object(_))) {
-            return Err(Diagnostic::refused(format!("{family}: conditional rule 'in' with a non-scalar candidate not supported")));
+            return Err(diag::err_conditional_rule_invalid(family, "`in:` holds a list or object candidate, which no cell equals"));
         }
         return Ok(candidates.0.iter().any(|c| same_kind_eq(value, &c.0)));
     }
@@ -145,7 +147,7 @@ pub fn matching<'a, R>(rules: &'a [R], predicate: impl Fn(&R) -> &Predicate, col
     Ok(hits)
 }
 
-/// `_validate_kpi_conditional`: a KPI reads one row, so a rule comparing to an aggregate (`has_aggregate`
+/// A KPI reads one row, so a rule comparing to an aggregate (`has_aggregate`
 /// over `eq`, `ne`, `lt`, `lte`, `gt`, `gte` and `between`) is the author's error, raised for the first
 /// column holding one whether or not its rule matches.
 pub fn aggregate_operand(id: &ChartId, conditional: &IndexMap<String, Vec<KpiChartStyleConditional>>) -> Option<Diagnostic> {
@@ -207,7 +209,7 @@ pub(crate) fn check_mark_rules<R: Clone>(
     Ok(resolved)
 }
 
-/// `resolve_rule_aggregates` over `column`'s non-null cells in `dataset`, after `aggregate_error`, production's `ValueError` for
+/// `resolve_rule_aggregates` over `column`'s non-null cells in `dataset`, after `aggregate_error`, the engine's `ValueError` for
 /// a column an aggregate cannot read; `at` is the block the rules sit in. Rules holding no aggregate pass through untouched.
 pub(crate) fn resolve_column_aggregates<R: Clone>(rules: &[R], predicate: impl Fn(&R) -> &Predicate, predicate_mut: impl Fn(&mut R) -> &mut Predicate, column: &str, dataset: &Dataset, at: &str) -> Result<Vec<R>, Diagnostic> {
     if !rules.iter().any(|rule| has_aggregate(predicate(rule))) {
@@ -221,7 +223,7 @@ pub(crate) fn resolve_column_aggregates<R: Clone>(rules: &[R], predicate: impl F
     resolve_rule_aggregates(rules, predicate_mut, column, &cells, dated, |why| diag::err_internal(why))
 }
 
-/// Production's `ValueError` for a rule column the query's rows lack, listing the columns they have.
+/// The engine's `ValueError` for a rule column the query's rows lack, listing the columns they have.
 pub(crate) fn missing_column(column: &str, row: &serde_json::Map<String, Value>) -> Diagnostic {
     let mut available: Vec<&str> = row.keys().map(String::as_str).collect();
     available.sort_unstable();
@@ -321,7 +323,7 @@ fn resolve_rule_aggregates<R: Clone>(rules: &[R], predicate: impl Fn(&mut R) -> 
 
 /// `_computed`: `call` over `cells`, as the cell an `eq` compares with and the threshold a bound orders by. `min()` and
 /// `max()` give the extreme cell itself, the first that holds it, over numbers or, in a `dated` column, over instants; the
-/// rest compute over the numbers (`_annotation_stats.aggregate`). Production raises on any other text; this engine refuses it
+/// rest compute over the numbers. Any other text is refused
 /// by name.
 fn computed(call: &Aggregate, column: &str, cells: &[&Value], dated: bool, unmodeled: impl Fn(&str) -> Diagnostic) -> Result<(Value, Threshold), Diagnostic> {
     let function = call.r#fn.ok_or_else(|| diag::err_internal("an aggregate operand names its function"))?;
@@ -366,7 +368,7 @@ fn key(bound: &Bound) -> Result<f64, Diagnostic> {
 }
 
 /// A rule's color as chart-renderer `kpi.rs`'s `explicit_color` reads it (`sanitized_color`): a hex
-/// color as written, a CSS color name as its hex, `transparent` or `none` as `transparent`. Production errors on any other text too.
+/// color as written, a CSS color name as its hex, `transparent` or `none` as `transparent`. The engine errors on any other text too.
 fn rule_color(color: &str) -> Result<String, Diagnostic> {
     crate::kpi::sanitized_color(color)
 }
@@ -467,11 +469,11 @@ pub fn card_patch(conditional: &IndexMap<String, Vec<KpiChartStyleConditional>>,
     Ok(out)
 }
 
-/// `_good_rules`: the sign rules `good` stands for on `cell`, as the outputs they give it. A positive
+/// The sign rules `good` stands for on `cell`, as the outputs they give it. A positive
 /// value takes the `up` glyph and a negative one the `down` glyph, each in the tone of its direction
 /// (`good: up` makes up positive), and zero the `neutral` glyph alone. A null cell matches none.
 /// `cell` is a number or none: a cell that reads as no number draws no sign, as chart-renderer's strict `as_f64`
-/// does, and production's resolve rejects the rest.
+/// does, and the engine's resolve rejects the rest.
 pub fn good_overrides(good: Good, glyphs: &KpiGlyphSet, tones: &KpiTonesStyle, cell: Option<&Value>) -> Result<Signed, Diagnostic> {
     let mut out = Signed::default();
     let (Some(up), Some(down)) = (&glyphs.up, &glyphs.down) else {
@@ -526,6 +528,16 @@ mod tests {
         let between = rule(Predicate { between: Some(Between([date(1), date(31)])), ..unset() });
         assert!(matches(&between.predicate, "d", Some(&json!("2026-01-31")), "pie").unwrap());
         let err = matches(&between.predicate, "d", Some(&json!(42)), "pie").unwrap_err();
+        assert!(err.starts_with("ERR-CONDITIONAL-NOT-A-DATE"), "{err}");
+    }
+
+    #[test]
+    fn a_year_shaped_integer_cell_compares_as_the_first_of_its_year() {
+        let gte = rule(Predicate { gte: Some(date(1)), ..unset() });
+        assert!(matches(&gte.predicate, "year", Some(&json!(2026)), "bar").unwrap());
+        assert!(matches(&gte.predicate, "year", Some(&json!(2027)), "bar").unwrap());
+        assert!(!matches(&gte.predicate, "year", Some(&json!(2025)), "bar").unwrap());
+        let err = matches(&gte.predicate, "year", Some(&json!(12)), "bar").unwrap_err();
         assert!(err.starts_with("ERR-CONDITIONAL-NOT-A-DATE"), "{err}");
     }
 

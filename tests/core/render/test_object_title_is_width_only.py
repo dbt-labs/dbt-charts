@@ -3,102 +3,27 @@
 Object titles map outer card width to an H-slot in ``style.title.sizes``.
 Board nesting does not affect the result.
 
-The contract is enforced both at the helper level (``chart_title_spec``
-takes no ``level`` parameter) and at the renderer level (chart/table/spark
-emit matching titles at matched outer widths). The renderer-level tests are
-the ones that catch the regression class where two adjacent objects at the
-same card position end up in different width tiers — the helper alone is
-too narrow a surface to prove parity.
+The contract is enforced at the renderer level: chart/table/spark emit
+matching titles at matched outer widths. That catches the regression class
+where two adjacent objects at the same card position end up in different width
+tiers.
 """
 
 from __future__ import annotations
 
 import html
 import re
-from typing import Any
 
-from pydantic import TypeAdapter
-
-from dbt_charts.core.compile.config import (
-    get_config,
-    get_theme_style,
-)
-from dbt_charts.core.compile.models.chart.normalized import Chart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-    resolve_style_and_context,
-)
-
-from .._engine_render import render_chart_svg, render_table_svg
+from .._engine_render import render_chart_svg
 
 
-def _board_style():
-    return resolve_style(get_theme_style())
-
-
-def _charts():
-    return resolve_chart_style_context(get_theme_style())
-
-
-def _make_chart(chart_type: str, title: str):
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-    query = SqlQuery(sql="SELECT 1", source="test_db")
-    kwargs: dict[str, Any] = {
-        "id": f"{chart_type}_test",
-        "type": chart_type,
-        "title": title,
-        "query": query,
-        "query_name": "q",
-    }
+def _make_chart(chart_type: str, title: str) -> dict[str, str]:
+    chart = {"type": chart_type, "title": title}
     if chart_type == "bar":
-        kwargs["x"] = "month"
-        kwargs["y"] = "revenue"
+        chart |= {"x": "month", "y": "revenue"}
     elif chart_type == "spark_bar":
-        kwargs["x"] = "v"
-        kwargs["y"] = "k"
-    return TypeAdapter(Chart).validate_python(dict(**kwargs))
-
-
-class TestChartTitleSpecAtTier:
-    """``chart_title_spec`` returns the right H slot for each width tier.
-
-    Mapping (preserving the existing tier ladder):
-        tiny    → H5
-        narrow  → H3
-        medium  → H2
-        wide    → H2
-    """
-
-    def test_tiny_picks_h5_slot(self) -> None:
-        from dbt_charts.core.compile.resolve.style.typography import chart_title_spec
-
-        get_config()  # ensure settings initialized
-        size, _, _ = chart_title_spec(300.0, chart_style_context=_charts())
-        assert size == int(get_theme_style().heading_ramp()[4])  # H5
-
-    def test_narrow_picks_h3_slot(self) -> None:
-        from dbt_charts.core.compile.resolve.style.typography import chart_title_spec
-
-        get_config()  # ensure settings initialized
-        size, _, _ = chart_title_spec(400.0, chart_style_context=_charts())
-        assert size == int(get_theme_style().heading_ramp()[2])  # H3
-
-    def test_medium_picks_h2_slot(self) -> None:
-        from dbt_charts.core.compile.resolve.style.typography import chart_title_spec
-
-        get_config()  # ensure settings initialized
-        size, _, _ = chart_title_spec(720.0, chart_style_context=_charts())
-        assert size == int(get_theme_style().heading_ramp()[1])  # H2
-
-    def test_wide_picks_h2_slot(self) -> None:
-        from dbt_charts.core.compile.resolve.style.typography import chart_title_spec
-
-        get_config()  # ensure settings initialized
-        size, _, _ = chart_title_spec(1152.0, chart_style_context=_charts())
-        assert size == int(get_theme_style().heading_ramp()[1])  # H2
+        chart |= {"x": "v", "y": "k"}
+    return chart
 
 
 class TestRendererTitleParityAcrossObjectTypes:
@@ -145,48 +70,14 @@ class TestRendererTitleParityAcrossObjectTypes:
         (~720px → H2). The 576-vs-544 audit regression would surface here
         as a size mismatch between chart and table.
         """
-        from .._engine_render import render_spark_bar_svg
-
-        board_rs, board_ctx = resolve_style_and_context(get_theme_style())
         outer_width = 720.0
         # Single-token title that is idempotent under Chicago title-case,
         # so search-by-substring works regardless of theme.title.font.case.
         title = "Apex"
 
-        # All three renderers receive ``width`` as the inset; each derives the
-        # outer-card width internally from frame.card_padding for title-tier
-        # selection. Passing ``width=outer_width`` here means leaves compute
-        # outer = outer_width + 2*card_padding — slightly larger than the test's
-        # nominal "medium" 720, but identical across all three, so the parity
-        # contract still holds (same H slot for chart, table, spark).
-        table_chart_v2 = resolve(
-            _make_chart("table", title),
-            self._data,
-            chart_style_context=board_ctx,
-        )
-        spark_chart_v2 = resolve(
-            _make_chart("spark_bar", title),
-            self._data,
-            chart_style_context=board_ctx,
-        )
-        chart_svg = render_chart_svg(
-            _make_chart("bar", title),
-            self._data,
-            width=outer_width,
-            board_style=board_rs,
-            chart_style_context=board_ctx,
-        )
-        table_svg = render_table_svg(
-            table_chart_v2,
-            self._data,
-            outer_width,
-            board_style=board_rs,
-        )
-        spark_svg = render_spark_bar_svg(
-            spark_chart_v2,
-            self._data,
-            width=outer_width,
-            board_style=board_rs,
+        chart_svg, table_svg, spark_svg = (
+            render_chart_svg(_make_chart(kind, title), self._data, width=outer_width)
+            for kind in ("bar", "table", "spark_bar")
         )
 
         chart_title = self._extract_title_font(chart_svg, title)

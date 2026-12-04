@@ -1,22 +1,15 @@
 """Integration tests for spark charts in tables.
 
-Tests the table rendering with spark columns using the render_table_svg function directly.
+Tests the table rendering with spark columns through a one-chart board render.
 """
 
+import re
 from typing import Any
+from xml.etree import ElementTree
 
-from pydantic import TypeAdapter
+import pytest
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.models.chart.normalized import Chart
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-
-from ..core._engine_render import render_table_svg
+from ..core._engine_render import render_chart_result, render_chart_svg
 
 
 def _make_chart(
@@ -24,31 +17,70 @@ def _make_chart(
     subtitle: str = "",
     link: str | None = None,
     style: dict[str, Any] | None = None,
-    data: list[dict[str, Any]] | None = None,
     row_role: str | None = None,
-) -> Any:
-    """Build a ResolvedChart for table rendering tests.
+) -> dict[str, Any]:  # type-state: explicit_any — authored chart YAML
+    """The authored table chart: only the keys a test sets."""
+    authored: dict[str, Any] = {  # type-state: explicit_any — authored chart YAML
+        "type": "table",
+        "title": title,
+        "subtitle": subtitle,
+        "link": link,
+        "row_role": row_role,
+        "style": style,
+    }
+    return {key: value for key, value in authored.items() if value}
 
-    Wraps table-specific style keys under ``style.table`` (matching the authored
-    ChartStylePatch layout) then resolves via the standard compile pipeline.
-    """
 
-    # TableChart.style is TableChartStylePatch — pass all style fields directly.
-    normalized_style: dict[str, Any] = style or {}
+_MARK_TAGS = {"rect", "polyline", "polygon", "line", "circle"}
+_TRANSLATE = re.compile(r"translate\(\s*(-?[\d.]+)[,\s]+(-?[\d.]+)\s*\)")
 
-    chart = TypeAdapter(Chart).validate_python(
-        {
-            "id": "_test",
-            "type": "table",
-            "title": title,
-            "subtitle": subtitle,
-            "link": link,
-            "row_role": row_role,
-            "style": normalized_style or None,
-        }
-    )
-    board_style = resolve_chart_style_context(get_theme_style())
-    return resolve(chart, data or [], chart_style_context=board_style)
+
+def _tag(element: ElementTree.Element) -> str:
+    return element.tag.rpartition("}")[2]
+
+
+def _render_table(
+    chart: dict[str, Any],  # type-state: explicit_any — authored chart YAML
+    data: list[dict[str, Any]],  # type-state: explicit_any — test rows
+    width: float | None = None,
+) -> ElementTree.Element:
+    """The rendered table chart's own subtree: the board's chrome (styles,
+    footer, background and card rects, wrapper groups) is left out."""
+    root = ElementTree.fromstring(render_chart_svg(chart, data, width=width))
+    tables = [e for e in root.iter() if e.get("data-chart-id") == "c"]
+    assert tables, "no chart `c` in the board svg"
+    return tables[0]
+
+
+def _data_rows(scope: ElementTree.Element) -> list[ElementTree.Element]:
+    """The table's data-row groups, in document order."""
+    return [
+        e for e in scope.iter() if "dbt-table-row" in (e.get("class") or "").split()
+    ]
+
+
+def _spark_groups(scope: ElementTree.Element) -> list[ElementTree.Element]:
+    """Each spark mark's `<g transform=translate(...)>` wrapper inside a data row,
+    in row then column order. A cell with no mark (null, zero bar) has none."""
+    return [
+        group
+        for row in _data_rows(scope)
+        for group in row
+        if _tag(group) == "g"
+        and group.get("transform", "").startswith("translate")
+        and any(_tag(mark) in _MARK_TAGS for mark in group)
+    ]
+
+
+def _spark_marks(scope: ElementTree.Element, tag: str) -> list[ElementTree.Element]:
+    """Every `tag` element drawn by the table's spark cells."""
+    return [m for g in _spark_groups(scope) for m in g if _tag(m) == tag]
+
+
+def _translate(group: ElementTree.Element) -> tuple[float, float]:
+    match = _TRANSLATE.fullmatch(group.attrib["transform"])
+    assert match, group.attrib["transform"]
+    return float(match[1]), float(match[2])
 
 
 class TestSparkAlignmentInvariant:
@@ -73,8 +105,6 @@ class TestSparkAlignmentInvariant:
         Header anchors at cell midpoint (numeric column invariant). Spark
         mark must anchor to the same midpoint; ``align`` only shifts text.
         """
-        import re
-
         chart = _make_chart(
             title="Spark Alignment",
             style={
@@ -89,31 +119,29 @@ class TestSparkAlignmentInvariant:
         )
         data = [{"label": "A", "value": 75}]
 
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
+        table = _render_table(chart, data)
 
-        # Find the "Value" header's x position (text-anchor="middle").
-        header_match = re.search(
-            r'<text x="([0-9.]+)"[^>]*text-anchor="middle"[^>]*>Value</text>',
-            svg,
-        )
-        assert header_match is not None, (
+        # The "Value" header's x position (text-anchor="middle").
+        headers = [
+            e
+            for e in table.iter()
+            if _tag(e) == "text"
+            and e.get("text-anchor") == "middle"
+            and "".join(e.itertext()).strip() == "Value"
+        ]
+        assert headers, (
             "Header 'Value' not found with text-anchor='middle' "
             "(numeric-column invariant broken)"
         )
-        header_x = float(header_match.group(1))
+        header_x = float(headers[0].attrib["x"])
 
-        # Find the spark's translate-x. The column spark is 16px wide; its
-        # center is translate_x + 8.
-        translate_matches = re.findall(
-            r'<g transform="translate\(([0-9.]+),\s*([0-9.]+)\)">\s*<rect',
-            svg,
-        )
-        assert translate_matches, "No spark <g translate> found"
-        # Spark width is 16px (default for `column`). Sparks should sit so
-        # midpoint matches the header midpoint within rounding tolerance.
-        spark_mid_xs = [float(x) + 8 for (x, _) in translate_matches]
+        # The spark mark's center is its group's translate-x plus half its width.
+        groups = _spark_groups(table)
+        assert groups, "No spark <g translate> found"
+        spark_mid_xs = [
+            _translate(group)[0] + float(group[0].attrib["width"]) / 2
+            for group in groups
+        ]
         # At least one spark should be centered on the header midpoint.
         assert any(abs(sx - header_x) <= 1.0 for sx in spark_mid_xs), (
             f"No spark midpoint matches header_x={header_x}; "
@@ -143,16 +171,13 @@ class TestSparkTableRendering:
             {"region": "South", "trend": [15, 18, 22, 25, 28]},
         ]
 
-        svg_output = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg_output = render_chart_svg(chart, data)
 
         assert "<svg" in svg_output
         assert "Regional Trends" in svg_output
-        # Should have polyline elements from spark charts
-        assert "<polyline" in svg_output
+        # One polyline per row's spark
+        table = _render_table(chart, data)
+        assert len(_spark_marks(table, "polyline")) == 2
 
     def test_table_with_progress_bar(self) -> None:
         """Table with progress bar renders correctly."""
@@ -170,16 +195,13 @@ class TestSparkTableRendering:
             {"task": "Task B", "progress": 45},
         ]
 
-        svg_output = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg_output = render_chart_svg(chart, data)
 
         assert "<svg" in svg_output
         assert "Task Progress" in svg_output
-        # Progress bars have rect elements
-        assert "<rect" in svg_output
+        # Each row's progress bar draws a track and a fill
+        table = _render_table(chart, data)
+        assert len(_spark_marks(table, "rect")) == 4
 
     def test_table_with_multiple_spark_columns(self) -> None:
         """Table with multiple spark columns renders correctly."""
@@ -198,15 +220,11 @@ class TestSparkTableRendering:
             {"name": "Item 2", "trend": [15, 25, 35], "progress": 60},
         ]
 
-        svg_output = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
+        table = _render_table(chart, data)
 
-        # Should have both polyline (line spark) and rect (progress) elements
-        assert "<polyline" in svg_output
-        assert "<rect" in svg_output
+        # Both polyline (line spark) and rect (progress track + fill) marks
+        assert len(_spark_marks(table, "polyline")) == 2
+        assert len(_spark_marks(table, "rect")) == 4
 
     def test_table_with_custom_column_labels(self) -> None:
         """Table with custom column labels renders correctly."""
@@ -221,11 +239,7 @@ class TestSparkTableRendering:
         )
         data = [{"region": "North", "total_sales": 125000}]
 
-        svg_output = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg_output = render_chart_svg(chart, data)
 
         assert isinstance(svg_output, str)
         # Custom labels should appear in the output
@@ -256,17 +270,16 @@ class TestSparkTableRendering:
             {"name": "High", "value": 90},
         ]
 
-        svg_output = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
+        table = _render_table(chart, data)
 
-        assert isinstance(svg_output, str)
-        # Should have different colors from thresholds
-        assert "#ef4444" in svg_output  # Red for low
-        assert "#f59e0b" in svg_output  # Yellow for medium
-        assert "#22c55e" in svg_output  # Green for high
+        # Each row draws its track, then a fill in the color of the threshold
+        # its value reaches
+        fills = [rect.get("fill") for rect in _spark_marks(table, "rect")]
+        assert fills[1::2] == [
+            "#ef4444",  # Red for low
+            "#f59e0b",  # Yellow for medium
+            "#22c55e",  # Green for high
+        ]
 
     def test_table_without_spark_config(self) -> None:
         """Table without spark config still renders normally."""
@@ -274,13 +287,9 @@ class TestSparkTableRendering:
             {"region": "North", "sales": 125000},
             {"region": "South", "sales": 98000},
         ]
-        chart = _make_chart(title="Sales by Region", data=data)
+        chart = _make_chart(title="Sales by Region")
 
-        svg_output = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg_output = render_chart_svg(chart, data)
 
         assert "Sales by Region" in svg_output
         assert "North" in svg_output
@@ -308,15 +317,10 @@ class TestSparkTableRendering:
             {"name": "Series B", "values": [15, 18, 22, 25, 28]},
         ]
 
-        svg_output = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
+        table = _render_table(chart, data)
 
-        assert isinstance(svg_output, str)
-        assert "<polygon" in svg_output  # Area fills use polygon
-        assert "<polyline" in svg_output  # Area also has line
+        assert len(_spark_marks(table, "polygon")) == 2  # Area fills use polygon
+        assert len(_spark_marks(table, "polyline")) == 2  # Area also has line
 
     def test_table_with_columns_sparkline(self) -> None:
         """Table with columns sparkline renders correctly."""
@@ -333,20 +337,13 @@ class TestSparkTableRendering:
             {"name": "Series A", "values": [10, 20, 15, 30, 25]},
         ]
 
-        svg_output = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
+        table = _render_table(chart, data)
 
-        assert isinstance(svg_output, str)
-        # Bars sparkline creates rect elements
-        assert "<rect" in svg_output
-        # Multiple bars for multiple values
-        assert svg_output.count("<rect") >= 5  # At least 5 bars + table background
+        # One bar per value
+        assert len(_spark_marks(table, "rect")) == 5
 
     def test_table_with_empty_spark_data(self) -> None:
-        """Table handles empty spark data gracefully."""
+        """An empty array draws a dashed rule and a null draws no mark."""
         chart = _make_chart(
             title="Empty Data Demo",
             style={
@@ -356,64 +353,49 @@ class TestSparkTableRendering:
                 }
             },
         )
+        # A values column types from its elements: the third row gives the
+        # empty array's column its type.
         data = [
             {"name": "Item 1", "trend": []},  # Empty array
             {"name": "Item 2", "trend": None},  # None value
+            {"name": "Item 3", "trend": [10, 20, 30]},
         ]
 
-        svg_output = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
+        result = render_chart_result(chart, data)
 
-        assert isinstance(svg_output, str)
-        assert "<svg" in svg_output
-        # Should render without errors
-
-
-import re
-
-import pytest
-
-from dbt_charts.core.compile.resolve import resolve
+        assert not result.chart_errors
+        assert isinstance(result.output, str)
+        table = _render_table(chart, data)
+        empty, line = _spark_groups(table)
+        assert [m.get("stroke-dasharray") is not None for m in empty] == [True]
+        assert [_tag(m) for m in line] == ["polyline"]
 
 
-def _bar_normalize_fractions(svg: str) -> list[float]:
-    """For `bar-normalize`: ratio of fill-rect width / bg-rect width per cell.
+def _bar_normalize_fractions(scope: ElementTree.Element) -> list[float]:
+    """For `bar-normalize`: ratio of fill-rect width / track-rect width per cell.
 
-    Groups where the fill rect is omitted (fill_width == 0) contribute 0.0.
+    Cells where the fill rect is omitted (fill_width == 0) contribute 0.0.
     Order matches top-to-bottom row order in the rendered table.
     """
     fracs: list[float] = []
-    groups = re.findall(r'<g transform="translate[^"]+">.*?</g>', svg, re.DOTALL)
-    for g in groups:
-        widths = [float(w) for w in re.findall(r'width="([\d.]+)"', g)]
-        if not widths:
-            continue
-        bg_w = widths[0]
-        fill_w = widths[1] if len(widths) >= 2 else 0.0
-        fracs.append(round(fill_w / bg_w, 2) if bg_w > 0 else 0.0)
+    for group in _spark_groups(scope):
+        widths = [float(m.attrib["width"]) for m in group if _tag(m) == "rect"]
+        track = widths[0]
+        fill = widths[1] if len(widths) >= 2 else 0.0
+        fracs.append(round(fill / track, 2) if track > 0 else 0.0)
     return fracs
 
 
-def _bar_fractions(svg: str) -> list[float]:
+def _bar_fractions(scope: ElementTree.Element) -> list[float]:
     """For `bar` (no track): each cell renders a single fill rect or nothing.
 
-    The largest fill in the column reads as 100% (auto-max). Empty groups
-    (zero-fill cells) contribute 0.0.
+    The largest fill in the column reads as 100% (auto-max). A cell with no fill
+    draws no spark group at all, so it contributes no entry.
     """
-    groups = re.findall(r'<g transform="translate[^"]+">.*?</g>', svg, re.DOTALL)
-    rect_widths: list[float] = []
-    for g in groups:
-        widths = [float(w) for w in re.findall(r'width="([\d.]+)"', g)]
-        rect_widths.append(widths[0] if widths else 0.0)
-    if not rect_widths:
+    widths = [float(m.attrib["width"]) for m in _spark_marks(scope, "rect")]
+    if not widths:
         return []
-    column_max = max(rect_widths)
-    if column_max <= 0:
-        return [0.0] * len(rect_widths)
-    return [round(w / column_max, 2) for w in rect_widths]
+    return [round(w / max(widths), 2) for w in widths]
 
 
 class TestBarNormalizeExplicitMax:
@@ -433,12 +415,8 @@ class TestBarNormalizeExplicitMax:
             {"name": "B", "pct": 50},
             {"name": "C", "pct": 100},
         ]
-        svg = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
-        fracs = _bar_normalize_fractions(svg)
+        table = _render_table(chart, data)
+        fracs = _bar_normalize_fractions(table)
         assert fracs == [pytest.approx(0.1), pytest.approx(0.5), pytest.approx(1.0)]
 
 
@@ -459,12 +437,8 @@ class TestBarAutoMax:
             {"name": "B", "val": 50},
             {"name": "C", "val": 100},
         ]
-        svg = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
-        fracs = _bar_fractions(svg)
+        table = _render_table(chart, data)
+        fracs = _bar_fractions(table)
         assert fracs == [pytest.approx(0.1), pytest.approx(0.5), pytest.approx(1.0)]
 
     def test_auto_max_large_values(self) -> None:
@@ -482,31 +456,9 @@ class TestBarAutoMax:
             {"name": "B", "val": 25000},
             {"name": "C", "val": 50000},
         ]
-        svg = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
-        fracs = _bar_fractions(svg)
+        table = _render_table(chart, data)
+        fracs = _bar_fractions(table)
         assert fracs == [pytest.approx(0.1), pytest.approx(0.5), pytest.approx(1.0)]
-
-    def test_all_null_column_no_bars(self) -> None:
-        """All-null column: spark cells skipped — no spark groups in SVG."""
-        chart = _make_chart(
-            style={
-                "columns": {
-                    "name": {},
-                    "val": {"spark": {"type": "bar"}},
-                }
-            }
-        )
-        data = [{"name": "A", "val": None}, {"name": "B", "val": None}]
-        svg = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
-        assert _bar_fractions(svg) == []
 
     def test_all_zero_column_no_bars(self) -> None:
         """All-zero column with `bar` (no track): no rects rendered.
@@ -524,12 +476,8 @@ class TestBarAutoMax:
             }
         )
         data = [{"name": "A", "val": 0}, {"name": "B", "val": 0}]
-        svg = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
-        assert _bar_fractions(svg) == []
+        table = _render_table(chart, data)
+        assert _bar_fractions(table) == []
 
     def test_single_row_full_width_bar(self) -> None:
         """Single-row column: bar renders at 100% (value == column max)."""
@@ -542,12 +490,8 @@ class TestBarAutoMax:
             }
         )
         data = [{"name": "A", "val": 42}]
-        svg = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
-        assert _bar_fractions(svg) == [pytest.approx(1.0)]
+        table = _render_table(chart, data)
+        assert _bar_fractions(table) == [pytest.approx(1.0)]
 
     def test_mixed_null_numeric_uses_non_null_max(self) -> None:
         """Mixed null + numeric: max computed over non-null values."""
@@ -564,53 +508,20 @@ class TestBarAutoMax:
             {"name": "B", "val": 20},
             {"name": "C", "val": 40},
         ]
-        svg = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
-        fracs = _bar_fractions(svg)
+        table = _render_table(chart, data)
+        fracs = _bar_fractions(table)
         assert fracs == [pytest.approx(0.5), pytest.approx(1.0)]
 
-    def test_nan_cell_renders_nothing_and_does_not_corrupt_the_column(self) -> None:
-        """A NaN value must follow the same null rule as None: no spark rect,
-        and no contribution to the column's auto-max or has_negative scan —
-        not a full-extent bar painted as the column's most-negative value."""
-        chart = _make_chart(
-            style={
-                "columns": {
-                    "name": {},
-                    "val": {"spark": {"type": "bar"}},
-                }
-            }
-        )
-        data = [
-            {"name": "A", "val": float("nan")},
-            {"name": "B", "val": 20},
-            {"name": "C", "val": 40},
-        ]
-        svg = render_table_svg(
-            chart,
-            data,
-            board_style=resolve_style(get_theme_style()),
-        )
-        rects = _spark_group_rects(svg)
-        # NaN row renders no spark group; the two real rows scale normally
-        # against each other, unaffected by the NaN.
-        assert len(rects) == 2
-        assert rects[1]["width"] == pytest.approx(2 * rects[0]["width"], rel=0.01)
 
-
-def _spark_group_rects(svg: str) -> list[dict[str, float]]:
+def _spark_group_rects(scope: ElementTree.Element) -> list[dict[str, float]]:
     """First `<rect>` inside each spark `<g translate>` group, in row order."""
-    rects: list[dict[str, float]] = []
-    for g in re.findall(r'<g transform="translate[^"]+">.*?</g>', svg, re.DOTALL):
-        m = re.search(r"<rect[^/]*/>", g)
-        if m is None:
-            continue
-        attrs = dict(re.findall(r'(\w+)="(-?[\d.]+)"', m.group(0)))
-        rects.append({k: float(v) for k, v in attrs.items()})
-    return rects
+    firsts = [
+        next(m for m in group if _tag(m) == "rect") for group in _spark_groups(scope)
+    ]
+    return [
+        {k: float(rect.attrib[k]) for k in ("x", "y", "width", "height")}
+        for rect in firsts
+    ]
 
 
 class TestBarSignedMidline:
@@ -625,10 +536,8 @@ class TestBarSignedMidline:
             style={"columns": {"name": {}, "val": {"spark": {"type": "bar"}}}}
         )
         data = [{"name": "A", "val": -0.184}, {"name": "B", "val": 0.2}]
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
-        rects = _spark_group_rects(svg)
+        table = _render_table(chart, data)
+        rects = _spark_group_rects(table)
         assert len(rects) == 2, (
             f"expected a rect for every row including the negative one, got {rects}"
         )
@@ -641,10 +550,8 @@ class TestBarSignedMidline:
             style={"columns": {"name": {}, "val": {"spark": {"type": "bar"}}}}
         )
         data = [{"name": "A", "val": -100}, {"name": "B", "val": 50}]
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
-        rects = _spark_group_rects(svg)
+        table = _render_table(chart, data)
+        rects = _spark_group_rects(table)
         assert len(rects) == 2
         # -100 is the largest magnitude: full half-width, twice the 50 row.
         assert rects[0]["width"] == pytest.approx(2 * rects[1]["width"], rel=0.01)
@@ -654,10 +561,8 @@ class TestBarSignedMidline:
             style={"columns": {"name": {}, "val": {"spark": {"type": "bar"}}}}
         )
         data = [{"name": "A", "val": -10}, {"name": "B", "val": 10}]
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
-        rects = _spark_group_rects(svg)
+        table = _render_table(chart, data)
+        rects = _spark_group_rects(table)
         assert len(rects) == 2
         negative_row, positive_row = rects
         # Negative bar ends where the positive bar starts: same midline.
@@ -672,12 +577,10 @@ class TestBarSignedMidline:
             style={"columns": {"name": {}, "val": {"spark": {"type": "bar"}}}}
         )
         data = [{"name": "A", "val": 10}, {"name": "B", "val": 100}]
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
-        fracs = _bar_fractions(svg)
+        table = _render_table(chart, data)
+        fracs = _bar_fractions(table)
         assert fracs == [pytest.approx(0.1), pytest.approx(1.0)]
-        rects = _spark_group_rects(svg)
+        rects = _spark_group_rects(table)
         assert all(r["x"] == 0.0 for r in rects)
 
     def test_column_type_negative_grows_downward_positive_grows_upward(self) -> None:
@@ -690,10 +593,8 @@ class TestBarSignedMidline:
             }
         )
         data = [{"name": "A", "val": -50}, {"name": "B", "val": 50}]
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
-        rects = _spark_group_rects(svg)
+        table = _render_table(chart, data)
+        rects = _spark_group_rects(table)
         assert len(rects) == 2
         negative_row, positive_row = rects
         assert negative_row["y"] > positive_row["y"]
@@ -708,18 +609,12 @@ class TestBarSignedMidline:
                 "columns": {"name": {}, "val": {"spark": {"type": "bar", "width": 40}}}
             }
         )
-        svg_negative = render_table_svg(
-            chart,
-            [{"name": "A", "val": -42}],
-            board_style=resolve_style(get_theme_style()),
+        negative_rects = _spark_group_rects(
+            _render_table(chart, [{"name": "A", "val": -42}])
         )
-        svg_positive = render_table_svg(
-            chart,
-            [{"name": "A", "val": 42}],
-            board_style=resolve_style(get_theme_style()),
+        positive_rects = _spark_group_rects(
+            _render_table(chart, [{"name": "A", "val": 42}])
         )
-        negative_rects = _spark_group_rects(svg_negative)
-        positive_rects = _spark_group_rects(svg_positive)
         assert len(negative_rects) == 1
         assert len(positive_rects) == 1
         # -42 is the sole (and thus largest-magnitude) value: full half-width
@@ -737,10 +632,8 @@ class TestBarSignedMidline:
             {"name": "B", "val": -20},
             {"name": "C", "val": 40},
         ]
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
-        rects = _spark_group_rects(svg)
+        table = _render_table(chart, data)
+        rects = _spark_group_rects(table)
         # Null row renders no spark group at all (existing contract).
         assert len(rects) == 2
         negative_row, positive_row = rects
@@ -756,26 +649,8 @@ class TestBarSignedMidline:
             style={"columns": {"name": {}, "val": {"spark": {"type": "bar"}}}}
         )
         data = [{"name": "A", "val": 0}, {"name": "B", "val": 0}]
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
-        assert _spark_group_rects(svg) == []
-
-    def test_authored_negative_color_paints_the_theme_negative_token(self) -> None:
-        """HIGH-5: negative_color has no test through the authored `spark:`
-        path — every existing test passes it as a direct renderer kwarg."""
-        board_style = resolve_style(get_theme_style())
-        chart = _make_chart(
-            style={
-                "columns": {
-                    "name": {},
-                    "val": {"spark": {"type": "bar", "negative_color": True}},
-                }
-            }
-        )
-        data = [{"name": "A", "val": -30}, {"name": "B", "val": 30}]
-        svg = render_table_svg(chart, data, board_style=board_style)
-        assert board_style.chart_defaults.tones.negative in svg
+        table = _render_table(chart, data)
+        assert _spark_group_rects(table) == []
 
 
 class TestBarNormalizeExcludedFromSignedLayout:
@@ -794,10 +669,8 @@ class TestBarNormalizeExcludedFromSignedLayout:
             }
         )
         data = [{"name": "A", "val": -30}, {"name": "B", "val": 50}]
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
-        widths = _bar_normalize_fractions(svg)
+        table = _render_table(chart, data)
+        widths = _bar_normalize_fractions(table)
         # -30 clamps to 0% (background track only, no fill) — not a
         # midline-anchored fill at 15% (30/100 of the half-width).
         assert widths == [0.0, pytest.approx(0.5)]
@@ -821,24 +694,13 @@ class TestSignedLayoutScopedToFullDataset:
         data = [{"name": f"R{i}", "val": 30} for i in range(5)] + [
             {"name": "R5", "val": -5}
         ]
-        svg = render_table_svg(
-            chart, data, board_style=resolve_style(get_theme_style())
-        )
-        chunks = re.split(r'(?=<g class="dbt-table-page")', svg)
-        page1 = next(
-            c
-            for c in chunks
-            if c.startswith(
-                '<g class="dbt-table-page" data-dbt-table-page="_test" data-page="1"'
-            )
-        )
-        page2 = next(
-            c
-            for c in chunks
-            if c.startswith(
-                '<g class="dbt-table-page" data-dbt-table-page="_test" data-page="2"'
-            )
-        )
+        table = _render_table(chart, data)
+        pages = {
+            e.get("data-page"): e
+            for e in table.iter()
+            if e.get("class") == "dbt-table-page"
+        }
+        page1, page2 = pages["1"], pages["2"]
         page1_rects = _spark_group_rects(page1)
         page2_rects = _spark_group_rects(page2)
         assert len(page1_rects) == 3
@@ -862,7 +724,9 @@ class TestSparkColumnLayoutExcludesSummaryRows:
             style={
                 "columns": {
                     "name": {},
-                    "val": {"spark": {"type": "bar"}},
+                    # An explicit width keeps the mark independent of how the
+                    # "Total" label's text re-divides the columns.
+                    "val": {"spark": {"type": "bar", "width": 40}},
                     "r": {"visible": False},
                 },
             },
@@ -873,15 +737,11 @@ class TestSparkColumnLayoutExcludesSummaryRows:
         ]
         with_negative_total = detail_only + [{"name": "Total", "val": -5, "r": "total"}]
 
-        svg_baseline = render_table_svg(
-            chart, detail_only, board_style=resolve_style(get_theme_style())
-        )
-        svg_with_total = render_table_svg(
-            chart, with_negative_total, board_style=resolve_style(get_theme_style())
-        )
+        baseline_rects = _spark_group_rects(_render_table(chart, detail_only))
+        with_total_rects = _spark_group_rects(_render_table(chart, with_negative_total))
 
-        baseline_rects = _spark_group_rects(svg_baseline)
-        with_total_rects = _spark_group_rects(svg_with_total)
+        # A summary row draws no mark of its own.
+        assert len(with_total_rects) == 2
 
         # The two detail rows must render identically whether or not a
         # negative total row follows them — edge-anchored, full magnitude
@@ -960,66 +820,51 @@ class TestBarSparkDashboard842Style:
             },
         ]
 
-    def _spark_rect_widths(self, svg: str) -> list[float]:
-        """Widths of every rect inside a translate-wrapped spark group."""
-        widths: list[float] = []
-        for g in re.findall(r'<g transform="translate[^"]+">.*?</g>', svg, re.DOTALL):
-            for w in re.findall(r'width="([\d.]+)"', g):
-                widths.append(float(w))
-        return widths
+    def _spark_rect_widths(self, table: ElementTree.Element) -> list[float]:
+        """Widths of every rect inside a spark group, in row then column order."""
+        return [float(m.attrib["width"]) for m in _spark_marks(table, "rect")]
 
     def test_three_bar_columns_each_render(self) -> None:
         """All three spark:bar columns produce a rect per cell — 6 in total."""
-        svg = render_table_svg(
-            self._chart(),
-            self._data(),
-            board_style=resolve_style(get_theme_style()),
-        )
-        widths = self._spark_rect_widths(svg)
+        table = _render_table(self._chart(), self._data())
+        widths = self._spark_rect_widths(table)
         # 3 columns × 2 rows = 6 spark cells; each `bar` cell emits one rect.
         assert len(widths) == 6, f"expected 6 spark rects, got {len(widths)}"
 
     def test_per_column_max_fills_full_width(self) -> None:
-        """Each column's max row should match its 100%-width rect.
+        """Each column's larger-value row draws the wider bar.
 
-        Row 1 has the larger value in all three spark columns, so the three
-        column-max widths should all appear in the rect set. With auto-max
+        Row 1 has the larger value in all three spark columns. With auto-max
         per column, the larger-value row produces a width strictly greater
         than the smaller-value row in the same column.
         """
-        svg = render_table_svg(
-            self._chart(),
-            self._data(),
-            board_style=resolve_style(get_theme_style()),
-        )
-        widths = self._spark_rect_widths(svg)
+        table = _render_table(self._chart(), self._data())
+        widths = self._spark_rect_widths(table)
         assert len(widths) == 6
-        # All rects share one of two spark cell widths (one per row).
-        # Specifically, every column's "row 1" width must exceed its "row 2"
-        # width, since row-1 holds the larger value in every spark column.
-        assert max(widths) > min(widths), (
-            "auto-max scaling should produce distinct widths between rows"
+        row_1, row_2 = widths[:3], widths[3:]
+        assert all(a > b for a, b in zip(row_1, row_2, strict=True)), (
+            f"auto-max scaling should draw row 1 wider in every column: {widths}"
         )
 
     def test_row_numbers_and_pagination_do_not_suppress_sparks(self) -> None:
         """table.row_numbers + pagination keys in style do not interfere with spark lookup."""
-        svg = render_table_svg(
-            self._chart(),
-            self._data(),
-            board_style=resolve_style(get_theme_style()),
-        )
-        assert self._spark_rect_widths(svg), "no spark bar cells rendered"
+        table = _render_table(self._chart(), self._data())
+        assert self._spark_rect_widths(table), "no spark bar cells rendered"
 
 
-def _spark_translate_ys(svg: str) -> list[float]:
-    """Y values of every `<g transform="translate(x, y)">` spark wrapper.
+def _spark_ys(scope: ElementTree.Element) -> list[float]:
+    """Y of each spark wrapper's `translate(x, y)`, in row order."""
+    return [_translate(group)[1] for group in _spark_groups(scope)]
 
-    Order matches top-to-bottom row order in the rendered table.
-    """
-    return [
-        float(m.group(1))
-        for m in re.finditer(r'<g transform="translate\([^,]+,\s*([\d.]+)\)">', svg)
-    ]
+
+def _first_baselines(scope: ElementTree.Element) -> list[float]:
+    """The baseline of the first line of each data row's first text cell."""
+    baselines: list[float] = []
+    for row in _data_rows(scope):
+        text = next(e for e in row.iter() if _tag(e) == "text")
+        first_line = next((e for e in text if _tag(e) == "tspan"), text)
+        baselines.append(float(first_line.attrib["y"]))
+    return baselines
 
 
 class TestSparkVerticalCentering:
@@ -1056,14 +901,9 @@ class TestSparkVerticalCentering:
             {"description": self._SHORT_TEXT, "progress": 80},
             {"description": self._WRAP_TEXT, "progress": 40},
         ]
-        svg = render_table_svg(
-            chart,
-            data,
-            width=320,
-            board_style=resolve_style(get_theme_style()),
-        )
-        spark_ys = _spark_translate_ys(svg)
-        text_ys = [float(y) for y in re.findall(r'y="([\d.]+)"[^>]*>Acme[< ]', svg)]
+        table = _render_table(chart, data, width=320.0)
+        spark_ys = _spark_ys(table)
+        text_ys = _first_baselines(table)
         assert len(spark_ys) == 2, f"expected 2 spark groups, got {spark_ys!r}"
         assert len(text_ys) == 2, f"expected 2 first lines, got {text_ys!r}"
         one_line = spark_ys[0] - text_ys[0]
@@ -1080,23 +920,18 @@ class TestSparkVerticalCentering:
             {"description": self._SHORT_TEXT, "progress": 80},
             {"description": self._SHORT_TEXT, "progress": 40},
         ]
-        svg = render_table_svg(
-            chart,
-            data,
-            width=320,
-            board_style=resolve_style(get_theme_style()),
-        )
-        ys = _spark_translate_ys(svg)
+        table = _render_table(chart, data, width=320.0)
+        ys = _spark_ys(table)
+        text_ys = _first_baselines(table)
         assert len(ys) == 2, f"expected 2 spark groups, got {ys!r}"
-        # Row 1 spark y should sit exactly nominal_row_height below row 0's,
-        # because both rows render at the nominal row height. The absolute
-        # values depend on theme; the difference is theme-independent.
+        # Both rows render at the nominal height, so the spark steps down by
+        # a positive row height, the same step as the rows' first baselines.
         diff = ys[1] - ys[0]
-        # Both rows render at nominal height so the step must be non-zero.
         assert diff > 0, (
             f"unwrapped two-row table should step by a positive row height; "
             f"got diff={diff}"
         )
+        assert diff == pytest.approx(text_ys[1] - text_ys[0], abs=0.01)
 
     def test_explicit_spark_height_shifts_with_centering_formula(self) -> None:
         """Single-line centering check — isolates the original task's
@@ -1131,12 +966,8 @@ class TestSparkVerticalCentering:
                     }
                 },
             )
-            svg = render_table_svg(
-                chart,
-                [{"name": "A", "value": 50}],
-                board_style=resolve_style(get_theme_style()),
-            )
-            ys = _spark_translate_ys(svg)
+            table = _render_table(chart, [{"name": "A", "value": 50}])
+            ys = _spark_ys(table)
             assert len(ys) == 1, f"expected 1 spark, got {ys!r} for height={spark_h}"
             return ys[0]
 

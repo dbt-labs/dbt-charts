@@ -45,7 +45,7 @@ def _make_project_with_dates(tmp_path: Path) -> Path:
 
     # Minimal super_schema so the renderer builds nav_links / column hints.
     super_schema = {
-        "version": 2,
+        "version": 3,
         "generated_at": "2025-01-01T00:00:00+00:00",
         "tables": {
             "events": {

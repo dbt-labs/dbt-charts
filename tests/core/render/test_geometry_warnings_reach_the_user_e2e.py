@@ -12,6 +12,7 @@ import pytest
 from ._oracle_table import Case, found, recorded
 
 _QUERY = "queries:\n  q:\n    sql: SELECT * FROM t\n    source: test_source\n"
+
 _STEM = "geometry_warnings_reach_the_user"
 
 
@@ -22,28 +23,36 @@ def _board(chart: str, extra: str = "") -> dict[str, Any]:
 
 
 _MONTHS = [f"2024-{m:02d}-01" for m in range(1, 7)]
+
 _LINE = [{"month": m, "revenue": 100 + 10 * i} for i, m in enumerate(_MONTHS, 1)]
+
 _CROSSING = [
     {"month": m, "region": f"Region {i}", "revenue": 100 + ((n * (i + 3)) % 7) * 10}
     for i in range(12)
     for n, m in enumerate(_MONTHS, 1)
 ]
+
 _X_RULES = "".join(
     f'      - type: rule\n        x: "2024-0{i}-01"\n        text: Launch number {i} of the new plan\n'
     for i in range(1, 6)
 )
+
 _NOTES = "".join(
     f'      - type: note\n        x: "2024-0{i}-01"\n        y: {100 + 10 * i}\n        text: Note {i} sits right on the line here\n'
     for i in range(1, 7)
 )
+
 _CITIES = [
     {"lat": 34.05, "lng": -118.25, "profit": 100},
     {"lat": 40.71, "lng": -74.01, "profit": 0},
     {"lat": 47.61, "lng": -122.33, "profit": -25},
     {"lat": 9.0, "lng": 168.0, "profit": 50},
 ]
+
 _QUARTERS = [{"q": f"Q{i}", "v": v} for i, v in enumerate([212000, 388000, 412000])]
+
 _RAIL_NAMES = [f"Connectors blocked this month {k}" for k in "ABC"]
+
 _RAIL = [
     {"month": m, "region": name, "revenue": 100 + 6 * i + n}
     for i, name in enumerate(_RAIL_NAMES)
@@ -101,6 +110,7 @@ _SIGNUPS = [
         ("Coast", 60),
     )
 ]
+
 _STACKED_SIGNUPS = [{**row, "grp": g} for row in _SIGNUPS for g in ("a", "b")]
 
 
@@ -113,7 +123,6 @@ def _torn(orientation: str, stack: str = "") -> dict[str, Any]:
     )
 
 
-# Main's AUTO route warns on a torn bar the chart shape cannot draw, so the engine is pinned to what main's AUTO gave.
 _ROUTE_SPLIT: dict[str, Case] = {
     "a torn horizontal bar past the pinned max": (_torn("horizontal"), _SIGNUPS),
     "a torn stacked bar past the pinned max": (

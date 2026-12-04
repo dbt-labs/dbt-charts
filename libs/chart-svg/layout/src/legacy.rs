@@ -1,11 +1,11 @@
-//! Parity code: laws kept only because production's output carries them, each one a function with
+//! Parity code: laws kept only because the recorded output carries them, each one a function with
 //! its deletion phase beside it. Nothing here is a design; the cutover deletes the module.
 
 use md5::{Digest, Md5};
 use std::fmt::Write;
 
-/// A number as production's `callout_hash` writes it into the stripe id: the shortest round-trip
-/// text, `-0` as `0`. Deleted when the error card's pattern id stops mirroring production.
+/// A number as `callout_hash` writes it into the stripe id: the shortest round-trip
+/// text, `-0` as `0`. Deleted with the error card's recorded pattern id.
 pub(crate) fn hashed_number(v: f64) -> String {
     if v == 0.0 {
         "0".to_string()
@@ -14,8 +14,8 @@ pub(crate) fn hashed_number(v: f64) -> String {
     }
 }
 
-/// production's `callout_hash` (callout.rs:541): the first 8 hex digits of an md5 over `parts` joined
-/// by NUL. Deleted with the error card's production-mirrored pattern id.
+/// The `callout_hash` (callout.rs:541): the first 8 hex digits of an md5 over `parts` joined
+/// by NUL. Deleted with the error card's recorded pattern id.
 pub(crate) fn callout_hash(parts: &[&str]) -> String {
     let digest = Md5::digest(parts.join("\x00").as_bytes());
     let mut hex = String::with_capacity(8);

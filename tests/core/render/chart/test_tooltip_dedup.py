@@ -15,21 +15,18 @@ Tests assert on the **rendered SVG aria-label**, not the spec dict.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile.config import reset_config
-from dbt_charts.core.compile.models.chart.authored import ChartTotal
-from dbt_charts.core.compile.models.chart.normalized import (
-    PieChart,
-)
-from dbt_charts.core.compile.models.style.authored import PieChartStylePatch
+from dbt_charts.core.config import reset_config
 
-from ..._engine_render import render_pie_svg
+from ..._engine_render import render_chart_svg
 
 
 @pytest.fixture(autouse=True)
-def reset():
+def reset() -> Iterator[None]:
     reset_config()
     yield
     reset_config()
@@ -47,21 +44,23 @@ _PIE_DATA = [
 ]
 
 
-def test_pie_with_total_no_duplicate_theta_in_aria_label():
+_DONUT_WITH_TOTAL: dict[str, Any] = {  # type-state: explicit_any — authored chart YAML
+    "type": "pie",
+    "theta": "user_count",
+    "color": "plan",
+    "total": {"visible": True},
+    "style": {"inner_radius": 0.6},
+}
+
+
+def test_pie_with_total_no_duplicate_theta_in_aria_label() -> None:
     """Pie with total: theta field (user_count) must not appear twice.
 
     Before fix: ``user_count: 8.5; User count: 8.5`` (raw theta channel +
     titled arc_tooltip entry).  After fix: ``User count: 8.5`` once.
     """
-    chart = PieChart(
-        id="t",
-        type="pie",
-        theta="user_count",
-        color="plan",
-        total=ChartTotal(),
-        style=PieChartStylePatch.model_validate({"inner_radius": 0.6}),
-    )
-    labels = re.findall(r'aria-label="([^"]+)"', render_pie_svg(chart, _PIE_DATA))
+    svg = render_chart_svg(_DONUT_WITH_TOTAL, _PIE_DATA)
+    labels = re.findall(r'aria-label="([^"]+)"', svg)
     assert labels, "Expected at least one aria-label in rendered SVG"
     duped = [lb for lb in labels if _has_case_insensitive_duplicate(lb)]
     assert not duped, (
@@ -70,17 +69,10 @@ def test_pie_with_total_no_duplicate_theta_in_aria_label():
     )
 
 
-def test_pie_with_total_measure_formatted_in_aria_label():
+def test_pie_with_total_measure_formatted_in_aria_label() -> None:
     """Pie with total: theta (user_count) must appear formatted (8.5 not raw)."""
-    chart = PieChart(
-        id="t",
-        type="pie",
-        theta="user_count",
-        color="plan",
-        total=ChartTotal(),
-        style=PieChartStylePatch.model_validate({"inner_radius": 0.6}),
-    )
-    labels = re.findall(r'aria-label="([^"]+)"', render_pie_svg(chart, _PIE_DATA))
+    svg = render_chart_svg(_DONUT_WITH_TOTAL, _PIE_DATA)
+    labels = re.findall(r'aria-label="([^"]+)"', svg)
     formatted = [
         lb for lb in labels if "User count: 8.5" in lb or "User count: 3.3" in lb
     ]

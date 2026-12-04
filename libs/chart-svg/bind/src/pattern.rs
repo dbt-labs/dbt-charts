@@ -70,7 +70,7 @@ pub fn roles(style: &Style) -> IndexMap<String, String> {
     style.palettes.iter().map(|(role, palette)| (role.clone(), palette.as_str().to_string())).collect()
 }
 
-/// Whether `error` is a `ValueError` production's resolve raises for one chart, which fails that chart alone.
+/// Whether `error` is a `ValueError` the engine's resolve raises for one chart, which fails that chart alone.
 pub fn is_raised(error: &Diagnostic) -> bool {
     error.is_raised_by_resolve()
 }
@@ -147,7 +147,7 @@ pub fn default_palette(scale: PatternScale) -> &'static str {
     }
 }
 
-/// `resolve_pattern`: the pattern of a field on `scale` (`pattern_scale` over its column), or the error production raises.
+/// `resolve_pattern`: the pattern of a field on `scale` (`pattern_scale` over its column), or the error the engine raises.
 /// `roles` is the theme's `palettes:` map, which binds the `pattern_*` roles to pattern palette files.
 pub fn resolve(input: &PatternInput, scale: PatternScale, roles: &IndexMap<String, String>) -> Result<ResolvedPattern, Diagnostic> {
     let field = input.field;
@@ -227,7 +227,7 @@ pub fn inked_palette(palette: Vec<String>, pattern: Option<&ResolvedPattern>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use serde_json::{json, Value};
 
     #[test]
     fn a_pattern_on_no_axis_and_no_color_is_the_series_field() {
@@ -273,12 +273,13 @@ mod tests {
             .collect()
     }
 
-    /// `resolve_pattern` over `record_pattern_resolve.py`'s cases: the pattern or the exception production raises.
+    /// `resolve_pattern` over `pattern_recording.json`'s cases: the pattern, or the error (a recorded error is the
+    /// part of the message the engine's contains).
     #[test]
-    fn resolve_matches_production() {
-        let cases: Vec<Value> = serde_json::from_str(include_str!("../tests/it/pattern_production.json")).unwrap();
-        assert!(cases.len() > 100);
-        for case in cases {
+    fn resolve_matches_the_recording() {
+        let mut replayed = 0;
+        crate::recording::replay("tests/it/pattern_recording.json", "", |case| {
+            replayed += 1;
             let text = |key: &str| case[key].as_str();
             let input = PatternInput {
                 field: "tier",
@@ -294,27 +295,31 @@ mod tests {
                 by_series: false,
             };
             let scale = if case["data"] == "quantitative" { PatternScale::Ramp } else { PatternScale::Category };
-            let got = resolve(&input, scale, &roles(text("roles").unwrap()));
-            let want = &case["want"];
-            match (got, want["error"].as_str()) {
-                (Err(error), Some(want)) => assert!(error.to_string().contains(want), "{case}: {error}"),
-                (Ok(got), None) => {
-                    assert_eq!(got.scale.as_str().replace("categorical", "category"), want["scale"].as_str().unwrap(), "{case}");
-                    let list = |key: &str| -> Vec<String> { want[key].as_array().map_or_else(Vec::new, |items| items.iter().map(|item| item.as_str().unwrap().to_string()).collect()) };
-                    assert_eq!(got.motifs, list("motifs"), "{case}");
-                    assert_eq!(got.ladder.as_deref(), want["ladder"].as_str(), "{case}");
-                    assert_eq!(got.ramp.as_deref(), want["ramp"].as_str(), "{case}");
-                    assert_eq!(got.steps, want["steps"].as_u64().map(|steps| steps as usize), "{case}");
-                    assert_eq!(got.color.as_deref(), want["color"].as_str(), "{case}");
-                    assert_eq!(got.inverse, want["inverse"].as_bool().unwrap(), "{case}");
-                    match (&got.ground, &want["ground"]) {
-                        (Ground::Named(name), Value::String(want)) => assert_eq!(name, want, "{case}"),
-                        (Ground::Slots(slots), Value::Array(want)) => assert_eq!(slots.iter().map(String::as_str).collect::<Vec<_>>(), want.iter().map(|w| w.as_str().unwrap()).collect::<Vec<_>>(), "{case}"),
-                        (got, want) => panic!("{case}: {got:?} vs {want}"),
+            let want = match resolve(&input, scale, &roles(text("roles").unwrap())) {
+                Err(error) => match case["want"]["error"].as_str() {
+                    Some(recorded) if error.to_string().contains(recorded) => case["want"].clone(),
+                    _ => json!({"error": error.to_string()}),
+                },
+                Ok(got) => {
+                    let mut want = json!({"field": got.field, "scale": got.scale.as_str().replace("categorical", "category")});
+                    if !got.motifs.is_empty() {
+                        want["motifs"] = json!(got.motifs);
                     }
+                    for (key, value) in [("ladder", got.ladder.map(Value::from)), ("ramp", got.ramp.map(Value::from)), ("steps", got.steps.map(Value::from)), ("color", got.color.map(Value::from))] {
+                        if let Some(value) = value {
+                            want[key] = value;
+                        }
+                    }
+                    want["ground"] = match got.ground {
+                        Ground::Named(name) => json!(name),
+                        Ground::Slots(slots) => json!(slots),
+                    };
+                    want["inverse"] = json!(got.inverse);
+                    want
                 }
-                (got, want) => panic!("{case}: got {got:?}, production {want:?}"),
-            }
-        }
+            };
+            json!({"want": want})
+        });
+        assert!(replayed > 100);
     }
 }

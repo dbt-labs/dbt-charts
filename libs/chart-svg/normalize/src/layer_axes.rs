@@ -1,4 +1,4 @@
-//! `validate/layer_axes.py`: a layer's own y axis exists only once some layer on the chart pins
+//! A layer's own y axis exists only once some layer on the chart pins
 //! `axis_y.position`; until then a layer `axis_y.title`, `color` or grid style has nowhere to go.
 
 use board_model::chart::layer::CartesianLayerAuthored as L;

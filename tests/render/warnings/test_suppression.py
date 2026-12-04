@@ -16,27 +16,25 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
+from dbt_charts._engine import CompileError
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     get_project_warnings_ignore,
 )
-from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.diagnostics import (
     WARN_REAGGREGATION,
     WARN_REDUNDANT_ENCODING,
     Diagnostic,
 )
-from dbt_charts.core.diagnostics.registry import REGISTRY
 from dbt_charts.core.diagnostics.suppression import partition
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.render import render
-from dbt_charts.core.render.warnings import registry as _registry
+from dbt_charts.core.render.render_result import RenderResult
 
-from ..._run import Run
+from ..._run import Run, planned
 from ..._scripted_env import ScriptedBackend, scripted_env
 
 # ---------------------------------------------------------------------------
@@ -224,9 +222,8 @@ queries:
 rows:
   - c
 """
-    result = compile(board_yaml)
-    assert not result.success
-    assert any("WARN-PIE-TOO-MANY-SEGMENT" in e.message for e in result.errors)
+    with pytest.raises(CompileError, match="WARN-PIE-TOO-MANY-SEGMENT"):
+        planned(board_yaml)
 
 
 def test_query_ignore_rejects_unregistered_code() -> None:
@@ -248,189 +245,109 @@ queries:
 rows:
   - c
 """
-    result = compile(board_yaml)
-    assert not result.success
-    assert any("WARN-PIE-TOO-MANY-SEGMENT" in e.message for e in result.errors)
+    with pytest.raises(CompileError, match="WARN-PIE-TOO-MANY-SEGMENT"):
+        planned(board_yaml)
 
 
 # ---------------------------------------------------------------------------
 # render() integration: ignore_codes parameter (CLI seam)
 # ---------------------------------------------------------------------------
 
-_BOARD_YAML = """
-title: Test
-charts:
-  c:
-    query: q
-    type: bar
-    x: category
-    y: value
+_CODE = "WARN-AXIS-TITLE-TRUNCATED"
+_CONTRAST_CODE = "WARN-LOW-TEXT-CONTRAST"
+
+_LONG_TITLE = (
+    "Connections Timeline Count Connections Observed Across All Categories "
+    "Over The Past Twelve Months"
+)
+
+_ROWS = [{"month": "Jan", "revenue": 10}]
+
+_QUERY = """
 queries:
   q:
-    sql: SELECT 'a' AS category, 1 AS value
+    sql: SELECT * FROM t
     source: test_source
-rows:
-  - c
 """
 
 
-def _make_executor(board, query_registry):
-    backend = ScriptedBackend([{"category": "a", "value": 1}])
-    return Run(board, env=scripted_env(backend))
+def _chart(chart_id: str, extra: str = "") -> str:
+    return f"""
+  {chart_id}:
+    query: q
+    type: bar
+    x: month
+    y: revenue
+    y_label: "{_LONG_TITLE}"
+{extra}"""
 
 
-def _fake_detector(code: str, chart_id: str | None = "c") -> ModuleType:
-    """Build a fake detector module that always emits one warning with the given
-    (registered) code."""
-    fake = ModuleType(f"fake_detector_{code}")
+_IGNORE_AXIS_TITLE = f"""    warnings_ignore:
+      - {_CODE}
+"""
 
-    def _detect(ctx):
-        return [
-            Diagnostic.from_code(
-                REGISTRY.get(code), message="test warning", chart=chart_id
-            )
-        ]
-
-    fake.detect = _detect  # type: ignore[attr-defined]
-    return fake
+_BOARD_YAML = "charts:" + _chart("c") + _QUERY + "rows:\n  - c\nwidth: 300\n"
 
 
-def test_render_ignore_codes_suppresses_matching_warning(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _render(
+    board_yaml: str,
+    ignore_codes: set[str] | None = None,
+    warnings_ignore: frozenset[str] = frozenset(),
+) -> RenderResult:
+    executor = Run(board_yaml, env=scripted_env(ScriptedBackend(_ROWS)))
+    return render(
+        executor.ctx,
+        executor.ledger,
+        format="svg",
+        ignore_codes=ignore_codes,
+        warnings_ignore=warnings_ignore,
+    )
+
+
+def _codes(diagnostics: list[Diagnostic]) -> set[str]:
+    return {d.code for d in diagnostics}
+
+
+def test_the_board_raises_the_warning_unsuppressed() -> None:
+    """Baseline for every suppression test below: the engine raises the warning."""
+    rendered = _render(_BOARD_YAML)
+    assert _CODE in _codes(rendered.warnings)
+    assert rendered.suppressed_warnings == []
+
+
+def test_render_ignore_codes_suppresses_matching_warning() -> None:
     """CLI-style: ignore_codes={code} moves the warning to suppressed_warnings."""
-    result = compile(_BOARD_YAML)
-    assert result.success
-    assert result.board is not None
-    executor = _make_executor(result.board, result.query_registry)
-
-    monkeypatch.setattr(
-        _registry, "DETECTORS", [_fake_detector(WARN_REDUNDANT_ENCODING.code)]
-    )
-
-    render_result = render(
-        result.board,
-        executor.ctx,
-        executor.ledger,
-        format="json",
-        ignore_codes={WARN_REDUNDANT_ENCODING.code},
-    )
-    assert render_result.warnings == []
-    assert len(render_result.suppressed_warnings) == 1
-    assert render_result.suppressed_warnings[0].code == WARN_REDUNDANT_ENCODING.code
+    rendered = _render(_BOARD_YAML, ignore_codes={_CODE})
+    assert _CODE not in _codes(rendered.warnings)
+    assert _codes(rendered.suppressed_warnings) == {_CODE}
 
 
-def test_render_ignore_codes_does_not_suppress_unmatched(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_render_ignore_codes_does_not_suppress_unmatched() -> None:
     """A code not in ignore_codes stays in warnings."""
-    result = compile(_BOARD_YAML)
-    assert result.success
-    assert result.board is not None
-    executor = _make_executor(result.board, result.query_registry)
-
-    monkeypatch.setattr(
-        _registry, "DETECTORS", [_fake_detector(WARN_REAGGREGATION.code)]
-    )
-
-    render_result = render(
-        result.board,
-        executor.ctx,
-        executor.ledger,
-        format="json",
-        ignore_codes={WARN_REDUNDANT_ENCODING.code},
-    )
-    assert len(render_result.warnings) == 1
-    assert render_result.warnings[0].code == WARN_REAGGREGATION.code
-    assert render_result.suppressed_warnings == []
-
-
-def test_render_suppressed_warnings_empty_by_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Without ignore_codes the suppressed_warnings list is empty."""
-    result = compile(_BOARD_YAML)
-    assert result.success
-    assert result.board is not None
-    executor = _make_executor(result.board, result.query_registry)
-
-    monkeypatch.setattr(
-        _registry, "DETECTORS", [_fake_detector(WARN_REDUNDANT_ENCODING.code)]
-    )
-
-    render_result = render(result.board, executor.ctx, executor.ledger, format="json")
-    assert len(render_result.warnings) == 1
-    assert render_result.suppressed_warnings == []
+    rendered = _render(_BOARD_YAML, ignore_codes={WARN_REDUNDANT_ENCODING.code})
+    assert _CODE in _codes(rendered.warnings)
+    assert rendered.suppressed_warnings == []
 
 
 # ---------------------------------------------------------------------------
 # Project-level ignore (dbt_charts.yml warnings.ignore)
 # ---------------------------------------------------------------------------
 
-_BOARD_YAML_NAMED_CHART = """
-title: Test
-charts:
-  c:
-    query: q
-    type: bar
-    x: category
-    y: value
-queries:
-  q:
-    sql: SELECT 'a' AS category, 1 AS value
-    source: test_source
-rows:
-  - c
-"""
 
-
-def test_project_warnings_ignore_suppresses_code(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_project_warnings_ignore_suppresses_code() -> None:
     """warnings_ignore=frozenset({code}) suppresses matching render warnings."""
-    result = compile(_BOARD_YAML_NAMED_CHART)
-    assert result.success
-    assert result.board is not None
-    executor = _make_executor(result.board, result.query_registry)
-
-    monkeypatch.setattr(
-        _registry, "DETECTORS", [_fake_detector(WARN_REDUNDANT_ENCODING.code)]
-    )
-
-    render_result = render(
-        result.board,
-        executor.ctx,
-        executor.ledger,
-        format="json",
-        warnings_ignore=frozenset({WARN_REDUNDANT_ENCODING.code}),
-    )
-    assert render_result.warnings == []
-    assert len(render_result.suppressed_warnings) == 1
-    assert render_result.suppressed_warnings[0].code == WARN_REDUNDANT_ENCODING.code
+    rendered = _render(_BOARD_YAML, warnings_ignore=frozenset({_CODE}))
+    assert _CODE not in _codes(rendered.warnings)
+    assert _codes(rendered.suppressed_warnings) == {_CODE}
 
 
-def test_project_warnings_ignore_does_not_suppress_other_codes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_project_warnings_ignore_does_not_suppress_other_codes() -> None:
     """A code not in warnings_ignore stays active."""
-    result = compile(_BOARD_YAML_NAMED_CHART)
-    assert result.success
-    assert result.board is not None
-    executor = _make_executor(result.board, result.query_registry)
-
-    monkeypatch.setattr(
-        _registry, "DETECTORS", [_fake_detector(WARN_REDUNDANT_ENCODING.code)]
+    rendered = _render(
+        _BOARD_YAML, warnings_ignore=frozenset({WARN_REAGGREGATION.code})
     )
-
-    render_result = render(
-        result.board,
-        executor.ctx,
-        executor.ledger,
-        format="json",
-        warnings_ignore=frozenset({WARN_REAGGREGATION.code}),
-    )
-    assert len(render_result.warnings) == 1
-    assert render_result.suppressed_warnings == []
+    assert _CODE in _codes(rendered.warnings)
+    assert rendered.suppressed_warnings == []
 
 
 def test_get_project_warnings_ignore_reads_fresh_per_call(
@@ -485,125 +402,64 @@ def test_get_project_warnings_ignore_rejects_non_string_entries(
 # Per-chart ignore (warnings_ignore: [CODE] on chart in board yaml)
 # ---------------------------------------------------------------------------
 
-# These plumbing tests use WARN-REDUNDANT-ENCODING (a render-domain code) via a
-# fake detector, not because that code is realistically chart-suppressible in
-# production — they're proving the per-chart suppression mechanics work for any
-# diagnostic that actually carries a chart id. A *query*-domain code (e.g.
-# WARN-REAGGREGATION) would be wrong here: a query lint never sets a
-# chart id (a query can back more than one chart), so chart-scoped
-# `warnings_ignore` can never match it — see
-# test_chart_warnings_ignore_rejects_query_domain_code below.
-_BOARD_WITH_WARNINGS_IGNORE = """
-title: Test
-charts:
+_BOARD_WITH_WARNINGS_IGNORE = (
+    "charts:" + _chart("c", _IGNORE_AXIS_TITLE) + _QUERY + "rows:\n  - c\nwidth: 300\n"
+)
+
+_BOARD_WITH_WARNINGS_IGNORE_OTHER_CHART = (
+    "charts:"
+    + _chart("c")
+    + _chart("c2", _IGNORE_AXIS_TITLE)
+    + _QUERY
+    + "rows:\n  - c\n  - c2\nwidth: 300\n"
+)
+
+_BOARD_LEVEL_CONTRAST_WARNING = (
+    "charts:"
+    + """
   c:
     query: q
     type: bar
-    x: category
-    y: value
+    x: month
+    y: revenue
     warnings_ignore:
-      - WARN-REDUNDANT-ENCODING
-queries:
-  q:
-    sql: SELECT 'a' AS category, 1 AS value
-    source: test_source
+      - WARN-LOW-TEXT-CONTRAST
+"""
+    + _QUERY
+    + """style:
+  background: "#FFFFFF"
 rows:
   - c
+  - style:
+      background: "#0B1F3A50"
+      font:
+        color: "#FFFFFF"
+    rows:
+      - text: Body text here.
 """
-
-_BOARD_WITH_WARNINGS_IGNORE_OTHER_CHART = """
-title: Test
-charts:
-  c:
-    query: q
-    type: bar
-    x: category
-    y: value
-  c2:
-    query: q
-    type: bar
-    x: category
-    y: value
-    warnings_ignore:
-      - WARN-REDUNDANT-ENCODING
-queries:
-  q:
-    sql: SELECT 'a' AS category, 1 AS value
-    source: test_source
-rows:
-  - c
-  - c2
-"""
+)
 
 
-def test_per_chart_warnings_ignore_suppresses_own_chart_warning(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_per_chart_warnings_ignore_suppresses_own_chart_warning() -> None:
     """warnings_ignore on chart c suppresses a warning tagged to chart c."""
-    result = compile(_BOARD_WITH_WARNINGS_IGNORE)
-    assert result.success
-    assert result.board is not None
-    # Verify the field compiled through
-    assert result.board.charts["c"].warnings_ignore == ["WARN-REDUNDANT-ENCODING"]
-
-    executor = _make_executor(result.board, result.query_registry)
-
-    monkeypatch.setattr(
-        _registry,
-        "DETECTORS",
-        [_fake_detector("WARN-REDUNDANT-ENCODING", chart_id="c")],
-    )
-
-    render_result = render(result.board, executor.ctx, executor.ledger, format="json")
-    assert render_result.warnings == []
-    assert len(render_result.suppressed_warnings) == 1
-    assert render_result.suppressed_warnings[0].code == "WARN-REDUNDANT-ENCODING"
+    rendered = _render(_BOARD_WITH_WARNINGS_IGNORE)
+    assert _CODE not in _codes(rendered.warnings)
+    assert [(d.code, d.chart) for d in rendered.suppressed_warnings] == [(_CODE, "c")]
 
 
-def test_per_chart_warnings_ignore_does_not_suppress_different_chart(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """warnings_ignore on c2 must not suppress a warning tagged to c."""
-    result = compile(_BOARD_WITH_WARNINGS_IGNORE_OTHER_CHART)
-    assert result.success
-    assert result.board is not None
-
-    executor = _make_executor(result.board, result.query_registry)
-
-    # Detector emits warning tagged to "c" (not c2 which has the ignore list)
-    monkeypatch.setattr(
-        _registry,
-        "DETECTORS",
-        [_fake_detector("WARN-REDUNDANT-ENCODING", chart_id="c")],
-    )
-
-    render_result = render(result.board, executor.ctx, executor.ledger, format="json")
-    assert len(render_result.warnings) == 1
-    assert render_result.warnings[0].code == "WARN-REDUNDANT-ENCODING"
-    assert render_result.suppressed_warnings == []
+def test_per_chart_warnings_ignore_does_not_suppress_different_chart() -> None:
+    """warnings_ignore on c2 suppresses c2's warning and leaves c's active."""
+    rendered = _render(_BOARD_WITH_WARNINGS_IGNORE_OTHER_CHART)
+    assert [d.chart for d in rendered.warnings if d.code == _CODE] == ["c"]
+    assert [d.chart for d in rendered.suppressed_warnings] == ["c2"]
 
 
-def test_per_chart_warnings_ignore_does_not_suppress_board_level_warning(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_per_chart_warnings_ignore_does_not_suppress_board_level_warning() -> None:
     """Per-chart warnings_ignore must NOT suppress board-level warnings (chart=None)."""
-    result = compile(_BOARD_WITH_WARNINGS_IGNORE)
-    assert result.success
-    assert result.board is not None
-
-    executor = _make_executor(result.board, result.query_registry)
-
-    # Detector emits board-level warning (chart=None)
-    monkeypatch.setattr(
-        _registry,
-        "DETECTORS",
-        [_fake_detector("WARN-REDUNDANT-ENCODING", chart_id=None)],
-    )
-
-    render_result = render(result.board, executor.ctx, executor.ledger, format="json")
-    assert len(render_result.warnings) == 1
-    assert render_result.warnings[0].chart is None
-    assert render_result.suppressed_warnings == []
+    rendered = _render(_BOARD_LEVEL_CONTRAST_WARNING)
+    contrast = [d for d in rendered.warnings if d.code == _CONTRAST_CODE]
+    assert [d.chart for d in contrast] == [None]
+    assert rendered.suppressed_warnings == []
 
 
 def test_chart_warnings_ignore_rejects_query_domain_code() -> None:
@@ -631,12 +487,8 @@ queries:
 rows:
   - c
 """
-    result = compile(board_yaml)
-    assert not result.success
-    assert any(
-        "WARN-REAGGREGATION" in e.message and "queries.<name>.ignore" in e.message
-        for e in result.errors
-    ), [e.message for e in result.errors]
+    with pytest.raises(CompileError, match="WARN-REAGGREGATION"):
+        planned(board_yaml)
 
 
 # ---------------------------------------------------------------------------
@@ -659,15 +511,17 @@ def test_rendered_dashboard_has_suppressed_warnings_field() -> None:
     assert dumped["suppressed_warnings"] == [warning.model_dump()]
 
 
-_INLINE_KPI_YAML = (
-    "title: T\nqueries:\n  q:\n    columns: [v]\n    values:\n      - [1]\n"
-    "charts:\n  c:\n    query: q\n    type: kpi\n    value: v\nrows:\n  - c\n"
+_INLINE_BOARD_YAML = (
+    "title: T\nqueries:\n  q:\n    columns: [month, revenue]\n    values:\n"
+    "      - [Jan, 10]\n"
+    "charts:\n  c:\n    query: q\n    type: bar\n    x: month\n    y: revenue\n"
+    f'    y_label: "{_LONG_TITLE}"\n'
+    "rows:\n  - c\nwidth: 300\n"
 )
 
 
 def test_render_dashboard_threads_suppressed_warnings(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     local_project: Callable[..., FilesystemProject],
 ) -> None:
     """render_dashboard() with ignore_codes propagates suppressed_warnings."""
@@ -675,32 +529,24 @@ def test_render_dashboard_threads_suppressed_warnings(
     from dbt_charts.core.execute.env import build_exec_env
     from dbt_charts.core.project import InMemoryBoard
 
-    monkeypatch.setattr(
-        _registry,
-        "DETECTORS",
-        [_fake_detector(WARN_REDUNDANT_ENCODING.code, chart_id="c")],
-    )
-
     project = local_project(tmp_path)
     env = build_exec_env(project, read_only=False)
 
     result = render_dashboard(
-        board=InMemoryBoard(_INLINE_KPI_YAML, path=project.path("charts/_t.yml")),
+        board=InMemoryBoard(_INLINE_BOARD_YAML, path=project.path("charts/_t.yml")),
         env=env,
         format="json",
-        ignore_codes={WARN_REDUNDANT_ENCODING.code},
+        ignore_codes={_CODE},
         project=project,
         result_cache=None,
     )
     assert result.status == "ok"
-    assert result.warnings == []
-    assert len(result.suppressed_warnings) == 1
-    assert result.suppressed_warnings[0].code == WARN_REDUNDANT_ENCODING.code
+    assert _CODE not in _codes(result.warnings)
+    assert _codes(result.suppressed_warnings) == {_CODE}
 
 
 def test_render_dashboard_honors_project_warnings_ignore(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     local_project: Callable[..., FilesystemProject],
 ) -> None:
     """project.warnings_ignore (dbt_charts.yml) is the sole source of project-level
@@ -709,24 +555,18 @@ def test_render_dashboard_honors_project_warnings_ignore(
     from dbt_charts.core.execute.env import build_exec_env
     from dbt_charts.core.project import InMemoryBoard
 
-    (tmp_path / "dbt_charts.yml").write_text(
-        "warnings:\n  ignore:\n    - WARN-REAGGREGATION\n"
-    )
-    monkeypatch.setattr(
-        _registry, "DETECTORS", [_fake_detector("WARN-REAGGREGATION", chart_id="c")]
-    )
+    (tmp_path / "dbt_charts.yml").write_text(f"warnings:\n  ignore:\n    - {_CODE}\n")
 
     project = local_project(tmp_path)
     env = build_exec_env(project, read_only=False)
 
     result = render_dashboard(
-        board=InMemoryBoard(_INLINE_KPI_YAML, path=project.path("charts/_t.yml")),
+        board=InMemoryBoard(_INLINE_BOARD_YAML, path=project.path("charts/_t.yml")),
         env=env,
         format="json",
         project=project,
         result_cache=None,
     )
     assert result.status == "ok"
-    assert result.warnings == []
-    assert len(result.suppressed_warnings) == 1
-    assert result.suppressed_warnings[0].code == "WARN-REAGGREGATION"
+    assert _CODE not in _codes(result.warnings)
+    assert _codes(result.suppressed_warnings) == {_CODE}

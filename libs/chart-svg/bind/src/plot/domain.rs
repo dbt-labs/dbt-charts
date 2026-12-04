@@ -55,7 +55,7 @@ pub struct Axis {
     /// The low end an anchored ranged bar's domain fits instead of the zero its ladder reaches: the base rows' own lowest end.
     pub floor: Option<f64>,
     /// A line whose base holds no row, its scale spanning its layers' values alone: the top takes headroom as a share of the
-    /// value, as production's empty extent does, where a base's rows zoom by their span.
+    /// value, as the engine's empty extent does, where a base's rows zoom by their span.
     pub empty_base: bool,
     pub mark: Mark,
 }
@@ -74,17 +74,17 @@ pub enum Mark {
     Points,
 }
 
-/// The `domainMin` a zero-anchored measure scale pins (`zero_anchor_pinned_floor`, `type_inference.py`): its baked ladder's
+/// The `domainMin` a zero-anchored measure scale pins (`zero_anchor_pinned_floor`): its baked ladder's
 /// lowest rung, never an authored `scale.values` (a statement about tick positions, not the domain). `None` pins nothing:
 /// a literal 0 would sit at the bottom of an all-negative domain.
 pub fn zero_anchor_floor(authored_values: bool, ticks: &[f64]) -> Option<f64> {
     if authored_values { None } else { ticks.first().copied() }
 }
 
-/// The `(lo, hi)` a measure axis renders (`effective_measure_domain`, `emitters/_cartesian.py`), in production's branch order:
+/// The `(lo, hi)` a measure axis renders (`effective_measure_domain`), in this branch order:
 /// an `authored` domain wins outright; else each baked pin (`floor`, `ceiling`); else a zero-anchored axis reaches zero
 /// on both ends of the `data` extent, its low end at the baked ladder's `first_rung` when it has one; else the data's
-/// own extent. `None` when there is no data: production bails out even where a ceiling is baked.
+/// own extent. `None` when there is no data: the engine bails out even where a ceiling is baked.
 pub fn effective_domain(authored: Option<(f64, f64)>, (floor, ceiling): (Option<f64>, Option<f64>), zero_anchored: bool, first_rung: Option<f64>, data: Option<(f64, f64)>) -> Option<(f64, f64)> {
     if let Some((a, b)) = authored {
         return Some((a.min(b), a.max(b)));
@@ -168,7 +168,7 @@ pub fn linear(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Valu
         if axis.empty_base && !anchored && authored.is_none() && axis.values.is_none() {
             baked.domain_max = Some(headroom_top(hi, axis.headroom, axis.percent, (lo, hi)));
             baked.domain_min = None;
-            // Production bakes the ladder an empty extent covers from zero, and draws the rungs inside the domain.
+            // The engine bakes the ladder an empty extent covers from zero, and draws the rungs inside the domain.
             baked.ticks = bake_ticks(&measure, values, true).ticks;
         }
         let max_pin = baked.domain_max.map(|value| Pin { value, reason: PinReason::Headroom });
@@ -344,7 +344,7 @@ pub struct LogShape<'a> {
     pub pad: Option<(f64, f64)>,
 }
 
-/// The domain of a log axis over `values` at `base`, with the rungs Vega draws on it. Production
+/// The domain of a log axis over `values` at `base`, with the rungs Vega draws on it. The engine
 /// bakes no ladder for a log axis, so there are no pins and no headroom: the bounds are the authored
 /// pair verbatim (a descending one keeps its direction; `nice: true` rounds it out), else the data extent (as is under `nice: false`) rounded out to powers
 /// of the base (`LogAxis::new`, `chart-renderer/src/families/scatter.rs`). The rungs are d3's
@@ -546,7 +546,7 @@ pub fn require_positive_size(chart_id: &str, field: &str, values: &[f64]) -> Res
     Err(diag::err_log_size_scale_requires_positive_data(chart_id, field))
 }
 
-/// Whether `error` is one of the compile errors production raises for an axis scale (`require_positive`,
+/// Whether `error` is one of the compile errors the engine raises for an axis scale (`require_positive`,
 /// `refuse_log`, `cartesian::refuse_scale`, and the measure axis's `ticks.step`): the chart's own error card, which the rest of the board
 /// draws beside.
 pub fn is_scale_error(error: &Diagnostic) -> bool {
@@ -578,7 +578,7 @@ pub enum LogUse<'a> {
     Other,
 }
 
-/// Refusals of a log measure axis in the order production raises them. A concrete
+/// Refusals of a log measure axis in the order the engine raises them. A concrete
 /// `ticks.count` refuses everywhere; `auto` does not.
 pub fn refuse_log(chart_id: &str, family: LogUse, count: Option<Count>) -> Result<(), Diagnostic> {
     match family {
@@ -601,9 +601,9 @@ pub fn refuse_log(chart_id: &str, family: LogUse, count: Option<Count>) -> Resul
 mod tests {
     use super::*;
 
-    /// Production's branch order: authored, baked pins, the zero anchor's first rung or zero, the data.
+    /// The engine's branch order: authored, baked pins, the zero anchor's first rung or zero, the data.
     #[test]
-    fn the_effective_domain_reads_production_s_branches_in_order() {
+    fn the_effective_domain_reads_the_recorded_branches_in_order() {
         let data = Some((3.0, 9.0));
         assert_eq!(effective_domain(Some((8.0, 2.0)), (Some(1.0), Some(5.0)), true, None, data), Some((2.0, 8.0)));
         assert_eq!(effective_domain(None, (Some(1.0), Some(5.0)), true, Some(0.5), data), Some((1.0, 5.0)));
@@ -934,7 +934,7 @@ mod tests {
     }
 
     #[test]
-    fn log_family_refusals_in_production_order() {
+    fn log_family_refusals_in_the_recorded_order() {
         let code = |family, count| refuse_log("c", family, count).unwrap_err().code.to_string();
         assert_eq!(code(LogUse::Bar, None), "ERR-BAR-LOG-SCALE-NOT-SUPPORTED");
         let area = |stack, independent, authored_domain| LogUse::Area { stack, independent, authored_domain };

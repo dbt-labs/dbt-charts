@@ -1,45 +1,36 @@
 //! Histogram family (`type: histogram`, resolved `chart_type: "histogram"`
 //! — the same `ResolvedBarChart` model as `type: bar`, see
-//! `authored/_type.py`: `HISTOGRAM = "histogram"  # -> bar + binning`).
+//! Python's `HISTOGRAM = "histogram"  # -> bar + binning`).
 //!
-//! Production's own emitter (`emitters/bar.py::_emit_histogram`) does NOT
-//! compute bin edges itself: the x encoding is `{"field": chart.x, "bin":
-//! true, ...}` — a bare VL `bin: true`, no `maxbins`/`step`/`extent`
-//! authored — so Vega-Lite's own `normalizeBin` fills `{maxbins:
-//! autoMaxBins("x")}` (10, `vega-lite/src/bin.ts`), which Vega bins at render
-//! time (via vl-convert), never in Python. The engine bins with d3-array's
-//! `bin()` instead ([`d3rs::bin`], decided with the move off Vega), asking it
-//! for [`MAXBINS`] thresholds: d3 niced the extent and ticks it, so the
-//! bin count lands near that target rather than at most it.
-//! `ResolvedBarChart.style.histogram.bin_maxbins` (theme default 20) is
-//! genuinely dead: grep confirms no resolve/emit site ever reads it — the
-//! emitted spec always says bare `bin: true`.
+//! The engine's own emitter does NOT compute bin edges itself: the x encoding is `{"field":
+//! chart.x, "bin": true, ...}` — a bare VL `bin: true`, no `maxbins`/`step`/`extent` authored — so
+//! Vega-Lite's own `normalizeBin` fills `{maxbins: autoMaxBins("x")}` (10, `vega-lite/src/bin.ts`),
+//! which Vega bins at render time (via vl-convert), never in Python. The engine bins with
+//! d3-array's `bin()` instead ([`d3rs::bin`], decided with the move off Vega), asking it for
+//! [`MAXBINS`] thresholds: d3 niced the extent and ticks it, so the bin count lands near that
+//! target rather than at most it. `ResolvedBarChart.style.histogram.bin_maxbins` (theme default 20)
+//! is genuinely dead: grep confirms no resolve/emit site ever reads it — the emitted spec always
+//! says bare `bin: true`.
 //!
-//! [`render`] binds, lays out and prints one chart: quantitative binned x (Vega's own
-//! `point`-less linear scale over the bin extent), count-aggregate y whose
-//! title is `chart.y_label or COUNT_TITLE` (`emitters/bar.py`). The value
-//! (y) axis renders on either `"left"` (the theme's plain default) or
+//! [`render`] binds, lays out and prints one chart: quantitative binned x (Vega's own `point`-less
+//! linear scale over the bin extent), count-aggregate y whose title is `chart.y_label or
+//! COUNT_TITLE`. The value (y) axis renders on either `"left"` (the theme's plain default) or
 //! `"right"`; any other `axis_y.position` refuses by name.
 //!
-//! The value axis takes one of two shapes, decided exactly as production's
-//! `measure_axis_to_vl` decides it. `_emit_histogram` calls it with an EMPTY
+//! The value axis takes one of two shapes, decided as for any measure axis, built with an EMPTY
 //! `y_fields` tuple (the count aggregate has no data column), but it reads
-//! `axis.scale.continuous.domain` BEFORE falling through to `numeric_values(
-//! data, y_fields)` (`vl_field_maps.py:488-496`):
-//! - Own-side `axis_y.labels.align` + a concrete `labels.format` + an authored
-//!   numeric domain (no `labels.expr`, `font.case` not upper/lower): the
-//!   domain bounds feed `estimated_quantitative_tick_labels`, and the axis
-//!   bakes `labelAlign: <orient>` with `labelPadding = widest cover-ladder
-//!   label + VALUE_AXIS_BREATHING_ROOM` (`vl_field_maps.py:501-516`). The one
-//!   shared `common::estimated_tick_label_gutter` computes it (`bar.rs` and
-//!   `line.rs` call the same function). Labels anchor at `tick_size +
-//!   labelPadding` growing back toward the plot, so the label ink adds
-//!   nothing to the gutter and the rotated title sits `title.padding` past
-//!   that anchor. The authored domain feeds ONLY this estimate: production's
-//!   y encoding carries no `scale` (`emitters/bar.py::_emit_histogram`), so the
-//!   count y-scale never reads it, and the estimate takes `min`/`max` of the
-//!   pair, so a descending pair renders its ascending twin.
-//! - Anything else (the common case): `_fallback_reversed_label_align` drops
+//! `axis.scale.continuous.domain` BEFORE falling through to `numeric_values( data, y_fields)`:
+//! - Own-side `axis_y.labels.align` + a concrete `labels.format` + an authored numeric domain (no
+//!   `labels.expr`, `font.case` not upper/lower): the domain bounds feed
+//!   `estimated_quantitative_tick_labels`, and the axis bakes `labelAlign: <orient>` with
+//!   `labelPadding = widest cover-ladder label + VALUE_AXIS_BREATHING_ROOM`. The one shared
+//!   `common::estimated_tick_label_gutter` computes it (`bar.rs` and `line.rs` call the same
+//!   function). Labels anchor at `tick_size + labelPadding` growing back toward the plot, so the
+//!   label ink adds nothing to the gutter and the rotated title sits `title.padding` past that
+//!   anchor. The authored domain feeds ONLY this estimate: the engine's y encoding carries no
+//!   `scale`, so the count y-scale never reads it, and the estimate takes `min`/`max` of the pair,
+//!   so a descending pair renders its ascending twin.
+//! - Anything else (the common case): fallback reversed label align drops
 //!   `labelAlign` — Vega-Lite's own un-flipped smart default (labels anchored
 //!   away from the plot, `autosize: fit` reserving the REAL drawn-tick ink on
 //!   its own). [`render`] mirrors the SAME generic ink-based gutter law on
@@ -52,25 +43,21 @@
 //!   here) + labelPadding (6)`, and the rotated title sits past the widest
 //!   label's own far edge plus `title.padding`.
 //!
-//! `axis_y.mirror` repeats the count labels and ticks on the opposite edge
-//! (`mirror_axis.py` copies the primary's axis dict): the same label padding,
+//! `axis_y.mirror` repeats the count labels and ticks on the opposite edge: the same label padding,
 //! tilt and, for a measured own-side align, the same align.
 //!
-//! Pinned against a captured production SVG for `charts/more-types_1` (the
+//! Pinned against a captured the engine SVG for `charts/more-types_1` (the
 //! docs histogram fence) and a self-contained ladder rung
 //! (`fixtures/boards/histogram/01-basic-histogram.yml`):
 //! - x ticks: `ax_x.ticks.count` DOES reach VL's `tickCount`
-//!   (`type_inference.py::apply_x_tick_cadence`, called explicitly for
+//!   (called explicitly for
 //!   histogram's x), so `d3rs::d3_ticks(bin_start, bin_stop, count)` over
 //!   the RAW bin extent (never re-niced beyond it — the Bin transform's own
 //!   nice pass already gives a nice range).
-//! - y ticks: `measure_axis_to_vl`/`axis_to_vl` never map `ticks.count` to
-//!   VL for a *measure* axis, and `_emit_histogram` sets its own `tickCount`
-//!   expression on an axis with no baked ladder (`emitters/bar.py:516-519`):
-//!   `max(1, min(ceil(height / 40), domain('y')[1]))`, so the ladder is
-//!   `cartesian::unbaked_ticks(0, d3_nice(0, max_count, 10).1,
-//!   max(1, min(ceil(plot_h / 40), domain_max)))` — a count-2 domain ticks at
-//!   count 2, not 10.
+//! - y ticks: `ticks.count` is never mapped to VL for a *measure* axis, and a histogram sets its
+//!   own `tickCount` expression on an axis with no baked ladder: `max(1, min(ceil(height / 40),
+//!   domain('y')[1]))`, so the ladder is `cartesian::unbaked_ticks(0, d3_nice(0, max_count, 10).1,
+//!   max(1, min(ceil(plot_h / 40), domain_max)))` — a count-2 domain ticks at count 2, not 10.
 //! - bar geometry: VL's rect positioning for a binned field with a `{band:
 //!   f}` mark width (`compile/mark/encode/position-rect.ts::rectBinPosition`)
 //!   plus the bar mark's own `binSpacing: 1` config default
@@ -88,7 +75,7 @@
 //!   margins, and absent on the right by the `axis_y.mirror`-free scenegraph
 //!   probe cited above).
 //!   `widest_label_ink` is `measure_shaped` (the ink Vega itself measures
-//!   for its own auto-margin, not a width production bakes into the spec —
+//!   for its own auto-margin, not a width the engine bakes into the spec —
 //!   the font-measurement-policy law). The FREE edge (the side with no
 //!   value axis) keeps a minimum `AXIS_FREE_EDGE_PAD` past the plot
 //!   regardless of ink (probed on the left-axis case: the flush-anchored
@@ -109,17 +96,14 @@
 //!   minus the gutter width, the same `0.5 - pad - tick - gutter` shape
 //!   `line.rs`'s `Shape::RailConcat` left-axis title already uses.
 //!
-//! `chart.layers` is compile-time refused on histogram (`bar.py`'s
-//! `_reject_histogram_layers`), so that shape is unreachable and stays
-//! unmodeled. `color` is NOT refused at compile time — `BarChart` inherits
-//! it unconditionally from `_CartesianChartFields`, and `_emit_histogram`
-//! has real color-channel handling. A nominal color stacks each bin's rows by
-//! series, ranked by row count (highest first, name breaking ties) with the
-//! first series at the base and in palette slot 0; the y domain is the tallest stack's count and the stack's top
-//! segment alone takes the corner radius (production clips each bin's stack
-//! to one rounded rect). The resolved legend is hidden for a histogram; a
-//! visible one, a non-series or quantitative color and a null color value
-//! refuse by name.
+//! `chart.layers` is compile-time refused on histogram, so that shape is unreachable and stays
+//! unmodeled. `color` is NOT refused at compile time — `BarChart` inherits it unconditionally, and
+//! a histogram has real color-channel handling. A nominal color stacks each bin's rows by series,
+//! ranked by row count (highest first, name breaking ties) with the first series at the base and in
+//! palette slot 0; the y domain is the tallest stack's count and the stack's top segment alone
+//! takes the corner radius (each bin's stack is clipped to one rounded rect). The resolved legend
+//! is hidden for a histogram; a visible one, a non-series or quantitative color and a null color
+//! value refuse by name.
 
 pub mod bind;
 pub mod layout;
@@ -604,7 +588,7 @@ mod tests {
         assert!(svg.contains("Bucket: B"), "{svg}");
     }
 
-    /// A date-like color is a temporal or ordinal encoding in production: its
+    /// A date-like color is a temporal or ordinal encoding in the engine: its
     /// own scale and stack order, not the count-rank palette.
     #[test]
     fn a_date_like_color_paints_a_ramp_over_its_sorted_values() {
@@ -661,7 +645,7 @@ mod tests {
     }
 
     /// Vega's interpolator over a one-color range gives no mark a fill, so
-    /// production raises its painted-nothing error for the chart.
+    /// the engine raises its painted-nothing error for the chart.
     #[test]
     fn a_one_color_gradient_paints_no_marks() {
         let err = render_err(gradient_json(serde_json::json!(["#c8281e"])), scored_rows());
@@ -699,7 +683,7 @@ mod tests {
         assert!(svg.contains("fill=\"rgb(0, 0, 0)\""), "{svg}");
     }
 
-    /// A centered legend taller than its plot keeps production's own coded
+    /// A centered legend taller than its plot keeps the engine's own coded
     /// refusal rather than an engine-refused wrapper.
     #[test]
     fn a_legend_taller_than_its_plot_keeps_the_align_error_code() {
@@ -758,8 +742,8 @@ mod tests {
 
     #[test]
     fn empty_y_label_still_falls_back_to_count() {
-        // `emitters/bar.py`'s `chart.y_label or COUNT_TITLE` is a falsy
-        // check, not a None check — an authored empty string falls back too.
+        // `chart.y_label or COUNT_TITLE` is a falsy check, not a None check — an authored empty
+        // string falls back too.
         let rows = serde_json::json!([{"amount": 1.0}, {"amount": 2.0}, {"amount": 3.0}]);
         let svg = render_ok(minimal_valid_json(None, Some(""), None), rows);
         assert!(svg.contains(">#<"), "{svg}");
@@ -775,9 +759,8 @@ mod tests {
         }
     }
 
-    /// `set_chart_title` writes a title block only `if title or subtitle`
-    /// (`spec_builders.py:156`), so an empty title is no title: the SVG is the
-    /// one an unauthored title draws — no empty title `<text>`, no band.
+    /// `set_chart_title` writes a title block only `if title or subtitle`, so an empty title is no
+    /// title: the SVG is the one an unauthored title draws — no empty title `<text>`, no band.
     #[test]
     fn empty_title_and_subtitle_are_no_title() {
         // `truncate` keeps the raw string when the wrap yields no lines, so
@@ -881,7 +864,7 @@ mod tests {
     }
 
     /// The `ladder/histogram/04-right-axis-authored-domain-own-side-align`
-    /// chart payload at its production slot (805.04 x 432, 16px padding):
+    /// chart payload at its the engine slot (805.04 x 432, 16px padding):
     /// `axis_y` on the right with `labels.align: right` and `labels.format:
     /// ",.0f"`; `position`, `width` and the `scale.continuous.domain` pair are
     /// the parameters, the rest of the scale is the payload's own.
@@ -903,7 +886,7 @@ mod tests {
         render(&payload, &fonts).expect("renders")
     }
 
-    /// Production's `measure_axis_to_vl` reads the authored
+    /// The measure axis reads the authored
     /// `scale.continuous.domain` before the (empty) data fields, so an
     /// own-side `labels.align` bakes `labelAlign: "right"` and `labelPadding:
     /// 17.64794921875` into the VL y axis (the widest cover-ladder label's
@@ -913,7 +896,7 @@ mod tests {
     /// label `end` at `labelPadding` past the axis group (local x 17.648, the
     /// axis group itself at `plot_w + 0.5`) and puts the rotated title
     /// `title.padding` (10) past that anchor, not past the label's far edge.
-    /// Production's own SVG: view origin `translate(18,50)`, y-axis group
+    /// The engine's own SVG: view origin `translate(18,50)`, y-axis group
     /// `translate(732.54,0.5)` (plot 732.04 wide, 343 tall, gridlines
     /// `x2="-732.04"`), labels at local x 17.64794921875 with the "0" label at
     /// y 345, the title at `translate(27.64794921875,171) rotate(90)
@@ -929,7 +912,7 @@ mod tests {
         assert!(svg.contains("translate(18,50)"), "plot origin: {svg}");
         assert!(
             svg.contains("<line x1=\"0.5\" y1=\"271.5\" x2=\"732.54\" y2=\"271.5\""),
-            "plot is 732.04 wide (production's gridline runs -732.04 from the axis group): {svg}"
+            "plot is 732.04 wide (the gridline runs -732.04 from the axis group): {svg}"
         );
         assert!(
             svg.contains("<text x=\"750.19\" y=\"351.5\" text-anchor=\"end\""),
@@ -947,7 +930,7 @@ mod tests {
     }
 
     /// The mirror image of the right-axis test, at the left fixture's own
-    /// production slot (787.84 x 432): `labelAlign: "left"`, the same
+    /// the engine slot (787.84 x 432): `labelAlign: "left"`, the same
     /// `labelPadding: 17.64794921875`, labels `start`-anchored at local x
     /// -17.648 in a y-axis group at `translate(0.5,0.5)`, title at
     /// `translate(-27.64794921875,171) rotate(-90) translate(0,-2)`, view
@@ -958,7 +941,7 @@ mod tests {
         assert!(svg.contains("translate(55,50)"), "plot origin: {svg}");
         assert!(
             svg.contains("<line x1=\"0.5\" y1=\"271.5\" x2=\"715.34\" y2=\"271.5\""),
-            "plot is 714.84 wide (production's gridline runs 714.84 from the axis group): {svg}"
+            "plot is 714.84 wide (the gridline runs 714.84 from the axis group): {svg}"
         );
         assert!(
             svg.contains("<text x=\"-17.15\" y=\"351.5\" text-anchor=\"start\""),
@@ -991,7 +974,7 @@ mod tests {
     fn right_axis_own_side_align_without_domain_still_renders() {
         // Own-side align alone (no authored domain) never reaches
         // `measure_axis_to_vl`'s measuring branch -- `tick_values` is empty
-        // and `numeric_values(data, ())` is empty too, so production always
+        // and `numeric_values(data, ())` is empty too, so the engine always
         // falls back to the un-flipped default. The refusal gate must not
         // fire on align alone.
         let rows = serde_json::json!([{"amount": 1.0}, {"amount": 2.0}, {"amount": 3.0}]);
@@ -1015,9 +998,8 @@ mod tests {
 
     #[test]
     fn right_axis_own_side_align_with_domain_and_upper_case_still_renders() {
-        // `vl_field_maps.py`'s own-side-align branch short-circuits on an
-        // upper/lower `font.case` before it measures, so production stays
-        // on the un-flipped default there. The refusal gate must not fire.
+        // The own-side-align branch short-circuits on an upper/lower `font.case` before it
+        // measures, so it stays on the un-flipped default there. The refusal gate must not fire.
         let rows = serde_json::json!([{"amount": 1.0}, {"amount": 2.0}, {"amount": 3.0}]);
         let mut resolved = with_axis_y_labels_align_and_domain(
             minimal_valid_json(None, None, Some("right")),
@@ -1030,7 +1012,7 @@ mod tests {
 
     #[test]
     fn right_axis_own_side_align_with_domain_and_no_format_still_renders() {
-        // Without a concrete `labels.format` production has no candidate
+        // Without a concrete `labels.format` the engine has no candidate
         // labels to measure, so the measured branch is never taken.
         let rows = serde_json::json!([{"amount": 1.0}, {"amount": 2.0}, {"amount": 3.0}]);
         let mut resolved = with_axis_y_labels_align_and_domain(
@@ -1042,10 +1024,9 @@ mod tests {
         render_ok(resolved, rows);
     }
 
-    /// Production's histogram y encoding carries no `scale`
-    /// (`emitters/bar.py::_emit_histogram`), so an authored ascending pair
-    /// never reaches Vega: the count axis stays on `[0, d3_nice(0,
-    /// max_count, 10).1]` and the render is byte-identical with or without it.
+    /// The engine's histogram y encoding carries no `scale`, so an authored ascending pair never
+    /// reaches Vega: the count axis stays on `[0, d3_nice(0, max_count, 10).1]` and the render is
+    /// byte-identical with or without it.
     #[test]
     fn an_ascending_authored_y_domain_leaves_the_count_axis_alone() {
         let rows = serde_json::json!([{"amount": 1.0}, {"amount": 2.0}, {"amount": 3.0}]);
@@ -1056,12 +1037,9 @@ mod tests {
         assert_eq!(render_ok(resolved, rows), plain);
     }
 
-    /// Production's gutter estimate runs the authored pair through
-    /// `min(values)`/`max(values)` (`_measured_label_padding.py:321-325`, fed
-    /// the raw pair by `numeric_domain_bounds`, `tick_values.py:58`), so
-    /// `[20, 0]` measures exactly what `[0, 20]` does, and the count y-scale
-    /// never reads the pair: a descending pair renders its ascending twin's
-    /// SVG on either side, own-side aligned or not.
+    /// The engine's gutter estimate runs the authored pair through `min(values)`/`max(values)`, so
+    /// `[20, 0]` measures exactly what `[0, 20]` does, and the count y-scale never reads the pair:
+    /// a descending pair renders its ascending twin's SVG on either side, own-side aligned or not.
     #[test]
     fn a_descending_authored_y_domain_renders_its_ascending_twin() {
         for position in ["left", "right"] {

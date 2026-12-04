@@ -36,7 +36,7 @@ ALLOWED_OPEN: dict[str, str] = {
         "reads/writes the local .inspect-template-manifest.json state file for "
         "dct inspect template ejection tracking; not yet routed through Project"
     ),
-    "core/compile/sources/detection.py": (
+    "core/sources/detection.py": (
         "reads a dbt project's profiles.yml/dbt_project.yml off local disk "
         "during dbt source-type detection; not yet routed through Project"
     ),

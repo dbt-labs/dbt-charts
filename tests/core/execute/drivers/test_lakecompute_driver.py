@@ -13,20 +13,20 @@ from unittest.mock import patch
 
 import pytest
 
-from dbt_charts.core.compile.config import get_lakecompute_config
-from dbt_charts.core.compile.models.source import (
-    LakeComputeApiKeySource,
-    LakeComputeFivetranSource,
-    LakeComputeOktaSource,
-    LakeComputeSourceBase,
-    LakeComputeTokenSource,
-)
+from dbt_charts.core.config import get_lakecompute_config
 from dbt_charts.core.execute.backends.dbt_adapter_factory import (
     AdapterNotInstalledError,
 )
 from dbt_charts.core.execute.drivers.lakecompute import (
     lakecompute_db_kwargs,
     open_lakecompute,
+)
+from dbt_charts.core.sources.models import (
+    LakeComputeApiKeySource,
+    LakeComputeFivetranSource,
+    LakeComputeOktaSource,
+    LakeComputeSourceBase,
+    LakeComputeTokenSource,
 )
 
 _DEFAULT_URL = get_lakecompute_config().default_base_url

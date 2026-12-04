@@ -1,4 +1,4 @@
-//! A support strip over one horizontal bar plot: production's column block beside the plot (`attach_support_table_columns`), one
+//! A support strip over one horizontal bar plot: the column block beside the plot (`attach_support_table_columns`), one
 //! column per entry, a cell on each category band and a header row above. The block stands between the category labels and the
 //! plot on the labels' side, where it widens the labels' padding by its footprint, or past the plot on the far side. The plot is
 //! padded around it ([`crate::plot::pad`]): its view width is the card's less what stands beside it.
@@ -101,7 +101,7 @@ impl<'a> BlockPlan<'a> {
 }
 
 /// `plan`'s plot padded to land on `cell`, the card's width corrected to leave the plot its readability floor. `axes_at` is the ink
-/// the axes reach past a plot of the size it is given and `title_at` the title block production draws over a plot of the width it
+/// the axes reach past a plot of the size it is given and `title_at` the title block drawn over a plot of the width it
 /// is given, which rises over the block's header.
 pub(crate) fn pad_block(
     plan: &BlockPlan<'_>,

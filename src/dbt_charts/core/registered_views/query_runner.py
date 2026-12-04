@@ -28,11 +28,11 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.normalize.queries import normalize_query
-from dbt_charts.core.compile.template.query_result import QueryResult
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute.cache_backend import CacheHit, ResultRows
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.query.queries import normalize_query
+from dbt_charts.core.template.query_result import QueryResult
 
 if TYPE_CHECKING:
     from dbt_charts.core.execute.cache_backend import QueryResultCache

@@ -1,4 +1,4 @@
-//! `core/compile/models/board/`: the board, root and nested.
+//! The board, root and nested.
 //!
 //! A board is [`Board`], the root, or a [`NestedBoard`] placed in a parent's layout;
 //! both hold a [`BoardBody`]. What only a root can say lives on `Board`: its own pixel
@@ -25,7 +25,7 @@ pub mod value;
 
 use crate::cache::CacheLayer;
 use crate::chart::Chart;
-use crate::facet::{DisplayText, Markdown};
+use crate::facet::{AbsoluteAlias, DisplayText, Markdown};
 use crate::ids::{BoardId, ChartId};
 use crate::names::ThemeName;
 use crate::primitives::BoardLinks;
@@ -72,6 +72,7 @@ pub struct BoardDetails {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(
     constraint(at_most_one_of(theme, extends)),
+    constraint(not_null(theme, message = "theme must be a theme name string, got None")),
     constraint(at_least_one_of(
         rows,
         cols,
@@ -109,7 +110,7 @@ pub struct BoardBody {
     pub incremental: Option<Incremental>,
     /// Named inputs that parameterize queries; each renders as a control unless it sets
     /// `visible: false`.
-    #[model(fill = fill_empty)]
+    #[model(fill = fill_empty, merge = deep)]
     pub variables: IndexMap<String, Variable>,
     /// Named result sets the charts draw from. Normalize hoists every inline query, and every
     /// nested board's, into this map.
@@ -134,14 +135,14 @@ pub struct BoardBody {
     pub id: BoardId,
     /// Appearance overrides for this board (background, border, and more). Most fields this board
     /// or an ancestor board explicitly authors cascade to nested child boards.
-    #[model(absent = "the theme's style applies")]
+    #[model(absent = "the theme's style applies", role = patch)]
     pub style: Option<Box<Style>>,
     /// Themes or board files to inherit; the last one wins. A bare name is a built-in
     /// theme; write `./` before a file path (`./_brand.yml`). One name or a list.
-    #[model(directive, absent = "inherits nothing beyond the project's meta.yml")]
+    #[model(directive, role = extends, absent = "inherits nothing beyond the project's meta.yml")]
     pub extends: Option<Extends>,
     /// Built-in theme name; shorthand for `extends: <name>`. Both is an error.
-    #[model(directive, absent = "no theme named")]
+    #[model(directive, role = extends_shorthand, absent = "no theme named")]
     pub theme: Option<ThemeName>,
 }
 
@@ -154,7 +155,7 @@ pub struct Board {
     /// Additional URLs that redirect (302) to this board's canonical file-path URL; each
     /// entry starts with `/`.
     #[model(fill = fill_empty)]
-    pub aliases: Vec<String>,
+    pub aliases: Vec<AbsoluteAlias>,
     /// The latest released schema version this file was last migrated to, written by
     /// `dct migrate` only (authored as `_schema_version`). Informational.
     #[model(directive, absent = "never migrated")]

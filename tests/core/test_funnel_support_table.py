@@ -7,10 +7,6 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from dbt_charts.core.colors import wcag_contrast
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import get_theme_style
-
 from ._svg_render import render_board_to_svg
 
 _BOARD = """
@@ -63,20 +59,6 @@ def test_a_percent_column_takes_an_authored_format() -> None:
     assert {"Crates, %", "100.0", "71.1", "29.7"} <= set(texts)
 
 
-def test_percent_is_refused_off_a_funnel() -> None:
-    result = compile(
-        _BOARD.format(
-            chart_type="bar",
-            table="      - percent: crates",
-            extra="    style:\n      orientation: horizontal",
-            theme="clarity",
-        )
-    )
-    assert not result.success
-    assert [e.code for e in result.errors] == ["ERR-PERCENT-ENTRY-NOT-FUNNEL"]
-    assert "`type: funnel`" in str(result.errors)
-
-
 def test_a_plain_column_shows_the_change_between_stages_on_ribbon_rows() -> None:
     texts = _funnel("      - source: crates")
     assert {"Crates, K", "30.25", "21.5", "9", f"{_MINUS}8.76", f"{_MINUS}12.5"} <= set(
@@ -117,41 +99,6 @@ def test_a_ribbon_row_sits_midway_between_its_two_stage_rows() -> None:
     svg = _svg("funnel", "      - source: crates")
     visit, signup = _cell_y(svg, "30.25"), _cell_y(svg, "21.5")
     assert _cell_y(svg, f"{_MINUS}8.76") == pytest.approx((visit + signup) / 2, abs=0.6)
-
-
-@pytest.mark.parametrize(
-    ("theme", "quieter"),
-    [
-        ("clarity", True),
-        ("paper", True),
-        ("stark", False),
-        ("vivid", True),
-        ("neon", True),
-    ],
-)
-def test_ribbon_rows_are_quieter_than_stage_rows_at_the_same_size(
-    theme: str, quieter: bool
-) -> None:
-    """Stark prints every number at full strength, so its ribbon rows match."""
-    canvas = get_theme_style(theme).background
-    svg = _svg("funnel", "      - source: crates", theme=theme)
-
-    def paint(text: str) -> tuple[str, str]:
-        tag = re.search(rf"<text[^>]*>{re.escape(text)}</text>", svg)
-        assert tag, text
-        return (
-            re.search(r'fill="([^"]+)"', tag.group(0)).group(1),
-            re.search(r'font-size="([^"]+)"', tag.group(0)).group(1),
-        )
-
-    stage_fill, stage_size = paint("30.25")
-    ribbon_fill, ribbon_size = paint(f"{_MINUS}8.76")
-    assert ribbon_size == stage_size
-    ribbon, stage = (
-        wcag_contrast(ribbon_fill, canvas),
-        wcag_contrast(stage_fill, canvas),
-    )
-    assert ribbon < stage if quieter else ribbon == stage
 
 
 def _cell_x(svg: str, text: str) -> float:

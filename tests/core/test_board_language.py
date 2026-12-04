@@ -9,8 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from dbt_charts import _engine
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.primitives import LanguageCode, Regional
+from dbt_charts.core.models.primitives import LanguageCode, Regional
 
 
 def _regional(**fields: object) -> Regional:
@@ -79,12 +78,3 @@ rows:
 {textwrap.indent(nested, "      ")}
     text: Hi
 """
-
-
-def test_a_nested_language_is_compared_resolved() -> None:
-    same = compile(_nested("locale:\n  time: de-DE", "language: de"))
-    assert same.success
-    differs = compile(_nested("locale:\n  time: de-DE", "language: fr"))
-    (error,) = differs.errors
-    assert error.fields["authored"] == "language: fr"
-    assert error.fields["root"] == "language: de"

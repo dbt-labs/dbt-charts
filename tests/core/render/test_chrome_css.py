@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.theme_chrome import theme_chrome
+from dbt_charts.core.engine.theme_chrome import theme_chrome
 from dbt_charts.core.render.chrome_css import (
     chrome_css_variables,
     theme_to_css,

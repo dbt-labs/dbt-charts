@@ -1,4 +1,4 @@
-//! `chart/authored/pie.py`: pie and donut charts.
+//! Pie and donut charts.
 
 use super::{PatternChannelField, RadialChartFields, TooltipFields};
 use crate::style::pie::PieChartStyle;
@@ -18,6 +18,6 @@ pub struct PieChart {
     #[flatten]
     pub pattern: PatternChannelField,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: PieChartStyle,
 }

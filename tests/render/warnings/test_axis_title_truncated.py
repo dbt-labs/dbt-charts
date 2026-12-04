@@ -1,174 +1,35 @@
-"""Tests for the WARN_AXIS_TITLE_TRUNCATED render-warning detector.
+"""WARN_AXIS_TITLE_TRUNCATED reaches the board render result.
 
-Detection rule: fires when an axis title is pre-wrapped to ≤2 lines and the
-text had to be cut with an ellipsis — either because the authored title ran
-past two wrapped lines at the given extent, or because a single word was wider
-than the budget and got cut to fit. The truncation fact is recorded by the
-single wrap site (the engine's axis-title wrap); no re-measurement
-occurs downstream.
+The engine fires it when an axis title is pre-wrapped to two lines and the text
+still had to be cut with an ellipsis — either because the authored title ran past
+two wrapped lines at the given extent, or because a single word was wider than
+the budget.
 
-The warning path and message reference the AUTHORED field name ("x_label" /
-"y_label") so the squiggle lands on the YAML line the author actually wrote —
-a horizontal bar swaps VL channels (authored y_label renders on VL x), but the
-warning still names "y_label".
+The warning path references the AUTHORED field name ("x_label" / "y_label") so
+the squiggle lands on the YAML line the author actually wrote — a horizontal bar
+swaps the drawn axes, but the warning still names "y_label".
 """
 
 from __future__ import annotations
 
-from typing import Any
-
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.diagnostics import WARN_AXIS_TITLE_TRUNCATED
+from dbt_charts.core.sources.models import (
     DuckDBSourceConfig,
     ResolvedSourceConfig,
 )
-from dbt_charts.core.diagnostics import WARN_AXIS_TITLE_TRUNCATED
-from dbt_charts.core.render.warnings import axis_title_truncated as detector
-from dbt_charts.core.render.warnings.base import WarningContext
 
 from ..._scripted_env import ScriptedBackend, scripted_env
 
 _EXAMPLES_DB: dict[str, ResolvedSourceConfig] = {
     "examples_db": DuckDBSourceConfig(type="duckdb", path=":memory:")
 }
-from ...core._board_utils import make_test_resolved_chart
-
-# A title long enough to exceed two wrapped lines at a narrow extent.
-_VERY_LONG = (
-    "Connections Timeline Count Connections Observed Across All Categories "
-    "Over The Past Twelve Months"
-)
-# A short title that fits in one line at normal extents.
-_SHORT = "Revenue"
-
-
-def _make_ctx(
-    chart: Any,
-    rows: list[dict[str, Any]],
-    truncations: dict[str, list[tuple[str, str]]] | None = None,
-) -> WarningContext:
-    resolved = make_test_resolved_chart(chart, rows)
-    return WarningContext(
-        chart_results={resolved.id: rows},
-        geometry_warnings={
-            chart_id: {
-                WARN_AXIS_TITLE_TRUNCATED.code: [
-                    {
-                        "chart_id": chart_id,
-                        "authored_field": field,
-                        "authored_text": text,
-                    }
-                    for field, text in cuts
-                ]
-            }
-            for chart_id, cuts in (truncations or {}).items()
-        },
-    )
-
-
-# ── truncation-fact threading ─────────────────────────────────────────────────
-
-
-# ── detector output ───────────────────────────────────────────────────────────
-
-
-def test_detector_fires_on_truncated_y_title() -> None:
-    """Over-long y title → exactly one warning naming chart_id, authored field, text."""
-    from dbt_charts.core.compile.models.chart.normalized import BarChart
-
-    chart = BarChart(
-        id="c1", type="bar", query_name="q", x="month", y="revenue", y_label=_VERY_LONG
-    )
-    rows = [{"month": "Jan", "revenue": 10}]
-    truncations = {"c1": [("y_label", _VERY_LONG)]}
-    ctx = _make_ctx(chart, rows, truncations)
-    warnings = detector.detect(ctx)
-
-    assert len(warnings) == 1
-    w = warnings[0]
-    assert w.code == WARN_AXIS_TITLE_TRUNCATED.code
-    assert w.chart == "c1"
-    assert "c1" in w.message
-    assert "y_label" in w.message
-    assert _VERY_LONG in w.message
-    assert w.path == "charts.c1.y_label"
-
-
-def test_detector_fires_on_truncated_x_title() -> None:
-    """Over-long x title → exactly one warning naming chart_id, authored field, text."""
-    from dbt_charts.core.compile.models.chart.normalized import BarChart
-
-    chart = BarChart(
-        id="c2", type="bar", query_name="q", x="month", y="revenue", x_label=_VERY_LONG
-    )
-    rows = [{"month": "Jan", "revenue": 10}]
-    truncations = {"c2": [("x_label", _VERY_LONG)]}
-    ctx = _make_ctx(chart, rows, truncations)
-    warnings = detector.detect(ctx)
-
-    assert len(warnings) == 1
-    w = warnings[0]
-    assert w.code == WARN_AXIS_TITLE_TRUNCATED.code
-    assert "c2" in w.message
-    assert "x_label" in w.message
-    assert _VERY_LONG in w.message
-    assert w.path == "charts.c2.x_label"
-
-
-def test_detector_silent_on_clean_wrap() -> None:
-    """A title that fits within two lines → no warning."""
-    from dbt_charts.core.compile.models.chart.normalized import BarChart
-
-    chart = BarChart(
-        id="c3", type="bar", query_name="q", x="month", y="revenue", y_label=_SHORT
-    )
-    rows = [{"month": "Jan", "revenue": 10}]
-    ctx = _make_ctx(chart, rows, {})  # no truncations
-    assert detector.detect(ctx) == []
-
-
-def test_detector_produces_one_warning_per_truncated_axis() -> None:
-    """Both x and y truncated → two warnings, one per authored field."""
-    from dbt_charts.core.compile.models.chart.normalized import BarChart
-
-    chart = BarChart(
-        id="c4",
-        type="bar",
-        query_name="q",
-        x="month",
-        y="revenue",
-        x_label=_VERY_LONG,
-        y_label=_VERY_LONG,
-    )
-    rows = [{"month": "Jan", "revenue": 10}]
-    truncations = {
-        "c4": [
-            ("x_label", _VERY_LONG),
-            ("y_label", _VERY_LONG),
-        ]
-    }
-    ctx = _make_ctx(chart, rows, truncations)
-    warnings = detector.detect(ctx)
-    assert len(warnings) == 2
-    paths = {w.path for w in warnings}
-    assert paths == {"charts.c4.x_label", "charts.c4.y_label"}
-
-
-# ── horizontal bar: warning names authored field, not VL channel ──────────────
-
-
-# ── end-to-end wiring test (HIGH-3) ──────────────────────────────────────────
 
 
 def test_render_dashboard_fires_warning_for_truncated_axis_title(
     tmp_path, local_project
 ) -> None:
-    """render_dashboard wires axis_title_truncations into the warning pipeline.
-
-    This is the wiring test: disabling the axis_title_truncations pass-through
-    in renderer.py would leave this test failing even though all unit tests pass.
-    A board with an over-long y_label → WARN_AXIS_TITLE_TRUNCATED in result.warnings.
-    A board with a short y_label → no WARN_AXIS_TITLE_TRUNCATED.
-    """
+    """A board with an over-long y_label → WARN_AXIS_TITLE_TRUNCATED in
+    result.warnings, anchored on the authored key; a short y_label → none."""
 
     from dbt_charts.core.board import render_dashboard
     from dbt_charts.core.project import InMemoryBoard
@@ -212,11 +73,11 @@ rows:
     assert WARN_AXIS_TITLE_TRUNCATED.code in codes, (
         f"Expected WARN_AXIS_TITLE_TRUNCATED in warnings, got: {codes}"
     )
+    vertical = [w for w in result.warnings if w.code == WARN_AXIS_TITLE_TRUNCATED.code]
+    assert {w.path for w in vertical} == {"charts.c.y_label"}
 
-    # A horizontal bar renders the authored y_label on the VL x channel; the
-    # warning must still point at the authored key. This pins the
-    # x_authored_field/y_authored_field mapping in bar._emit_horizontal —
-    # removing those kwargs flips the path to charts.c.x_label and fails here.
+    # A horizontal bar draws the authored y_label on the horizontal axis; the
+    # warning must still point at the authored key, not at charts.c.x_label.
     horizontal_board = InMemoryBoard(
         f"""
 source: examples_db
@@ -288,7 +149,7 @@ rows:
 def test_truncated_titles_warn_once_per_chart_and_field(
     tmp_path, local_project
 ) -> None:
-    """A chart renders once to size and once to paint; only the paint speaks."""
+    """A chart is measured more than once; each cut field still warns once."""
 
     from dbt_charts.core.board import render_dashboard
     from dbt_charts.core.diagnostics import WARN_CHART_TITLE_TRUNCATED

@@ -39,6 +39,11 @@ pub enum SchemaError {
     },
     /// The root is not a struct.
     RootNotStruct(&'static str),
+    /// `explicit` names a tag the enum has no variant for.
+    ExplicitTagUnknown {
+        model: &'static str,
+        tag: &'static str,
+    },
     /// `default_empty` on a scalar, enum or facet: only a map, a list or a model has an empty value.
     DefaultEmptyNotAContainer {
         model: &'static str,
@@ -254,6 +259,7 @@ fn lower_model(
             string_pattern: info.string_pattern,
             shorthand_items: info.shorthand_items.map(lower_items).transpose()?,
             complete: info.complete,
+            bare_number: info.bare_number,
             read_under: info.read_under,
         },
         ModelKind::Tagged(tag) => {
@@ -268,6 +274,16 @@ fn lower_model(
                 }
                 variants.push((v.name, ty));
             }
+            if let Some(tag) = info
+                .tag_explicit
+                .iter()
+                .find(|t| !variants.iter().any(|(v, _)| v == *t))
+            {
+                return Err(SchemaError::ExplicitTagUnknown {
+                    model: info.name,
+                    tag,
+                });
+            }
             let mut spellings: Vec<&'static str> = variants.iter().map(|(t, _)| *t).collect();
             spellings.sort_unstable();
             let tag_field = SchemaField {
@@ -279,6 +295,8 @@ fn lower_model(
             };
             Body::Tagged {
                 tag,
+                inferred: info.tag_inferred,
+                explicit: info.tag_explicit,
                 tag_field,
                 variants,
             }

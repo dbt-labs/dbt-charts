@@ -2,16 +2,14 @@
 the real render pipeline, instead of piling every label onto the domain
 edges or silently dropping some with no signal.
 
-Proves the full seam — compile -> render() -> RenderResult.warnings — not a
-hand-built WarningContext, matching the pattern in
-``test_table_overflow_warning_e2e.py``.
+Proves the full seam — board text -> render() -> RenderResult.warnings, matching
+the pattern in ``test_table_overflow_warning_e2e.py``.
 """
 
 from __future__ import annotations
 
 import re
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -32,9 +30,7 @@ def _rows() -> list[dict[str, object]]:
     return rows
 
 
-def _make_executor(
-    board: object, query_registry: object, rows: list[dict[str, object]]
-):
+def _make_executor(board: str, rows: list[dict[str, object]]) -> Run:
     mock_registry = scripted_env(ScriptedBackend(rows))
     return Run(board, env=mock_registry)
 
@@ -116,11 +112,9 @@ rows:
 
 
 def test_cramped_rail_warns_and_folds_the_rest_into_plus_n_more() -> None:
-    result = compile(_CRAMPED)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows())
+    executor = _make_executor(_CRAMPED, _rows())
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = {w.code for w in render_result.warnings}
     assert _CODE in codes, (
@@ -149,11 +143,9 @@ def test_cramped_rail_warns_and_folds_the_rest_into_plus_n_more() -> None:
 
 
 def test_roomy_rail_silent() -> None:
-    result = compile(_ROOMY)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows())
+    executor = _make_executor(_ROOMY, _rows())
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = {w.code for w in render_result.warnings}
     assert _CODE not in codes
@@ -165,11 +157,9 @@ def test_cramped_rail_warns_via_chart_root_height() -> None:
     The engine raises the warning from the chart's final layout, whichever
     height the author set.
     """
-    result = compile(_CRAMPED_CHART_ROOT_HEIGHT)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows())
+    executor = _make_executor(_CRAMPED_CHART_ROOT_HEIGHT, _rows())
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = {w.code for w in render_result.warnings}
     assert _CODE in codes, (
@@ -235,11 +225,10 @@ rows:
 def test_a_clustered_rail_keeps_the_isolated_and_bottom_labels_and_folds_the_rest() -> (
     None
 ):
-    result = compile(_LOCAL_OVERFLOW)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _clustered_rows())
+    executor = _make_executor(_LOCAL_OVERFLOW, _clustered_rows())
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    # A live page folds the cluster into "+N more"; a static render draws a legend instead.
+    render_result = render(executor.ctx, executor.ledger, format="html")
 
     rail_warnings = [
         w for w in render_result.warnings if w.code in {_CODE, _OVERFLOW_CODE}
@@ -326,11 +315,9 @@ def test_cols_alignment_stretch_does_not_leave_a_stale_overflow() -> None:
     stretched `trend` to match `filler`'s 900px must not leak into
     RenderResult.warnings once the final, shipped render actually fits.
     """
-    result = compile(_COLS_ALIGNMENT_STRETCHES_TO_FIT)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _stretched_rows())
+    executor = _make_executor(_COLS_ALIGNMENT_STRETCHES_TO_FIT, _stretched_rows())
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = {w.code for w in render_result.warnings}
     assert _CODE not in codes, (
@@ -369,8 +356,6 @@ rows:
 
 
 def test_a_wide_bars_more_node_lists_the_display_names_of_the_folded_measures() -> None:
-    result = compile(_WIDE_BAR)
-    assert result.success and result.board is not None, result.errors
     rows: list[dict[str, object]] = [
         {
             "month": "2024-01-01",
@@ -382,9 +367,9 @@ def test_a_wide_bars_more_node_lists_the_display_names_of_the_folded_measures() 
             "units_voided": 50.0,
         }
     ]
-    executor = _make_executor(result.board, result.query_registry, rows)
+    executor = _make_executor(_WIDE_BAR, rows)
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     assert render_result.output is not None
     more = re.search(r'data-dbt-more-series="([^"]*)"', render_result.output)

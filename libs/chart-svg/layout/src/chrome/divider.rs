@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 /// A separator line's resolved style — `DividerStyle`
-/// (`compile/models/primitives.py`): whether it draws, its color and width, and
+/// (`core/models/primitives.py`): whether it draws, its color and width, and
 /// an optional dash pattern in pixels ("6 3"; unset is solid). Every slot is
 /// complete in every theme, so nothing here has a default: a payload missing a
 /// key refuses by name rather than drawing a guessed line.
@@ -25,8 +25,7 @@ pub struct GappedDivider {
     pub gap: f64,
 }
 
-/// Production compiles a divider's dash pattern to space-joined numbers
-/// (`DividerStyle._dasharray_is_numbers`); anything else is a stale payload.
+/// A divider's dash pattern is space-joined numbers; anything else is a stale payload.
 fn de_dasharray<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let dasharray: Option<String> = Option::deserialize(d)?;
     if let Some(pattern) = &dasharray {
@@ -40,8 +39,7 @@ fn de_dasharray<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>
 }
 
 impl Divider {
-    /// ` stroke-dasharray="…"` for a line production draws itself
-    /// (`svg_utils.divider_dash_attr`): the compiled pattern fitted to the
+    /// ` stroke-dasharray="…"` for a line drawn here: the compiled pattern fitted to the
     /// line's `length`, `""` when solid.
     pub fn dash_attr(&self, length: f64) -> String {
         match &self.dasharray {

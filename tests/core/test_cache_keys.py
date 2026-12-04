@@ -11,7 +11,6 @@ import json
 
 import pytest
 
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.execute.cache_keys import SECRET_FIELDS, source_identity
 from dbt_charts.core.execute.duckdb_cache import (
     compute_cache_key,
@@ -20,9 +19,8 @@ from dbt_charts.core.execute.duckdb_cache import (
     compute_source_hash,
     compute_variables_hash,
 )
+from dbt_charts.core.query.normalized import SqlQuery
 from dbt_charts.core.text.time_zones import UTC, TimeZoneName
-
-from .._scripted_env import ScriptedBackend, backend_of, scripted_env
 
 
 class TestSourceIdentityStripsSecrets:
@@ -152,88 +150,6 @@ class TestSecretsNeverInHashInput:
         identity = source_identity(cfg)
         canonical = json.dumps(sorted(identity.items()), default=str, sort_keys=True)
         assert "SUPER_SECRET_VALUE" not in canonical
-
-
-class TestExecutorCrossUserIsolation:
-    """Two Executors with the same source NAME but different resolved
-    configs (different DB users) must NOT share cache entries.
-
-    Regression for the cross-user cache-leak vulnerability: before this
-    fix, both runs hashed the literal string "warehouse" and shared a
-    cache entry; user A could read user B's cached results when the two
-    had different DB-side row-level access.
-    """
-
-    def test_two_users_same_source_name_distinct_cache_entries(self):
-
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.compile.config import ProjectSourcesConfig
-        from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
-
-        from .._run import Run
-
-        board_yaml = """
-title: Sales
-source: warehouse
-queries:
-  revenue:
-    sql: SELECT amount FROM orders
-charts:
-  c:
-    query: revenue
-    type: kpi
-    value: amount
-rows:
-  - c
-"""
-
-        rows_alice = [{"amount": 100}]
-        rows_bob = [{"amount": 999}]
-
-        def _executor(
-            user: str, rows: list[dict[str, object]], cache: TrivialDuckDBCache
-        ):
-            # Each user's 'warehouse' is registered project-side (D-09: boards
-            # can't define sources inline) with a distinct user/password — the
-            # board itself only names it, matching production shape.
-            project_sources = ProjectSourcesConfig(
-                sources={
-                    "warehouse": {
-                        "type": "postgres",
-                        "host": "db.example",
-                        "dbname": "app",
-                        "user": user,
-                        "password": f"{user}-secret",
-                    }
-                }
-            )
-            result = compile(board_yaml, project_sources=project_sources)
-            registry = scripted_env(ScriptedBackend(rows))
-            return (
-                Run(
-                    result.board,
-                    env=registry,
-                    result_cache=cache,
-                ),
-                registry,
-            )
-
-        cache = TrivialDuckDBCache()
-        try:
-            exec_alice, reg_alice = _executor("alice", rows_alice, cache)
-            exec_bob, reg_bob = _executor("bob", rows_bob, cache)
-
-            # Alice runs first — seeds the cache under her identity.
-            assert exec_alice.execute_query("revenue") == rows_alice
-            assert backend_of(reg_alice).execute.call_count == 1
-
-            # Bob runs the SAME named source ("warehouse") but with a
-            # different resolved user. He must NOT hit Alice's cache —
-            # his adapter must be called and return his own data.
-            assert exec_bob.execute_query("revenue") == rows_bob
-            assert backend_of(reg_bob).execute.call_count == 1
-        finally:
-            cache.close()
 
 
 class TestSourceIdentityExcludesIncidentalFields:

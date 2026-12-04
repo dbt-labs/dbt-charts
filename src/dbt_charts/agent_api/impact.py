@@ -17,10 +17,10 @@ from pydantic import BaseModel, ConfigDict
 
 from dbt_charts import _engine
 from dbt_charts.core.column_refs import extract_base_column_refs
-from dbt_charts.core.compile.engine import engine_compile, refusal_diagnostics
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.host_facts import parse_host_facts
 from dbt_charts.core.diagnostics.codes_compile import ERR_PROJECT_FILE_UNREADABLE
+from dbt_charts.core.engine.compile import engine_compile, refusal_diagnostics
+from dbt_charts.core.engine.host_facts import parse_host_facts
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.inspect.manifest_utils import (
     INSPECT_TEMPLATE_MANIFEST,
 )

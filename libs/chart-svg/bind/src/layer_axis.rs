@@ -1,4 +1,4 @@
-//! A layer's own value axis (`axis_y`), shared by every base a layer stands on (`_layers.py`'s axis code, chart-renderer's
+//! A layer's own value axis (`axis_y`), shared by every base a layer stands on (chart-renderer's
 //! `YSides`, `ScaledLayer::axis`, `DualAxisTitles`).
 //!
 //! Once any layer pins `axis_y.position`, every layer owns a scale and an axis (`resolve.scale.y: independent`): a pinned one on
@@ -96,7 +96,7 @@ pub fn merge_cuts(found: &mut Vec<Diagnostic>) {
     *found = merged;
 }
 
-/// `layer_data_outside_domain.py`: one warning per layer whose clipped own domain hides some of its values, anchored on that domain.
+/// `layer_data_outside_domain`: one warning per layer whose clipped own domain hides some of its values, anchored on that domain.
 pub fn outside_domain_warnings(chart_id: &str, layers: &[Own<'_>]) -> Vec<Diagnostic> {
     layers
         .iter()
@@ -155,7 +155,7 @@ pub fn refused_cuts(chart_id: &str, chart: &board_model::chart::Chart, base_doma
     Ok(found)
 }
 
-/// A series whose drawn band is under this share of the shared axis is crushed (`layered_chart_shared_y_axis_scale_mismatch.py`).
+/// A series whose drawn band is under this share of the shared axis is crushed (`layered_chart_shared_y_axis_scale_mismatch`).
 const CRUSHED_REACH: f64 = 0.06;
 
 /// One y series a layered chart compares: where it was authored, its column and the lowest and highest of its values.
@@ -167,7 +167,7 @@ pub struct YSeries {
 }
 
 /// The series' place on the shared axis: the one whose drawn band (zero to its values, clipped to the axis) is the smallest share of
-/// the axis `domain` gives the series' joint extent, when it is under [`CRUSHED_REACH`] (`layered_chart_shared_y_axis_scale_mismatch.py`'s rule). The comparison axis always
+/// the axis `domain` gives the series' joint extent, when it is under [`CRUSHED_REACH`] (`layered_chart_shared_y_axis_scale_mismatch`'s rule). The comparison axis always
 /// includes zero: a series is crushed by its magnitude against the other, never by how close it sits to a zoomed axis's floor.
 pub fn crushed_series(chart_id: &str, series: &[YSeries], domain: impl Fn((f64, f64)) -> Option<(f64, f64)>) -> Option<Diagnostic> {
     if series.len() < 2 {
@@ -210,7 +210,7 @@ pub fn crushed_series(chart_id: &str, series: &[YSeries], domain: impl Fn((f64, 
     )
 }
 
-/// `layered_chart_shared_y_axis_scale_mismatch.py`: a layered chart whose y series all share the base's scale, one crushed on it
+/// `layered_chart_shared_y_axis_scale_mismatch`: a layered chart whose y series all share the base's scale, one crushed on it
 /// ([`crushed_series`]). A series is its query and column (`base` is the chart's own `y:` over its rows, absent for a wide
 /// `y: [..]`; two layers on one query and column are one series); the axis is `domain`'s.
 pub fn shared_scale_mismatch(chart_id: &str, base: Option<(&Dataset, &str)>, layers: &[(Layer<'_>, &Dataset)], chart_query: Option<&ChartQuery>, domain: &ValueDomain) -> Option<Diagnostic> {
@@ -250,7 +250,7 @@ pub fn numeric_cell(cell: &serde_json::Value) -> Option<f64> {
     }
 }
 
-/// `layer_data_outside_domain.py` for a chart that failed after its data ran: production's detector reads the rows and the authored
+/// `layer_data_outside_domain` for a chart that failed after its data ran: the engine's detector reads the rows and the authored
 /// domains, not a drawing, so a layer whose clipped own domain hides some of its values still warns. One warning per such layer.
 pub fn outside_domain_of_rows(chart_id: &board_model::ids::ChartId, public_id: &str, layers: &[Layer<'_>], base: &Dataset, run: &crate::run::RunResult) -> Result<Vec<Diagnostic>, Diagnostic> {
     if !pins_a_side(layers) {
@@ -291,7 +291,7 @@ pub fn declared(board: &Board, chart_query: Option<&QueryId>, layer: Layer<'_>, 
 }
 
 /// The format a layer prints its values in where it authors its own `axis_y.labels.format` or its query declares one for its `y:`
-/// column (`_layers.py`'s `axis_format`): the authored over the declared, voted over `values` (its hover's `voted`, its axis' none);
+/// column (`axis_format`): the authored over the declared, voted over `values` (its hover's `voted`, its axis' none);
 /// neither leaves the base's.
 pub fn own_format(p: &Prelude<'_>, layer: Layer<'_>, declared: Option<&AuthoredFormat>, values: &[f64]) -> Result<Option<ResolvedFormat>, Diagnostic> {
     let authored = layer.base().axis_y.as_ref().and_then(|axis| axis.labels.as_ref()).and_then(|labels| labels.format.as_ref());
@@ -370,7 +370,7 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
     // The layer stands on a side of its own, so it is labeled by that edge's facts, not the base's.
     let (format, composed, texts) = match own_format(p, own.layer, own.declared, &[])? {
         Some(format) => {
-            // The resolved format, an alias's affix and sign included, is what production's validation reads.
+            // The resolved format, an alias's affix and sign included, is what the engine's validation reads.
             if !format.prefix.is_empty() && format.sign_placement == Some(crate::formats::SignPlacement::BeforePrefix) && format.repeat == Some(crate::formats::Repeat::Anchor) {
                 return Err(diag::err_format_sign_before_anchored_prefix(format!("charts.{}.layers[{index}].axis_y.labels.format", placed.public_id)));
             }
@@ -401,8 +401,8 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
     let scale = layers::own_scale((bounds, authored_domain), &ticks, texts, name.to_string(), format, composed, labeling).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
     let mut style = template.clone();
     style.side = side;
-    // Production paints the layer's tick labels as `ScaledLayer::axis` makes them: no `labels.expr` rewrite, no flush.
-    // Production's layer ladder is a handful of d3 ticks and every one draws: no `parity_visible` thinning
+    // The engine paints the layer's tick labels as `ScaledLayer::axis` makes them: no `labels.expr` rewrite, no flush.
+    // The engine's layer ladder is a handful of d3 ticks and every one draws: no `parity_visible` thinning
     // (`union_axis_ink`), so no gap between two labels is too small.
     if let Some(labels) = style.labels.as_mut() {
         labels.expr = None;

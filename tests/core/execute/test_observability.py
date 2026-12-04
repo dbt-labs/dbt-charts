@@ -15,13 +15,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.env import make_exec_env
 from dbt_charts.core.execute.observability import WarehouseObserver, notify_observers
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.query.normalized import SqlQuery
 
 _TEST_DB_SOURCES = ProjectSourcesConfig(
     sources={"test_db": {"type": "duckdb", "path": ":memory:"}}

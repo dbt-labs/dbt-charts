@@ -1,4 +1,4 @@
-//! A layer's value labels as production draws them (`layers.rs`: `LayerLabelStyle`, `layer_value_labels`): one caption per
+//! A layer's value labels (`layers.rs`: `LayerLabelStyle`, `layer_value_labels`): one caption per
 //! valued row at its fixed spot beside the datum, with no collision or thinning, drawn after the layer's marks. The ink of
 //! each caption joins the plot's fit. Every layered family places its datums and calls this: the captions, their ink and
 //! their nodes are one law.
@@ -16,7 +16,7 @@ use crate::plot::annotation::DataMark;
 use crate::plot::bar_labels::{ground_at, knockout_ink, label_node, label_spot, weight_value, LabelFace, LabelSide, LabelSpot, Outside};
 use crate::plot::annotation::intersection;
 use crate::plot::placement::{CaptionSpot, LABEL_PAD};
-use crate::text_ink::text_ink;
+use crate::text_ink::{numeral_shift, slide_within, text_ink};
 use crate::vega_bounds::Bounds;
 
 /// One caption of a layer, placed at its datum's pixel.
@@ -27,6 +27,9 @@ pub struct Caption {
     pub text: String,
     pub aria: Option<String>,
     pub spot: CaptionSpot,
+    /// How far the caption slides off `spot` so its digits stand under its datum, held to the room the fit reserved: `inks` stay
+    /// where the fit read them.
+    pub slide: f64,
     pub width: f64,
     pub color: String,
     /// The datum's link, which wraps its caption.
@@ -46,7 +49,7 @@ pub fn edged_x(center: f64, bandwidth: f64, edge: Option<f64>, horizontal: bool)
 /// The captions of panel `panel` of `labels` over its `datums`, in datum order: `datum_at` answers a panel datum's pixel and the ink its marks
 /// paint (what a `series` caption takes). On a step line's `plateau` bands, a `left` or `right` caption anchors at its band's edge,
 /// and falls back to `top` on the first or last band, which has no room on that side (`CaptionSpot::of`).
-pub fn captions(labels: &LayerLabels, (panel, datums): (usize, &[Datum]), datum_at: impl Fn(&bind::bound::LayerLabelSite) -> Result<((f64, f64), String), Diagnostic>, plateau: Option<&Band>, horizontal: bool, book: &FontBook) -> Result<Vec<Caption>, Diagnostic> {
+pub fn captions(labels: &LayerLabels, (panel, datums): (usize, &[Datum]), plot_width: f64, datum_at: impl Fn(&bind::bound::LayerLabelSite) -> Result<((f64, f64), String), Diagnostic>, plateau: Option<&Band>, horizontal: bool, book: &FontBook) -> Result<Vec<Caption>, Diagnostic> {
     labels
         .sites
         .iter()
@@ -66,8 +69,15 @@ pub fn captions(labels: &LayerLabels, (panel, datums): (usize, &[Datum]), datum_
                 LabelInk::Series => series_ink,
                 LabelInk::Fixed(color) => color.clone(),
             };
-            let width = book.shaped_width(&site.text, &labels.family, labels.size).map_err(diag::err_internal)?;
-            Ok(Caption { datum: site.datum, anchor, text: site.text.clone(), aria: site.aria.clone(), spot, width, color, href: datums[site.datum].href.clone() })
+            let measure = |text: &str| book.shaped_width(text, &labels.family, labels.size);
+            let width = measure(&site.text).map_err(diag::err_internal)?;
+            let shift = match site.digits {
+                Some(digits) => numeral_shift(&site.text, digits, width, measure).map_err(diag::err_internal)?,
+                None => 0.0,
+            };
+            let flat = text_ink(anchor.0 + spot.dx, anchor.1 + spot.dy, width, labels.size, spot.align, spot.baseline);
+            let slide = if spot.align == "center" { slide_within(shift, &flat, &Bounds::new(flat.x1.min(0.0), flat.y1, flat.x2.max(plot_width), flat.y2)) } else { 0.0 };
+            Ok(Caption { datum: site.datum, anchor, text: site.text.clone(), aria: site.aria.clone(), spot, slide, width, color, href: datums[site.datum].href.clone() })
         })
         .collect()
 }
@@ -97,14 +107,14 @@ pub fn nodes(labels: &LayerLabels, captions: &[Caption], link_open: LinkOpen, (c
         .zip(inks(labels, captions))
         .map(|(caption, ink)| {
             let spot = &caption.spot;
-            let center = ((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0);
+            let center = ((ink.x1 + ink.x2) / 2.0 + caption.slide, (ink.y1 + ink.y2) / 2.0);
             let color = match &labels.ink {
                 LabelInk::Fixed(_) => caption.color.clone(),
                 LabelInk::Neutral => knockout_ink(canvas, &caption.color, under, center)?,
                 LabelInk::Series => series_ink(&caption.color, canvas, under, center, labels.board_ink.as_deref())?,
             };
-            let at = LabelSpot { x: caption.anchor.0 + spot.dx, y: caption.anchor.1 + spot.dy, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
-            // Unmeasured, as production's `value_label`: a later placement does not read a layer's captions as obstacles.
+            let at = LabelSpot { x: caption.anchor.0 + spot.dx + caption.slide, y: caption.anchor.1 + spot.dy, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
+            // Unmeasured: a later placement does not read a layer's captions as obstacles.
             let label = label_node(&at, (0.0, 0.0), &face, &color, caption.aria.as_deref(), true, Some(&caption.text), None).map_err(diag::err_internal)?;
             Ok(linked(caption.href.as_ref(), link_open, label))
         })

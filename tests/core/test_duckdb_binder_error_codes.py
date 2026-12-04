@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
+from dbt_charts.core.diagnostics.codes_execute import ERR_BINDER_UNKNOWN_COLUMN
 from dbt_charts.core.diagnostics.execution import QueryError
+from dbt_charts.core.execute.query_result import QueryResult
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 from .._backend_runner import DuckDBRunner
 from .._run import Run
@@ -208,34 +210,15 @@ class TestExecutorSurfacesBinderCode:
 
     def test_executor_raises_query_error_with_binder_code(self) -> None:
         """Executor raises QueryResult.error as-is, code intact (not ERR-UNKNOWN-INTERNAL)."""
-
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.diagnostics.codes_execute import (
-            ERR_BINDER_UNKNOWN_COLUMN,
+        board = (
+            "title: Binder test\n"
+            "queries:\n  bad_query:\n"
+            '    sql: "SELECT nonexistent_col FROM (SELECT 1 AS a) t"\n'
+            "    source: mydb\n"
+            "charts:\n  bad_chart:\n    type: table\n    query: bad_query\n"
+            "rows:\n  - bad_chart\n"
         )
-        from dbt_charts.core.execute.query_result import QueryResult
-
-        yaml_content = """
-title: Binder test
-queries:
-  bad_query:
-    sql: "SELECT nonexistent_col FROM (SELECT 1 AS a) t"
-    source: mydb
-charts:
-  bad_chart:
-    type: table
-    query: bad_query
-rows:
-  - bad_chart
-"""
-        compile_result = compile(yaml_content)
-        assert compile_result.success, compile_result.errors
-
-        board = compile_result.board
-        assert board is not None
-
-        # Mock the registry to return a pre-classified QueryResult.
-        mock_registry_backend = ScriptedBackend(
+        backend = ScriptedBackend(
             QueryResult(
                 data=[],
                 error=QueryError(
@@ -244,15 +227,11 @@ rows:
                 ),
             )
         )
-        mock_registry = scripted_env(mock_registry_backend)
 
-        executor = Run(board, env=mock_registry)
+        executor = Run(board, env=scripted_env(backend))
 
         with pytest.raises(QueryError) as exc_info:
             executor.execute_query("bad_query")
 
-        err = exc_info.value
-        assert err.code is not None
-        assert err.code.code == "ERR-BINDER-UNKNOWN-COLUMN", (
-            f"expected ERR-BINDER-UNKNOWN-COLUMN, got {err.code.code!r}"
-        )
+        assert exc_info.value.code is not None
+        assert exc_info.value.code.code == "ERR-BINDER-UNKNOWN-COLUMN"

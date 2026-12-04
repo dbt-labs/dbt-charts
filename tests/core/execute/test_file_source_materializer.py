@@ -19,17 +19,16 @@ from typing import Any
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.board.normalized import Board
-from dbt_charts.core.compile.models.source import (
-    CsvSourceConfig,
-    JsonSourceConfig,
-    ParquetSourceConfig,
-)
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import ERR_RESULT_DUPLICATE_COLUMN
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.sources.models import (
+    CsvSourceConfig,
+    JsonSourceConfig,
+    ParquetSourceConfig,
+)
 
 from ..._run import Run
 
@@ -49,29 +48,6 @@ def _make_project(
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content)
     return local_project(tmp_path)
-
-
-def _make_board(
-    sources: dict[str, Any],
-    queries: dict[str, Any],
-) -> Board:
-    """Build a minimal Board from source configs and query objects."""
-
-    board_yaml: dict[str, Any] = {}
-    if sources:
-        board_yaml["sources"] = sources
-    board_yaml["queries"] = {
-        name: {"sql": q.sql, "source": q.source} for name, q in queries.items()
-    }
-    # Compile via the normalizer so we get a proper Board
-    import yaml
-
-    board_text = yaml.dump(board_yaml)
-    from dbt_charts.core.compile import compile
-
-    result = compile(board_text)
-    assert result.board is not None
-    return result.board
 
 
 def _csv_source(files: dict[str, str], **kw: Any) -> CsvSourceConfig:
@@ -822,12 +798,6 @@ charts:
     query: monthly
     value: revenue
 """
-        from dbt_charts.core.compile import compile as df_compile
-
-        result = df_compile(board_yaml, base_dir=project.directory())
-        assert result.success, f"Compile failed: {result.errors}"
-        board = result.board
-        assert board is not None
 
         from dbt_charts.core.execute.env import (
             build_exec_env,
@@ -835,7 +805,12 @@ charts:
 
         registry = build_exec_env(project)
         cache = TrivialDuckDBCache()
-        executor = Run(board, registry, result_cache=cache)
+        executor = Run(
+            board_yaml,
+            registry,
+            result_cache=cache,
+            base_dir=project.directory(),
+        )
 
         rows = executor.execute_query("monthly")
         assert len(rows) == 3
@@ -874,20 +849,20 @@ charts:
     query: monthly
     value: revenue
 """
-        from dbt_charts.core.compile import compile as df_compile
         from dbt_charts.core.execute.env import (
             build_exec_env,
         )
 
-        result = df_compile(board_yaml, base_dir=project.directory())
-        assert result.success
-        board = result.board
-        assert board is not None
         registry = build_exec_env(project)
 
         # First render — v1 content
         cache = TrivialDuckDBCache()
-        executor = Run(board, registry, result_cache=cache)
+        executor = Run(
+            board_yaml,
+            registry,
+            result_cache=cache,
+            base_dir=project.directory(),
+        )
         rows_v1 = executor.execute_query("monthly")
         assert rows_v1[0]["revenue"] == 1000
 
@@ -897,9 +872,10 @@ charts:
         # Second render — same persistent cache, new file content.
         # Must return v2 rows, not stale v1 rows.
         executor2 = Run(
-            board,
+            board_yaml,
             build_exec_env(project, file_materializer=FileSourceMaterializer(project)),
             result_cache=cache,
+            base_dir=project.directory(),
         )
         rows_v2 = executor2.execute_query("monthly")
         assert rows_v2[0]["revenue"] == 9999, (
@@ -1001,12 +977,6 @@ charts:
     query: q
     value: value
 """
-        from dbt_charts.core.compile import compile as df_compile
-
-        result = df_compile(board_yaml, base_dir=project.directory())
-        assert result.success, f"Compile failed: {result.errors}"
-        board = result.board
-        assert board is not None
 
         from dbt_charts.core.execute.env import (
             build_exec_env,
@@ -1014,7 +984,12 @@ charts:
 
         registry = build_exec_env(project)
         cache = TrivialDuckDBCache()
-        executor = Run(board, registry, result_cache=cache)
+        executor = Run(
+            board_yaml,
+            registry,
+            result_cache=cache,
+            base_dir=project.directory(),
+        )
 
         rows = executor.execute_query("q")
         assert len(rows) == 2, f"Expected 2 rows, got error or wrong count: {rows}"

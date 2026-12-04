@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 from dbt_charts.core.board import render_dashboard
-from dbt_charts.core.compile.models.source import (
-    DuckDBSourceConfig,
-)
 from dbt_charts.core.execute.env import ExecEnv
 from dbt_charts.core.project import InMemoryBoard
+from dbt_charts.core.sources.models import (
+    DuckDBSourceConfig,
+)
 
 from .._scripted_env import ScriptedBackend, scripted_env
 

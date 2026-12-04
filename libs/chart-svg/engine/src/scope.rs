@@ -2,14 +2,13 @@
 //! opened for the whole render.
 //!
 //! All five come from the board's `regional:`, never from the host: a board with none prints in en-US and
-//! UTC, the schema's own fills. A value the engine cannot honor (a defined time locale) is refused by
-//! name, not rendered in the default. The thread-locals the readers in `bind` and `layout` consult are only the
+//! UTC, the schema's own fills. The thread-locals the readers in `bind` and `layout` consult are only the
 //! transport.
 
 use bind::formats::locale::{with_number_locale, NumberLocale};
 use board_model::regional::{NumberLocaleChoice, Regional, TimeLocaleChoice};
 use d3rs::time_format::Locale;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use display_text::language::{language_of_time_locale, with_language, Language};
 use jiff::tz::TimeZone;
 
@@ -27,25 +26,23 @@ pub(crate) fn zone_name(regional: Option<&Regional>) -> &str {
     regional.map_or("UTC", |r| r.time_zone.as_str())
 }
 
-/// The tag of the time locale `regional` states, `None` when it states none (the board prints in en-US).
-fn stated_time_tag(regional: Option<&Regional>) -> Result<Option<&str>, Diagnostic> {
-    match regional.and_then(|r| r.locale.as_ref()).and_then(|l| l.time.as_ref()) {
-        None => Ok(None),
-        Some(TimeLocaleChoice::Name(name)) => Ok(Some(name.as_str())),
-        Some(TimeLocaleChoice::Definition(_)) => {
-            Err(Diagnostic::refused(refuse!("a defined time locale is not supported")))
-        }
+/// The first weekday (0 = Sunday) of the board's time locale; a board with none is en-US.
+pub(crate) fn week_start(regional: Option<&Regional>) -> Result<u8, Diagnostic> {
+    match stated_time(regional) {
+        Some(TimeLocaleChoice::Definition(definition)) => definition.first_weekday().map_err(diag::err_internal),
+        Some(TimeLocaleChoice::Name(name)) => display_text::locale::week_start(name.as_str()).map(|d| d as u8).map_err(diag::err_internal),
+        None => display_text::locale::week_start("en-US").map(|d| d as u8).map_err(diag::err_internal),
     }
 }
 
-/// The tag of the time locale `regional` names; a board with none is en-US.
-pub(crate) fn time_tag(regional: Option<&Regional>) -> Result<&str, Diagnostic> {
-    Ok(stated_time_tag(regional)?.unwrap_or("en-US"))
+/// The time locale `regional` states: a named one's tag, or a defined one.
+fn stated_time(regional: Option<&Regional>) -> Option<&TimeLocaleChoice> {
+    regional.and_then(|r| r.locale.as_ref()).and_then(|l| l.time.as_ref())
 }
 
 /// `Regional.format_locale`: the board's named or defined number locale, with `regional.currency`'s symbol in its
 /// currency template.
-fn number_locale(regional: Option<&Regional>) -> Result<NumberLocale, Diagnostic> {
+pub(crate) fn number_locale(regional: Option<&Regional>) -> Result<NumberLocale, Diagnostic> {
     let locale = match regional.and_then(|r| r.locale.as_ref()).map(|l| &l.number) {
         None => NumberLocale::named("en-US"),
         Some(NumberLocaleChoice::Name(name)) => NumberLocale::named(name.as_str()),
@@ -60,18 +57,29 @@ fn number_locale(regional: Option<&Regional>) -> Result<NumberLocale, Diagnostic
 
 /// The scope a board's `regional:` names.
 pub(crate) fn of(regional: Option<&Regional>) -> Result<Scope, Diagnostic> {
-    let stated = stated_time_tag(regional)?;
-    let tag = stated.unwrap_or("en-US");
+    let (locale, tag) = match stated_time(regional) {
+        None => (named_time("en-US")?, Some("en-US")),
+        Some(TimeLocaleChoice::Name(name)) => (named_time(name.as_str())?, Some(name.as_str())),
+        Some(TimeLocaleChoice::Definition(definition)) => {
+            let (wire, _) = definition.d3_wire().map_err(diag::err_internal)?;
+            (serde_json::from_value(wire).map_err(|e| diag::err_internal(e.to_string()))?, None)
+        }
+    };
+    let week = stated_time(regional).map(|_| week_start(regional)).transpose()?;
     let language = regional.and_then(|r| r.language.as_ref()).map(|l| l.as_str());
-    let code = language.unwrap_or_else(|| language_of_time_locale(Some(tag)));
-    let definition = display_text::locale::time_locale(tag).map_err(diag::err_internal)?;
+    let code = language.unwrap_or_else(|| language_of_time_locale(tag));
     Ok(Scope {
         language: Language::new(code).map_err(diag::err_internal)?,
-        locale: serde_json::from_str(definition).map_err(|e| diag::err_internal(e.to_string()))?,
-        week_start: stated.map(display_text::locale::week_start).transpose().map_err(diag::err_internal)?.map(|day| day as u8),
+        locale,
+        week_start: week,
         number: number_locale(regional)?,
         zone: bind::time_zone::named(zone_name(regional)).map_err(|e| diag::err_internal(e.to_string()))?,
     })
+}
+
+fn named_time(tag: &str) -> Result<Locale, Diagnostic> {
+    let definition = display_text::locale::time_locale(tag).map_err(diag::err_internal)?;
+    serde_json::from_str(definition).map_err(|e| diag::err_internal(e.to_string()))
 }
 
 impl Scope {
@@ -118,6 +126,22 @@ mod tests {
             of(Some(&stated)).unwrap().within(bind::time_locale::active_week_start)
         };
         assert_eq!((week("en-US"), week("de-DE")), (0, 1));
+    }
+
+    #[test]
+    fn a_defined_time_locales_names_and_first_weekday_are_the_ones_readers_see() {
+        let stated = regional(|r| {
+            r["locale"]["time"] = json!({
+                "date_time": "%x, %X", "date": "%-m/%-d/%Y", "time": "%-I:%M:%S %p", "periods": ["vorm", "nachm"],
+                "days": ["a", "b", "c", "d", "e", "f", "g"], "short_days": ["a", "b", "c", "d", "e", "f", "g"],
+                "months": ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12"],
+                "short_months": ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12"],
+                "week_start": "monday"
+            });
+        });
+        let scope = of(Some(&stated)).unwrap();
+        let (month, week) = scope.within(|| (bind::time_locale::active_time_locale().unwrap().short_months[0].clone(), bind::time_locale::active_week_start()));
+        assert_eq!((month.as_str(), week), ("s1", 1));
     }
 
     #[test]

@@ -24,7 +24,6 @@ from dbt_charts.core.column_types import (
     TruncatedReason,
     check_datetime_cells,
 )
-from dbt_charts.core.compile.models.board.normalized import VariableValues
 from dbt_charts.core.connections import classify_connection_error
 from dbt_charts.core.diagnostics.base import DbtChartsError, Operation
 from dbt_charts.core.diagnostics.codes_execute import (
@@ -42,6 +41,7 @@ from dbt_charts.core.diagnostics.codes_execute import (
 )
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.diagnostics.registry import ErrorCode
+from dbt_charts.core.template.variables import VariableValues
 
 # Type alias for query parameters
 QueryParams = list[Any] | None
@@ -168,7 +168,7 @@ def resolve_effective_row_limit(query_limit: int | None) -> RowFetchLimit:
     execution.max_rows ceiling (which may itself be clamped to a deployment
     ceiling — see resolve_max_rows()), plus the max_result_bytes budget.
     """
-    from dbt_charts.core.compile.config import (
+    from dbt_charts.core.config import (
         resolve_max_result_bytes,
         resolve_max_rows,
     )
@@ -231,7 +231,7 @@ def resolve_setup_sql(
     variables: VariableValues | None,
 ) -> str | QueryResult:
     """Resolve Jinja in setup_sql. Returns resolved string or a QueryResult on error."""
-    from dbt_charts.core.compile.template.jinja import resolve_jinja_template
+    from dbt_charts.core.template.jinja import resolve_jinja_template
 
     try:
         return resolve_jinja_template(setup_sql, variables=variables or {})

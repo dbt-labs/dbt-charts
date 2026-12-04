@@ -109,8 +109,8 @@ fn replaced_layouts<'a>(layers: impl Iterator<Item = (&'a str, &'a Patch)>) -> V
     out
 }
 
-const MARGIN_TOP: &str = "it sets the space above H1 and H2 only; H3 to H6 take the paragraph gap.";
-const MARGIN_BOTTOM: &str = "it sets the space below H2 to H6 only; H1 takes the paragraph gap, and board and section titles take their gap below from style.text.paragraph.";
+pub(crate) const MARGIN_TOP: &str = "it sets the space above H1 and H2 only; H3 to H6 take the paragraph gap.";
+pub(crate) const MARGIN_BOTTOM: &str = "it sets the space below H2 to H6 only; H1 takes the paragraph gap, and board and section titles take their gap below from style.text.paragraph.";
 
 /// WARN-HEADING-MARGIN-REDEFINED for each file that authors a `style.text.heading` margin.
 fn heading_margins(layers: &[(ProjectPath, Patch)]) -> Vec<MergeWarning> {
@@ -120,8 +120,8 @@ fn heading_margins(layers: &[(ProjectPath, Patch)]) -> Vec<MergeWarning> {
         for (key, meaning) in [("margin_top", MARGIN_TOP), ("margin_bottom", MARGIN_BOTTOM)] {
             if set.contains(&format!("style.text.heading.{key}")) {
                 out.push(MergeWarning {
-                    file: Some(file.clone()),
-                    diagnostic: diag::warn_heading_margin_redefined(key, meaning),
+                    file: None,
+                    diagnostic: diag::warn_heading_margin_redefined(format!("{file}: "), key, meaning),
                 });
             }
         }

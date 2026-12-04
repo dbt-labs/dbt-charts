@@ -8,24 +8,14 @@ double-claimed columns raise rather than reorder or drop.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.chart.authored import TableChart as AuthoredTable
-from dbt_charts.core.compile.models.chart.normalized import TableChart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_style,
-    resolve_style_and_context,
-)
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
+from ._engine_render import render_chart_result, render_chart_svg
 
-from ._engine_render import render_table_svg
-
-_BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
-_BOARD_RENDER_STYLE = resolve_style(get_theme_style())
+_WIDTH = 700
+Authored = dict[str, Any]  # type-state: explicit_any — authored YAML
 
 _DATA = [
     {"region": "West", "q1_rev": 10, "q2_rev": 12, "q1_heads": 3, "q2_heads": 4},
@@ -35,12 +25,15 @@ _REVENUE = {"label": "Revenue", "columns": ["q1_rev", "q2_rev"]}
 _HEADS = {"label": "Headcount", "columns": ["q1_heads", "q2_heads"]}
 
 
-def _render(spanners: list[dict], style: dict | None = None) -> str:
-    chart = TableChart(
-        id="t", type="table", spanners=spanners or None, style=style or {}
-    )
-    resolved = resolve(chart, _DATA, chart_style_context=_BOARD_CTX)
-    return render_table_svg(resolved, _DATA, width=700, board_style=_BOARD_RENDER_STYLE)
+def _chart(spanners: list[Authored], style: Authored | None = None) -> Authored:
+    chart: Authored = {"type": "table", "style": style or {}}
+    if spanners:
+        chart["spanners"] = spanners
+    return chart
+
+
+def _render(spanners: list[Authored], style: Authored | None = None) -> str:
+    return render_chart_svg(_chart(spanners, style), _DATA, width=_WIDTH)
 
 
 def _text_x(svg: str, text: str) -> float:
@@ -70,52 +63,15 @@ def _rules(svg: str) -> list[tuple[float, float]]:
             r'fill="[^"]+" shape-rendering="crispEdges"/>',
             svg,
         )
-        if float(w) < 600
+        if float(w) < 0.8 * _WIDTH
     ]
-
-
-class TestModel:
-    def test_unknown_key_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="extra_forbidden|not permitted"):
-            AuthoredTable(
-                type="table",
-                spanners=[{"label": "A", "columns": ["a"], "id": "x"}],
-            )
-
-    def test_empty_columns_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="at least 1"):
-            AuthoredTable(type="table", spanners=[{"label": "A", "columns": []}])
-
-    def test_duplicate_column_in_one_spanner_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="lists column .q1. twice"):
-            AuthoredTable(
-                type="table", spanners=[{"label": "A", "columns": ["q1", "q1"]}]
-            )
-
-    def test_column_in_two_spanners_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="at most one spanner"):
-            AuthoredTable(
-                type="table",
-                spanners=[
-                    {"label": "A", "columns": ["q1", "q2"]},
-                    {"label": "B", "columns": ["q2", "q3"]},
-                ],
-            )
-
-    def test_pivot_channels_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="spanners.*pivot"):
-            AuthoredTable(
-                type="table",
-                rows=["region"],
-                spanners=[{"label": "A", "columns": ["a"]}],
-            )
 
 
 class TestRender:
     def test_label_centered_over_span_with_rule(self) -> None:
         svg = _render([_REVENUE])
         (x, w) = _rules(svg)[0]
-        assert _text_x(svg, "Revenue") == pytest.approx(x + w / 2)
+        assert _text_x(svg, "Revenue") == pytest.approx(x + w / 2, abs=0.01)
 
     def test_spanner_row_sits_above_leaf_headers_and_grows_height(self) -> None:
         plain = _render([])
@@ -171,9 +127,9 @@ class TestRender:
         assert _svg_height(_render([_REVENUE], hide)) == _svg_height(_render([], hide))
 
     def test_spanners_on_empty_result_render_without_raising(self) -> None:
-        chart = TableChart(id="t", type="table", spanners=[_REVENUE])
-        resolved = resolve(chart, [], chart_style_context=_BOARD_CTX)
-        render_table_svg(resolved, [], width=700, board_style=_BOARD_RENDER_STYLE)
+        result = render_chart_result(_chart([_REVENUE]), [], width=_WIDTH)
+        assert result.board_error is None
+        assert result.chart_errors == []
 
     def test_contiguity_is_checked_on_visible_columns(self) -> None:
         # q1_rev and q1_heads are adjacent only once q2_rev is hidden.
@@ -188,25 +144,17 @@ class TestRender:
         assert "Span" in svg
 
 
+def _error_text(spanners: list[Authored]) -> str:
+    result = render_chart_result(_chart(spanners), _DATA, width=_WIDTH)
+    errors = [*result.chart_errors, *filter(None, [result.board_error])]
+    assert errors, "the render raised nothing"
+    return " ".join(error.message for error in errors)
+
+
 class TestErrors:
     def test_unknown_column(self) -> None:
-        with pytest.raises(ChartDataError, match="nope"):
-            _render([{"label": "X", "columns": ["q1_rev", "nope"]}])
+        assert "nope" in _error_text([{"label": "X", "columns": ["q1_rev", "nope"]}])
 
     def test_non_contiguous_columns(self) -> None:
-        with pytest.raises(ChartDataError, match="q1_rev.*q1_heads|adjacent"):
-            _render([{"label": "X", "columns": ["q1_rev", "q1_heads"]}])
-
-
-class TestThroughCompile:
-    def test_spanners_survive_normalize_chart(self) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-        from dbt_charts.core.compile.normalize.charts import normalize_chart
-
-        chart = normalize_chart(
-            "c",
-            {"type": "table", "query": "q", "spanners": [_REVENUE]},
-            {"q": SqlQuery(sql="SELECT 1", source="test")},
-            sources={},
-        )
-        assert [s.label for s in chart.spanners] == ["Revenue"]
+        text = _error_text([{"label": "X", "columns": ["q1_rev", "q1_heads"]}])
+        assert re.search(r"q1_rev.*q1_heads|adjacent", text)

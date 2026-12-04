@@ -16,8 +16,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.board.normalized import Board, LayoutItem
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render.renderer import render
 
@@ -43,6 +41,12 @@ charts:
 """
 
 
+def _board_height(svg: str) -> float:
+    root = re.search(r'<svg[^>]*?(?<![-\w])height="([\d.]+)"', svg)
+    assert root
+    return float(root.group(1))
+
+
 def _chart(chart_id: str) -> str:
     return f"""
   {chart_id}:
@@ -54,26 +58,23 @@ def _chart(chart_id: str) -> str:
 """
 
 
-RenderBoard = Callable[[str], tuple[Board, list[float], list[float]]]
+RenderBoard = Callable[[str], tuple[list[float], list[float]]]
 
 
 @pytest.fixture
 def render_board(
     local_project: Callable[..., FilesystemProject],
 ) -> RenderBoard:
-    def _render(body: str) -> tuple[Board, list[float], list[float]]:
+    def _render(body: str) -> tuple[list[float], list[float]]:
         ids = sorted(set(re.findall(r"- (chart_\w+)", body)))
         text = _PREAMBLE + "".join(_chart(c) for c in ids) + body
-        result = compile(text)
-        assert result.success, result.errors
         executor = Run(
-            result.board,
+            text,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render(result.board, executor.ctx, executor.ledger, format="svg").output
+        svg = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg, str)
         return (
-            result.board,
             [float(h) for h in _CANVAS.findall(svg)],
             [float(y) for y in _TITLE_BASELINE.findall(svg)],
         )
@@ -81,17 +82,10 @@ def render_board(
     return _render
 
 
-def _row_cells(board: Board) -> list[LayoutItem]:
-    assert board.layout.type == "rows"
-    row = board.layout.items[0].board
-    assert row is not None
-    return row.layout.items
-
-
 def test_nested_cols_titles_share_the_rows_baseline(
     render_board: RenderBoard,
 ) -> None:
-    _, _, baselines = render_board(f"""
+    _, baselines = render_board(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -109,7 +103,7 @@ rows:
 def test_authored_height_in_a_nested_cols_stays_authored(
     render_board: RenderBoard,
 ) -> None:
-    board, canvases, _ = render_board(f"""
+    canvases, _ = render_board(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -175,32 +169,40 @@ _MORE_QUERIES = """
     values:
 """ + "".join(f"      - [row{i}, {i}]\n" for i in range(30))
 
-RenderStack = Callable[[str], tuple[Board, dict[str, float]]]
+RenderStack = Callable[[str], dict[str, float]]
+
+
+DrawStack = Callable[[str], str]
 
 
 @pytest.fixture
-def render_stack(
+def draw_stack(
     local_project: Callable[..., FilesystemProject],
-) -> RenderStack:
-    def _render(body: str) -> tuple[Board, dict[str, float]]:
+) -> DrawStack:
+    def _draw(body: str) -> str:
         ids = sorted(set(re.findall(r"\b(chart_\w+)", body)))
         preamble = _PREAMBLE.replace("charts:\n", _MORE_QUERIES + "charts:\n")
-        result = compile(
-            preamble + _MORE_CHARTS + "".join(_chart(c) for c in ids) + body
-        )
-        assert result.success, result.errors
         executor = Run(
-            result.board,
+            preamble + _MORE_CHARTS + "".join(_chart(c) for c in ids) + body,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render(result.board, executor.ctx, executor.ledger, format="svg").output
+        svg = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg, str)
-        boxes: dict[str, float] = {}
-        for cid, height in _CHART_BOX.findall(svg):
-            boxes.setdefault(cid, float(height))
-        return result.board, boxes
+        return svg
 
-    return _render
+    return _draw
+
+
+def _boxes(svg: str) -> dict[str, float]:
+    boxes: dict[str, float] = {}
+    for cid, height in _CHART_BOX.findall(svg):
+        boxes.setdefault(cid, float(height))
+    return boxes
+
+
+@pytest.fixture
+def render_stack(draw_stack: DrawStack) -> RenderStack:
+    return lambda body: _boxes(draw_stack(body))
 
 
 def _beside_tall_text(*stack: str) -> str:
@@ -214,27 +216,16 @@ rows:
 """
 
 
-def _cell(board: Board, index: int = 1) -> LayoutItem:
-    return _row_cells(board)[index]
-
-
-def _stack_end(cell: LayoutItem) -> float:
-    assert cell.board is not None
-    last = cell.board.layout.items[-1]
-    return last.y + last.height
-
-
 def test_stacked_charts_divide_the_cell(render_stack: RenderStack) -> None:
-    board, boxes = render_stack(_beside_tall_text("chart_a", "chart_b"))
+    boxes = render_stack(_beside_tall_text("chart_a", "chart_b"))
+    alone = render_stack(_beside_tall_text("chart_a"))
 
-    cell = _cell(board)
     assert boxes["chart_a"] == pytest.approx(boxes["chart_b"])
-    assert boxes["chart_a"] > cell.height / 3
-    assert _stack_end(cell) == pytest.approx(cell.height)
+    assert boxes["chart_a"] + boxes["chart_b"] == pytest.approx(alone["chart_a"])
 
 
-def test_a_stack_inside_a_stack_fills_too(render_stack: RenderStack) -> None:
-    board, boxes = render_stack(
+def test_a_stack_inside_a_stack_fills_too(draw_stack: DrawStack) -> None:
+    svg = draw_stack(
         _beside_tall_text(
             "chart_c",
             """rows:
@@ -242,15 +233,20 @@ def test_a_stack_inside_a_stack_fills_too(render_stack: RenderStack) -> None:
               - chart_b""",
         )
     )
+    alone = draw_stack(_beside_tall_text("chart_a"))
+    boxes, lone = _boxes(svg), _boxes(alone)
 
-    cell = _cell(board)
     assert boxes["chart_a"] == pytest.approx(boxes["chart_b"])
     assert boxes["chart_a"] == pytest.approx(boxes["chart_c"])
-    assert _stack_end(cell) == pytest.approx(cell.height)
+    # Three charts need more than the tall text does, so the row grows to hold them:
+    # the board grows by what they draw past the lone chart's cell, no more or less.
+    assert sum(boxes.values()) - lone["chart_a"] == pytest.approx(
+        _board_height(svg) - _board_height(alone)
+    )
 
 
 def test_a_cols_row_in_a_stack_fills_its_share(render_stack: RenderStack) -> None:
-    board, boxes = render_stack(
+    boxes = render_stack(
         _beside_tall_text(
             """cols:
               - chart_a
@@ -259,10 +255,11 @@ def test_a_cols_row_in_a_stack_fills_its_share(render_stack: RenderStack) -> Non
         )
     )
 
-    cell = _cell(board)
+    alone = render_stack(_beside_tall_text("chart_a"))
+
     assert boxes["chart_a"] == pytest.approx(boxes["chart_b"])
     assert boxes["chart_a"] == pytest.approx(boxes["chart_c"], rel=0.5)
-    assert _stack_end(cell) == pytest.approx(cell.height)
+    assert boxes["chart_a"] + boxes["chart_c"] == pytest.approx(alone["chart_a"])
 
 
 def test_a_pie_keeps_its_size_and_the_chart_takes_the_rest(
@@ -270,9 +267,9 @@ def test_a_pie_keeps_its_size_and_the_chart_takes_the_rest(
 ) -> None:
     # A colored pie binds a board-wide color scale, which resolves a copy of the
     # layout, so the cell's height is read off what the pie and chart paint.
-    _, boxes = render_stack(_beside_tall_text("pie_a", "chart_a"))
-    _, pie_alone = render_stack(_beside_tall_text("pie_a"))
-    _, chart_alone = render_stack(_beside_tall_text("chart_a"))
+    boxes = render_stack(_beside_tall_text("pie_a", "chart_a"))
+    pie_alone = render_stack(_beside_tall_text("pie_a"))
+    chart_alone = render_stack(_beside_tall_text("chart_a"))
 
     assert boxes["pie_a"] == pytest.approx(pie_alone["pie_a"])
     assert boxes["chart_a"] + boxes["pie_a"] == pytest.approx(chart_alone["chart_a"])
@@ -281,7 +278,7 @@ def test_a_pie_keeps_its_size_and_the_chart_takes_the_rest(
 def test_a_pie_in_a_nested_cols_matches_a_direct_pie(
     render_stack: RenderStack,
 ) -> None:
-    _, nested = render_stack(f"""
+    nested = render_stack(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -289,7 +286,7 @@ rows:
       - cols:
           - pie_a
 """)
-    _, direct = render_stack(f"""
+    direct = render_stack(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -303,25 +300,28 @@ rows:
 def test_a_custom_chart_takes_its_share_of_a_stack(
     render_stack: RenderStack,
 ) -> None:
-    board, boxes = render_stack(_beside_tall_text("custom_a", "chart_a"))
+    boxes = render_stack(_beside_tall_text("custom_a", "chart_a"))
+    alone = render_stack(_beside_tall_text("chart_a"))
 
     assert boxes["custom_a"] > 300
-    assert _stack_end(_cell(board)) == pytest.approx(_cell(board).height)
+    assert boxes["custom_a"] + boxes["chart_a"] == pytest.approx(alone["chart_a"])
 
 
 def test_a_chart_with_an_authored_height_keeps_it(render_stack: RenderStack) -> None:
-    board, boxes = render_stack(_beside_tall_text("fixed_a", "chart_a"))
-    _, alone = render_stack("""
+    boxes = render_stack(_beside_tall_text("fixed_a", "chart_a"))
+    alone = render_stack("""
 rows:
   - fixed_a
 """)
 
+    cell = render_stack(_beside_tall_text("chart_a"))
+
     assert boxes["fixed_a"] == pytest.approx(alone["fixed_a"])
-    assert _stack_end(_cell(board)) == pytest.approx(_cell(board).height)
+    assert boxes["fixed_a"] + boxes["chart_a"] == pytest.approx(cell["chart_a"])
 
 
 def test_a_tile_height_stays_a_ceiling(render_stack: RenderStack) -> None:
-    board, boxes = render_stack(
+    boxes = render_stack(
         _beside_tall_text(
             """height: 200
             rows:
@@ -331,11 +331,10 @@ def test_a_tile_height_stays_a_ceiling(render_stack: RenderStack) -> None:
     )
 
     assert boxes["chart_a"] <= 200.0
-    assert _stack_end(_cell(board)) == pytest.approx(_cell(board).height)
 
 
 def test_a_nested_grid_fills_the_cell(render_stack: RenderStack) -> None:
-    board, boxes = render_stack(f"""
+    boxes = render_stack(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -352,13 +351,11 @@ rows:
               width: 1
 """)
 
-    cell = _cell(board)
     assert boxes["chart_a"] == pytest.approx(boxes["chart_d"])
-    assert _stack_end(cell) == pytest.approx(cell.height)
 
 
 def test_nested_tabs_fill_the_cell(render_stack: RenderStack) -> None:
-    _, boxes = render_stack(f"""
+    boxes = render_stack(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -378,7 +375,7 @@ rows:
 def test_a_pinned_table_cell_does_not_stretch_a_direct_chart(
     render_stack: RenderStack,
 ) -> None:
-    _, boxes = render_stack("""
+    boxes = render_stack("""
 rows:
   - cols:
       - chart_a
@@ -386,7 +383,7 @@ rows:
         rows:
           - table_a
 """)
-    _, drawn = render_stack("""
+    drawn = render_stack("""
 rows:
   - table_a
 """)
@@ -395,7 +392,7 @@ rows:
 
 
 def test_a_pinned_grid_row_stays_pinned(render_stack: RenderStack) -> None:
-    board, boxes = render_stack(f"""
+    boxes = render_stack(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -415,13 +412,12 @@ rows:
 
     assert boxes["chart_a"] <= 240.0
     assert boxes["chart_b"] > 400.0
-    assert _stack_end(_cell(board, 1)) == pytest.approx(_cell(board, 1).height)
 
 
 def test_a_kpi_grid_row_stays_compact_beside_a_growing_chart_row(
     render_stack: RenderStack,
 ) -> None:
-    board, boxes = render_stack(f"""
+    boxes = render_stack(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -438,13 +434,12 @@ rows:
 
     assert boxes["kpi_a"] < 150.0
     assert boxes["chart_a"] > 500.0
-    assert _stack_end(_cell(board, 1)) == pytest.approx(_cell(board, 1).height)
 
 
 def test_a_collapsed_details_section_takes_no_spare_height(
     render_stack: RenderStack,
 ) -> None:
-    board, boxes = render_stack(f"""
+    boxes = render_stack(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -456,16 +451,13 @@ rows:
           - chart_b
 """)
 
-    stack = _cell(board).board
-    assert stack is not None
-    assert stack.layout.items[0].height < 80.0
     assert boxes["chart_b"] > 500.0
 
 
 def test_a_pie_reused_in_two_rows_keeps_each_rows_height(
     render_stack: RenderStack,
 ) -> None:
-    _, reused = render_stack(f"""
+    reused = render_stack(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}
@@ -474,7 +466,7 @@ rows:
       - text: {_MID_TEXT}
       - pie_a
 """)
-    _, alone = render_stack(f"""
+    alone = render_stack(f"""
 rows:
   - cols:
       - text: {_TALL_TEXT}

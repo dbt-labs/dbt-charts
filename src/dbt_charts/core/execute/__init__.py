@@ -63,8 +63,8 @@ __all__ = [
 ]
 
 # Submodule (sqlite_utils, adapters, etc.) imports run this __init__ first, so
-# these convenience re-exports must not eagerly pull in cache_keys' (and
-# transitively core.compile's) heavy import chain just to expose these names.
+# these convenience re-exports must not eagerly pull in cache_keys' heavy
+# import chain just to expose these names.
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "AdapterError": ("dbt_charts.core.diagnostics.execution", "AdapterError"),
     "ExecutionError": ("dbt_charts.core.diagnostics.execution", "ExecutionError"),

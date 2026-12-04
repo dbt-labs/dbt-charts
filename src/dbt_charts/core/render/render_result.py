@@ -29,8 +29,7 @@ class RenderResult(BaseModel):
     so in that case ``chart_errors`` holds the *draw's* diagnostic object and
     ``payload_errors`` a *different* (walk) diagnostic object for the same
     failure, not the same object. This matters because only ``chart_errors``
-    is stamped with authored source location (``board.py``'s
-    ``stamp_diagnostics`` call) — a ``payload_errors`` consumer gets a
+    is located in the authored source (``locate_diagnostics``) — a ``payload_errors`` consumer gets a
     diagnostic with no ``range``/authored path in that case.
 
     ``terminal`` is a data-bearing format: it draws from the engine's text

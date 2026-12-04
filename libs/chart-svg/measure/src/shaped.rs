@@ -41,6 +41,11 @@ const PAINTED_FACES: &[(&str, bool, &str)] = &[
     ),
 ];
 
+/// The files a [`FontBook`] cannot be built without: one per painted face.
+pub fn painted_files() -> impl Iterator<Item = &'static str> {
+    PAINTED_FACES.iter().map(|(_, _, file)| *file)
+}
+
 /// The served file of a face named as [`crate::weighted::font_file`] names it: an italic's name is its
 /// family's and " Italic".
 pub fn painted_file(face: &str) -> Result<&'static str, String> {
@@ -66,7 +71,7 @@ fn normalize(s: &str) -> String {
 }
 
 /// How a run paints: the CSS `font-family` stack, size in px, numeric
-/// `font-weight` (`None`: each face's own default instance, how production measures a weight naming no
+/// `font-weight` (`None`: each face's own default instance, how Python measures a weight naming no
 /// axis value such as `semibold`), and whether `font-style` is italic.
 #[derive(Clone, Copy, Debug)]
 pub struct Font<'a> {
@@ -88,21 +93,25 @@ pub struct Run {
 
 pub struct FontBook {
     /// Every `.ttf` the host handed over, by normalized stem (sorted): the faces [`Self::raw_advance`]
-    /// and [`Self::weighted_advance`] resolve among, production's measurer's set.
+    /// and [`Self::weighted_advance`] resolve among, the Python measurer's set.
     files: Vec<File>,
     /// Indexed like `PAINTED_FACES`: the index into `files` of each painted face.
     painted: Vec<usize>,
     /// Painted faces parsed and instanced once per (face, authored weight): parsing builds the
     /// GSUB lookup tables, which dominated a board's draw when every `run` redid it.
     instances: Mutex<Instances>,
-    /// Production-measured faces by (file, authored weight bits), parsed once with their `HVAR`
-    /// deltas: [`Self::production_sum`] otherwise reparsed the face and rebuilt the deltas per label.
-    productions: Mutex<Productions>,
+    /// Faces for the Python measurer's sums by (file, authored weight bits), parsed once with their
+    /// `HVAR` deltas: [`Self::raw_sum`] otherwise reparsed the face and rebuilt the deltas
+    /// per label.
+    sum_faces: Mutex<SumFaces>,
     /// Shaped runs by a SHA-256 of their complete input (see [`run_key`]): a board sets the same axis
     /// labels once per panel, and shaping dominated a faceted draw. The book is shared by every render
     /// of the process, so the memo keeps no caller text, only a digest and a `Run`; at [`RUN_MEMO_CAP`]
     /// entries of that fixed size it is cleared.
     runs: Mutex<HashMap<RunKey, Run>>,
+    /// [`Self::raw_sum`]'s sums by the same kind of digest: layouts measure the same labels again at each
+    /// size they try.
+    sums: Mutex<HashMap<RunKey, f64>>,
 }
 
 type RunKey = [u8; 32];
@@ -113,6 +122,10 @@ const RUN_MEMO_CAP: usize = 4096;
 /// until the digest covers it; every input of `shape` is the text, the `Font` and the immutable book.
 fn run_key(text: &str, font: &Font) -> RunKey {
     let Font { family, size, weight, italic } = *font;
+    digest(text, family, size, weight, italic)
+}
+
+fn digest(text: &str, family: &str, size: f64, weight: Option<f32>, flag: bool) -> RunKey {
     let mut digest = Sha256::new();
     for part in [text, family] {
         digest.update((part.len() as u64).to_le_bytes());
@@ -123,15 +136,30 @@ fn run_key(text: &str, font: &Font) -> RunKey {
         Some(w) => digest.update([&[1][..], &w.to_bits().to_le_bytes()].concat()),
         None => digest.update([0]),
     }
-    digest.update([italic as u8]);
+    digest.update([flag as u8]);
     digest.finalize().into()
 }
 
-type Productions = HashMap<(usize, Option<u32>), Arc<Production>>;
+/// `compute`'s value under `key`, computed once: an error is returned and not memoized, and at [`RUN_MEMO_CAP`]
+/// entries the memo is cleared.
+fn memoized<T: Copy>(memo: &Mutex<HashMap<RunKey, T>>, key: RunKey, compute: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if let Some(hit) = memo.lock().unwrap().get(&key) {
+        return Ok(*hit);
+    }
+    let value = compute()?;
+    let mut memo = memo.lock().unwrap();
+    if memo.len() >= RUN_MEMO_CAP {
+        memo.clear();
+    }
+    memo.insert(key, value);
+    Ok(value)
+}
+
+type SumFaces = HashMap<(usize, Option<u32>), Arc<SumFace>>;
 
 /// A face at its default instance, the `HVAR` deltas of the glyphs measured so far at the weight
 /// its cache key names, and the file whose bytes the face reads.
-struct Production {
+struct SumFace {
     // Declared first so it drops before `_file`.
     face: ttf_parser::Face<'static>,
     _file: Arc<FontFile>,
@@ -161,7 +189,7 @@ struct File {
 impl FontBook {
     /// A book of the font files `files` (file name and bytes), which the host reads and owns: the
     /// book does no I/O. Every painted face must be among them and parse, so a book never measures
-    /// with a face missing; any other `.ttf` is a shipped face of production's measurer. A name
+    /// with a face missing; any other `.ttf` is a shipped face of the Python measurer. A name
     /// that is not a `.ttf` is skipped.
     pub fn from_files(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Result<Self, String> {
         let mut files: Vec<File> = files
@@ -180,7 +208,7 @@ impl FontBook {
                 Ok(at)
             })
             .collect::<Result<_, String>>()?;
-        Ok(FontBook { files, painted, instances: Mutex::default(), productions: Mutex::default(), runs: Mutex::default() })
+        Ok(FontBook { files, painted, instances: Mutex::default(), sum_faces: Mutex::default(), runs: Mutex::default(), sums: Mutex::default() })
     }
 
     /// A book of every `.ttf` of `dir`, read now: a host convenience over [`Self::from_files`].
@@ -208,45 +236,45 @@ impl FontBook {
         self.files[self.painted[i]].file.bytes()
     }
 
-    /// The file of the face production's `FontBook::face_for` picks for a CSS family list: only the
+    /// The file of the face Python's `FontBook::face_for` picks for a CSS family list: only the
     /// first entry names the face, matched against the shipped stems (exact, then a prefix with
     /// "regular" or "variable" after it, then any prefix, then containment, the first of the sorted
     /// stems winning a tie), else the body face. A caller instances its measurers at its own weights.
-    pub fn production_file(&self, family_list: &str) -> &Arc<FontFile> {
-        &self.files[self.production_index(family_list)].file
+    pub fn stack_file(&self, family_list: &str) -> &Arc<FontFile> {
+        &self.files[self.stack_index(family_list)].file
     }
 
-    fn production_index(&self, family_list: &str) -> usize {
+    fn stack_index(&self, family_list: &str) -> usize {
         let primary = family_list.split(',').next().unwrap_or_default();
         self.match_shipped(primary)
             .or_else(|| self.match_shipped(DEFAULT_SANS))
             .expect("the body face is a shipped file")
     }
 
-    fn production(&self, family: &str, axis: Option<f32>) -> Result<Arc<Production>, String> {
-        let index = self.production_index(family);
+    fn sum_face(&self, family: &str, axis: Option<f32>) -> Result<Arc<SumFace>, String> {
+        let index = self.stack_index(family);
         let key = (index, axis.map(f32::to_bits));
-        if let Some(hit) = self.productions.lock().unwrap().get(&key) {
+        if let Some(hit) = self.sum_faces.lock().unwrap().get(&key) {
             return Ok(hit.clone());
         }
         let file = self.files[index].file.clone();
         // SAFETY: as in `instance`: `face` reads `file`'s immutable heap buffer, which the
-        // `Production` keeps alive and outlives `face`.
+        // `SumFace` keeps alive and outlives `face`.
         let bytes: &'static [u8] = unsafe { std::mem::transmute(file.bytes()) };
         let face = ttf_parser::Face::parse(bytes, 0).map_err(|e| e.to_string())?;
-        let made = Arc::new(Production { face, _file: file, deltas: Mutex::default() });
-        Ok(self.productions.lock().unwrap().entry(key).or_insert(made).clone())
+        let made = Arc::new(SumFace { face, _file: file, deltas: Mutex::default() });
+        Ok(self.sum_faces.lock().unwrap().entry(key).or_insert(made).clone())
     }
 
-    /// The mdsvg measurer of the face [`Self::production_file`] picks for `family_list`: the one
+    /// The mdsvg measurer of the face [`Self::stack_file`] picks for `family_list`: the one
     /// `font_measure.py`'s reservation composition measures a glyph's advance through.
-    pub fn production_measurer(&self, family_list: &str) -> Arc<crate::fonts::FontMeasurer> {
-        self.production_measurer_at(family_list, None)
+    pub fn stack_measurer(&self, family_list: &str) -> Arc<crate::fonts::FontMeasurer> {
+        self.stack_measurer_at(family_list, None)
     }
 
-    /// [`Self::production_measurer`] instanced at `weight` when given: `get_weighted_font_measurer`.
-    pub fn production_measurer_at(&self, family_list: &str, weight: Option<f32>) -> Arc<crate::fonts::FontMeasurer> {
-        self.production_file(family_list).measurer(0, weight)
+    /// [`Self::stack_measurer`] instanced at `weight` when given: `get_weighted_font_measurer`.
+    pub fn stack_measurer_at(&self, family_list: &str, weight: Option<f32>) -> Arc<crate::fonts::FontMeasurer> {
+        self.stack_file(family_list).measurer(0, weight)
     }
 
     fn match_shipped(&self, family: &str) -> Option<usize> {
@@ -279,7 +307,7 @@ impl FontBook {
     /// The served faces `font.family` lists, in order; an entry the book does
     /// not serve (a system font, a generic keyword) is skipped, since its
     /// metrics are unreadable here. A stack naming no served face measures as
-    /// Inter, as production does.
+    /// Inter, as Python does.
     fn stack(&self, font: &Font) -> Result<Vec<Arc<Instance>>, String> {
         let mut faces = Vec::new();
         let served = |name: &str| {
@@ -329,17 +357,7 @@ impl FontBook {
 
     /// The advance, ascent and descent of `text` set on one line in `font`.
     pub fn run(&self, text: &str, font: &Font) -> Result<Run, String> {
-        let key = run_key(text, font);
-        if let Some(hit) = self.runs.lock().unwrap().get(&key) {
-            return Ok(*hit);
-        }
-        let run = self.shape(text, font)?;
-        let mut memo = self.runs.lock().unwrap();
-        if memo.len() >= RUN_MEMO_CAP {
-            memo.clear();
-        }
-        memo.insert(key, run);
-        Ok(run)
+        memoized(&self.runs, run_key(text, font), || self.shape(text, font))
     }
 
     fn shape(&self, text: &str, font: &Font) -> Result<Run, String> {
@@ -354,38 +372,39 @@ impl FontBook {
         Ok(run)
     }
 
-    /// The advance of `text` summed as production's axis-label measurer sums it
+    /// The advance of `text` summed as Python's axis-label measurer sums it
     /// (`FontBook::measure_at_weight` in this crate): each cluster's `hmtx` advance at the
     /// face's default instance plus its `HVAR` delta at `font.weight`, no kerning, no
-    /// shaping. A face with no `wght` axis books no delta. The face is the one production's
-    /// `face_for` resolves ([`Self::production_file`]: the stack's first entry only, matched
-    /// fuzzily, else Inter); production first maps the family to its stand-in
-    /// ([`crate::stand_in_family`]), which the caller applies. Only a verdict that production
+    /// shaping. A face with no `wght` axis books no delta. The face is the one Python's
+    /// `face_for` resolves ([`Self::stack_file`]: the stack's first entry only, matched
+    /// fuzzily, else Inter); Python first maps the family to its stand-in
+    /// ([`crate::stand_in_family`]), which the caller applies. Only a verdict that Python
     /// takes on these sums may read it.
     pub fn raw_advance(&self, text: &str, font: &Font) -> Result<f64, String> {
-        self.production_sum(text, font.family, font.size, false, font.weight)
+        self.raw_sum(text, font.family, font.size, false, font.weight)
     }
 
-    /// [`Self::raw_advance`] for a verdict production takes at the painted weight
+    /// [`Self::raw_advance`] for a verdict Python takes at the painted weight
     /// (`measure_at_weight`): a face with no `wght` axis cannot be instanced at any weight, the
-    /// regular one included, and production fails there rather than measure the default instance.
-    /// `font.family` names the stack as production's measurer receives it, quotes and all.
+    /// regular one included, and Python fails there rather than measure the default instance.
+    /// `font.family` names the stack as Python's measurer receives it, quotes and all.
     pub fn weighted_advance(&self, text: &str, font: &Font) -> Result<f64, String> {
-        self.production_sum(text, font.family, font.size, true, font.weight)
+        self.raw_sum(text, font.family, font.size, true, font.weight)
     }
 
-    /// How far above the baseline the tallest glyph of `text` reaches at `size` px, in the face production's `face_for` picks for
-    /// `family` (default instance): `FontBook::ink_ascent`. A character the face has no glyph for counts as a full em.
+    /// How far above the baseline the tallest glyph of `text` reaches at `size` px, in the face
+    /// Python's `face_for` picks for `family` (default instance): `FontBook::ink_ascent`. A
+    /// character the face has no glyph for counts as a full em.
     pub fn ink_ascent(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        Ok(crate::ink_ascent_in(&self.production(family, None)?.face, text, size))
+        Ok(crate::ink_ascent_in(&self.sum_face(family, None)?.face, text, size))
     }
 
     /// [`Self::weighted_advance`] for an authored CSS weight resolved by `css_weight_axis`: `None` is a
-    /// weight that names no axis value (`"semibold"`), which production measures at the face's default
+    /// weight that names no axis value (`"semibold"`), which Python measures at the face's default
     /// instance (`get_weighted_font_measurer`'s unweighted fallback, `font_measure.py`), as the browser
     /// paints it at its default weight.
     pub fn painted_advance(&self, text: &str, family: &str, size: f64, axis: Option<f32>) -> Result<f64, String> {
-        self.production_sum(text, family, size, axis.is_some(), axis)
+        self.raw_sum(text, family, size, axis.is_some(), axis)
     }
 
     /// `text` whole when it fits `width`; otherwise its longest prefix, trailing spaces dropped,
@@ -394,7 +413,7 @@ impl FontBook {
         crate::fonts::truncate_by(text, width, true, |t| Ok(self.run(t, font)?.advance))
     }
 
-    /// `font_measure.py::centered_baseline_offset(family, size)`: how far below a container's
+    /// `centered_baseline_offset(family, size)`: how far below a container's
     /// vertical center a centered line's baseline sits, `(ascent - descent) / 2` of the face
     /// `get_font_path` picks (any `Source Serif` spelling names its cut, every other stack Inter),
     /// from the raw `hhea` metrics: `FontMeasurer` never reads the OS/2 typographic ones.
@@ -416,9 +435,13 @@ impl FontBook {
         Ok(f64::from(cap) / f64::from(face.units_per_em()))
     }
 
-    fn production_sum(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>) -> Result<f64, String> {
-        let production = self.production(family, axis)?;
-        let face = &production.face;
+    fn raw_sum(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>) -> Result<f64, String> {
+        memoized(&self.sums, digest(text, family, size, axis, instanced), || self.sum_afresh(text, family, size, instanced, axis))
+    }
+
+    fn sum_afresh(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>) -> Result<f64, String> {
+        let sum_face = self.sum_face(family, axis)?;
+        let face = &sum_face.face;
         let wght = ttf_parser::Tag::from_bytes(b"wght");
         let has_axis = face.variation_axes().into_iter().any(|a| a.tag == wght);
         if let (true, Some(axis), false) = (instanced, axis, has_axis) {
@@ -431,7 +454,7 @@ impl FontBook {
             Some(_) if has_axis => text.chars().filter_map(|c| face.glyph_index(c)).map(|g| g.0).collect(),
             _ => Vec::new(),
         };
-        let mut held = production.deltas.lock().unwrap();
+        let mut held = sum_face.deltas.lock().unwrap();
         if let (Some(axis), true) = (axis, has_axis) {
             let missing: Vec<u16> = glyphs.iter().copied().filter(|g| !held.contains_key(g)).collect();
             // Also run for no missing glyphs: a face without `HVAR` must refuse every text.
@@ -443,7 +466,7 @@ impl FontBook {
         let (mut units, mut at) = (0.0_f64, 0);
         while at < codepoints.len() {
             let (advance, glyph, len) = crate::cluster_advance(face, &codepoints, at);
-            // Two adds, not one: production sums them as two statements.
+            // Two adds, not one: Python sums them as two statements.
             units += advance;
             if let Some(g) = glyph.filter(|g| glyphs.contains(g)) {
                 units += held.get(&g).copied().unwrap_or(0.0);

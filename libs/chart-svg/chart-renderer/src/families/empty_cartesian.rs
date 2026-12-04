@@ -354,9 +354,9 @@ pub(crate) fn render(
         crate::families::empty::value_axis_on_right(family, ax_y)?
     };
     let facet = head.facet();
-    // Once a layer pins a side, every layer owns an axis and the base takes the free side
-    // (`_overlay.py`): a horizontal bar has none to give (`ERR-LAYER-AXIS-POSITION-ORIENTATION`,
-    // raised ahead of this drawing).
+    // Once a layer pins a side, every layer owns an axis and the base takes the free side: a
+    // horizontal bar has none to give (`ERR-LAYER-AXIS-POSITION-ORIENTATION`, raised ahead of this
+    // drawing).
     let layers = head.overlay_layers(family)?;
     let ysides = YSides::of(&layers).filter(|_| !horizontal && facet.is_none());
     let side_right = ysides.as_ref().map_or(position_right, |s| s.base == LayerSide::Right);
@@ -707,7 +707,7 @@ pub(crate) fn render(
     };
 
     let widest_of = |axes: &[ValueAxisPlan]| -> f64 { axes.iter().flat_map(|a| a.widths.iter().copied()).fold(0.0, f64::max) };
-    // Production declares the concat's plot width before the shared scale exists, over a
+    // The engine declares the concat's plot width before the shared scale exists, over a
     // [0, 1] domain's ladder; the labels the real scale draws then overshoot the view by their
     // extra width.
     let rail_gutter_estimate = if rail_labels.is_some() {

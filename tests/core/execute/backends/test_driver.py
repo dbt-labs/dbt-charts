@@ -19,11 +19,7 @@ import pyarrow as pa
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import get_execution_config
-from dbt_charts.core.compile.models.source import (
-    LakeComputeTokenSource,
-    TrinoSourceConfig,
-)
+from dbt_charts.core.config import get_execution_config
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BINDER_UNKNOWN_RELATION,
     ERR_WAREHOUSE_CONNECTION,
@@ -45,6 +41,10 @@ from dbt_charts.core.execute.query_result import (
     resolve_effective_row_limit,
 )
 from dbt_charts.core.execute.run import execute_on_backend
+from dbt_charts.core.sources.models import (
+    LakeComputeTokenSource,
+    TrinoSourceConfig,
+)
 from dbt_charts.core.text.time_zones import UTC, TimeZoneName
 
 _OPEN = "dbt_charts.core.execute.drivers.lakecompute.open_lakecompute"

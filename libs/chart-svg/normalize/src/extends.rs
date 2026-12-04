@@ -3,8 +3,8 @@
 //! name or a retired theme name loads a fragment, whose own `extends:` resolves from its directory.
 //! A retired theme name is redirected unless a project board shadows it, a fragment's relative
 //! paths anchor at its own directory, and every fragment goes migrate, then parse; `id`,
-//! `aliases` and `_schema_version` are not inherited. `tests/test_normalize_extends_fixture.py`
-//! is its oracle.
+//! `aliases` and `_schema_version` are not inherited. `tests/it/extends.rs`
+//! checks it over recorded Python answers.
 
 use crate::files::{is_path_ref, ProjectFiles, ReadError};
 use board_model::board::theme::{is_built_in, BASE_THEME};
@@ -251,7 +251,7 @@ impl<'a> Cx<'a> {
         })
     }
 
-    /// `_parse_meta_dict`'s `lint:` block: validated as Python does, then unioned into the chain's.
+    /// A `meta.yml` `lint:` block: validated as Python does, then unioned into the chain's.
     fn read_lint(&mut self, path: &ProjectPath, lint: &Node) -> Result<(), FoldError> {
         let refuse = |message: String| FoldError::Diagnostic(diag::err_internal(message));
         let json = lint.to_json();
@@ -376,17 +376,60 @@ impl<'a> Cx<'a> {
         crate::names::refuse(&node, true).map_err(|d| invalid(vec![d]))?;
         let parsed = parse_patch::<Board>(&node, None);
         if !parsed.errors.is_empty() {
+            let templates = crate::custom::available(self.files)?;
             return Err(invalid(
                 parsed
                     .errors
                     .into_iter()
-                    .map(|e| crate::extra_field::special(e.into_diagnostic(), &node))
+                    .map(|e| crate::extra_field::special(e.into_diagnostic(), &node, text, &templates))
                     .collect(),
             ));
         }
         let (own, entries) = split_own(parsed.twin);
         Ok((own, entries))
     }
+}
+
+/// The findings of one `meta.yml` or partial read on its own, in the wire shape a refusal has:
+/// what a board built over it would refuse (a patch that does not parse, an `extends:` chain that
+/// does not resolve, a `style:` the effective theme cannot take) and the migrations the engine
+/// applied in memory as warnings. `text` is the fragment as the host holds it, `files` the project
+/// its `extends:` chain reads, and `default_theme` the theme under a chain that names none. Empty
+/// when the file reads as a board patch.
+pub fn fragment_wire(
+    files: &dyn ProjectFiles,
+    boards_root: &str,
+    path: &ProjectPath,
+    text: &str,
+    meta: bool,
+    today: Date,
+    default_theme: &str,
+) -> Vec<serde_json::Value> {
+    let mut cx = Cx::new(files, boards_root, today);
+    let mut errors = Vec::new();
+    match cx.parse(path, text, meta) {
+        Err(e) => errors.extend(e.diagnostics()),
+        Ok((own, entries)) => match cx.entries(&entries, path, parent(path), &mut vec![path.clone()]) {
+            Err(e) => errors.extend(e.diagnostics()),
+            Ok(mut patch) => {
+                patch.merge(own);
+                if let Tri::Value(style) = &patch.body.style {
+                    let theme = cx.out.themes.last().map_or(default_theme, String::as_str);
+                    if let Err(e) = crate::compile::theme_style(theme, Some(style)) {
+                        errors.extend(e.diagnostics());
+                    }
+                }
+            }
+        },
+    }
+    let mut found: Vec<Diagnostic> = cx
+        .out
+        .notices
+        .iter()
+        .map(|n| diag::warn_schema_migrated(n.message.clone()))
+        .collect();
+    found.extend(errors);
+    crate::compile::wire_located(found, files, path, today)
 }
 
 /// A board or fragment patch without what is not inherited (`id`, `aliases`, the schema version,

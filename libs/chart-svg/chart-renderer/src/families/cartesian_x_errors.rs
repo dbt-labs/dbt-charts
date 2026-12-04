@@ -73,6 +73,7 @@ fn with_facts<T>(resolved: &Value, then: impl FnOnce(&XFacts) -> Result<T, Diagn
         x,
         y,
         color: facts.color.as_deref(),
+        group: None,
         horizontal: facts.orientation.as_deref() == Some("horizontal"),
         axis_x: gates(&facts.style.axis_x),
         law: facts.style.axis_x.x_axis(),
@@ -94,7 +95,7 @@ pub fn base_x_type(resolved: &Value, types: &ColumnTypes, rows: &[Row]) -> Resul
     with_facts(resolved, |facts| ::bind::x_errors::base_x_type(facts, types, rows))
 }
 
-/// Raises the first x-axis ERR production raises for a bar, line, area, scatter or heatmap.
+/// Raises the first x-axis ERR the engine raises for a bar, line, area, scatter or heatmap.
 pub fn check(resolved: &Value, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
     with_facts(resolved, |facts| ::bind::x_errors::check(facts, types, rows)).map(|_| ())
 }

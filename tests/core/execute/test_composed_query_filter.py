@@ -17,8 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.compiler import compile
-from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.env import build_exec_env
 
 from ..._run import Run
@@ -29,10 +28,10 @@ def _project_with_db_source(
 ) -> FilesystemProject:
     """A Project whose sources registry resolves 'db' to an in-memory DuckDB."""
     project = local_project(Path.cwd())
-    # sources is a cached_property; pre-populate its cache via the instance dict.
+    # declared_sources is a cached_property; pre-populate its cache via the instance dict.
     # vars() gives the writable __dict__ (typed dict[str, Any]) — a plain
     # project.__dict__[...] assignment trips pyright's read-only MappingProxyType.
-    vars(project)["sources"] = ProjectSourcesConfig(
+    vars(project)["declared_sources"] = ProjectSourcesConfig(
         sources={"db": {"type": "duckdb", "path": ":memory:"}}
     )
     return project
@@ -41,11 +40,8 @@ def _project_with_db_source(
 def _build_board_and_executor(
     yaml_body: str, local_project: Callable[..., FilesystemProject]
 ) -> Run:
-    result = compile(yaml_body)
-    assert result.success, [str(e) for e in result.errors]
-    assert result.board is not None
     registry = build_exec_env(_project_with_db_source(local_project))
-    return Run(result.board, registry, use_cache=False)
+    return Run(yaml_body, registry, use_cache=False)
 
 
 class TestComposedQueryWithFilter:

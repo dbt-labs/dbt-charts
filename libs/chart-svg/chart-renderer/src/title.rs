@@ -1,18 +1,13 @@
-//! Board title band — transliteration of `boards.py`'s `_render_title_svg`/
-//! `_tagged_authoring_block` plus `render/sizing.py`'s `get_title_height`/
-//! `title_line_box`.
+//! Board title band — title rendering and the authoring-tag wrapper plus the title height laws
+//! (`get_title_height`/ `title_line_box`).
 //!
-//! The title's own mdsvg `Style`/`FontSlots` are NOT re-derived here:
-//! `markdown_style.py::title_renderer`/`get_compact_style` resolve dozens of
-//! theme fields (font-selection logic identical in kind to
-//! `board_font_face_css`, the documented seam `board.rs`'s module doc already
-//! cites for `defs_styles_block`) — `board_sweep.py` calls the real
-//! production function and forwards the exact `Style`/`FontSlots` it built,
-//! serialized with `chart_svg_dev/mdsvg_diff.py`'s own `_style_to_json`/
-//! `_fonts_to_json` helpers (see `docs/laws-board.md`'s title mapping table).
-//! What IS ported here is everything downstream of that Style: Jinja
-//! variable substitution, the case transform, markdown assembly, and the
-//! authoring-tag wrapper.
+//! The title's own mdsvg `Style`/`FontSlots` are NOT re-derived here: Resolving them takes dozens
+//! of theme fields (font-selection logic identical in kind to `board_font_face_css`, the documented
+//! seam `board.rs`'s module doc already cites for `defs_styles_block`), so the caller forwards the
+//! exact `Style`/`FontSlots`, serialized with `chart_svg_dev/mdsvg_diff.py`'s own `_style_to_json`/
+//! `_fonts_to_json` helpers (see `docs/laws-board.md`'s title mapping table). What IS implemented
+//! here is everything downstream of that Style: Jinja variable substitution, the case transform,
+//! markdown assembly, and the authoring-tag wrapper.
 
 use mdsvg::style::Style;
 use mdsvg::types::{
@@ -26,17 +21,13 @@ use crate::embed_fonts::{record_painted_italics, PaintedItalics};
 use crate::svg::num_full;
 use crate::Padding;
 
-/// The port of `boards.py::_resolve_jinja` (which delegates to
-/// `compile/template/jinja.py::resolve_jinja_template(..., strict=False)`,
-/// a real Jinja2 environment), restricted to the subset the board title/text
-/// corpus and docs actually author: bare `{{ identifier }}` substitution,
-/// `{{ identifier or 'literal' }}`, `{% if identifier %}...[{% else %}...]
-/// {% endif %}`, and `{% raw %}...{% endraw %}`. Anything else — a filter, a
-/// non-identifier `if` condition, `{% for %}`, nested `{% if %}` — needs a
-/// real Jinja evaluator this composer doesn't have, and refuses by name
-/// rather than approximating. An unresolved/falsy identifier stringifies via
-/// `jinja_value_str`, matching `resolve_jinja_template(..., strict=False)`'s
-/// own lenient-`Undefined` behavior (see `_jinja_truthy`/`jinja_value_str`).
+/// Jinja substitution, restricted to the subset the board title/text corpus and docs actually
+/// author: bare `{{ identifier }}` substitution, `{{ identifier or 'literal' }}`, `{% if identifier
+/// %}...[{% else %}...] {% endif %}`, and `{% raw %}...{% endraw %}`. Anything else — a filter, a
+/// non-identifier `if` condition, `{% for %}`, nested `{% if %}` — needs a real Jinja evaluator
+/// this composer doesn't have, and refuses by name rather than approximating. An unresolved/falsy
+/// identifier stringifies via `jinja_value_str`, matching `resolve_jinja_template(...,
+/// strict=False)`'s own lenient-`Undefined` behavior (see jinja truthy/`jinja_value_str`).
 pub fn resolve_jinja(template: &str, variables: &serde_json::Map<String, Value>) -> Result<String, String> {
     if !template.contains("{{") && !template.contains("{%") {
         return Ok(template.to_string());
@@ -315,9 +306,8 @@ fn scalar_str(v: Option<&Value>) -> Result<String, String> {
     }
 }
 
-/// `markdown_style.py::title_blocks`: the title's Jinja resolved, formatted as
-/// the `# ` heading (the level/size baked into `style` already — see the
-/// module doc), parsed, and the case applied to the parsed words.
+/// The title's Jinja resolved, formatted as the `# ` heading (the level/size baked into `style`
+/// already — see the module doc), parsed, and the case applied to the parsed words.
 fn resolved_title_blocks(
     title: &str,
     variables: &serde_json::Map<String, Value>,
@@ -330,10 +320,9 @@ fn resolved_title_blocks(
     Ok(blocks)
 }
 
-/// `markdown_style.py::style_prose_headings`: each top-level heading of body
-/// prose set as the theme sets headings. `fonts.heading.case` applies to its
-/// words; one drawn no larger than the body takes the bold weight, since it
-/// would otherwise differ from body text by almost nothing.
+/// Each top-level heading of body prose set as the theme sets headings. `fonts.heading.case`
+/// applies to its words; one drawn no larger than the body takes the bold weight, since it would
+/// otherwise differ from body text by almost nothing.
 pub fn style_prose_headings(
     blocks: &mut [AnyBlock],
     case: Option<&str>,
@@ -359,11 +348,10 @@ pub fn style_prose_headings(
     Ok(())
 }
 
-/// `markdown_blocks.py::map_span_runs` with `markdown_style.py::_case_words`
-/// as the run function: every run of spans (paragraph, heading, list item,
-/// table cell, at any depth) is cased as one string (`apply_case_to_runs`).
-/// Code spans (a code link's label included) and images keep their text: code
-/// is literal, and an image's alt is not a word.
+/// `markdown_blocks.py::map_span_runs` with a case-words run function: every run of spans
+/// (paragraph, heading, list item, table cell, at any depth) is cased as one string
+/// (`apply_case_to_runs`). Code spans (a code link's label included) and images keep their text:
+/// code is literal, and an image's alt is not a word.
 pub(crate) fn case_blocks(blocks: &mut [AnyBlock], case: &str) -> Result<(), String> {
     for block in blocks {
         match block {
@@ -409,13 +397,11 @@ fn case_words(spans: &mut [Span], case: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `svg_utils.render_title` (via `_render_title_svg`): render the board
-/// title as an mdsvg heading. The renderer is driven directly rather than
-/// through mdsvg's one-shot `render` so the fonts this title reached can be
-/// read back off it: a title carries markdown, so it can be the only thing on a
-/// board that paints italic. `sink` is the paint site's own
-/// (`embed_fonts::record_painted_italics`); the title always paints in
-/// `style.font_family` (`markdown_style.py::title_renderer` hands that family in).
+/// `svg_utils.render_title` (via render title svg): render the board title as an mdsvg heading.
+/// The renderer is driven directly rather than through mdsvg's one-shot `render` so the fonts this
+/// title reached can be read back off it: a title carries markdown, so it can be the only thing on
+/// a board that paints italic. `sink` is the paint site's own
+/// (`embed_fonts::record_painted_italics`); the title always paints in `style.font_family`.
 pub fn render_title_svg(
     title: &str,
     variables: &serde_json::Map<String, Value>,
@@ -433,18 +419,16 @@ pub fn render_title_svg(
     Ok(print::print(&[svg]))
 }
 
-/// `boards.py::_paint_title_svg_fill`: force every `<text>` — and any
-/// existing `style="...fill:..."` run inside it, since mdsvg paints a
-/// code/link span in its own color even inside a heading — to `color`.
-/// Inline `style="fill: ..."` is the only override that beats the `.md-
-/// heading` class rule's own fill (CSS specificity), so a bare `fill="..."`
-/// presentation attribute would be silently swallowed.
+/// Force every `<text>` — and any existing `style="...fill:..."` run inside it, since mdsvg paints
+/// a code/link span in its own color even inside a heading — to `color`. Inline `style="fill: ..."`
+/// is the only override that beats the `.md- heading` class rule's own fill (CSS specificity), so a
+/// bare `fill="..."` presentation attribute would be silently swallowed.
 pub fn paint_title_svg_fill(svg: &str, color: &str) -> String {
     let color_escaped = print::xml_escape_attr(color);
     inject_missing_style(&rewrite_existing_fill(svg, &color_escaped), &color_escaped)
 }
 
-/// Pass 2 first (matching production's order is irrelevant — the two passes
+/// Pass 2 first (the order is irrelevant — the two passes
 /// never touch the same bytes on one `<text>` element): rewrite the value of
 /// any `fill` declaration already inside a `style="..."` attribute.
 fn rewrite_existing_fill(svg: &str, color_escaped: &str) -> String {
@@ -470,7 +454,7 @@ fn rewrite_existing_fill(svg: &str, color_escaped: &str) -> String {
 
 /// Replace the value of a `fill:` declaration inside one `style="..."`
 /// attribute's content, preserving every other declaration. No `fill:`
-/// present is a no-op (matching the production regex's own non-match case).
+/// present is a no-op (the regex's own non-match case).
 fn rewrite_fill_in_value(value: &str, color_escaped: &str) -> String {
     let Some(fill_at) = value.find("fill") else {
         return value.to_string();
@@ -517,7 +501,7 @@ fn inject_missing_style(svg: &str, color_escaped: &str) -> String {
     out
 }
 
-/// `render/sizing.py::get_title_height`: mdsvg's own `measure()` on the same
+/// `get_title_height`: mdsvg's own `measure()` on the same
 /// markdown `render_title_svg` draws, at the same width and style.
 pub fn get_title_height(
     title: &str,
@@ -533,9 +517,8 @@ pub fn get_title_height(
         .height)
 }
 
-/// `markdown_style.py::title_max_content_width`: the width the title needs to
-/// draw on one line, asked of the renderer and the markdown that paint it
-/// (`resolved_title_blocks`, same style and fonts as `render_title_svg`).
+/// The width the title needs to draw on one line, asked of the renderer and the markdown that paint
+/// it (`resolved_title_blocks`, same style and fonts as `render_title_svg`).
 pub fn title_max_content_width(
     title: &str,
     variables: &serde_json::Map<String, Value>,
@@ -547,7 +530,7 @@ pub fn title_max_content_width(
     mdsvg::renderer::SVGRenderer::new(style, fonts)?.max_content_width(&blocks)
 }
 
-/// `render/sizing.py::title_line_box`: the `(top, height)` of the title
+/// `title_line_box`: the `(top, height)` of the title
 /// text's own span inside its block, wrapped to `width` — asked of the
 /// renderer and blocks that draw it (`board_title_markdown` always emits an
 /// h1; `title_renderer` bakes the board's real level into the style's own h1
@@ -569,7 +552,7 @@ pub fn title_line_box(
     }
 }
 
-/// `render/sizing.py::title_baseline_offset`: how far below a title block's
+/// `title_baseline_offset`: how far below a title block's
 /// top edge its first baseline sits — asked of the renderer the title was
 /// actually drawn with, on the blocks it draws at `width`
 /// (`SVGRenderer::first_baseline`), so an inline image taller than the text
@@ -596,10 +579,9 @@ pub fn authored_attrs(path: &str, kind: &str) -> String {
     )
 }
 
-/// `boards.py::_tagged_authoring_block`: a tagged authoring group whose own
-/// box contains `content`'s padding — see the Python docstring for why
-/// `content_x`/`content_y` and the group's translate are equal and opposite.
-/// `attrs` already carries its own leading space (`authored_attrs`'s shape).
+/// A tagged authoring group whose own box contains `content`'s padding — see the Python docstring
+/// for why `content_x`/`content_y` and the group's translate are equal and opposite. `attrs`
+/// already carries its own leading space (`authored_attrs`'s shape).
 #[allow(clippy::too_many_arguments)]
 pub fn tagged_authoring_block(
     content: &str,
@@ -622,14 +604,14 @@ pub fn tagged_authoring_block(
     )
 }
 
-/// `render/sizing.py::compute_board_content_box`'s own return shape.
+/// `compute_board_content_box`'s own return shape.
 pub struct BoardContentBox {
     pub content_top: f64,
     pub non_layout_height: f64,
     pub gap_before_layout: f64,
 }
 
-/// `render/sizing.py::compute_board_content_box`. `variables_height` is 0
+/// `compute_board_content_box`. `variables_height` is 0
 /// whenever `inline_band_height > 0` (the caller's own responsibility, same
 /// as Python's docstring: "When > 0, title_height and variables_height are
 /// 0") — this function does not special-case that itself.
@@ -690,9 +672,8 @@ pub fn compute_board_content_box(
     }
 }
 
-/// The title's mdsvg `Style`/`FontSlots` exactly as `board_sweep.py` forwards
-/// them (`title_renderer`, default theme, level 1), with the font paths
-/// rebased onto this checkout's shipped fonts.
+/// The title's mdsvg `Style`/`FontSlots` as the caller forwards them (default theme, level 1), with
+/// the font paths rebased onto this checkout's shipped fonts.
 #[cfg(test)]
 pub(crate) fn title_style_and_fonts() -> (Style, FontSlots) {
     let fonts_dir = concat!(
@@ -730,9 +711,9 @@ mod tests {
         run.captures_iter(&svg).map(|c| c[1].to_string()).collect()
     }
 
-    // Expected runs are production's: `map_span_runs(parse_markdown("# " + title),
-    // _case_words)` (`markdown_style.py::title_blocks`) drawn by `title_renderer`
-    // at width 2000; the list, quote and table texts are the same call's spans.
+    // Expected runs are the recorded ones: `map_span_runs(parse_markdown("# " + title), case words)`
+    // drawn by `title_renderer` at width 2000; the list, quote and table texts are the same call's
+    // spans.
 
     fn kinds(name: &str, kind: &str) -> std::collections::HashMap<String, String> {
         [(name.to_string(), kind.to_string())].into()

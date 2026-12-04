@@ -39,8 +39,8 @@ __all__ = [
 ]
 
 # Submodule (sources/, db_types, etc.) imports run this __init__ first, so
-# these re-exports must not eagerly pull in renderer's (and transitively
-# core.compile's) heavy import chain just to expose INSPECT_TEMPLATES.
+# these re-exports must not eagerly pull in renderer's heavy
+# import chain just to expose INSPECT_TEMPLATES.
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "InspectProfileCompileError": (
         "dbt_charts.core.inspect.renderer",

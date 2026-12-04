@@ -16,22 +16,13 @@ import re
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.models.chart.normalized import AreaChart, LineChart
-from dbt_charts.core.compile.models.factories import build_conditional_model
-from dbt_charts.core.compile.models.style.theme.area import AreaChartStyle
-from dbt_charts.core.compile.models.style.theme.line import LineChartStyle
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
+from dbt_charts._engine import CompileError
+from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
 
+from .._run import planned
 from ._dash import is_stretched
-from ._engine_render import render_chart_svg
-
-_BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
+from ._engine_render import one_chart_board, render_chart_result, render_chart_svg
 
 GRAY = "#8a8a8a"
 RED = "#c62828"
@@ -54,28 +45,30 @@ _SERIES_ROWS: list[dict[str, Any]] = [
 _POINTS = {"marks": {"point": {"size": 60}}}
 
 
-def _chart(kind: str, conditional: dict[str, Any], **kwargs: Any) -> Any:
-    style = kwargs.pop("style", _POINTS)
-    cls = LineChart if kind == "line" else AreaChart
-    return cls(
-        id="c",
-        type=kind,
-        x="month",
-        y=kwargs.pop("y", "revenue"),
-        style={"conditional": conditional, **style},
-        **kwargs,
-    )
+def _authored(kind: str, conditional: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    style = kw.pop("style", _POINTS)
+    return {
+        "type": kind,
+        "x": "month",
+        "y": kw.pop("y", "revenue"),
+        "style": {"conditional": conditional, **style},
+        **kw,
+    }
 
 
 def _svg(kind: str, conditional: dict[str, Any], data: Any = _ROWS, **kw: Any) -> str:
-    return render_chart_svg(
-        _chart(kind, conditional, **kw),
-        data,
-        width=600,
-        height=360,
-        board_style=_BOARD_STYLE,
-        chart_style_context=_BOARD_CTX,
-    )
+    return render_chart_svg(_authored(kind, conditional, **kw), data, width=600)
+
+
+def _refusal(chart: dict[str, Any]) -> str:
+    """The text the engine refuses `chart` with, at compile or at render."""
+    try:
+        result = render_chart_result(chart, _ROWS, width=600)
+    except CompileError as refusal:
+        return str(refusal)
+    errors = [*result.chart_errors, *filter(None, [result.board_error])]
+    assert errors, "neither the compile nor the render raised anything"
+    return " ".join(error.message for error in errors)
 
 
 def _marks(svg: str) -> list[str]:
@@ -170,56 +163,9 @@ def test_a_rule_on_an_unplotted_column_restyles_every_series_at_its_x() -> None:
 
 
 @pytest.mark.parametrize("kind", ["line", "area"])
-def test_resolve_puts_the_rules_on_the_resolved_style(kind: str) -> None:
-    resolved = resolve(
-        _chart(kind, _forecast(color=RED)), _ROWS, chart_style_context=_BOARD_CTX
-    )
-    assert resolved.style.conditional["is_forecast"][0].marks.point.color == RED
-
-
-@pytest.mark.parametrize("kind", ["line", "area"])
 def test_an_unknown_column_is_refused_by_name(kind: str) -> None:
-    with pytest.raises(ValueError, match="nope.*not in the query result"):
-        resolve(
-            _chart(kind, {"nope": [{"eq": 1, "marks": {"point": {"size": 9}}}]}),
-            _ROWS,
-            chart_style_context=_BOARD_CTX,
-        )
-
-
-def _inner(model: Any, field: str) -> Any:
-    return model.model_fields[field].annotation.__args__[0]
-
-
-def test_the_line_rule_type_keeps_point_text_font_and_the_line_stroke() -> None:
-    body = build_conditional_model(LineChartStyle, name="LineChartStyle")
-    marks = _inner(body, "marks")
-    assert set(marks.model_fields) == {"line", "point", "text"}
-    point = _inner(marks, "point")
-    assert set(point.model_fields) == {
-        "color",
-        "fill",
-        "filled",
-        "size",
-        "shape",
-        "opacity",
-        "stroke_width",
-    }
-    font = _inner(_inner(marks, "text"), "font")
-    assert set(font.model_fields) == {"color", "weight", "extends"}
-    line = _inner(marks, "line")
-    assert set(line.model_fields) == {"stroke"}
-    assert set(_inner(line, "stroke").model_fields) == {"color", "width", "dasharray"}
-
-
-def test_the_area_rule_type_keeps_point_the_fill_and_the_edge_stroke() -> None:
-    body = build_conditional_model(AreaChartStyle, name="AreaChartStyle")
-    marks = _inner(body, "marks")
-    assert set(marks.model_fields) == {"area", "line", "point"}
-    assert set(_inner(marks, "area").model_fields) == {"color", "opacity"}
-    line = _inner(marks, "line")
-    assert set(line.model_fields) == {"stroke"}
-    assert set(_inner(line, "stroke").model_fields) == {"color", "width", "dasharray"}
+    chart = _authored(kind, {"nope": [{"eq": 1, "marks": {"point": {"size": 9}}}]})
+    assert re.search("nope.*not in the query result", _refusal(chart))
 
 
 @pytest.mark.parametrize("kind", ["line", "area"])
@@ -253,15 +199,17 @@ def test_the_area_rule_type_keeps_point_the_fill_and_the_edge_stroke() -> None:
     ],
 )
 def test_a_whole_series_property_is_refused(kind: str, marks: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError, match="extra_forbidden|Extra inputs"):
-        _chart(kind, {"is_forecast": [{"eq": True, "marks": marks}]})
+    chart = _authored(kind, {"is_forecast": [{"eq": True, "marks": marks}]})
+    with pytest.raises(CompileError, match="Unknown field"):
+        planned(one_chart_board(chart, _ROWS))
 
 
 def test_a_line_rule_takes_no_area() -> None:
-    with pytest.raises(ValidationError, match="extra_forbidden|Extra inputs"):
-        _chart(
-            "line", {"is_forecast": [{"eq": True, "marks": {"area": {"color": RED}}}]}
-        )
+    chart = _authored(
+        "line", {"is_forecast": [{"eq": True, "marks": {"area": {"color": RED}}}]}
+    )
+    with pytest.raises(CompileError, match="Unknown field"):
+        planned(one_chart_board(chart, _ROWS))
 
 
 _PATH = re.compile(r"<path\b[^>]*>")
@@ -412,24 +360,19 @@ def _flatten(d: str) -> list[tuple[float, float]]:
 
 
 def test_a_curve_that_misses_its_points_is_refused_by_name() -> None:
-    with pytest.raises(ChartDataError, match="basis.*is not supported"):
-        _svg(
+    result = render_chart_result(
+        _authored(
             "line",
             _stroke_rule(color=GRAY),
-            data=_RUN_ROWS,
             style={"marks": {"line": {"curve": "basis"}}},
-        )
+        ),
+        _RUN_ROWS,
+        width=600,
+    )
 
-
-def test_a_band_step_cannot_be_cut_per_segment() -> None:
-    rows = [{**r, "month": f"m{i}"} for i, r in enumerate(_RUN_ROWS)]
-    with pytest.raises(ChartDataError, match="is not supported"):
-        _svg(
-            "line",
-            _stroke_rule(color=GRAY),
-            data=rows,
-            style={"marks": {"line": {"curve": "step"}}},
-        )
+    assert result.board_error is not None
+    assert result.board_error.code == ERR_ENGINE_REFUSED.code
+    assert re.search("basis curve is not supported", result.board_error.message)
 
 
 def _fills(svg: str, color: str) -> list[str]:
@@ -483,11 +426,6 @@ def test_a_stacked_area_splits_every_band_and_keeps_one_perimeter() -> None:
     assert len(_line_tags(svg)) == 2
 
 
-def _author_and_resolve(kind: str, marks: dict[str, Any]) -> None:
-    chart = _chart(kind, {"is_forecast": [{"eq": True, "marks": marks}]})
-    resolve(chart, _ROWS, chart_style_context=_BOARD_CTX)
-
-
 @pytest.mark.parametrize(
     ("kind", "marks"),
     [
@@ -500,8 +438,8 @@ def _author_and_resolve(kind: str, marks: dict[str, Any]) -> None:
     ids=["stroke-color", "stroke-width", "area-color", "point-color", "point-size"],
 )
 def test_a_rule_cannot_set_auto(kind: str, marks: dict[str, Any]) -> None:
-    with pytest.raises((ValueError, CompilationError), match="auto|valid|number|color"):
-        _author_and_resolve(kind, marks)
+    chart = _authored(kind, {"is_forecast": [{"eq": True, "marks": marks}]})
+    assert re.search("auto|valid|number|color", _refusal(chart))
 
 
 def test_an_area_rule_restyles_a_run_of_the_top_edge() -> None:

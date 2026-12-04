@@ -1,5 +1,5 @@
 //! The data half of a layered chart: which rows a layer draws, how its color field groups, orders and
-//! titles them, the ink each layer paints (`_layer_ink.py`) and the shared color scale the base and its
+//! titles them, the ink each layer paints and the shared color scale the base and its
 //! layers claim entries on (`LayerScale`). Marks and legend glyphs are layout's.
 
 use board_model::chart::layer::{AreaLayer, BarLayer, CartesianLayer, LayerBase as AuthoredLayerBase, LineLayer, ScatterLayer};
@@ -59,8 +59,8 @@ impl<'a> Layer<'a> {
         }
     }
 
-    /// Whether the layer reads its chart's own rows: it names no query, or the chart's (`_overlay.py::_resolve_layer_rows`'s
-    /// one divergence signal). Under `multiples:` such a layer draws its panel's slice and any other its whole dataset in
+    /// Whether the layer reads its chart's own rows: it names no query, or the chart's (the one divergence signal).
+    /// Under `multiples:` such a layer draws its panel's slice and any other its whole dataset in
     /// every panel ([`layer_rows_scope`]).
     pub fn shares_rows(self, chart_query: Option<&ChartQuery>) -> bool {
         match (&self.base().query, chart_query) {
@@ -92,11 +92,11 @@ pub enum LayerColor {
     /// A numeric `color:`: a gradient with a scale of its own, which takes no slot on the shared one.
     Gradient(Gradient),
     /// A numeric `color:` a facet scales over each panel's own rows, one gradient per panel in panel order: a layer on the bars' own
-    /// rows, which production draws in each panel as a chart of its own.
+    /// rows, which the engine draws in each panel as a chart of its own.
     PanelGradients(Vec<Option<Gradient>>),
     /// A categorical `color:`: its distinct non-null values, sorted; `unscaled` where a row holds a null, which draws as a
     /// series the scale has no color for. `unbaked` where Vega-Lite types the field quantitative or temporal yet it draws no
-    /// gradient (a boolean, or a sample of nulls): production bakes no ink for its values, so each must already be on the
+    /// gradient (a boolean, or a sample of nulls): the engine bakes no ink for its values, so each must already be on the
     /// shared scale.
     Values { field: String, values: Vec<String>, unscaled: bool, unbaked: bool },
 }
@@ -122,7 +122,7 @@ impl PartialEq for Gradient {
 pub struct InkAsk {
     /// The layer names its own `y:`; one that does not paints the base's single-series fill.
     pub has_y: bool,
-    /// Its legend name (`_series_display_name`): its `label:`, else its y column's title.
+    /// Its legend name: its `label:`, else its y column's title.
     pub name: Option<String>,
     /// The one color it authors for its series: a line's stroke, a scatter's point.
     pub own: Option<String>,
@@ -151,7 +151,7 @@ pub struct LayerBase {
     pub series: Vec<(String, String)>,
 }
 
-/// Each layer's ink, in authored order (`_layer_ink.py::layer_inks`). An unauthored layer whose name is
+/// Each layer's ink, in authored order (`layer_inks`). An unauthored layer whose name is
 /// already on the scale wears that entry's color, since the legend draws one swatch per name; any other
 /// unauthored layer takes the first palette color the board (`board`: every color a board category scale
 /// binds), the base and the layers before it have not taken, rotating through the palette once it is spent. A color split's value
@@ -213,10 +213,10 @@ pub fn layer_inks(
                 inks.push(LayerInk { ink: Some(ink), series: Vec::new(), unscaled: false, gradient: false, panels: Vec::new() });
             }
             LayerColor::Values { values, unscaled, unbaked: true, .. } => {
-                // Production bakes nothing here (`vega_infers_quantitative`), so a value the shared scale lacks has no ink.
+                // The engine bakes nothing here (`vega_infers_quantitative`), so a value the shared scale lacks has no ink.
                 let mut series = Vec::with_capacity(values.len());
                 for value in values {
-                    let ink = claimed_ink(&claimed, value).ok_or_else(|| Diagnostic::refused(format!("a layer's color value {value:?} has no baked ink")))?;
+                    let ink = claimed_ink(&claimed, value).ok_or_else(|| diag::err_layer_style_invalid(format!("its color value {value:?} is not in the chart's color scale")))?;
                     series.push((value.clone(), ink));
                 }
                 inks.push(LayerInk { ink: None, series, unscaled: *unscaled, gradient: false, panels: Vec::new() });
@@ -245,7 +245,7 @@ pub fn layer_inks(
     Ok(inks)
 }
 
-/// The chart's shared color scale (`_overlay.py`: `scale_domain`/`scale_range`): the base's entries, then
+/// The chart's shared color scale (`scale_domain`/`scale_range`): the base's entries, then
 /// each layer's claims in authored order, each painted with the ink resolve baked for it. A label already on
 /// the scale paints with its first occurrence, as Vega's ordinal domain dedupes.
 #[derive(Debug, Clone, PartialEq)]
@@ -362,7 +362,7 @@ impl LayerScale {
 }
 
 /// A layer's color domain: the distinct non-null values of `field`, sorted
-/// (`distinct_series_values`, `_cartesian.py`). A null value is no domain entry:
+/// (`distinct_series_values`). A null value is no domain entry:
 /// a row carrying one still draws, as a series the scale has no color for.
 pub fn layer_color_values(rows: &[serde_json::Map<String, Value>], field: &str) -> Vec<String> {
     crate::rows::color_domain_of(rows.iter().filter(|row| row.get(field).is_some_and(|v| !v.is_null())), field)
@@ -399,8 +399,8 @@ fn gradient_over(rows: &[serde_json::Map<String, Value>], field: &str) -> Option
 }
 
 /// [`color_ask`] for a layer on the bars' own rows under `multiples:`: a numeric `color:` scales over each of `panels` panels' own
-/// rows (`panel_of_row` names each row's panel), as production draws each panel as a chart of its own. A panel whose rows hold no
-/// number where the whole holds some is a field production types per panel: it has no scale, and its marks take no paint.
+/// rows (`panel_of_row` names each row's panel) each panel as a chart of its own. A panel whose rows hold no
+/// number where the whole holds some is a field the engine types per panel: it has no scale, and its marks take no paint.
 pub fn color_ask_in_panels(dataset: &column_types::Dataset, field: Option<&str>, (panel_of_row, panels): (&[usize], usize)) -> Result<LayerColor, Diagnostic> {
     let whole = color_ask(dataset, field)?;
     let (LayerColor::Gradient(_), Some(field)) = (&whole, field) else { return Ok(whole) };
@@ -413,7 +413,7 @@ pub fn color_ask_in_panels(dataset: &column_types::Dataset, field: Option<&str>,
     Ok(LayerColor::PanelGradients(gradients))
 }
 
-/// What a layer's `color:` `field` asks of the shared scale over the rows it reads (`_layer_ink.py`): a categorical one claims each
+/// What a layer's `color:` `field` asks of the shared scale over the rows it reads: a categorical one claims each
 /// value; a numeric one is a gradient with a scale of its own, painting each value by position on it.
 pub fn color_ask(dataset: &column_types::Dataset, field: Option<&str>) -> Result<LayerColor, Diagnostic> {
     let Some(field) = field else { return Ok(LayerColor::None) };
@@ -427,8 +427,8 @@ pub fn color_ask(dataset: &column_types::Dataset, field: Option<&str>) -> Result
     Ok(LayerColor::Values { field: field.to_string(), values, unscaled, unbaked })
 }
 
-/// The values a layer's own `color:` puts on a layered chart's legend domain in place of its label
-/// (`_layered_domain_and_aliases`): a categorical color's distinct values. A numeric color has a scale of its own, and an
+/// The values a layer's own `color:` puts on a layered chart's legend domain in place of its label:
+/// a categorical color's distinct values. A numeric color has a scale of its own, and an
 /// all-null one no value, so either names the layer by its label.
 pub fn own_values(color: &LayerColor) -> Option<Vec<String>> {
     match color {
@@ -462,7 +462,7 @@ pub fn gradient_legends<'a>(asks: impl IntoIterator<Item = (&'a LayerColor, &'a 
         .collect()
 }
 
-/// The color a layer authors for its series from its stroke (`_authored_ink`): a fixed color; none leaves the shared
+/// The color a layer authors for its series from its stroke: a fixed color; none leaves the shared
 /// scale to choose.
 pub fn authored_ink(ink: &EdgeInk) -> Option<String> {
     match ink {
@@ -725,7 +725,7 @@ pub fn claim(
     let solid = |ink: &str, verbatim: bool| -> Result<(Paint, color::Rgba), Diagnostic> {
         let fill = color::parse_css_color(ink).map_err(diag::err_internal)?;
         let label = color::label_ink(&color::rgb01_to_hex(fill.0, fill.1, fill.2), canvas, board_ink).map_err(diag::err_internal)?;
-        // Production paints an authored translucent ink verbatim, which an opaque hex cannot spell; a gradient's fills print as
+        // The engine paints an authored translucent ink verbatim, which an opaque hex cannot spell; a gradient's fills print as
         // the scale's own `rgb()` text.
         let paint = if fill.3 == 1.0 && !verbatim { Paint::Solid(fill) } else { Paint::Verbatim { rgba: fill, css: ink.to_string() } };
         Ok((paint, color::parse_css_color(&label).map_err(diag::err_internal)?))
@@ -740,7 +740,7 @@ pub fn claim(
         series.push(Series { key, display: display.to_string(), slot: 0, paint, ink: label_ink, authored: Some(ink.to_string()) });
         Ok(series.len() - 1)
     };
-    // Production paints a null color's series with no stroke or fill (`UNSCALED_COLOR`) and lists it in no legend.
+    // The engine paints a null color's series with no stroke or fill (`UNSCALED_COLOR`) and lists it in no legend.
     let unscaled_series = |series: &mut Vec<Series>| -> usize {
         let index = series.iter().position(|s| s.key == SeriesKey::Value(crate::bound::Key::Null) && s.paint == Paint::Solid(UNSCALED_RGBA));
         index.unwrap_or_else(|| {
@@ -810,7 +810,7 @@ pub fn layer_caption(x_title: &str, datum: &crate::bound::Datum, row_x: impl FnO
     Ok(format!("{x_title}: {x}; {name}: {}", value.value))
 }
 
-/// A layer's legend name (`_series_display_name`): its `label:` with its newlines read as spaces, else its y column's title.
+/// A layer's legend name: its `label:` with its newlines read as spaces, else its y column's title.
 pub fn layer_name(label: Option<&str>, y: &str, labels: &std::collections::HashMap<String, String>) -> Result<String, Diagnostic> {
     match label {
         Some(label) => Ok(display_text::collapse_title_newlines(label)),
@@ -818,10 +818,10 @@ pub fn layer_name(label: Option<&str>, y: &str, labels: &std::collections::HashM
     }
 }
 
-/// A scatter layer's point as production's layer painter draws it (`_layers.py`: the scatter point mark laid over
+/// A scatter layer's point as the engine's layer painter draws it (the scatter point mark laid over
 /// the theme's, `scatter_layer_marks`), for every base: a circle at the point mark's size, whatever its `shape` and
-/// `opacity`, which production never reads for a layer. Its color is the layer's ink, read apart. A size or stroke
-/// width production cannot read is its error, in its words (`family` names the base); `labels` are the point mark's value
+/// `opacity`, which the engine never reads for a layer. Its color is the layer's ink, read apart. A size or stroke
+/// width the engine cannot read is its error, in its words (`family` names the base); `labels` are the point mark's value
 /// labels where it draws them.
 pub struct ScatterDots {
     pub style: DotStyle,
@@ -835,19 +835,19 @@ pub fn scatter_dots(placed: &Placed<'_>, layer: &ScatterLayer, family: &str) -> 
     let point = &marks.point.point;
     // The point mark's payload parse (`OverlayScatterLayer::parse`): an `auto` width is no number, an `auto` or negative size no size.
     let Engine::Value(stroke_width) = point.stroke_width else {
-        return Err(Diagnostic::refused(format!("{family}: layer payload: invalid type: null, expected f64")));
+        return Err(diag::err_layer_style_invalid(format!("the {family} chart's scatter layer has a point stroke_width of `auto`, not a number")));
     };
     let size = match point.size {
         Engine::Value(size) if size >= 0.0 => size,
-        Engine::Value(size) => return Err(Diagnostic::refused(format!("{family}: layer payload: a scatter layer's point_mark.size {size} is negative"))),
-        Engine::Rule(_) => return Err(Diagnostic::refused(format!("{family}: layer payload: a scatter layer has no point_mark.size"))),
+        Engine::Value(size) => return Err(diag::err_layer_style_invalid(format!("the {family} chart's scatter layer has a negative point size, {size}"))),
+        Engine::Rule(_) => return Err(diag::err_layer_style_invalid(format!("the {family} chart's scatter layer has a point size of `auto`, not a number"))),
     };
     let ring = if point.filled {
         None
     } else {
         Some(DotRing { interior: cartesian::point_interior(point.fill.as_ref())?, stroke_width })
     };
-    // The layer's own ink is its point's authored color (`_authored_ink`), else the scale's.
+    // The layer's own ink is its point's authored color, else the scale's.
     let own = match &point.color {
         Engine::Rule(_) => None,
         Engine::Value(color) => Some(color.as_str().to_string()),
@@ -866,7 +866,7 @@ pub fn baseline_outside_domain(domain: &ValueDomain) -> bool {
     lo.is_some_and(|lo| lo > 0.0) || hi.is_some_and(|hi| hi < 0.0)
 }
 
-/// The dataset a layer reads: its own `query:`, else the chart's (`_layer_rows`).
+/// The dataset a layer reads: its own `query:`, else the chart's.
 pub fn layer_dataset<'a>(id: &board_model::ids::ChartId, layer: Layer<'_>, base: &'a column_types::Dataset, run: &'a crate::run::RunResult) -> Result<&'a column_types::Dataset, Diagnostic> {
     match &layer.base().query {
         None => Ok(base),
@@ -889,7 +889,7 @@ pub fn board_colors(scale: Option<&crate::category_colors::CategoryColorScale>, 
         .map_err(diag::err_internal)
 }
 
-/// The label padding Vega falls back to once a dual axis re-pins the base axis and pops its own (`_overlay.py`).
+/// The label padding Vega falls back to once a dual axis re-pins the base axis and pops its own.
 pub const MOVED_BASE_LABEL_PAD: f64 = 2.0;
 
 /// A number as Python prints it in a diagnostic: a whole one without its fraction.
@@ -965,7 +965,7 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    /// `_layer_ink.py::layer_inks`, case by case: (base series, board-bound colors, asks, expected inks).
+    /// `layer_inks`, case by case: (base series, board-bound colors, asks, expected inks).
     #[test]
     fn each_layer_takes_the_ink_the_shared_scale_leaves_it() {
         let palette = strings(&["#a", "#b", "#c", "#d"]);

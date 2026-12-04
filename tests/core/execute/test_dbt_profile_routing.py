@@ -43,7 +43,7 @@ from dbt_charts.core.execute.env import ExecEnv
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
 
-from ..._compile import plan_of
+from ..._run import plan_of
 
 AT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -135,7 +135,7 @@ class TestDbtProfileDuckdbRouting:
         expands to DbtTargetSourceConfig (dbt owns the profiles.yml schema), so
         asserting DuckDBSourceConfig here would pin the mirror, not the routing.
         """
-        from dbt_charts.core.compile.config import ProjectSourcesConfig
+        from dbt_charts.core.config import ProjectSourcesConfig
         from dbt_charts.core.execute.source_resolver import (
             DbtContext,
             DefaultSourceResolver,
@@ -173,7 +173,7 @@ class TestDbtProfileDuckdbRouting:
         """In deployed/multi-tenant mode, a configured dbt_profile source must NOT
         read profiles.yml off disk. This pins the trust boundary.
         """
-        from dbt_charts.core.compile.config import ProjectSourcesConfig
+        from dbt_charts.core.config import ProjectSourcesConfig
         from dbt_charts.core.diagnostics.base import DbtChartsError
         from dbt_charts.core.execute.source_resolver import (
             AllowlistedSourceResolver,
@@ -208,8 +208,8 @@ class TestDbtProfileDuckdbRouting:
         local_project: Callable[..., FilesystemProject],
     ) -> None:
         """End-to-end: dbt_profile→duckdb SELECT returns the seeded row."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
 
         monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
 
@@ -251,8 +251,8 @@ class TestDbtProfileDuckdbRouting:
         """A dbt_profile with a missing profile name surfaces as a QueryResult error,
         not an uncaught exception.
         """
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
 
         monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
 
@@ -319,8 +319,8 @@ class TestDbtProfileDuckdbRefResolution:
         local_project: Callable[..., FilesystemProject],
     ) -> None:
         """A ref() query against a dbt_profile→duckdb source returns the model's rows."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
 
         monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
 
@@ -349,8 +349,8 @@ class TestDbtProfileDuckdbRefResolution:
     ) -> None:
         """`target_path:` on the source routes ref() to that manifest's relation;
         the default manifest (a different schema here) is never consulted."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
 
         monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
         monkeypatch.delenv("DBT_TARGET_PATH", raising=False)
@@ -393,8 +393,8 @@ class TestDbtProfileDuckdbRefResolution:
     ) -> None:
         """With no manifest, the author is told to build one — not that `ref` is
         an undefined Jinja variable."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
 
         monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
 
@@ -445,7 +445,7 @@ class TestDbtProfileSourceWithoutDbtProject:
         monkeypatch: pytest.MonkeyPatch,
         local_project: Callable[..., FilesystemProject],
     ) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         registry = self._registry(tmp_path, monkeypatch, local_project)
 
@@ -461,7 +461,7 @@ class TestDbtProfileSourceWithoutDbtProject:
         monkeypatch: pytest.MonkeyPatch,
         local_project: Callable[..., FilesystemProject],
     ) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         registry = self._registry(tmp_path, monkeypatch, local_project)
 
@@ -493,8 +493,8 @@ class TestDbtProfileBoardRenderRefResolution:
     ) -> None:
         """A board query using ref() against a dbt_profile source resolves when
         executed with board= set — the same path `dct render`/`dct serve` use."""
-        from dbt_charts.core.compile.compiler import compile
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
 
         monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
 
@@ -519,14 +519,12 @@ class TestDbtProfileBoardRenderRefResolution:
             "rows:\n"
             "  - c\n"
         )
-        result = compile(board_yaml)
-        assert result.success, result.errors
-        board = result.board
-
         registry = build_exec_env(local_project(tmp_path), read_only=True)
 
         query_result = run_query(
-            registry, board.queries["q"], plan=plan_of(board, registry, AT).plan
+            registry,
+            SqlQuery(sql="SELECT revenue FROM {{ ref('orders') }}", source="prod"),
+            plan=plan_of(board_yaml, registry, AT).plan,
         )
         assert query_result.error is None, f"ref() query failed: {query_result.error}"
         assert query_result.data == [{"revenue": 100}]
@@ -545,8 +543,8 @@ class TestDbtProfileBoardRenderRefResolution:
         before the render step runs either way; see
         ``test_unbound_strict_variable_is_not_swallowed_as_a_ref_resolution_error``
         below for that.)"""
-        from dbt_charts.core.compile.compiler import compile
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
 
         monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
 
@@ -567,14 +565,12 @@ class TestDbtProfileBoardRenderRefResolution:
             "rows:\n"
             "  - c\n"
         )
-        result = compile(board_yaml)
-        assert result.success, result.errors
-        board = result.board
-
         registry = build_exec_env(local_project(tmp_path), read_only=True)
 
         query_result = run_query(
-            registry, board.queries["q"], plan=plan_of(board, registry, AT).plan
+            registry,
+            SqlQuery(sql="SELECT * FROM {{ ref('orders') }}", source="prod"),
+            plan=plan_of(board_yaml, registry, AT).plan,
         )
         assert query_result.error is not None
         assert "manifest" in str(query_result.error).lower()
@@ -600,9 +596,9 @@ class TestDbtProfileBoardRenderRefResolution:
         that it must propagate, matching every sibling adapter's separate
         resolve-then-render error handling.
         """
-        from dbt_charts.core.compile.compiler import compile
-        from dbt_charts.core.compile.errors import JinjaError
+        from dbt_charts.core.errors import JinjaError
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
 
         monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
 
@@ -626,10 +622,6 @@ class TestDbtProfileBoardRenderRefResolution:
             "rows:\n"
             "  - c\n"
         )
-        result = compile(board_yaml)
-        assert result.success, result.errors
-        board = result.board
-
         registry = build_exec_env(local_project(tmp_path), read_only=True)
 
         # No `variables=` passed — the registry composition path receives an
@@ -637,7 +629,11 @@ class TestDbtProfileBoardRenderRefResolution:
         # StrictUndefined in the render.
         with pytest.raises(JinjaError, match="region"):
             run_query(
-                registry, board.queries["q"], plan=plan_of(board, registry, AT).plan
+                registry,
+                SqlQuery(
+                    sql="SELECT * FROM numbers WHERE n = '{{ region }}'", source="prod"
+                ),
+                plan=plan_of(board_yaml, registry, AT).plan,
             )
 
 
@@ -657,7 +653,7 @@ class TestDbtOwnsTheProfileSchema:
     def _resolve(
         self, tmp_path: Path, target: dict[str, object], profile: str = "analytics"
     ):
-        from dbt_charts.core.compile.config import ProjectSourcesConfig
+        from dbt_charts.core.config import ProjectSourcesConfig
         from dbt_charts.core.execute.source_resolver import (
             DbtContext,
             DefaultSourceResolver,
@@ -794,7 +790,7 @@ class TestDbtTargetReachesDbtChartsReaders:
     """
 
     def _resolve(self, tmp_path: Path, target: dict[str, object]):
-        from dbt_charts.core.compile.config import ProjectSourcesConfig
+        from dbt_charts.core.config import ProjectSourcesConfig
         from dbt_charts.core.execute.source_resolver import (
             DbtContext,
             DefaultSourceResolver,
@@ -967,7 +963,7 @@ class TestAttributionSurvivesTheProfileExpansion:
     """
 
     def _resolve(self, tmp_path: Path, authored: dict[str, object]):
-        from dbt_charts.core.compile.config import ProjectSourcesConfig
+        from dbt_charts.core.config import ProjectSourcesConfig
         from dbt_charts.core.execute.source_resolver import (
             DbtContext,
             DefaultSourceResolver,
@@ -1064,34 +1060,20 @@ class TestBoardPrepareSqlTargetPath:
         monkeypatch: pytest.MonkeyPatch,
         local_project: Callable[..., FilesystemProject],
     ) -> None:
-        from dbt_charts.core.compile.compiler import compile
-        from dbt_charts.core.compile.models.source import DbtTargetSourceConfig
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
+        from dbt_charts.core.sources.models import DbtTargetSourceConfig
 
         monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
         _write_manifest(tmp_path)
         _write_manifest(tmp_path, "target/prod/manifest.json", schema="prod_main")
         (tmp_path / "dbt_charts.yml").write_text("name: test_project\n")
-        compiled = compile(
-            "title: T\n"
-            "queries:\n"
-            "  q:\n"
-            "    sql: SELECT revenue FROM {{ ref('orders') }}\n"
-            "    source: prod\n"
-            "charts:\n"
-            "  c:\n"
-            "    query: q\n"
-            "    type: table\n"
-            "rows:\n"
-            "  - c\n"
-        )
-        assert compiled.board is not None, compiled.errors
         registry = build_exec_env(local_project(tmp_path), read_only=True)
 
         from dbt_charts.core.text.time_zones import UTC as TIME_ZONE_UTC
 
         prepared = compose_pydantic(
-            compiled.query_registry["q"],
+            SqlQuery(sql="SELECT revenue FROM {{ ref('orders') }}", source="prod"),
             {},
             None,
             None,
@@ -1111,12 +1093,12 @@ class TestBoardPrepareSqlTargetPath:
         local_project: Callable[..., FilesystemProject],
     ) -> None:
         """compose's ref() pass, which sees SQL composition left raw."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-        from dbt_charts.core.compile.models.source import DbtTargetSourceConfig
         from dbt_charts.core.execute.compose import compose
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.execute.query_result import resolve_effective_row_limit
         from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+        from dbt_charts.core.query.normalized import SqlQuery
+        from dbt_charts.core.sources.models import DbtTargetSourceConfig
         from dbt_charts.core.text.time_zones import UTC
 
         _write_manifest(tmp_path)
@@ -1137,6 +1119,7 @@ class TestBoardPrepareSqlTargetPath:
             queries=None,
             time_zone=UTC,
             variables={},
+            identifier_options={},
             params=None,
             source_config=config,
             dialect_name=config.type,

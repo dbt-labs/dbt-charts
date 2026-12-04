@@ -45,14 +45,14 @@ from dbt_charts.core.execute.run import (
 )
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.host_facts import HostFacts
-    from dbt_charts.core.compile.models.board.normalized import VariableValues
-    from dbt_charts.core.compile.template.listings import ListingCall, TextListings
-    from dbt_charts.core.compile.template.parameterized import DateRangeFilter
     from dbt_charts.core.dbt_manifest import RawTableFormats
+    from dbt_charts.core.engine.host_facts import HostFacts
     from dbt_charts.core.execute.cache_backend import TruncationInfo
     from dbt_charts.core.execute.query_plan import QueryPlan
     from dbt_charts.core.execute.query_result import ResolvedRelation
+    from dbt_charts.core.template.listings import ListingCall, TextListings
+    from dbt_charts.core.template.parameterized import DateRangeFilter
+    from dbt_charts.core.template.variables import VariableValues
 
 
 class UncollectedQueryError(ExecutionError):
@@ -95,11 +95,6 @@ class QueryResults:
     column_format_errors: dict[str, DbtChartsError]
     range_filters: Callable[[str], tuple[str, str | None, list[DateRangeFilter]] | None]
     facts: HostFacts
-
-    @property
-    def links_auto(self) -> bool:
-        """The board's ``links.auto``: its table charts link each row to the table's detail page."""
-        return self.facts["links_auto"]
 
     def key_of(self, query_name: str) -> str:
         """The plan key a chart's or variable's query name stands for; a name nothing reads

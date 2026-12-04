@@ -23,16 +23,16 @@ from dbt_charts.core.column_types import (
     TypedRows,
     column_type_error,
 )
-from dbt_charts.core.compile.models.source import SnowflakeSourceConfig
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.dialects import SQLDialect
 from dbt_charts.core.dialects.identifier import result_column_name
 from dbt_charts.core.execute.query_result import take
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+from dbt_charts.core.sources.models import SnowflakeSourceConfig
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 
 def _raw_name(identifier: str) -> str:

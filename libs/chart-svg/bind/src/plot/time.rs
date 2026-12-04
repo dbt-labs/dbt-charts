@@ -54,7 +54,7 @@ pub struct TimeInput<'a> {
     pub family: &'a str,
     pub x_field: &'a str,
     pub time_unit: TimeUnitSetting,
-    /// Why production labels the axis without its grain, when it does: the grain is still read
+    /// Why the engine labels the axis without its grain, when it does: the grain is still read
     /// into `TimeDomain.unit`, and the reason lands in `TimeDomain.grain_drop`. An axis with no
     /// grain to read has none to drop, so it carries no reason.
     pub grain_drop: Option<GrainDrop>,
@@ -128,7 +128,7 @@ pub fn time_domain(x: &[String], input: &TimeInput) -> Result<Option<TimeDomain>
 pub type XLaw = (XResolution, HashMap<String, String>);
 
 /// The x-type law's verdict on the x `x_field` of a `family` chart, read with each year or labeled bucket
-/// at its ISO start as production's emitters rewrite it, and that rewrite by raw text. `band_step` is a literal
+/// at its ISO start as the engine's emitters rewrite it, and that rewrite by raw text. `band_step` is a literal
 /// `curve: step` over a chart with one measure, which flips a calendar-bucketed date to an ordinal band
 /// (`step_band.is_band_step`).
 pub fn x_law(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, band_step: bool) -> Result<XLaw, Diagnostic> {
@@ -173,7 +173,7 @@ pub fn resolution_verdict(
     axis: &AxisLadder<'_>,
 ) -> crate::bound::XVerdict {
     let time_unit = match resolution.grain {
-        // An authored `time_unit: none` is the grain the verdict names, as production's law returns it.
+        // An authored `time_unit: none` is the grain the verdict names, as the engine's law returns it.
         XGrain::None if axis.time_unit_none() => Some("none"),
         XGrain::None => None,
         XGrain::Calendar(unit) => Some(crate::x_errors::tu_name(unit)),
@@ -188,12 +188,12 @@ pub fn resolution_verdict(
 }
 
 /// The bare local-time accessors a label expression reads `datum.value` through; their `utc` siblings share no word boundary
-/// with these (`local_time_label_expr_on_bucketed_axis.py::_LOCAL_TIME_ACCESSOR_RE`).
+/// with these.
 static LOCAL_TIME_ACCESSOR: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?P<accessor>timeFormat|year|quarter|month|date|day|hours|week|dayofyear)\s*\(").expect("a valid pattern"));
 static QUOTED_STRING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"'[^']*'|"[^"]*""#).expect("a valid pattern"));
 
-/// `WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS` (`render/warnings/local_time_label_expr_on_bucketed_axis.py`): a label
+/// `WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS`: a label
 /// expression on a calendar-bucketed x that reads `datum.value` in local time, where that value is a UTC-midnight date (a
 /// time scale) or a date-only ISO string (a band: `timeFormat` also needs a `toDate(`, else it renders `0NaN` in every
 /// zone). A horizontal bar never draws a time scale; a step line or area over a calendar grain reads as a band (`band_step`). The grain is the axis's, else the scaffold's where the budget dropped it.
@@ -224,7 +224,7 @@ pub fn local_time_label_expr(chart_id: &str, fields: &CartesianChartFields, x_fi
 
 /// The calendar bucketing of a date x the x-type law reads as an ordinal axis (an authored `type: ordinal`): its
 /// grain, whether the empty buckets between the first and the last are filled, and the rewrite of labeled buckets and
-/// years to their ISO start. `None` over a time scale, and over an ordinal date no calendar grain explains: production draws that on
+/// years to their ISO start. `None` over a time scale, and over an ordinal date no calendar grain explains: the engine draws that on
 /// the time scale too (see `line::raw_date_x`; a scatter's panics, `scatter::time_x`).
 pub struct Bucketing {
     pub unit: TimeUnit,
@@ -247,7 +247,7 @@ pub fn ordinal_bucketing(dataset: &Dataset, x_field: &str, family: &str, x_ladde
     }
 }
 
-/// Production's gap fill of an ordinal date x (`gap_fill_ordinal_time`): one row per calendar bucket and series from the first
+/// The engine's gap fill of an ordinal date x (`gap_fill_ordinal_time`): one row per calendar bucket and series from the first
 /// to the last, the missing ones written by the axis's `fill` (`null` included), each row keyed by the bucket holding it,
 /// in chronological order. `None` where the axis fills no gap. `band_step` is the chart's literal `curve: step`. Under `multiples:`
 /// each panel (`panels`, the partition fields) is filled on its own (`gap_fill_ordinal_time_per_panel`).
@@ -316,7 +316,7 @@ fn scaffold_rows(dataset: &Dataset, x_field: &str, x_ladder: &AxisLadder<'_>, (d
 
 
 /// A synthesized row writes its fill in every column, a text, date or boolean column included: such a column no real row holds a
-/// number in is left empty instead. A column declared numeric keeps the fill, all-null or not, as production writes it.
+/// number in is left empty instead. A column declared numeric keeps the fill, all-null or not.
 fn empty_non_numeric_columns(dataset: &Dataset, rows: &mut [Map<String, Value>]) {
     for (column, declared) in &dataset.schema.0 {
         if !declared.is_number() && !dataset.rows.iter().any(|row| row.get(column).is_some_and(Value::is_number)) {
@@ -327,8 +327,8 @@ fn empty_non_numeric_columns(dataset: &Dataset, rows: &mut [Map<String, Value>])
     }
 }
 
-/// A quarterly date a fiscal start places inside another quarter's bucket is keyed by the bucket that encloses it
-/// (`_enclosing_bucket`), ahead of every other law. `None` when no row moves. A line keys quarters alone; a bar keys
+/// A quarterly date a fiscal start places inside another quarter's bucket is keyed by the bucket that encloses it,
+/// ahead of every other law. `None` when no row moves. A line keys quarters alone; a bar keys
 /// every grain.
 pub fn rekey_to_enclosing_buckets(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, band_step: bool) -> Result<Option<Dataset>, Diagnostic> {
     let (filled, _) = x_filled(dataset, x_field, family, x_ladder, band_step)?;
@@ -354,7 +354,7 @@ pub struct DateBands {
     /// The bucket each layer x text falls in, and the date its hover opens with, by text.
     pub layer_buckets: HashMap<String, String>,
     pub layer_headers: HashMap<String, String>,
-    /// The layer x texts that are no bucket's start: production places a point by its raw date, so these draw nothing.
+    /// The layer x texts that are no bucket's start: the engine places a point by its raw date, so these draw nothing.
     pub layer_off_start: HashSet<String>,
 }
 
@@ -384,7 +384,7 @@ pub fn date_bands(chart_id: &str, family: &str, x_field: &str, texts: &[String],
     let mut seen = HashSet::new();
     let distinct: Vec<String> = texts.iter().chain(layer_texts).filter(|text| seen.insert(text.as_str())).cloned().collect();
     // A fiscal start moves the buckets off the axis's own calendar flooring, so the rows stand at the dates they carry (a bar's
-    // and a line's were keyed by their enclosing bucket before, `rekey_to_enclosing_buckets`), and production fills between
+    // and a line's were keyed by their enclosing bucket before, `rekey_to_enclosing_buckets`), and the engine fills between
     // them, when it fills at all, at the grain they detect (a fiscal quarter's start is no calendar quarter's).
     if fiscal_start.is_some_and(|month| month.get() != 1) && unit.is_fiscal_sensitive() {
         let mut axis = TimeAxis::new(Grain::default(), rewritten.clone());
@@ -437,7 +437,7 @@ pub fn date_bands(chart_id: &str, family: &str, x_field: &str, texts: &[String],
 /// The rows with each year or labeled bucket of `x_field` at its ISO start, and that rewrite by raw text.
 type Rewritten<'a> = (Cow<'a, [Map<String, Value>]>, HashMap<String, String>);
 
-/// A forced `nominal` x keeps its rows as written: production normalizes labeled buckets only otherwise.
+/// A forced `nominal` x keeps its rows as written: the engine normalizes labeled buckets only otherwise.
 fn rewritten_rows<'a>(dataset: &'a Dataset, x_field: &str, x_ladder: &AxisLadder<'_>) -> Result<Rewritten<'a>, Diagnostic> {
     if x_ladder.x_type() == Some("nominal") {
         return Ok((Cow::Borrowed(&dataset.rows[..]), HashMap::new()));
@@ -483,7 +483,7 @@ pub fn x_domain(chart_id: &str, family: &str, (law, rewritten): &XLaw, x_field: 
     };
     let mut seen = HashSet::new();
     let distinct: Vec<String> = texts.iter().filter(|text| seen.insert(**text)).map(|text| text.to_string()).collect();
-    // The grain is still read into the domain (`unit`); the reason says why production labels the
+    // The grain is still read into the domain (`unit`); the reason says why the engine labels the
     // axis without it.
     let grain_drop = (law.grain == XGrain::None).then_some(match () {
         _ if law.vl_type == VegaType::Nominal => GrainDrop::AuthoredNominal,
@@ -525,10 +525,10 @@ pub fn redefined_grain_format(unit: Option<TimeUnit>, formats: crate::formats::F
 }
 
 /// The spec of an authored `labels.format` on a time axis, validated once (`AuthoredTimeFormat::parse`)
-/// so the layout reads it without a second check. A number format on a time axis is production's
+/// so the layout reads it without a second check. A number format on a time axis is the engine's
 /// `ERR-LABEL-FORMAT-AXIS-MISMATCH`, which the x gates raise first (`x_errors::check`).
 pub fn authored_time_format(family: &str, spec: &str) -> Result<String, Diagnostic> {
-    // The directives production's gate rejects never leave normalize (`format_checks`).
+    // The directives the engine's gate rejects never leave normalize (`format_checks`).
     AuthoredTimeFormat::parse(family, Some(spec))
         .map_err(diag::err_internal)?
         .ok_or_else(|| diag::err_internal(format!("the x gates pass a {family} time axis no number format")))?;
@@ -548,7 +548,7 @@ pub struct ClockExtent {
 }
 
 impl TimeDomain {
-    /// Whether production's axis has no extent to span: no grain detected over fewer than two distinct instants. Its scale is
+    /// Whether the engine's axis has no extent to span: no grain detected over fewer than two distinct instants. Its scale is
     /// d3's degenerate one, which centers the datum, and the line family insets no edge pad over it (`bare_temporal` needs an extent).
     pub fn is_lone(&self) -> bool {
         let mut days = self.buckets.iter().filter(|bucket| !bucket.nan).map(|bucket| bucket.pos);
@@ -574,7 +574,7 @@ impl TimeDomain {
         Ok(())
     }
 
-    /// The grain the scale buckets its values by: `unit` unless production dropped it from the axis, which then
+    /// The grain the scale buckets its values by: `unit` unless the engine dropped it from the axis, which then
     /// draws every value at its instant.
     pub fn grain(&self) -> Option<TimeUnit> {
         self.unit.filter(|_| self.grain_drop.is_none())
@@ -602,7 +602,7 @@ impl TimeDomain {
         self.buckets.iter().all(|b| b.absolute && b.iso.len() > 10)
     }
 
-    /// `SubdaySource::extent`: the span of the values production reads a time of day off (a short date form is
+    /// `SubdaySource::extent`: the span of the values the engine reads a time of day off (a short date form is
     /// none), `None` without a time of day among them, with a mix of absolute and naive clocks, or with fewer
     /// than two instants.
     pub fn clock_extent(&self) -> Option<ClockExtent> {
@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(kept(Some(GrainDrop::AuthoredNone)), (month, Some(GrainDrop::AuthoredNone)));
     }
 
-    /// Production's dropped-grain axis is a continuous time scale: a row stands at its instant, not at the start of
+    /// The engine's dropped-grain axis is a continuous time scale: a row stands at its instant, not at the start of
     /// the bucket whose grain the axis still reads its labels by.
     #[test]
     fn a_dropped_grain_axis_places_each_value_at_its_instant() {

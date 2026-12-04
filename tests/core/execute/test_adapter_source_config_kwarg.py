@@ -17,10 +17,6 @@ import pyarrow as pa
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.source import (
-    DuckDBSourceConfig,
-    ResolvedSourceConfig,
-)
 from dbt_charts.core.dialects import SQLDialect
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.compose import ResolvedQuery
@@ -28,8 +24,12 @@ from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.source_resolver import SourceResolver
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+from dbt_charts.core.sources.models import (
+    DuckDBSourceConfig,
+    ResolvedSourceConfig,
+)
 
-from ..._compile import plan_of
+from ..._run import plan_of
 
 AT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -67,27 +67,18 @@ def _make_registry(
 
 
 def _sql_query(source: Any = "db") -> Any:
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
+    from dbt_charts.core.query.normalized import SqlQuery
 
     return SqlQuery(sql="SELECT 1", source=source)
 
 
-def _compiled_board(sources: dict[str, dict] | None = None) -> Any:
-    from dbt_charts.core.compile.compiler import compile
-
-    yaml = (
-        "title: T\n"
-        "source: default_db\n"
-        "queries:\n  q:\n    sql: SELECT 1\n"
-        "charts:\n  c:\n    query: q\n    type: table\n"
-        "rows:\n  - c\n"
-    )
-    result = compile(yaml)
-    assert result.success
-    board = result.board
-    if sources:
-        object.__setattr__(board, "sources", sources)
-    return board
+_BOARD = (
+    "title: T\n"
+    "source: default_db\n"
+    "queries:\n  q:\n    sql: SELECT 1\n"
+    "charts:\n  c:\n    query: q\n    type: table\n"
+    "rows:\n  - c\n"
+)
 
 
 class TestAdapterReceivesTypedSourceConfig:
@@ -97,7 +88,7 @@ class TestAdapterReceivesTypedSourceConfig:
         self, local_project: Callable[..., FilesystemProject]
     ):
         """Resolver is called exactly once per run_query() call."""
-        from dbt_charts.core.compile.models.source import DuckDBSourceConfig
+        from dbt_charts.core.sources.models import DuckDBSourceConfig
 
         mock_resolver = MagicMock(spec=SourceResolver)
         mock_resolver.resolve.return_value = DuckDBSourceConfig(
@@ -147,11 +138,9 @@ class TestAdapterReceivesTypedSourceConfig:
         mock_resolver.resolve.return_value = DuckDBSourceConfig(type="duckdb")
 
         board_sources = {"my_db": {"type": "duckdb", "path": ":memory:"}}
-        board = _compiled_board(sources=board_sources)
-
         registry, _ = _make_registry(local_project, resolver=mock_resolver)
         query = _sql_query(source="my_db")
-        plan = plan_of(board, registry, AT).plan
+        plan = plan_of(_BOARD, registry, AT).plan
         plan["sources"]["inline"] = board_sources
         run_query(registry, query, plan=plan)
 

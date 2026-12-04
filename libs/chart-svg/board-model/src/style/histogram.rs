@@ -1,4 +1,4 @@
-//! `style/theme/histogram.py`: the histogram chart family.
+//! The histogram chart family.
 //!
 //! `marks.rule` is `RuleMarkStyle | None` under `SkipInheritSlots(cascade=True)`; as in
 //! `heatmap`, its `None` only meant "copy the global rule mark", so the field is the total model.

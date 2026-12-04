@@ -1,4 +1,4 @@
-//! `style/theme/legend.py`: legend placement, entries, label and title.
+//! Legend placement, entries, label and title.
 
 use crate::facet::Color;
 use crate::primitives::BorderStyle;

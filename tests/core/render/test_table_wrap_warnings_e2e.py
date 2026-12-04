@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.diagnostics import Diagnostic
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
@@ -52,13 +51,11 @@ def _board(rows: list[dict[str, Any]], table_style: str = "") -> str:
 
 
 def _table_warnings(yaml_text: str) -> list[Diagnostic]:
-    result = compile_board(yaml_text)
-    assert result.success, result.errors
     executor = Run(
-        result.board,
+        yaml_text,
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    output = render(result.board, executor.ctx, executor.ledger, format="svg")
+    output = render(executor.ctx, executor.ledger, format="svg")
     return [w for w in output.warnings if w.code.startswith("WARN-TABLE")]
 
 

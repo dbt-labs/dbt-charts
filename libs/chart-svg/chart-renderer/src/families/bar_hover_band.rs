@@ -1,9 +1,7 @@
-//! `BarHoverBandFeature`'s invisible hit-target layer
-//! (`render/chart/features/bar_hover_band.py`): one `opacity="0"` bar per row,
-//! anchored on the zero baseline and extended toward the datum's sign, so a
-//! bar too short to hover still has a target. A bar draws a band row whether
-//! or not it extends; only a near-zero one (or, on a stack, the first row of a
-//! near-zero total) gets an extent.
+//! `BarHoverBandFeature`'s invisible hit-target layer: one `opacity="0"` bar per row, anchored on
+//! the zero baseline and extended toward the datum's sign, so a bar too short to hover still has a
+//! target. A bar draws a band row whether or not it extends; only a near-zero one (or, on a stack,
+//! the first row of a near-zero total) gets an extent.
 
 use crate::constants::bar::{HOVER_BAND_EXTEND_FRACTION, HOVER_BAND_TRIGGER_FRACTION};
 use d3rs::scale::Continuous;
@@ -46,7 +44,7 @@ pub(crate) struct HoverBand {
 
 impl HoverBand {
     /// The unstacked layer, `None` when no row is small enough to need one
-    /// (production never declares a layer that could not extend).
+    /// (the engine never declares a layer that could not extend).
     pub(crate) fn plain(rows: &Rows, measure: &str) -> Option<Self> {
         let values: Vec<f64> = rows.iter().filter_map(|row| row_num(row, measure)).map(f64::abs).collect();
         let domain_max = values.iter().copied().fold(0.0_f64, f64::max);

@@ -13,10 +13,6 @@ import difflib
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from dbt_charts.core.compile.models.source import (
-    MetricFlowConfig,
-    declared_metricflow,
-)
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_METRICFLOW_NO_BUNDLE,
     ERR_METRICFLOW_UNKNOWN_OBJECT,
@@ -36,6 +32,10 @@ from dbt_charts.core.execute.semantic_bundle import (
 )
 from dbt_charts.core.inspect.query_validator import QueryDiagnostic
 from dbt_charts.core.project import Project
+from dbt_charts.core.sources.models import (
+    MetricFlowConfig,
+    declared_metricflow,
+)
 
 __all__ = [
     "DescribeSemanticsArgs",

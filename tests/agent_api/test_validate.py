@@ -879,10 +879,12 @@ class TestValidateMetaYamlSingleFile:
             f"expected ERR-META-SCHEMA, got {[e.code for e in result.errors]}"
         )
 
-    def test_style_null_is_rejected_where_it_means_no_value_only(
+    def test_style_null_is_clearing_where_it_means_no_value_and_migrated_elsewhere(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        """validate applies the same authored-null rule as compile."""
+        """validate reads a fragment as a board built over it would: a null that
+        means no value clears the layer below, and one the grammar retired is
+        migrated in memory with a warning."""
         from dbt_charts.agent_api.validate import validate
 
         meta = tmp_path / "meta.yml"
@@ -891,8 +893,64 @@ class TestValidateMetaYamlSingleFile:
 
         meta.write_text("style:\n  charts:\n    pie:\n      inner_radius: null\n")
         result = validate(meta, project=local_project(tmp_path))
+        assert result.success is True
+        assert result.warnings
+        assert {w.code for w in result.warnings} == {"WARN-SCHEMA-MIGRATED"}
+
+    def test_style_the_theme_cannot_resolve_is_refused(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        """A fragment's `style:` is folded over the default theme the way a board
+        builds it, so a color token that resolves nowhere fails validate."""
+        from dbt_charts.agent_api.validate import validate
+
+        meta = tmp_path / "meta.yml"
+        meta.write_text(
+            "style:\n  charts:\n    color:\n      categorical:\n        palette: brand\n"
+        )
+        result = validate(meta, project=local_project(tmp_path))
         assert result.success is False
-        assert "inner_radius: null is not accepted" in result.errors[0].message
+        assert {e.code for e in result.errors} == {"ERR-META-SCHEMA"}
+        assert any("does not resolve" in e.message for e in result.errors)
+
+    def test_style_resolves_through_the_fragments_own_extends_chain(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        """A font the fragment's `extends:` layer declares is known to the
+        fragment's style, as it is to a board that extends the same layer."""
+        from dbt_charts.agent_api.validate import validate
+
+        (tmp_path / "_brand.yml").write_text(
+            "style:\n  fonts:\n    brand:\n      family: Georgia\n"
+        )
+        meta = tmp_path / "meta.yml"
+        meta.write_text("extends: ./_brand.yml\nstyle:\n  title:\n    font: brand\n")
+        result = validate(meta, project=local_project(tmp_path))
+        assert result.errors == []
+        assert result.success is True
+
+        meta.write_text("style:\n  title:\n    font: brand\n")
+        refused = validate(meta, project=local_project(tmp_path))
+        assert refused.success is False
+        assert any("Unknown font" in e.message for e in refused.errors)
+
+    def test_a_layer_in_the_extends_chain_is_validated_and_migrated(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.agent_api.validate import validate
+
+        meta = tmp_path / "meta.yml"
+        meta.write_text("extends: ./_missing.yml\n")
+        missing = validate(meta, project=local_project(tmp_path))
+        assert missing.success is False
+
+        (tmp_path / "_old.yml").write_text(
+            "style:\n  charts:\n    pie:\n      inner_radius: null\n"
+        )
+        meta.write_text("extends: ./_old.yml\n")
+        result = validate(meta, project=local_project(tmp_path))
+        assert result.success is True
+        assert {w.code for w in result.warnings} == {"WARN-SCHEMA-MIGRATED"}
 
     def test_nested_schema_error_uses_dot_separated_path(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
@@ -1025,8 +1083,7 @@ class TestValidateProjectConfigSingleFile:
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
         """An existing-but-unreadable dbt_charts.yml (permissions) is a
-        diagnostic, mirroring load_meta_file's OSError handling: not an
-        unhandled traceback. `_validate_resolved`'s `exists()` guard only
+        diagnostic, not an unhandled traceback. `_validate_resolved`'s `exists()` guard only
         covers the missing-file case."""
         from dbt_charts.agent_api.validate import validate
 
@@ -1825,3 +1882,47 @@ class TestValidateChecksTheNavOrderServeWouldRefuse:
 
         assert [r.path for r in results] == ["charts/alpha.yml"]
         assert all(r.success for r in results)
+
+
+class TestValidateUnparseableSql:
+    """`WARN-PARSE-ERROR` is a warning ranged at the offending token, never a failure."""
+
+    _BOARD = (
+        "source: db\nqueries:\n  q:\n    sql: |\n      SELECT a\n      {tail}\n"
+        "charts:\n  c:\n    type: kpi\n    query: q\n    value: a\nrows:\n  - c\n"
+    )
+
+    def _validate(
+        self,
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+        tail: str,
+    ) -> ValidateResult:
+        from dbt_charts.agent_api.validate import validate_paths
+
+        (tmp_path / "dbt_charts.yml").write_text(
+            "sources:\n  db:\n    type: duckdb\n    path: ':memory:'\n"
+        )
+        board = _write_board(tmp_path, self._BOARD.format(tail=tail))
+        [result] = validate_paths([board], project=local_project(tmp_path))
+        return result
+
+    def test_unparseable_sql_warns_at_the_token_without_failing(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        result = self._validate(tmp_path, local_project, "FROM t WHERE (")
+
+        assert result.success, result.errors
+        [warning] = [w for w in result.warnings if w.code == "WARN-PARSE-ERROR"]
+        assert warning.path == "queries.q.sql"
+        assert warning.range is not None
+        assert warning.range.start_line == 6
+        assert warning.fields["sql_line_text"] == "FROM t WHERE ("
+        assert "\x1b" not in warning.message
+
+    def test_valid_sql_does_not_warn(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        result = self._validate(tmp_path, local_project, "FROM t")
+
+        assert "WARN-PARSE-ERROR" not in [w.code for w in result.warnings]

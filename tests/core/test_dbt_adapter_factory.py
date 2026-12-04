@@ -9,8 +9,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.execute.query_result import QueryDurationExceeded, RowFetchLimit
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 LIMIT = RowFetchLimit(limit=10, ceiling_binding=False, max_bytes=10_000_000)
 
@@ -384,8 +384,8 @@ class TestBigQueryMethodInference:
         explicit None ran every job in the ADC default project instead, so
         `dataset.table` resolved against the wrong project."""
         pytest.importorskip("dbt.adapters.bigquery")
-        from dbt_charts.core.compile.models.source import BigQuerySourceConfig
         from dbt_charts.core.execute.backends.dbt_adapter_factory import build_adapter
+        from dbt_charts.core.sources.models import BigQuerySourceConfig
 
         source = BigQuerySourceConfig(
             type="bigquery", method="oauth", project="data-proj", dataset="ds"
@@ -870,9 +870,9 @@ class TestNativeAttributionCredential:
         import sys
         from types import SimpleNamespace
 
-        from dbt_charts.core.compile.models.source import PostgresSourceConfig
         from dbt_charts.core.execute.backends import dbt_adapter_factory
         from dbt_charts.core.execute.backends.dbt_adapter_factory import build_adapter
+        from dbt_charts.core.sources.models import PostgresSourceConfig
 
         received: dict = {}
 
@@ -1027,7 +1027,7 @@ class TestReadsOutsideATransaction:
         there is nothing for an author to configure."""
         from pydantic import ValidationError
 
-        from dbt_charts.core.compile.models.source import RedshiftSourceConfig
+        from dbt_charts.core.sources.models import RedshiftSourceConfig
 
         with pytest.raises(ValidationError):
             RedshiftSourceConfig(

@@ -1,12 +1,9 @@
 //! The row title shift: derived from the row's titles, then applied.
 //!
-//! Production's `render/title_band.py::row_title_shifts` puts every titled
-//! cell of a `cols` row on one first baseline and one body top;
-//! `layout_sizing.py::_assign_title_shifts_in_tree` stores the result as a
-//! `TitleShift` on each layout item. [`row_title_shifts`] and
-//! [`chart_title_metrics`] are the law and the per-chart title geometry;
-//! `board/row_shifts.rs` walks the board tree with them. [`for_family`] is the
-//! application.
+//! Every titled cell of a `cols` row sits on one first baseline and one body top; the result is
+//! stored as a `TitleShift` on each layout item. [`row_title_shifts`] and [`chart_title_metrics`]
+//! are the law and the per-chart title geometry; `board/row_shifts.rs` walks the board tree with
+//! them. [`for_family`] is the application.
 //!
 //! The Vega-family charts (cartesian, pie, geo) take the shift as a payload
 //! rewrite — a larger `title.offset` and top padding — so every family's own
@@ -20,7 +17,7 @@ use serde_json::Value;
 
 use crate::{Padding, Payload};
 
-/// `compile/models/board/normalized.py::TitleShift`: px the title moves down
+/// Python's `TitleShift`: px the title moves down
 /// (`title_dy`) and px everything below it moves down (`body_dy`, never less).
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct TitleShift {
@@ -35,13 +32,12 @@ impl TitleShift {
 }
 
 /// The payload a `chart_type`'s renderer draws from, with the item's shift
-/// applied the way production applies it to that family.
+/// applied the way the engine applies it to that family.
 ///
-/// A shift is assigned only to a titled item of a Vega-family chart that
-/// paints marks, a table, a spark_bar or a custom chart (`title_band.py::chart_title_metrics`);
-/// a kpi, a callout, a sankey and an attached-table pie are untitled for the
-/// band and always carry a zero shift. A shift anywhere else refuses by name
-/// rather than painting an unshifted title.
+/// A shift is assigned only to a titled item of a Vega-family chart that paints marks, a table, a
+/// spark_bar or a custom chart; a kpi, a callout, a sankey and an attached-table pie are untitled
+/// for the band and always carry a zero shift. A shift anywhere else refuses by name rather than
+/// painting an unshifted title.
 pub fn for_family<'a>(payload: &'a Payload, chart_type: &str) -> Result<Cow<'a, Payload>, String> {
     if payload.title_shift.is_zero() {
         return Ok(Cow::Borrowed(payload));
@@ -55,14 +51,14 @@ pub fn for_family<'a>(payload: &'a Payload, chart_type: &str) -> Result<Cow<'a, 
             let name = payload.pie_mode.as_deref().ok_or("pie: a title shift needs the pie's sized mode")?;
             match crate::families::pie::Mode::parse(name)? {
                 crate::families::pie::Mode::Direct => shift_vega_payload(payload, payload.title_shift),
-                _ => Err("pie: a title shift over an attached table is not modeled — production keeps that \
-                          composite out of the title band"
+                _ => Err("pie: a title shift over an attached table is not modeled — that \
+                          composite stays out of the title band"
                     .to_string()),
             }
         }
         "table" | "spark_bar" => Ok(Cow::Borrowed(payload)),
         other => Err(format!(
-            "{other}: production assigns no title shift to this family"
+            "{other}: this family takes no title shift"
         )),
     }
 }
@@ -109,8 +105,8 @@ pub(crate) fn shift_vega_payload(
         .ok_or_else(|| {
             format!(
                 "chart {chart_id}: a title shift over an unset title_style.position.offset \
-                 would write Vega's default 4 plus the gap (spec_builders.py:91, :119), \
-                 a title placement this port does not model"
+                 would write Vega's default 4 plus the gap, \
+                 a title placement this renderer does not model"
             )
         })?;
     let gap_extra = crate::sizing::python_round(shift.body_dy - shift.title_dy);
@@ -127,8 +123,7 @@ pub(crate) fn shift_vega_payload(
     Ok(Cow::Owned(shifted))
 }
 
-/// One item's natural title geometry, measured from the item's top edge
-/// (`title_band.py:59-64` `TitleMetrics`).
+/// One item's natural title geometry, measured from the item's top edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TitleMetrics {
     /// Top edge to the first baseline.
@@ -137,13 +132,12 @@ pub struct TitleMetrics {
     pub tail: f64,
 }
 
-/// Per-item shifts that put every title on one baseline and every body on one
-/// top (`title_band.py:67-87` `row_title_shifts`). `None` marks an item with no
-/// title: it gets a zero shift and adds nothing to the band.
+/// Per-item shifts that put every title on one baseline and every body on one top. `None` marks an
+/// item with no title: it gets a zero shift and adds nothing to the band.
 pub fn row_title_shifts(metrics: &[Option<TitleMetrics>]) -> Vec<TitleShift> {
     let titled = || metrics.iter().flatten();
-    // `title_band.py:73-78`: the shared baseline is the largest ascent, and each
-    // title block, once on it, ends at baseline + tail.
+    // The shared baseline is the largest ascent, and each title block, once on it, ends at baseline
+    // + tail.
     let baseline = titled().map(|m| m.ascent).fold(f64::NEG_INFINITY, f64::max);
     let body_top = baseline + titled().map(|m| m.tail).fold(f64::NEG_INFINITY, f64::max);
     metrics
@@ -158,16 +152,14 @@ pub fn row_title_shifts(metrics: &[Option<TitleMetrics>]) -> Vec<TitleShift> {
         .collect()
 }
 
-/// Vega-Lite's default `title.offset` (`spec_builders.py:91`) when the style
-/// leaves it unset.
+/// Vega-Lite's default `title.offset` when the style leaves it unset.
 const VEGA_TITLE_OFFSET: f64 = 4.0;
 
-/// The title geometry of a chart's own title block, `None` when the band does
-/// not align it (`title_band.py:90-145` `chart_title_metrics`).
+/// The title geometry of a chart's own title block, `None` when the band does not align it.
 ///
 /// `slot_width` is the width the chart's SVG family draws in (the item's width
 /// less its padding); only a table's title wrap reads it. A Vega-Lite title is
-/// one line in production's metrics, so a wrapping overflow mode does not
+/// one line in the engine's metrics, so a wrapping overflow mode does not
 /// enter: the title block this returns is the font size, one subtitle line and
 /// the offset, and the sizing pass shares one law with the renderer's shift.
 pub fn chart_title_metrics(
@@ -178,7 +170,7 @@ pub fn chart_title_metrics(
     spark_title: Option<&crate::SparkBarTitle>,
     pie_mode: Option<crate::families::pie::Mode>,
 ) -> Result<Option<TitleMetrics>, String> {
-    // `title_band.py:106`: a subtitle-only chart has no title row to align.
+    // A subtitle-only chart has no title row to align.
     if !chart
         .get("title")
         .and_then(Value::as_str)
@@ -190,8 +182,7 @@ pub fn chart_title_metrics(
         .get("chart_type")
         .and_then(Value::as_str)
         .ok_or("title metrics: chart missing chart_type")?;
-    // `title_band.py:108-111`: the composite anchors its table from the wheel's
-    // own height, which a shift does not change.
+    // The composite anchors its table from the wheel's own height, which a shift does not change.
     if chart_type == "pie" {
         let mode = pie_mode.ok_or("title metrics: a pie needs its sized mode")?;
         if mode != crate::families::pie::Mode::Direct {
@@ -225,9 +216,8 @@ pub fn chart_title_metrics(
                 tail,
             }))
         }
-        // `title_band.py:140`: the types in `PAINTS_MARKS`, and a custom chart,
-        // which draws its title in the same geometry; a kpi, callout and sankey
-        // have no title slot.
+        // The types in `PAINTS_MARKS`, and a custom chart, which draws its title in the same
+        // geometry; a kpi, callout and sankey have no title slot.
         "bar" | "histogram" | "line" | "area" | "scatter" | "heatmap" | "pie" | "geoshape"
         | "point_map" | "custom" => {
             let (ascent, tail) = vega_title_block(chart)?;
@@ -240,9 +230,8 @@ pub fn chart_title_metrics(
     }
 }
 
-/// `typography.py::width_tier`: the card-width ladder a chart title's font
-/// follows. The bounds are columns of the 1128px reference content width
-/// (24 columns of 47px): below 7.5, below 11.5, below 23.5, and up.
+/// The card-width ladder a chart title's font follows. The bounds are columns of the 1128px
+/// reference content width (24 columns of 47px): below 7.5, below 11.5, below 23.5, and up.
 pub fn width_tier(width: f64) -> &'static str {
     const COLUMN_UNIT: f64 = 1128.0 / 24.0;
     if width >= 23.5 * COLUMN_UNIT {
@@ -256,8 +245,7 @@ pub fn width_tier(width: f64) -> &'static str {
     }
 }
 
-/// `title_band.py::failed_title_font`: the font a card of `width` gives a
-/// chart's title, out of a `{tier: font}` map.
+/// The font a card of `width` gives a chart's title, out of a `{tier: font}` map.
 pub fn tier_font(title_fonts: &Value, width: f64) -> Result<&Value, String> {
     let tier = width_tier(width);
     title_fonts
@@ -265,8 +253,7 @@ pub fn tier_font(title_fonts: &Value, width: f64) -> Result<&Value, String> {
         .ok_or_else(|| format!("title fonts carry no {tier} tier"))
 }
 
-/// `title_band.py::failed_title_metrics`: the band geometry of a failed chart's
-/// authored title, laid out as a Vega-Lite title is.
+/// The band geometry of a failed chart's authored title, laid out as a Vega-Lite title is.
 pub fn failed_title_metrics(font: &Value, card_padding: f64) -> Result<TitleMetrics, String> {
     let title_size = font
         .get("size")
@@ -279,10 +266,9 @@ pub fn failed_title_metrics(font: &Value, card_padding: f64) -> Result<TitleMetr
     })
 }
 
-/// The Vega-Lite title block of a resolved chart as `(ascent, tail)`: the top
-/// to the first baseline (`title_ascent`), and that baseline to the body top
-/// (the title's size, one subtitle line plus its padding, `title.offset`).
-/// Both zero for an untitled chart (`title_band.py::vega_title_block_height`).
+/// The Vega-Lite title block of a resolved chart as `(ascent, tail)`: the top to the first baseline
+/// (`title_ascent`), and that baseline to the body top (the title's size, one subtitle line plus
+/// its padding, `title.offset`). Both zero for an untitled chart.
 pub(crate) fn vega_title_block(chart: &Value) -> Result<(f64, f64), String> {
     if !chart
         .get("title")
@@ -478,8 +464,8 @@ mod tests {
         }
     }
 
-    // Vega writes its default 4px title offset when the style leaves it unset
-    // (`spec_builders.py:91`): 18 + 4 - 14 = 8. The layout padding top moves the ascent.
+    // Vega writes its default 4px title offset when the style leaves it unset: 18 + 4 - 14 = 8. The
+    // layout padding top moves the ascent.
     #[test]
     fn an_unset_offset_is_vegas_default_and_layout_padding_moves_the_ascent() {
         let fonts = FontBook::empty();
@@ -495,8 +481,8 @@ mod tests {
         );
     }
 
-    // spark_bar: the title band is the config's 24px, baseline 16px down, and a subtitle
-    // adds the title's whole-pixel font size (`spark_bar.py:427-431`).
+    // spark_bar: the title band is the config's 24px, baseline 16px down, and a subtitle adds the
+    // title's whole-pixel font size.
     #[test]
     fn spark_bar_reads_its_own_title_band() {
         let fonts = FontBook::empty();
@@ -627,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shift_on_a_family_production_never_shifts_refuses_by_name() {
+    fn a_shift_on_a_family_that_never_shifts_refuses_by_name() {
         for family in ["kpi", "callout", "sankey"] {
             let p = payload(family, (1.0, 2.0), |_| {});
             assert!(

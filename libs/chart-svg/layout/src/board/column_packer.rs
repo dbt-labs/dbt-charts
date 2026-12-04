@@ -1,7 +1,7 @@
-//! `render/column_packer.py`'s packer: where a run of prose lines breaks across columns. Every
+//! `column_packer`'s packer: where a run of prose lines breaks across columns. Every
 //! candidate break carries a cost and the assignment of least total cost wins, so widow avoidance,
 //! keep-with-next and balance resolve by arithmetic instead of by precedence: balance is a cost
-//! term, never a constraint. `fixtures/column_packer_battery.json` holds production's answers and
+//! term, never a constraint. `fixtures/column_packer_battery.json` holds the recorded answers and
 //! `tests/it/column_packer.rs` replays them.
 
 use d3rs::py_float::py_fsum;
@@ -53,7 +53,7 @@ pub fn columns_earned(total_lines: usize, spans: usize) -> usize {
     spans.min(total_lines / MIN_LINES_PER_COLUMN).max(1)
 }
 
-/// `_break_penalty`: the cost of breaking the column right after `units[i]`.
+/// The cost of breaking the column right after `units[i]`.
 fn break_penalty(units: &[PackUnit], i: usize) -> f64 {
     let (Some(here), Some(next)) = (units.get(i), units.get(i + 1)) else {
         return FORBIDDEN;
@@ -143,7 +143,7 @@ pub fn pack_columns(units: &[PackUnit], columns: usize) -> Option<Vec<usize>> {
     Some(assignment)
 }
 
-/// `_painted_heights`: the height drawn in each column of `assignment`.
+/// The height drawn in each column of `assignment`.
 fn painted_heights(units: &[PackUnit], assignment: &[usize], columns: usize) -> Vec<f64> {
     let mut heights = vec![0.0_f64; columns];
     for (i, (unit, &column)) in units.iter().zip(assignment).enumerate() {
@@ -156,7 +156,7 @@ fn painted_heights(units: &[PackUnit], assignment: &[usize], columns: usize) -> 
 /// `pack_earned`: packed into the most columns, up to `spans`, whose every painted column rounds to
 /// at least `MIN_LINES_PER_COLUMN` lines of `line_height`; one column when none does. The total only
 /// bounds the count: a list parts between items and a code block not at all, so a column can land
-/// short of what an even division promises. Production calls it on a run that has units.
+/// short of what an even division promises. The prose plan calls it on a run that has units.
 pub fn pack_earned(units: &[PackUnit], spans: usize, line_height: f64) -> Vec<usize> {
     let Some(first) = units.first() else { return Vec::new() };
     let heights: Vec<f64> = units.iter().map(PackUnit::height).collect();

@@ -4,7 +4,7 @@ use layout::facet::budget::facet_panel_width;
 
 /// The width each panel draws at: [`facet_panel_width`] while it is positive.
 /// A zero width, like no width at all, reads as unset in the spec
-/// (`_apply_facet_layout` stamps `unit["width"]` for `width > 0`, and Vega-Lite
+/// (apply facet layout stamps `unit["width"]` for `width > 0`, and Vega-Lite
 /// treats a falsy one as absent), which leaves each panel the theme's default
 /// view width for its x scale.
 pub fn panel_width(

@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.agent_api.query import execute_query
-from dbt_charts.core.compile.template.daterange import current_board_clock
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
+from dbt_charts.core.template.daterange import current_board_clock
 
 _SQL = (
     "SELECT 'hit' AS w FROM (SELECT current_date AS d) t "

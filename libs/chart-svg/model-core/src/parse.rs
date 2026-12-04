@@ -3,7 +3,7 @@
 use diagnostic::{diag, py_repr, Diagnostic, ModelPath, SourceRange};
 use indexmap::IndexMap;
 use serde_json::Value;
-use yaml::{Entry, Kind, Node, Span};
+use yaml::{Entry, KeyKind, Kind, Node, Span};
 
 use crate::FromNode;
 
@@ -119,7 +119,8 @@ impl ParseError {
     /// The diagnostic with what the author is told beyond its code: for an unknown key, the
     /// generic form of Python's hint (the keys allowed there, the nearest, the blocks that do take the key) and fields
     /// (`unknown_field`, `parent_path`, `allowed_keys`, `docs_topic`, `suggestion`); for a retired
-    /// key, its action and the docs link, and the same fields but `suggestion`.
+    /// key, its action and the docs link, and the same fields but `suggestion`; for an unknown tag with a
+    /// near miss, the word to write.
     pub fn into_diagnostic(self) -> Diagnostic {
         let (hint, Some(path)) = (self.hint, self.diagnostic.path.clone()) else {
             return self.diagnostic;
@@ -134,6 +135,16 @@ impl ParseError {
                 retirement,
                 allowed,
             }) => (allowed, None, Vec::new(), Some(retirement)),
+            Some(Hint::Tags {
+                nearest: Some(word),
+                ..
+            }) => {
+                let key = path.0.last().map_or("", String::as_str);
+                return self.diagnostic.with_hint(format!(
+                    "Did you mean {}? Write `{key}: {word}`.",
+                    diagnostic::py_str_repr(&word)
+                ));
+            }
             _ => return self.diagnostic,
         };
         let (field, parent) = match path.0.split_last() {
@@ -319,6 +330,17 @@ impl<'n> MapRead<'n> {
         self.map.get(key)
     }
 
+    /// The map's own range.
+    pub fn span(&self) -> Span {
+        self.node.span
+    }
+
+    /// Own every key present: a map refused whole has no unknown keys left to report.
+    pub fn claim_all(&mut self) {
+        let keys: Vec<String> = self.map.keys().cloned().collect();
+        keys.iter().for_each(|k| self.ask(k));
+    }
+
     fn claim(&mut self, key: &str) -> Option<&'n Entry> {
         self.ask(key);
         self.map.get(key)
@@ -372,10 +394,19 @@ impl<'a> Cx<'a> {
     }
 
     /// Read a map entry as the child `key` of the current path, recording its
-    /// key span as well as its value span.
+    /// key span as well as its value span. A key YAML 1.1 reads as a boolean
+    /// (`no:`) is refused: its text is `false`, not the word authored. A number
+    /// key stays: a threshold map is keyed by one.
     pub fn entry<R>(&mut self, key: &str, entry: &Entry, read: impl FnOnce(&mut Self) -> R) -> R {
         self.path.push(Seg::Key(key.to_string()));
         self.map.keys.insert(self.path(), entry.key_span);
+        if entry.key_kind == KeyKind::Bool {
+            let word = &entry.key_text;
+            self.invalid(
+                entry.key_span,
+                format!("Input should be a valid string: the key `{word}` is the boolean {key} in YAML 1.1. Quote it: `\"{word}\":`."),
+            );
+        }
         self.record(&entry.value);
         let out = read(self);
         self.path.pop();
@@ -434,6 +465,11 @@ impl<'a> Cx<'a> {
             span,
             hint,
         });
+    }
+
+    /// A refusal with a code of its own, at the current path.
+    pub fn coded(&mut self, diagnostic: Diagnostic, span: Span) {
+        self.error(diagnostic, span, None);
     }
 
     /// `ERR-VALIDATION-FIELD` at the current path.
@@ -590,14 +626,9 @@ impl<'a> Cx<'a> {
     pub fn exclusive(&mut self, m: &MapRead, keys: &[&str]) {
         let present: Vec<&Entry> = keys.iter().filter_map(|k| m.entry(k)).collect();
         let Some(second) = present.get(1) else { return };
-        let names = keys
-            .iter()
-            .filter(|k| m.has(k))
-            .map(|k| format!("`{k}`"))
-            .collect::<Vec<_>>();
         let mut d = diag::err_validation_field(
             self.path(),
-            format!("Only one of {} may be set", names.join(", ")),
+            only_one_of(keys.iter().copied().filter(|k| m.has(k))),
         );
         for (name, e) in keys
             .iter()
@@ -608,6 +639,12 @@ impl<'a> Cx<'a> {
         }
         self.error(d, second.key_span, None);
     }
+}
+
+/// What an exclusive group says: only one of its keys may be set.
+pub fn only_one_of<'a>(keys: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<String> = keys.map(|k| format!("`{k}`")).collect();
+    format!("Only one of {} may be set", names.join(", "))
 }
 
 /// The keys each tagged-union variant takes where the schema path is `at` (`*` for any map key or
@@ -638,11 +675,11 @@ fn display_parent(parent: &str) -> &str {
     }
 }
 
-/// Where the key is valid, nearest the block it was written in first (Python's
-/// `_misplaced_key_hint`): for each ancestor of `here`, innermost out to the document, the ancestor
-/// itself and then the blocks directly under it, alphabetically. `found` holds every schema path
-/// the key is valid at, a `*` standing for any map key or list index; a home is spelled with the
-/// keys `here` actually has, and `""` is the document.
+/// Where the key is valid, nearest the block it was written in first: for each ancestor of `here`,
+/// innermost out to the document, the ancestor itself and then the blocks directly under it,
+/// alphabetically. `found` holds every schema path the key is valid at, a `*` standing for any map
+/// key or list index; a home is spelled with the keys `here` actually has, and `""` is the
+/// document.
 fn nearest_homes(found: &[String], here: &str) -> Vec<String> {
     let at: Vec<&str> = if here.is_empty() {
         Vec::new()

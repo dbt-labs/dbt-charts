@@ -15,19 +15,18 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.chart.normalized import Chart
-    from dbt_charts.core.compile.template.query_result import QueryResult
     from dbt_charts.core.execute.env import ExecEnv
     from dbt_charts.core.registered_views.router import RouteMatch
+    from dbt_charts.core.template.query_result import QueryResult
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.execute.link_schema import LinkProbe, LinkSchema
 from dbt_charts.core.execute.plan import make_context, utc_now
 from dbt_charts.core.link_keys import plan_link_keys
 from dbt_charts.core.project import Project
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.render.chart.automatic_link import LinkChart, LinkQuery
 
-from ...._compile import plan_of
+from ...._run import plan_of
 
 
 class _DuckdbSources(dict[str, str | None]):
@@ -44,9 +43,7 @@ _DUCKDB = LinkSchema(columns={}, fk_edges={}, dialects=_DuckdbSources(), errors=
 
 
 def _probe(env: ExecEnv) -> LinkProbe:
-    board = compile("title: Probe").board
-    assert board is not None
-    return LinkProbe(make_context(plan_of(board, env, utc_now()), env))
+    return LinkProbe(make_context(plan_of("title: Probe", env, utc_now()), env))
 
 
 def _sql_query(sql: str, source: str = "dw") -> SqlQuery:
@@ -222,7 +219,7 @@ class TestResolveColumnSetLinkTablePath:
 
     def test_sql_query_single_table_builds_link(self) -> None:
         """row_detail=True: pre-resolved loc from SQL query single table → detail URL."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import (
             resolve_column_set_link,
             source_schema_table,
@@ -520,7 +517,6 @@ class TestCteAliasTracking:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -553,13 +549,11 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
         executor = Run(
-            result.board,
+            board_yaml,
             env=build_exec_env(local_project(tmp_path)),
         )
-        return render(result.board, executor.ctx, executor.ledger, format="html").output
+        return render(executor.ctx, executor.ledger, format="html").output
 
     def test_cte_pass_through_emits_drill(
         self, tmp_path, local_project: Callable[..., Project]
@@ -642,7 +636,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.registered_views.render_pipeline import (
             RenderSuccess,
@@ -680,12 +673,11 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
         project = local_project(tmp_path)
         env = build_exec_env(project)
-        executor = Run(result.board, env=env)
-        html = render(result.board, executor.ctx, executor.ledger, format="html").output
+        executor = Run(board_text, env=env)
+        html = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html, str)
 
         # Pull the emitted param+value straight out of the rendered row link
@@ -761,7 +753,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -796,13 +787,11 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
         executor = Run(
-            result.board,
+            board_yaml,
             env=build_exec_env(local_project(tmp_path)),
         )
-        html = render(result.board, executor.ctx, executor.ledger, format="html").output
+        html = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html, str)
 
         assert "/data/dw/main/tickets/detail/?id=" not in html, (
@@ -824,7 +813,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -859,13 +847,11 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
         executor = Run(
-            result.board,
+            board_yaml,
             env=build_exec_env(local_project(tmp_path)),
         )
-        html = render(result.board, executor.ctx, executor.ledger, format="html").output
+        html = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html, str)
 
         assert "/data/dw/main/tickets/detail/" not in html, (
@@ -885,7 +871,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -920,13 +905,11 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
         executor = Run(
-            result.board,
+            board_yaml,
             env=build_exec_env(local_project(tmp_path)),
         )
-        html = render(result.board, executor.ctx, executor.ledger, format="html").output
+        html = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html, str)
 
         assert "/data/dw/main/tickets/detail/?id=" not in html, (
@@ -955,7 +938,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -990,13 +972,11 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
         executor = Run(
-            result.board,
+            board_yaml,
             env=build_exec_env(local_project(tmp_path)),
         )
-        html = render(result.board, executor.ctx, executor.ledger, format="html").output
+        html = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html, str)
 
         assert "/data/dw/main/line_items/detail/" not in html, (
@@ -1011,7 +991,7 @@ class TestJoinGrainResolution:
 
     def test_join_without_adapter_bails(self) -> None:
         """source_schema_table bails on JOINs — FK resolution requires adapter."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import source_schema_table
 
         query = SqlQuery(
@@ -1029,8 +1009,8 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import _loc_for_query
 
         db_path = tmp_path / "sales.sqlite"
@@ -1100,8 +1080,8 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import _loc_for_query
 
         db_path = tmp_path / "sales.sqlite"
@@ -1167,8 +1147,8 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import _loc_for_query
 
         db_path = tmp_path / "sales.sqlite"
@@ -1237,8 +1217,8 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import _loc_for_query
 
         db_path = tmp_path / "sales.sqlite"
@@ -1308,8 +1288,8 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import _loc_for_query
 
         db_path = tmp_path / "sales.sqlite"
@@ -1372,8 +1352,8 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import _loc_for_query
 
         db_path = tmp_path / "sales.sqlite"
@@ -1413,8 +1393,8 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import _loc_for_query
 
         db_path = tmp_path / "sales.sqlite"
@@ -1488,8 +1468,8 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import _loc_for_query
 
         db_path = tmp_path / "sales.sqlite"
@@ -1558,8 +1538,8 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import _loc_for_query
 
         db_path = tmp_path / "sales.sqlite"
@@ -1632,7 +1612,6 @@ class TestJoinGrainResolution:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -1698,14 +1677,13 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        html = render(result.board, executor.ctx, executor.ledger, format="html").output
+        html = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html, str)
 
         assert "/data/dw/main/orders/detail/" in html, (
@@ -1735,7 +1713,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -1801,45 +1778,19 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        html = render(result.board, executor.ctx, executor.ledger, format="html").output
+        html = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html, str)
 
         assert "/data/dw/main/orders/detail/?id=" not in html, (
             "Must not emit a drill keyed on 'id' when the output's 'id' "
             f"column actually holds customers.id values. HTML: {html[:3000]}"
         )
-
-
-# ---------------------------------------------------------------------------
-# AuthoredBoard.links — schema-level field
-# ---------------------------------------------------------------------------
-
-
-class TestAuthoredBoardLinks:
-    def test_links_default_to_unset(self) -> None:
-        from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-
-        assert AuthoredBoard(rows=["chart_a"]).links is None
-
-    def test_links_auto_true_parses(self) -> None:
-        from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-        from dbt_charts.core.compile.models.primitives import BoardLinks
-
-        board = AuthoredBoard(rows=["chart_a"], links=BoardLinks(auto=True))
-        assert board.links is not None and board.links.auto is True
-
-    def test_links_reject_an_unknown_key(self) -> None:
-        from dbt_charts.core.compile.models.primitives import BoardLinks
-
-        with pytest.raises(ValueError, match="extra_forbidden"):
-            BoardLinks.model_validate({"auto": True, "other": 1})
 
 
 # ---------------------------------------------------------------------------
@@ -1853,7 +1804,7 @@ class TestTableIndexDetailLinkRegression:
     """Verify /data/.../index still links to detail page after template block removal."""
 
     def _col_results(self) -> dict[str, QueryResult]:
-        from dbt_charts.core.compile.template.query_result import QueryResult
+        from dbt_charts.core.template.query_result import QueryResult
 
         return {
             "columns": QueryResult(
@@ -1871,40 +1822,6 @@ class TestTableIndexDetailLinkRegression:
 
         router = RouteRouter(load_builtin_registry())
         return router.match("/data/snowflake/analytics/orders/")
-
-    def test_table_index_has_no_explicit_link_in_template(self) -> None:
-        """After consolidation, the table chart in the expanded board has no link:
-        authored explicitly — the resolver injects it at render time."""
-        from dbt_charts.core.registered_views.expander import expand_registered_view
-
-        match = self._match()
-        assert match is not None
-        board = expand_registered_view(match, query_results=self._col_results())
-        assert board.charts is not None
-        table_charts = [
-            c for c in board.charts.values() if getattr(c, "type", None) == "table"
-        ]
-        assert table_charts, "No table chart found"
-        # After consolidation: the chart has NO explicit link (it was deleted from
-        # the template). The board's links.auto drives the resolver.
-        chart = table_charts[0]
-        assert getattr(chart, "link", None) is None, (
-            "After consolidation the template must not set link: on the chart — "
-            "the automatic-link resolver injects it at render time. "
-            f"Got: {getattr(chart, 'link', None)!r}"
-        )
-
-    def test_table_index_board_has_automatic_link_true(self) -> None:
-        """After consolidation, the expanded board sets links.auto so the resolver fires."""
-        from dbt_charts.core.registered_views.expander import expand_registered_view
-
-        match = self._match()
-        assert match is not None
-        board = expand_registered_view(match, query_results=self._col_results())
-        assert board.links.auto is True, (
-            "Expanded table-index board must have links.auto=True so the resolver "
-            f"fires. Got: {board.links!r}"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -1985,21 +1902,19 @@ charts:
           → synthesized link /data/dw/main/orders/detail/?id={{ id }}
           → table renderer emits cell-link href.
         """
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
         from ...._run import Run
 
         _db_path, source_name = _setup_sqlite_project(tmp_path)
-        result = compile(self._board_yaml(source_name))
-        assert result.board is not None, result.errors
+        board_text = self._board_yaml(source_name)
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="html")
+        rendered = render(executor.ctx, executor.ledger, format="html")
         html = rendered.output
         assert isinstance(html, str)
 
@@ -2016,21 +1931,19 @@ charts:
         self, tmp_path, local_project: Callable[..., Project]
     ) -> None:
         """When links.auto is off (default), the table chart emits no cell-link href."""
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
         from ...._run import Run
 
         _db_path, source_name = _setup_sqlite_project(tmp_path)
-        result = compile(self._board_yaml(source_name, automatic_link=False))
-        assert result.board is not None, result.errors
+        board_text = self._board_yaml(source_name, automatic_link=False)
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="html")
+        rendered = render(executor.ctx, executor.ledger, format="html")
         html = rendered.output
         assert isinstance(html, str)
 
@@ -2055,7 +1968,6 @@ charts:
         everything downstream — the column synthesis under test, the render — runs
         real.
         """
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
         from dbt_charts.core.render.chart import automatic_link as automatic_link_mod
@@ -2090,14 +2002,13 @@ charts:
       row:
         role: _df_row_role
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        html = render(result.board, executor.ctx, executor.ledger, format="html").output
+        html = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html, str)
 
         # The FK path fired (baked columns) — otherwise this test is a no-op.
@@ -2167,7 +2078,6 @@ charts:
         The fix: source column types from LayeredSchemaResolver (stable across
         requests) rather than from the ephemeral per-executor cursor cache.
         """
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
         from dbt_charts.core.render import render
@@ -2175,8 +2085,7 @@ charts:
         from ...._run import Run
 
         _db_path, source_name = _setup_sqlite_project(tmp_path)
-        result = compile(self._board_yaml(source_name))
-        assert result.board is not None, result.errors
+        board_text = self._board_yaml(source_name)
 
         cache_path = tmp_path / "cache.duckdb"
         env = build_exec_env(local_project(tmp_path))
@@ -2184,14 +2093,12 @@ charts:
         # Request 1: fresh executor, empty caches — query executes, result cache warms.
         result_cache_1 = TrivialDuckDBCache(db_path=cache_path)
         executor_1 = Run(
-            result.board,
+            board_text,
             env=env,
             use_cache=True,
             result_cache=result_cache_1,
         )
-        html_1 = render(
-            result.board, executor_1.ctx, executor_1.ledger, format="html"
-        ).output
+        html_1 = render(executor_1.ctx, executor_1.ledger, format="html").output
         assert isinstance(html_1, str)
         result_cache_1.close()
 
@@ -2201,14 +2108,12 @@ charts:
         # empty. This is where the old code dropped the link.
         result_cache_2 = TrivialDuckDBCache(db_path=cache_path)
         executor_2 = Run(
-            result.board,
+            board_text,
             env=env,
             use_cache=True,
             result_cache=result_cache_2,
         )
-        html_2 = render(
-            result.board, executor_2.ctx, executor_2.ledger, format="html"
-        ).output
+        html_2 = render(executor_2.ctx, executor_2.ledger, format="html").output
         assert isinstance(html_2, str)
         result_cache_2.close()
 
@@ -2360,7 +2265,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -2376,14 +2280,13 @@ charts:
         sources_yaml = {"sources": {"dw": {"type": "sqlite", "path": str(db_path)}}}
         (tmp_path / "dbt_charts.yml").write_text(yaml.dump(sources_yaml))
 
-        result = compile(self._board_yaml("dw"))
-        assert result.board is not None, result.errors
+        board_text = self._board_yaml("dw")
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="html")
+        rendered = render(executor.ctx, executor.ledger, format="html")
         html = rendered.output
         assert isinstance(html, str)
 
@@ -2562,7 +2465,6 @@ class TestFkDrillExplicitLinkPrecedence:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -2631,14 +2533,13 @@ charts:
         owner_id:
           link: /custom/owner/{{ owner_id }}
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="html")
+        rendered = render(executor.ctx, executor.ledger, format="html")
         html = rendered.output
         assert isinstance(html, str)
 
@@ -2676,7 +2577,6 @@ class TestFkDrillPrecedence:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.inspect.sources.dbt import extract_all_relationships
         from dbt_charts.core.render import render
@@ -2753,14 +2653,13 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="html")
+        rendered = render(executor.ctx, executor.ledger, format="html")
         html = rendered.output
         assert isinstance(html, str)
 
@@ -2974,7 +2873,6 @@ class TestChartAutoLinkRenderSingle:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3041,14 +2939,13 @@ charts:
     x: owner_id
     y: revenue
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -3071,7 +2968,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3108,14 +3004,13 @@ charts:
     color: plan
     y: revenue
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -3133,7 +3028,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3169,14 +3063,13 @@ charts:
     y: revenue
     link: /custom/{{ x }}/report
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -3232,7 +3125,6 @@ class TestFkKeyedTableOwnDetail:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3299,14 +3191,13 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="html")
+        rendered = render(executor.ctx, executor.ledger, format="html")
         html = rendered.output
         assert isinstance(html, str)
 
@@ -3358,7 +3249,6 @@ class TestNonIdentityFkNotSuppressed:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3426,14 +3316,13 @@ charts:
     type: table
     query: rows
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="html")
+        rendered = render(executor.ctx, executor.ledger, format="html")
         html = rendered.output
         assert isinstance(html, str)
 
@@ -3477,7 +3366,6 @@ class TestMeasureOnXNoLink:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3513,14 +3401,13 @@ charts:
     x: revenue
     y: n_deals
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -3547,7 +3434,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3585,14 +3471,13 @@ charts:
     style:
       orientation: horizontal
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -3637,7 +3522,6 @@ class TestChartFilterLinkUrlSafety:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3673,14 +3557,13 @@ charts:
     x: region
     y: revenue
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -3706,7 +3589,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3741,14 +3623,13 @@ charts:
     x: name
     y: revenue
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -3779,7 +3660,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3815,14 +3695,13 @@ charts:
     x: name
     y: revenue
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -3860,7 +3739,6 @@ class TestChartFilterLinkAliasedColumnBail:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -3895,14 +3773,13 @@ charts:
     x: segment
     y: revenue
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -3932,8 +3809,8 @@ class TestFkColumnLinksFromExecutorStaysPlainOnly:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import (
             fk_column_links,
         )
@@ -3998,8 +3875,8 @@ class TestFkColumnLinksFromExecutorStaysPlainOnly:
 
         import yaml
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
         from dbt_charts.core.render.chart.automatic_link import (
             fk_column_links,
         )
@@ -4076,7 +3953,6 @@ class TestIntegerDimChartFilterLink:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -4112,14 +3988,13 @@ charts:
     x: quarter
     y: revenue
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -4136,7 +4011,6 @@ charts:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -4173,14 +4047,13 @@ charts:
     color: quarter
     y: revenue
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         svg = rendered.output
         assert isinstance(svg, str)
 
@@ -4228,7 +4101,6 @@ class TestFkPivotTableColumnsAndLinks:
 
         import yaml
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -4307,14 +4179,13 @@ charts:
     values:
       - revenue
 """
-        result = compile(board_yaml)
-        assert result.board is not None, result.errors
+        board_text = board_yaml
 
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(tmp_path)),
         )
-        html = render(result.board, executor.ctx, executor.ledger, format="html").output
+        html = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html, str)
 
         # (a) Pivot renders with leaf column headers from data values (Q1, Q2),
@@ -4341,7 +4212,6 @@ def test_a_corrupt_manifest_fails_the_chart_not_the_render(
 ) -> None:
     """The FK edges come from ``target/manifest.json``; a lookup that raises is
     that chart's error card, never a raise out of ``render()``."""
-    from dbt_charts.core.compile import compile
     from dbt_charts.core.execute.env import build_exec_env
     from dbt_charts.core.render import render
 
@@ -4367,10 +4237,8 @@ charts:
     type: table
     query: rows
 """
-    result = compile(board_yaml)
-    assert result.board is not None, result.errors
-    run = Run(result.board, env=build_exec_env(local_project(tmp_path)))
-    rendered = render(result.board, run.ctx, run.ledger, format="html")
+    run = Run(board_yaml, env=build_exec_env(local_project(tmp_path)))
+    rendered = render(run.ctx, run.ledger, format="html")
     assert rendered.board_error is None
     assert rendered.output is not None
     assert rendered.chart_errors
@@ -4396,26 +4264,8 @@ class TestSnowflakeCatalogSpelling:
             errors={},
         )
 
-    def _chart(self, sql: str, chart_yaml: str) -> Chart:
-        result = compile(
-            f"""\
-title: Tickets
-links:
-  auto: true
-queries:
-  q:
-    source: db
-    sql: {sql!r}
-charts:
-  c:
-    query: q
-{chart_yaml}
-rows:
-  - c
-"""
-        )
-        assert result.board is not None, result.errors
-        return result.board.charts["c"]
+    def _chart(self, sql: str, chart_type: str, x: str | None = None) -> LinkChart:
+        return LinkChart(chart_type, LinkQuery("db", sql=sql), x, None)
 
     def test_a_bar_links_to_the_catalog_table_by_board_column(self) -> None:
         from dbt_charts.core.render.chart.automatic_link import (
@@ -4424,7 +4274,8 @@ rows:
 
         chart = self._chart(
             "select priority, count(*) as n from dundersign.tickets group by 1",
-            "    type: bar\n    x: priority\n    y: n",
+            "bar",
+            x="priority",
         )
         link = synthesize_automatic_link(chart, self._schema([]))
         assert link == "/data/db/DUNDERSIGN/TICKETS/?priority={{ x }}"
@@ -4434,9 +4285,7 @@ rows:
             synthesize_automatic_link,
         )
 
-        chart = self._chart(
-            "select id, priority from dundersign.tickets", "    type: table"
-        )
+        chart = self._chart("select id, priority from dundersign.tickets", "table")
         link = synthesize_automatic_link(chart, self._schema([]))
         assert link.startswith("/data/db/DUNDERSIGN/TICKETS/detail/?id=")
 

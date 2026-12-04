@@ -11,10 +11,7 @@ import duckdb
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import plan_for_board
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.host_facts import parse_host_facts
-from dbt_charts.core.compile.models.board.normalized import Board
+from dbt_charts.core.engine.host_facts import parse_host_facts
 from dbt_charts.core.execute.column_formats import dbt_column_formats
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.lookup import Ledger
@@ -74,7 +71,7 @@ def _manifest(amount_meta: dict[str, object]) -> str:
     )
 
 
-def _prepare(tmp_path: Path, meta: dict[str, object]) -> ProjectSourcesConfig:
+def _prepare(tmp_path: Path, meta: dict[str, object]) -> None:
     (tmp_path / "target").mkdir(exist_ok=True)
     (tmp_path / "target" / "manifest.json").write_text(_manifest(meta))
     db = tmp_path / "w.duckdb"
@@ -89,7 +86,6 @@ def _prepare(tmp_path: Path, meta: dict[str, object]) -> ProjectSourcesConfig:
     (tmp_path / "dbt_charts.yml").write_text(
         f"sources:\n  s:\n    type: duckdb\n    path: {db}\n"
     )
-    return ProjectSourcesConfig(sources={"s": {"type": "duckdb", "path": str(db)}})
 
 
 def _render(
@@ -101,17 +97,12 @@ def _render(
     formats: str = "",
     output_format: Literal["svg", "json", "yaml", "text"] = "svg",
 ) -> RenderResult:
-    sources = _prepare(tmp_path, meta)
-    result = compile_board(
-        template % {"chart": chart, "formats": formats},
-        project_sources=sources,
-    )
-    assert result.board is not None, result.errors
+    _prepare(tmp_path, meta)
     executor = Run(
-        result.board,
+        template % {"chart": chart, "formats": formats},
         env=build_exec_env(FilesystemProject(tmp_path)),
     )
-    return render(result.board, executor.ctx, executor.ledger, format=output_format)
+    return executor.render(format=output_format)
 
 
 def _svg(tmp_path: Path, chart: str, **kwargs: Any) -> str:
@@ -318,8 +309,8 @@ _BASE_STYLE = "style:\n  formats:\n    currency: '$,.0f'\n    integer: ',.0f'\n"
 
 def _two_boards(
     tmp_path: Path, meta: dict[str, object], nested_style: str
-) -> tuple[Board, ExecContext]:
-    sources = _prepare(tmp_path, meta)
+) -> ExecContext:
+    _prepare(tmp_path, meta)
     nested = _BOARD.replace(_BASE_STYLE, nested_style) % {
         "chart": _TABLE,
         "formats": "",
@@ -334,14 +325,7 @@ def _two_boards(
     root_text = (_BOARD % {"chart": _TABLE, "formats": ""}).replace(
         "  - c\n", "  - c\n  - nested.yml\n"
     )
-    root = compile_board(
-        root_text, base_dir=project.directory(), project_sources=sources
-    )
-    tree = root.board
-    assert tree is not None, root.errors
     env = build_exec_env(project)
-    # The nested file resolves against the root board's location, which a
-    # compiled board's recorded text does not carry: plan it from its path.
     plan = plan_for_board(
         InMemoryBoard(root_text, path=project.path("root.yml")),
         project,
@@ -353,33 +337,29 @@ def _two_boards(
         all_queries=True,
         sources=env_sources(env),
     )
-    return tree, make_context(plan, env)
+    return make_context(plan, env)
 
 
 def test_a_name_only_a_nested_board_defines_fails_the_chart_in_every_placement(
     tmp_path: Path,
 ) -> None:
-    tree, ctx = _two_boards(tmp_path, {"format": "arr_money"}, _ALIAS_STYLE)
+    ctx = _two_boards(tmp_path, {"format": "arr_money"}, _ALIAS_STYLE)
 
-    result = render(tree, ctx, Ledger(), format="svg")
+    result = render(ctx, Ledger(), format="svg")
 
     assert result.chart_errors
     assert {e.code for e in result.chart_errors} == {"ERR-DBT-COLUMN-FORMAT-UNKNOWN"}
 
 
-def _imported(tmp_path: Path, meta: dict[str, object]) -> tuple[Board, ExecContext]:
+def _imported(tmp_path: Path, meta: dict[str, object]) -> ExecContext:
     """A root board whose one chart is imported from another file, which reads a dbt node."""
-    sources = _prepare(tmp_path, meta)
+    _prepare(tmp_path, meta)
     (tmp_path / "f.yml").write_text(_BOARD % {"chart": _TABLE, "formats": ""})
     project = FilesystemProject(tmp_path)
     root_text = (
         "style:\n  formats:\n    currency: '$,.0f'\n"
         "charts:\n  c: f.yml.charts.c\nrows:\n  - c\n"
     )
-    root = compile_board(
-        root_text, base_dir=project.directory(), project_sources=sources
-    )
-    assert root.board is not None, root.errors
     env = build_exec_env(project)
     planned = plan_for_board(
         InMemoryBoard(root_text, path=project.path("root.yml")),
@@ -392,13 +372,13 @@ def _imported(tmp_path: Path, meta: dict[str, object]) -> tuple[Board, ExecConte
         all_queries=True,
         sources=env_sources(env),
     )
-    return root.board, make_context(planned, env)
+    return make_context(planned, env)
 
 
 def test_an_imported_charts_dbt_column_prints_in_its_format(tmp_path: Path) -> None:
-    tree, ctx = _imported(tmp_path, {"format": "currency"})
+    ctx = _imported(tmp_path, {"format": "currency"})
 
-    result = render(tree, ctx, Ledger(), format="svg")
+    result = render(ctx, Ledger(), format="svg")
 
     assert result.output is not None, result.chart_errors
     assert "$" in result.output
@@ -407,9 +387,9 @@ def test_an_imported_charts_dbt_column_prints_in_its_format(tmp_path: Path) -> N
 def test_an_imported_charts_unknown_meta_format_fails_that_chart(
     tmp_path: Path,
 ) -> None:
-    tree, ctx = _imported(tmp_path, {"format": "arr_money"})
+    ctx = _imported(tmp_path, {"format": "arr_money"})
 
-    result = render(tree, ctx, Ledger(), format="svg")
+    result = render(ctx, Ledger(), format="svg")
 
     assert {e.code for e in result.chart_errors} == {"ERR-DBT-COLUMN-FORMAT-UNKNOWN"}
 

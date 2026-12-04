@@ -100,7 +100,7 @@ pub fn fill_queries(patch: &mut Patch) -> Result<(), FillError> {
 /// in its order of signals: a list default, then a slider field, a bool default, options or a
 /// column binding, else text. A variable is a patch in the root body and authored in a nested
 /// one, with the same fields. The name of each one settled as a select lands in `$auto` (`input_auto_detected`):
-/// production refines only those, never a multiselect.
+/// only those are refined, never a multiselect.
 macro_rules! settle_input {
     ($auto:expr, $name:expr, $var:expr) => {{
         let (auto, name, var) = ($auto, $name, $var);

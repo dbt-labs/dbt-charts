@@ -1,0 +1,3 @@
+kind: Fixes
+body: A line's first, last, highest or lowest value label slides aside instead of disappearing, and no value label crosses a rule or another line to reach its point.
+time: 2026-12-02T21:59:21.337097-08:00

@@ -10,8 +10,7 @@
 //!
 //! The law is `chart-renderer/src/families/heatmap/layout.rs::layout`. Two of its readings are not
 //! ported: its fit is Vega's three padding passes, where this one is the fixed point the other plots
-//! settle on (quirk class Q2a), and an axis group lists its tick marks ahead of its labels, where
-//! production interleaves a tick with its label.
+//! settle on (quirk class Q2a), and an axis group lists its tick marks ahead of its labels.
 //!
 //! A heatmap bound into panels (`multiples:`) draws through [`super::heatmap_facet`].
 //!
@@ -23,7 +22,7 @@
 //!
 //! Refused by name: an alignment or a band constraint (a heatmap honors neither),
 //! an axis with a domain line, an upright color bar above the plot, a legend no smaller than its plot under
-//! `align: center`, and a legend the side strip does not model. An axis's `ticks.offset` is the x axis's alone, as production's heatmap reads it.
+//! `align: center`, and a legend the side strip does not model. An axis's `ticks.offset` is the x axis's alone.
 
 use board_model::style::legend::LegendEdge;
 use bind::bound::{CellLabelFace, LabelText, Frame, GradientKey, HeatCell, HeatColoring, Heatmap, Panels, Side as Edge, Tooltip};
@@ -194,7 +193,7 @@ fn ramp_paint(plan: &PatternPlan, (min, max, colors): (f64, f64, &bind::color_sc
 }
 
 /// The plan of a heatmap's pattern channel and each cell's paint under it: a ramp's step, a category's motif of its slot, any other cell its
-/// plain fill. The tiles are defined as production's bind hands them out: the legend's entries first, then the cells.
+/// plain fill. The tiles are defined in this order: the legend's entries first, then the cells.
 pub(crate) fn paints(heat: &Heatmap, chart_id: &str) -> Result<(PatternPlan, Vec<PatternPaint>), Diagnostic> {
     let plan = match &heat.pattern {
         Some(pattern) => PatternPlan::new(chart_id, Some(pattern.resolved.clone()), &pattern.canvas)?,
@@ -270,7 +269,7 @@ pub(crate) fn cell_nodes<'c>(heat: &Heatmap, bands: (&[String], &[String]), cell
             (None, None, _) | (_, _, Some(_)) => None,
             (color, width, None) => match (color.as_ref().or(marks.stroke_color.as_ref()), width.or(marks.stroke_width)) {
                 (Some(color), Some(width)) => Some(Attrs::new().set("stroke", color.as_str()).set("stroke-width", width.to_string())),
-                _ => return Err(Diagnostic::refused("heatmap: a conditional stroke needs both a color and a width")),
+                _ => return Err(diag::err_conditional_rule_invalid("heatmap", "a stroke needs both `stroke.color` and `stroke.width`, and the theme sets no cell stroke to take the other from")),
             },
         };
         let stroke = outline.as_ref().or(ruled.as_ref()).unwrap_or(&marks.stroke);
@@ -497,7 +496,7 @@ impl Family for HeatmapCard<'_> {
 }
 
 impl HeatmapCard<'_> {
-    /// Whether production sizes this faceted card's box at its natural estimate, taller than the chart draws.
+    /// Whether this faceted card's box is sized at its natural estimate, taller than the chart draws.
     pub fn boxed_at_natural_estimate(&self, width: f64) -> bool {
         self.heat.panels != Panels::Single && heatmap_facet::stands_upright_on_top(self.heat, width)
     }
@@ -509,7 +508,7 @@ impl HeatmapCard<'_> {
         let width = c.width;
         let placement = crate::plot::legend::tiny_top(heat.placement, width);
         let locale = active_number_locale();
-        let env = Env { book, locale: &locale, rule: GutterRule::BAR_FIT, card_padding: self.card_padding, x_inset: None, chart_id: self.id, placement: self.placement, legend: crate::plot::legend::Strip::Decide, strip_hidden: false, band: shift };
+        let env = Env { book, locale: &locale, rule: GutterRule::BAR_FIT, card_padding: self.card_padding, x_inset: None, chart_id: self.id, placement: self.placement, legend: crate::plot::legend::Strip::Decide, strip_hidden: false, band: shift, railless: false };
         if heat.panels != Panels::Single {
             return heatmap_facet::draw_boxed(self, c, &env, book, placement);
         }
@@ -568,8 +567,7 @@ impl HeatmapCard<'_> {
         // A verbatim mirror repeats the y labels on the far edge, with no title (`mirror_axis.py` nulls it).
         let ghost_side = if y_side == Side::Left { Side::RightAway } else { Side::Left };
         let mut ghost_parts = y_style.mirror.then(|| parts(y_style, true, None, AuthoredAngle::Turns)).transpose()?;
-        // The ghost hangs away from its edge, at the measured gutter the primary's own-side labels bake: production
-        // anchors both edges at it.
+        // The ghost hangs away from its edge, at the measured gutter the primary's own-side labels bake, and both edges anchor at it.
         if let (Some(ghost), true) = (ghost_parts.as_mut(), own_side) {
             ghost.padding = y_parts.own_side_padding(y_text, book)?;
         }
@@ -579,7 +577,7 @@ impl HeatmapCard<'_> {
             ghost.greedy = *greedy;
             ghost.own_side = own_side;
         }
-        // A y title longer than the plot hangs past its ends, which the fit counts (production's ink union) and the least height does not.
+        // A y title longer than the plot hangs past its ends, which the fit counts (the ink union) and the least height does not.
         let y_title_reach = y_axis.title_reach()?;
         let y_gutter = |size: Size, titled: bool| -> Result<Insets, Diagnostic> {
             let primary = y_axis.place(size)?.gutter;
@@ -608,12 +606,12 @@ impl HeatmapCard<'_> {
         let (plan, paints) = paints(heat, self.id)?;
         // A card of the tiny width tier runs its legend across its top strip whatever direction was authored (`tiny_top_legend`).
         let vertical = bind::legend::runs_vertical(&heat.legend.style.base, side) && !(crate::tier::WidthTier::of(width) == crate::tier::WidthTier::Tiny && !placement.overlay);
-        // The strip names its values with the legend's title where production's legend would show it (`legend_title_text`).
+        // The strip names its values with the legend's title where the legend would show it.
         let legend_title = heat.legend_title.as_deref().filter(|_| !bind::legend::hides_title(&heat.legend.style.base, side, vertical));
         let strip = strip_key(heat, &plan, legend_title, width - padding.left - padding.right, book)?;
         let strip_h = strip.as_ref().map_or(0.0, |strip| strip.height);
         let ramp = plan.spec().is_some_and(|spec| spec.scale != PatternKind::Categorical);
-        // Production wraps over the categories' texts (`color_legend_entries`) and never a numeric color's ladder.
+        // The wrap runs over the categories' texts and never a numeric color's ladder.
         let flow = |domain: &[String]| entry_flow(&heat.legend.style.base, vertical, || wrap_columns(&heat.legend.style.base, domain, width, book));
         let symbols = match &heat.coloring {
             _ if !drawn => None,
@@ -679,7 +677,7 @@ impl HeatmapCard<'_> {
                 None => axes,
             })
         };
-        // A y title longer than the plot hangs past it, a gutter that grows as the plot shrinks: production's three passes
+        // A y title longer than the plot hangs past it, a gutter that grows as the plot shrinks: the three fit passes
         // start from the view's whole height, the title band joining each pass's top margin before it rounds up.
         let fit_at = |height: f64| -> Result<Fit, Diagnostic> {
             let area = body(Rect { x: 0.0, y: 0.0, width, height }, padding, band, Insets::ZERO);
@@ -743,7 +741,7 @@ impl HeatmapCard<'_> {
                 inner.push(y_group);
             }
         }
-        // Production's title stands directly above a legend on the top strip (`title_layout`: the fit's top bound less the
+        // A title stands directly above a legend on the top strip (`title_layout`: the fit's top bound less the
         // title's band), which is the card's top only while the fit has settled; an upright bar reaches higher than its
         // plot's own pass, and the title steps down to it.
         let mut title_drop = 0.0;

@@ -47,7 +47,8 @@ impl SizeLegend {
         let labels = ink(&key.base.label.element.font)?.plain(true);
         let title = (!key.title.is_empty()).then(|| Ok::<_, Diagnostic>((ink(&key.base.title.element.font)?.plain(true), key.title.clone()))).transpose()?;
         let offset = key.base.label.element.padding;
-        // Production measures every run at the face's default weight (`measure_shaped`), the title's bold included.
+        // Every run is measured at the face's default weight (`measure_shaped`), the title's bold
+        // included.
         let advance = |text: &str, ink: &Ink| book.run(text, &Font { weight: Some(400.0), italic: false, ..ink.font() }).map(|run| run.advance).map_err(diag::err_internal);
         let widths = key.labels.iter().map(|label| advance(label, &labels)).collect::<Result<Vec<_>, _>>()?;
         let size = labels.size;

@@ -14,13 +14,6 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import literal_schema
-from dbt_charts.core.compile.models.query.normalized import (
-    SqlQuery,
-    ValuesQuery,
-)
-from dbt_charts.core.compile.models.source import (
-    DuckDBSourceConfig,
-)
 from dbt_charts.core.dbt_manifest import LoadedManifest, RefIndex, ref_index
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.dbt_jinja import has_dbt_jinja
@@ -32,6 +25,13 @@ from dbt_charts.core.execute.duckdb_config import normalize_duckdb_config
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.run import run_query, run_values
+from dbt_charts.core.query.normalized import (
+    SqlQuery,
+    ValuesQuery,
+)
+from dbt_charts.core.sources.models import (
+    DuckDBSourceConfig,
+)
 
 from .._backend_runner import DuckDBRunner
 
@@ -94,7 +94,7 @@ class TestSqlExecution:
 
     def test_source_connection_reused(self):
         """Test that source connections are cached across queries."""
-        from dbt_charts.core.compile.models.source import DuckDBSourceConfig
+        from dbt_charts.core.sources.models import DuckDBSourceConfig
 
         adapter = DuckDBRunner(
             source_config=DuckDBSourceConfig(type="duckdb"),
@@ -105,7 +105,7 @@ class TestSqlExecution:
         result1 = adapter.execute(query1, source_config=source_config)
         assert result1.is_success
 
-        sources = adapter.backend._tls.sources
+        sources = adapter.backend._pooled
         conns_after_first = len(sources)
 
         query2 = SqlQuery(sql="SELECT 2 as value", source="test_profile")
@@ -114,7 +114,7 @@ class TestSqlExecution:
         assert result2.data[0]["value"] == 2
 
         # Same source config should not create additional connections
-        assert len(adapter.backend._tls.sources) == conns_after_first
+        assert len(adapter.backend._pooled) == conns_after_first
 
     def test_cte_replaces_init_sql_pattern(self):
         """Test that CTEs serve as the replacement for init_sql views."""

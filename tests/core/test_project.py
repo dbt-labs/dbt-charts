@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemFileQueries, FilesystemProject
-from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.project import (
     BOARD_CANDIDATE_SUFFIXES,
@@ -165,7 +165,7 @@ class TestSourcesCachedProperty:
         local_project: Callable[..., FilesystemProject],
     ) -> None:
         """Loader not called at construction; called exactly once across reads."""
-        from dbt_charts.core.compile import config as config_module
+        from dbt_charts.core import config as config_module
 
         sentinel = ProjectSourcesConfig(sources={})
         call_count = [0]

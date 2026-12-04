@@ -31,7 +31,7 @@ const MIN_BAR_AREA: f64 = 20.0;
 const MORE_ROWS_OFFSET_Y: f64 = 12.0;
 const MORE_ROWS_BOTTOM_PADDING: f64 = 8.0;
 /// estimates.py:`SPARK_BAR_TITLE_HEIGHT_PX`, `SPARK_BAR_TITLE_BASELINE_Y_PX`: the title row's height
-/// and its baseline, which production fixes rather than measures.
+/// and its baseline, which are fixed rather than measured.
 const TITLE_ROW: f64 = 24.0;
 const TITLE_BASELINE: f64 = 16.0;
 
@@ -131,8 +131,7 @@ impl Heading {
         if self.title.is_some() || self.subtitle.is_some() { self.block() + shift.body_dy } else { 0.0 }
     }
 
-    /// A titled card's `(ascent, tail)` in its row's band from the card's top (title_band.py:
-    /// `chart_title_metrics`); a subtitle alone keeps a card out of the band.
+    /// A titled card's `(ascent, tail)` in its row's band from the card's top (`chart_title_metrics`); a subtitle alone keeps a card out of the band.
     pub fn band(&self) -> Option<(f64, f64)> {
         self.title.as_ref().map(|_| (TITLE_BASELINE, self.block() - TITLE_BASELINE))
     }
@@ -186,7 +185,7 @@ struct MoreNote {
     slant: &'static str,
 }
 
-/// The height a spark_bar with no rows to measure is estimated at (sizing.py:`get_chart_content_height`):
+/// The height a spark_bar with no rows to measure is estimated at (`get_chart_content_height`):
 /// `max_bars` rows and the padding under the last, under the title row when the chart is titled.
 pub fn estimated_height(style: &SparkBarChartStyle, titled: bool) -> f64 {
     let body = f64::from(style.max_bars) * (style.bar.height + style.bar.padding) + style.bar.padding;
@@ -195,7 +194,7 @@ pub fn estimated_height(style: &SparkBarChartStyle, titled: bool) -> f64 {
 
 /// spark_bar.rs:`vertical`: the title block shifted by its row's `shift`, the rows and the padding under
 /// the last, or, for a chart cut to `max_bars`, the "+N" note's baseline under the rows and the room
-/// under it. Production adds the row's shift to the block even when the card has no title.
+/// under it. The row's shift is added to the block even when the card has no title.
 pub fn natural_height(spark: &SparkBar, heading: &Heading, style: &SparkBarChartStyle, shift: TitleShift) -> f64 {
     let bars = spark.rows.len() as f64 * (style.bar.height + style.bar.padding);
     if spark.more > 0 { heading.top(shift) + bars + MORE_ROWS_OFFSET_Y + MORE_ROWS_BOTTOM_PADDING } else { heading.block() + shift.body_dy + bars + style.bar.padding }
@@ -221,7 +220,7 @@ fn more_note(style: &SparkBarChartStyle) -> Result<MoreNote, Diagnostic> {
 /// The card at `width`: its floored width and the label column's cuts, with the warning a cut raises.
 fn decide(card: &SparkBarCard, width: f64) -> (Decisions, Vec<Diagnostic>) {
     let style = card.style;
-    // Production counts a cut (and warns) whether or not the label column is drawn.
+    // A cut is counted (and warned) whether or not the label column is drawn.
     let max_chars = (style.label.width / AVG_CHAR_WIDTH_PX) as usize;
     let mut truncated = 0;
     let labels = card.spark.rows.iter().map(|row| cut_label(&row.label, max_chars).inspect(|_| truncated += 1).unwrap_or_else(|| row.label.clone())).collect();

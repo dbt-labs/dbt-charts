@@ -1,7 +1,6 @@
 """Chart rendering subpackage.
 
-Holds the orchestration that hands every chart family to the Rust engine, and
-the shared channel and series helpers the warning detectors read (``emitters/``).
+Holds the orchestration that hands every chart family to the Rust engine.
 """
 
 from __future__ import annotations

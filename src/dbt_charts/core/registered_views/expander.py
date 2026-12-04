@@ -1,15 +1,15 @@
 """Registered view expansion pipeline.
 
 Purpose: Given a matched registered view and pre-executed query results,
-         render the view's YAML template and return a normal AuthoredBoard.
+         render the view's YAML template into board YAML.
 
 Public API:
 - ``load_template(rel_path)`` — read a template file from the package.
 - ``render_template(text, path_params, query_results, resolve_dialect=...)`` —
   render using non-conflicting delimiters so board-SQL Jinja passes through
   unchanged.
-- ``expand_registered_view(match, query_results, resolve_dialect=...)`` — full
-  pipeline: load template, render, parse into AuthoredBoard.
+- ``render_registered_view_yaml(match, query_results, resolve_dialect=...)`` —
+  full pipeline: load template, render.
 
 Template delimiters use non-conflicting tokens so board-SQL Jinja passes
 through unchanged:
@@ -72,20 +72,19 @@ from jinja2 import (
     UndefinedError,
 )
 
-from dbt_charts.core.compile.sql_guard import sqlglot_dialect
-from dbt_charts.core.compile.template.environment import BoardTemplateEnvironment
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.dialects.identifier import (
     catalog_name,
     result_column_name,
     sql_identifier,
 )
+from dbt_charts.core.query.sql_guard import sqlglot_dialect
+from dbt_charts.core.template.environment import BoardTemplateEnvironment
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-    from dbt_charts.core.compile.template.query_result import QueryResult, QueryRow
     from dbt_charts.core.registered_views.router import RouteMatch
     from dbt_charts.core.registered_views.variable_planner import PlannerColumn
+    from dbt_charts.core.template.query_result import QueryResult, QueryRow
 
 
 class TemplateLoadError(Exception):
@@ -93,7 +92,7 @@ class TemplateLoadError(Exception):
 
 
 class ExpansionError(Exception):
-    """Raised when view-template rendering or board parsing fails.
+    """Raised when view-template rendering fails.
 
     Always includes the template path and the underlying cause so authors
     can locate both the template source and the generated output location.
@@ -373,7 +372,7 @@ def render_template(
 
 
 # ---------------------------------------------------------------------------
-# expand_registered_view
+# render_registered_view_yaml
 # ---------------------------------------------------------------------------
 
 
@@ -411,41 +410,3 @@ def render_registered_view_yaml(
         raise ExpansionError(
             f"Failed to render template {template_path!r}: {exc}"
         ) from exc
-
-
-def parse_registered_view(rendered_yaml: str, template_path: str) -> AuthoredBoard:
-    """The ``AuthoredBoard`` a registered view's rendered YAML parses to, by the normal board
-    parser (same path as authored YAML files): from here the generated board is
-    indistinguishable from an authored board.
-
-    Raises:
-        ExpansionError: If the rendered output is not valid board YAML.
-    """
-    from dbt_charts.core.compile.parse.parser import ParseError, parse_yaml
-
-    try:
-        return parse_yaml(rendered_yaml)
-    except ParseError as exc:
-        raise ExpansionError(
-            f"Generated board from template {template_path!r} is not valid board YAML: {exc}"
-        ) from exc
-
-
-def expand_registered_view(
-    match: RouteMatch,
-    query_results: dict[str, QueryResult],
-    resolve_dialect: Callable[[], str | None] = lambda: None,
-) -> AuthoredBoard:
-    """Expand a matched registered view into a normal authored board.
-
-    ``render_registered_view_yaml`` then ``parse_registered_view``.
-
-    Raises:
-        TemplateLoadError: If the template file cannot be found.
-        ExpansionError: If template rendering fails or the rendered output is
-            not valid board YAML.
-    """
-    return parse_registered_view(
-        render_registered_view_yaml(match, query_results, resolve_dialect),
-        match.view.template,
-    )

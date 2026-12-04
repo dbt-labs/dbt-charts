@@ -8,9 +8,7 @@ from unittest.mock import patch
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import literal_schema
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.board.normalized import Board
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.lookup import Miss
 from dbt_charts.core.execute.plan import plan
@@ -135,11 +133,11 @@ rows:
 # ── Tests ────────────────────────────────────────────────────────────
 
 
-def _chart_query_keys(board: Board) -> set[str]:
+def _chart_query_keys(board_yaml: str) -> set[str]:
     """The query each chart the plan shows reads, as plan keys."""
     return {
         queries["query"]
-        for queries in planned(board).plan["chart_queries"].values()
+        for queries in planned(board_yaml).plan["chart_queries"].values()
         if queries["query"] is not None
     }
 
@@ -148,25 +146,19 @@ class TestCollectChartQueries:
     """Test the plan's chart queries."""
 
     def test_collects_all_chart_queries(self):
-        result = compile(SIMPLE_BOARD_YAML)
-        assert result.success, result.errors
-        assert _chart_query_keys(result.board) == {"sales", "users", "orders"}
+        assert _chart_query_keys(SIMPLE_BOARD_YAML) == {"sales", "users", "orders"}
 
     def test_collects_only_direct_chart_queries(self):
         """Transitive {{ queries.X }} deps are NOT collected — they're inlined."""
-        result = compile(DEPENDENT_BOARD_YAML)
-        assert result.success, result.errors
-        names = _chart_query_keys(result.board)
+        names = _chart_query_keys(DEPENDENT_BOARD_YAML)
         # Only chart-direct queries, NOT base_orders (which is a dep only)
         assert names == {"high_value", "recent"}
         assert "base_orders" not in names
 
     def test_empty_board_returns_empty(self):
-
-        board = compile("title: Empty\n").board
         mock_registry_backend = ScriptedBackend()
         mock_registry = scripted_env(mock_registry_backend)
-        executor = Run(board, env=mock_registry)
+        executor = Run("title: Empty\n", env=mock_registry)
 
         errors = _run_parallel(executor, set())
         assert errors == {}
@@ -178,15 +170,13 @@ class TestExecutorCacheThreadSafety:
 
     def test_concurrent_cache_writes(self):
         """Multiple threads writing to cache simultaneously shouldn't corrupt it."""
-        result = compile(SIMPLE_BOARD_YAML)
-        assert result.success, result.errors
         mock_registry_backend = ScriptedBackend(
             QueryResult(
                 data=[{"x": 1, "y": 2}], schema=literal_schema([{"x": 1, "y": 2}])
             )
         )
         mock_registry = scripted_env(mock_registry_backend)
-        executor = Run(result.board, env=mock_registry)
+        executor = Run(SIMPLE_BOARD_YAML, env=mock_registry)
 
         errors = []
 
@@ -220,15 +210,12 @@ class TestDuckDBIntegration:
         Verifies thread safety: the DuckDB adapter's _DUCKDB_EXECUTE_LOCK
         serializes DuckDB access, so concurrent submit is safe.
         """
-        result = compile(SIMPLE_BOARD_YAML)
-        assert result.success, result.errors
-
         executor = Run(
-            result.board,
+            SIMPLE_BOARD_YAML,
             env=build_exec_env(_project_with_duckdb_source(local_project)),
         )  # real exec env
 
-        query_names = _chart_query_keys(result.board)
+        query_names = _chart_query_keys(SIMPLE_BOARD_YAML)
         errors = _run_parallel(executor, query_names)
 
         # All queries should succeed
@@ -236,27 +223,22 @@ class TestDuckDBIntegration:
             assert err is None, f"Query '{name}' failed: {err}"
 
         # All results should be cached
-        for chart in result.board.charts.values():
-            data = executor.execute_chart(chart)
-            assert len(data) > 0, f"No data for chart '{chart.id}'"
+        for chart_id, queries in executor.plan["chart_queries"].items():
+            data = executor.execute_query(queries["query"])
+            assert len(data) > 0, f"No data for chart '{chart_id}'"
 
     def test_render_with_duckdb_cache_caches_parallel_query_results(
         self, tmp_path, local_project: Callable[..., FilesystemProject]
     ):
         """Render pre-executes independent chart queries and writes them to DuckDB."""
-        result = compile(SIMPLE_BOARD_YAML)
-        assert result.success, result.errors
-
         cache = TrivialDuckDBCache(db_path=tmp_path / "query_cache.duckdb")
         try:
             executor = Run(
-                result.board,
+                SIMPLE_BOARD_YAML,
                 env=build_exec_env(_project_with_duckdb_source(local_project)),
                 result_cache=cache,
             )
-            rendered = render(
-                result.board, executor.ctx, executor.ledger, format="html"
-            )
+            rendered = render(executor.ctx, executor.ledger, format="html")
             assert rendered.output
 
             for query_name in ("sales", "users", "orders"):
@@ -272,14 +254,11 @@ class TestStoredPreExecutionErrors:
     """Pre-execution errors are stored and raised during render without re-executing."""
 
     def test_stored_error_raised_without_reexecution(self):
-        """execute_chart raises the stored pre-execution error and does NOT
+        """Executing the chart's query raises the stored pre-execution error and does NOT
         re-execute the query against the adapter."""
         import pytest
 
         from dbt_charts.core.diagnostics.execution import QueryError
-
-        result = compile(SIMPLE_BOARD_YAML)
-        assert result.success, result.errors
 
         call_count = 0
 
@@ -295,17 +274,18 @@ class TestStoredPreExecutionErrors:
         mock_registry_backend = ScriptedBackend(side_effect=counting_execute)
         mock_registry = scripted_env(mock_registry_backend)
 
-        executor = Run(result.board, env=mock_registry)
+        executor = Run(SIMPLE_BOARD_YAML, env=mock_registry)
 
         # Pre-execution — sales fails once
-        query_names = _chart_query_keys(result.board)
+        query_names = _chart_query_keys(SIMPLE_BOARD_YAML)
         errors = _run_parallel(executor, query_names)
         assert errors["sales"] is not None
         assert call_count == 1
 
-        # Phase 2: execute_chart raises stored error, adapter NOT called again
+        # Phase 2: executing the chart's query raises the stored error, adapter NOT called again
+        sales_key = executor.plan["chart_queries"]["sales_chart"]["query"]
         with pytest.raises(QueryError, match="Connection refused"):
-            executor.execute_chart("sales_chart")
+            executor.execute_query(sales_key)
         assert call_count == 1, (
             "Adapter was called again — render should use stored error"
         )
@@ -330,16 +310,13 @@ class TestCacheHitPartitioning:
 
         renderer_mod = importlib.import_module("dbt_charts.core.render.renderer")
 
-        result = compile(SIMPLE_BOARD_YAML)
-        assert result.success, result.errors
-
         mock_registry_backend = ScriptedBackend(
             QueryResult(
                 data=[{"x": 1, "y": 2}], schema=literal_schema([{"x": 1, "y": 2}])
             )
         )
         mock_registry = scripted_env(mock_registry_backend)
-        executor = Run(result.board, env=mock_registry)
+        executor = Run(SIMPLE_BOARD_YAML, env=mock_registry)
 
         # Pre-warm cache for sales and users — these are cache hits.
         executor.execute_query("sales")
@@ -360,9 +337,7 @@ class TestCacheHitPartitioning:
                 return_value='{"version": 1, "id": "b", "title": "T", "items": []}',
             ),
         ):
-            renderer_mod.render(
-                result.board, executor.ctx, executor.ledger, format="yaml"
-            )
+            renderer_mod.render(executor.ctx, executor.ledger, format="yaml")
 
         assert len(submitted_names) == 1, "run_misses not called exactly once"
         # Only the uncached query should be in the pool submit set.
@@ -379,16 +354,13 @@ class TestCacheHitPartitioning:
 
         renderer_mod = importlib.import_module("dbt_charts.core.render.renderer")
 
-        result = compile(SIMPLE_BOARD_YAML)
-        assert result.success, result.errors
-
         mock_registry_backend = ScriptedBackend(
             QueryResult(
                 data=[{"x": 1, "y": 2}], schema=literal_schema([{"x": 1, "y": 2}])
             )
         )
         mock_registry = scripted_env(mock_registry_backend)
-        executor = Run(result.board, env=mock_registry)
+        executor = Run(SIMPLE_BOARD_YAML, env=mock_registry)
 
         # Pre-warm all three queries.
         executor.execute_query("sales")
@@ -409,9 +381,7 @@ class TestCacheHitPartitioning:
                 return_value='{"version": 1, "id": "b", "title": "T", "items": []}',
             ),
         ):
-            renderer_mod.render(
-                result.board, executor.ctx, executor.ledger, format="yaml"
-            )
+            renderer_mod.render(executor.ctx, executor.ledger, format="yaml")
 
         assert len(submitted_names) == 1
         assert submitted_names[0] == set(), (
@@ -424,15 +394,13 @@ class TestLookupHits:
     the pre-render partition. True only for a warmed success cache."""
 
     def _executor(self) -> Run:
-        result = compile(SIMPLE_BOARD_YAML)
-        assert result.success, result.errors
         mock_registry_backend = ScriptedBackend(
             QueryResult(
                 data=[{"x": 1, "y": 2}], schema=literal_schema([{"x": 1, "y": 2}])
             )
         )
         mock_registry = scripted_env(mock_registry_backend)
-        return Run(result.board, env=mock_registry)
+        return Run(SIMPLE_BOARD_YAML, env=mock_registry)
 
     def test_false_before_execution(self):
         executor = self._executor()
@@ -457,15 +425,13 @@ class TestLookupHits:
     def test_memo_hit_reports_true_even_with_use_cache_off(self):
         """`use_cache=False` disables the persistent store, not the memo —
         lookup must keep predicting execute_query, which serves memo rows."""
-        result = compile(SIMPLE_BOARD_YAML)
-        assert result.success, result.errors
         mock_registry_backend = ScriptedBackend(
             QueryResult(
                 data=[{"x": 1, "y": 2}], schema=literal_schema([{"x": 1, "y": 2}])
             )
         )
         mock_registry = scripted_env(mock_registry_backend)
-        executor = Run(result.board, env=mock_registry, use_cache=False)
+        executor = Run(SIMPLE_BOARD_YAML, env=mock_registry, use_cache=False)
         assert "sales" not in executor.lookup(["sales"]).hits
         executor.execute_query("sales")
         assert "sales" in executor.lookup(["sales"]).hits

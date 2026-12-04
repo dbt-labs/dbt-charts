@@ -1,4 +1,4 @@
-//! `format_d3` (`text/format_d3.py:572`): a value printed through a resolved format
+//! `format_d3` (`text/format_d3.py`): a value printed through a resolved format
 //! under the board's number locale. The d3 digits, an SI letter respelled at the
 //! format's notation, then the affix with the sign placed against the prefix. Every
 //! painter takes the locale it prints in.
@@ -85,7 +85,7 @@ impl ResolvedFormat {
             .then(|| ResolvedFormat { spec: self.spec.replace('%', "~%"), ..self.clone() })
     }
 
-    /// The format value labels with none of their own take from this, their value axis's (`_label_format_fallback`). A
+    /// The format value labels with none of their own take from this, their value axis's. A
     /// `run` (the values of labels on every mark beside a visible axis) under a house percent axis prints bare percent
     /// digits (`percent_run_format`); an axis that is not a house SI one lends its format, a house `percent` trimmed;
     /// a house SI axis lends its own, painted in the narrative register.
@@ -118,7 +118,7 @@ impl ResolvedFormat {
         self.bare_run(Some(BareRun { exponent, decimals, ordinary_digits, pad }))
     }
 
-    /// `_bare_run_format`: this format without the symbol or prefix its axis declares, painting `run`'s bare digits or,
+    /// This format without the symbol or prefix its axis declares, painting `run`'s bare digits or,
     /// when `None`, its own letter.
     fn bare_run(&self, run: Option<BareRun>) -> Result<ResolvedFormat, Diagnostic> {
         Ok(ResolvedFormat { spec: d3rs::format::without_symbol(&self.spec).map_err(Diagnostic::refused)?, prefix: String::new(), bare: run, ..self.clone() })
@@ -136,8 +136,7 @@ impl ResolvedFormat {
         self.paint_as(locale, &hover_spec(&self.spec), self.notation, value)
     }
 
-    /// `format_mark_label` with production's house register (`_house_register_expr`,
-    /// `value_labels.py`): a predefined SI format paints a sub-1 value through its plain
+    /// `format_mark_label` with the house register: a predefined SI format paints a sub-1 value through its plain
     /// significant-digit sibling, or its exponential one below `SUB_UNIT_SCIENTIFIC_FLOOR`, and
     /// from 1 up at its notation, else the narrative register. Any other format is [`Self::paint`].
     pub fn paint_house(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
@@ -178,8 +177,8 @@ impl ResolvedFormat {
         Ok(self.wear(self.placement(), sign, body))
     }
 
-    /// A numeric span's `Δ` row (`_tooltip.py::span_tooltip_rows`): the unsigned extent when no bar runs backwards
-    /// (`rises_only`), else the signed move with its sign against the prefix (`sign_affixed_expr`, `vl_field_maps.py:208`), at a
+    /// A numeric span's `Δ` row (a span tooltip): the unsigned extent when no bar runs backwards
+    /// (`rises_only`), else the signed move with its sign against the prefix (`sign_affixed_expr`), at a
     /// hover's digits ([`Self::paint_hover`]).
     pub fn span_difference(&self, locale: &NumberLocale, rises_only: bool, start: f64, end: f64) -> Result<String, Diagnostic> {
         let magnitude = (end - start).abs();
@@ -190,7 +189,7 @@ impl ResolvedFormat {
         Ok(self.wear(self.placement(), if end >= start { "+" } else { "\u{2212}" }, &digits))
     }
 
-    /// A plain value-axis tick (`compose_axis_format`, `vl_field_maps.py:217`): the zero
+    /// A plain value-axis tick (`compose_axis_format`): the zero
     /// tick bare, without the affix or the spec's own currency symbol; every other tick
     /// is [`Self::paint`].
     pub fn paint_tick(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
@@ -204,7 +203,7 @@ impl ResolvedFormat {
         self.digits(locale, &bare, None, value)
     }
 
-    /// A rung of a ladder production does not bake, printed as Vega's axis prints it: `rung` is
+    /// A rung of a ladder the engine does not bake, printed as Vega's axis prints it: `rung` is
     /// the tick's index and the ladder's length (`None` for a gutter estimate, which dresses every
     /// candidate). A house SI format's estimate candidate prints at its own magnitude
     /// (`sub_unit_guarded_format`): the SI spec from 1 up, else the plain significant-digit
@@ -239,7 +238,7 @@ impl ResolvedFormat {
         self.bare_digits(locale, band, value)
     }
 
-    /// The rungs Vega draws on an axis production does not bake: d3's ticks from `start` to
+    /// The rungs Vega draws on an axis the engine does not bake: d3's ticks from `start` to
     /// `stop` at Vega's count for `target` (capped by `min_step`), each labeled by
     /// [`Self::label_unbaked`].
     pub fn unbaked_rungs(
@@ -257,7 +256,7 @@ impl ResolvedFormat {
     }
 
     /// The rungs of a numeric x whose domain depends on the plot's width, `ticks` (d3's at Vega's count for its target), each
-    /// painted alone (`format_only_label`). Production bakes such an axis a `tick_label` when its house format is
+    /// painted alone (`format_only_label`). The engine bakes such an axis a `tick_label` when its house format is
     /// ladderless and no `labels.expr` is authored, and Vega then paints the bare spec per tick (`2k`, not a shared
     /// tier); any other axis paints [`Self::paint_tick`].
     pub fn counted_rungs(&self, locale: &NumberLocale, ticks: Vec<f64>, labeling: &AxisLabeling) -> Result<Vec<Rung>, Diagnostic> {
@@ -271,7 +270,7 @@ impl ResolvedFormat {
             .collect()
     }
 
-    /// `ticks` labeled as Vega's axis labels a ladder production does not bake: a house SI ladder
+    /// `ticks` labeled as Vega's axis labels a ladder the engine does not bake: a house SI ladder
     /// at one shared tier, any other format's rungs each by [`Self::paint_unbaked_rung`].
     pub fn label_unbaked(
         &self,
@@ -295,7 +294,7 @@ impl ResolvedFormat {
             .collect()
     }
 
-    /// A ladder tick's affixed digits (`_affixed_digits_expr`): `spec` at this format's
+    /// A ladder tick's affixed digits: `spec` at this format's
     /// notation inside its affix. An anchored affix (one tick per ladder) leads the sign,
     /// so the anchor's digits line up with the bare ticks beside it
     /// (`painted_sign_placement`).
@@ -363,7 +362,7 @@ impl ResolvedFormat {
         })
     }
 
-    /// `affix_signed` (`text/format_d3.py:546`): `body` inside the prefix and suffix,
+    /// `affix_signed` (`text/format_d3.py`): `body` inside the prefix and suffix,
     /// `sign` placed against the prefix.
     fn wear(&self, placement: SignPlacement, sign: &str, body: &str) -> String {
         if self.prefix.is_empty() {
@@ -376,13 +375,32 @@ impl ResolvedFormat {
     }
 }
 
-/// `default_sign_placement` (`format_d3.py:60`): a prefix ending in whitespace is a
+/// `default_sign_placement` (`text/format_d3.py`): a prefix ending in whitespace is a
 /// word or code (`CHF −500`), anything else a glued symbol (`−US$500`).
 fn default_placement(prefix: &str) -> SignPlacement {
     if prefix.chars().next_back().is_some_and(d3rs::py_str::is_py_space) {
         SignPlacement::AfterPrefix
     } else {
         SignPlacement::BeforePrefix
+    }
+}
+
+/// Where a painted numeral's digits stand in its text, in chars: how many lead them (a prefix, a minus sign) and how many
+/// they span, first digit to last, with the grouping and decimal marks between. What follows is the tail (a suffix, a
+/// magnitude word). Lead, run and tail rejoin to the painted text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DigitRun {
+    pub lead: usize,
+    pub len: usize,
+}
+
+impl DigitRun {
+    /// The run of `text`, or `None` where it holds no digit (`n/a`).
+    pub fn of(text: &str) -> Option<DigitRun> {
+        let mut digits = text.chars().enumerate().filter(|(_, c)| c.is_ascii_digit()).map(|(at, _)| at);
+        let first = digits.next()?;
+        let last = digits.last().unwrap_or(first);
+        Some(DigitRun { lead: first, len: last + 1 - first })
     }
 }
 

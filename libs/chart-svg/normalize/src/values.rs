@@ -1,6 +1,6 @@
 //! A board's variable values for one run: what a caller set (a URL, `--var`, an API binding)
-//! against what each variable declares, as Python's execute path (`merge_board_variables`) and
-//! render path (`_render_variables`) end with. A value is read as JSON, merged over the
+//! against what each variable declares, as the execute path (`merge_board_variables`) and
+//! the render path end with. A value is read as JSON, merged over the
 //! defaults, checked against the static options, coerced to its input's type for queries and
 //! narrowed for render; a daterange preset is dated on the [`Clock`] the caller passes, which
 //! compile never reads (`plan` supplies its own).
@@ -12,7 +12,9 @@
 use crate::daterange;
 use d3rs::py_str::py_float;
 use board_model::preset::{self, Preset, GRAMMAR};
-use board_model::variable::{DefaultValue, InputType, Member, StaticOptions, Variable};
+use board_model::variable::{
+    DefaultValue, InputType, Member, StaticOptions, Variable, VariableDataType,
+};
 use board_model::variable_value::{Atom, VariableValue};
 use diagnostic::{diag, py_repr, py_str_repr, Diagnostic};
 use indexmap::IndexMap;
@@ -480,15 +482,7 @@ fn backticked_list(values: &[String]) -> String {
 }
 
 fn require_preset(d: &Declared, name: &str) -> Result<Preset, Diagnostic> {
-    preset::parse(name).ok_or_else(|| {
-        invalid(
-            d,
-            format!(
-                "daterange value must be [start, end] or a preset ({GRAMMAR}), got {}",
-                py_str_repr(name)
-            ),
-        )
-    })
+    preset::parse(name).ok_or_else(|| invalid(d, preset::not_a_preset(name)))
 }
 
 /// A preset dated on the clock, as ISO days with no start for `before_previous`.
@@ -509,14 +503,26 @@ fn window(d: &Declared, name: &str, clock: &Clock) -> Result<(Option<String>, St
     Ok((start.map(|s| s.to_string()), end.to_string()))
 }
 
-/// `coerce_variable_values` then `resolve_daterange_presets`: the value queries bind.
-fn for_queries(d: &Declared, v: &Val, clock: &Clock) -> Result<Val, Diagnostic> {
+/// A select, radio or multiselect value as its `data_type` types it.
+fn choice_value(d: &Declared, v: &Val) -> Result<Val, Diagnostic> {
     if d.is(InputType::Multiselect) {
         require_parsed_list(d, v)?;
         let coerced: Result<Vec<Val>, _> = members(v).iter().map(|m| coerce_member(d, m)).collect();
         return coerced.map(Val::List);
     }
     require_single_value(d, v)?;
+    match v {
+        Val::Null => Ok(Val::Null),
+        Val::Str(s) if s.trim().is_empty() => Ok(Val::Null),
+        _ => coerce_member(d, v),
+    }
+}
+
+/// `coerce_variable_values` then `resolve_daterange_presets`: the value queries bind.
+fn for_queries(d: &Declared, v: &Val, clock: &Clock) -> Result<Val, Diagnostic> {
+    if matches!(d.input, InputType::Select | InputType::Radio | InputType::Multiselect) {
+        return choice_value(d, v);
+    }
     let scalar = matches!(
         d.input,
         InputType::Date
@@ -524,13 +530,10 @@ fn for_queries(d: &Declared, v: &Val, clock: &Clock) -> Result<Val, Diagnostic> 
             | InputType::Number
             | InputType::Slider
             | InputType::Checkbox
-            | InputType::Select
-            | InputType::Radio
     );
     match (&d.input, v) {
         (_, Val::Null) => Ok(Val::Null),
         (_, Val::Str(s)) if s.trim().is_empty() && scalar => Ok(Val::Null),
-        (InputType::Select | InputType::Radio, _) => coerce_member(d, v),
         (InputType::Date | InputType::Datepicker, _) => coerce_date(d, v),
         (InputType::Daterange, _) if v.is_absent() => Ok(Val::Null),
         (InputType::Daterange, Val::Str(name)) => {
@@ -656,6 +659,174 @@ pub struct Resolved {
     /// The daterange variables whose value is a preset, by name, to the preset as written: what
     /// render publishes and links by, where `query` and `render` hold the dates it names.
     pub presets: IndexMap<String, String>,
+}
+
+/// The `problem` an `invalid` refusal states.
+fn problem(refusal: &Diagnostic) -> String {
+    refusal.params.get("problem").map_or_else(String::new, diagnostic::py_str)
+}
+
+fn declaration_path(name: &str, fields: &[&str]) -> diagnostic::ModelPath {
+    let at = ["variables", name].into_iter().chain(fields.iter().copied());
+    diagnostic::ModelPath(at.map(str::to_string).collect())
+}
+
+fn default_invalid(name: &str, why: impl Into<String>) -> Diagnostic {
+    diag::err_variable_default_invalid(name, why.into()).at_path(declaration_path(name, &["default"]))
+}
+
+/// A bound as Python prints it: `5` for 5.0.
+fn bound(n: f64) -> String {
+    match n.fract() == 0.0 && n.abs() < 1e15 {
+        true => format!("{n:.0}"),
+        false => py_repr(&Value::from(n)),
+    }
+}
+
+/// A variable declaration as the compile gate judges it (Python's `validate_choice_type`,
+/// `validate_presets_scope` and `validate_variable_value`): a `data_type` its static options
+/// contradict, `presets` on an input that is not a daterange, and a default that is not a value of
+/// its input. The refusal's path is `variables.<name>.<field>`.
+pub fn check_declaration(name: &str, var: &Variable) -> Result<(), Diagnostic> {
+    let declared = Declared::of(name, var).map_err(|why| default_invalid(name, why))?;
+    let choice = matches!(
+        declared.input,
+        InputType::Select | InputType::Radio | InputType::Multiselect
+    );
+    let typed = var.data_type.filter(|t| {
+        matches!(
+            t,
+            VariableDataType::Number | VariableDataType::Date | VariableDataType::Boolean
+        )
+    });
+    if let (true, Some(data_type), Some(options)) = (
+        choice,
+        typed,
+        var.options.as_ref().and_then(|o| o.r#static.as_ref()),
+    ) {
+        let options: Vec<Val> = match options {
+            StaticOptions::Strings(words) => words.iter().cloned().map(Val::Str).collect(),
+            StaticOptions::Numbers(numbers) => numbers
+                .iter()
+                .map(|n| n.as_i64().map_or_else(|| Val::Float(n.as_f64().unwrap_or(f64::NAN)), Val::Int))
+                .collect(),
+        };
+        for option in options {
+            if let Err(refusal) = coerce_member(&declared, &option) {
+                return Err(diag::err_validation_field(
+                    format!("variables.{name}.options.static"),
+                    format!(
+                        "{} does not match data_type {}: {}",
+                        option.repr(),
+                        py_str_repr(data_type.as_str()),
+                        problem(&refusal)
+                    ),
+                )
+                .at_path(declaration_path(name, &["options", "static"])));
+            }
+        }
+    }
+    if var.presets.is_some() && !declared.is(InputType::Daterange) {
+        return Err(diag::err_validation_field(
+            format!("variables.{name}.presets"),
+            format!(
+                "presets applies to input: daterange, not {}",
+                declared.input.as_str()
+            ),
+        )
+        .at_path(declaration_path(name, &["presets"])));
+    }
+    declared.check_default(var)
+}
+
+impl Declared {
+    /// `validate_variable_value`: a default (none is always valid) that is a value of the input.
+    fn check_default(&self, var: &Variable) -> Result<(), Diagnostic> {
+        let name = self.name.as_str();
+        let fail = |why: String| default_invalid(name, why);
+        let Some(v) = self.default.as_ref().filter(|v| **v != Val::Null) else {
+            return Ok(());
+        };
+        let input = self.input.as_str();
+        if matches!(self.input, InputType::Select | InputType::Radio | InputType::Multiselect)
+            && self.member != Member::Text
+        {
+            choice_value(self, v).map_err(|refusal| fail(problem(&refusal)))?;
+        }
+        if self.is(InputType::Daterange) {
+            return match v {
+                Val::Str(preset) => preset::refusal(preset).map_or(Ok(()), |why| Err(fail(why))),
+                Val::List(ends) if ends.len() == 2 => {
+                    for (i, end) in ends.iter().enumerate() {
+                        match end {
+                            Val::Null | Val::Date(_) => {}
+                            Val::Str(text) if py_date(text).is_some() => {}
+                            Val::Str(text) => {
+                                return Err(fail(format!(
+                                    "daterange[{i}] must be an ISO date (YYYY-MM-DD), got {}",
+                                    py_str_repr(text)
+                                )))
+                            }
+                            other => {
+                                return Err(fail(format!(
+                                    "daterange[{i}] must be string, got {}",
+                                    other.type_name()
+                                )))
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                other => Err(fail(format!(
+                    "daterange default must be [start, end], got {}",
+                    other.type_name()
+                ))),
+            };
+        }
+        if !self.is(InputType::Multiselect) && matches!(v, Val::List(_)) {
+            return Err(fail("a list default needs input: multiselect".to_string()));
+        }
+        let wanted = match (&self.input, v) {
+            (InputType::Number | InputType::Slider, Val::Int(_) | Val::Float(_) | Val::Bool(_)) => None,
+            (InputType::Number | InputType::Slider, _) => Some("a number"),
+            (InputType::Checkbox, Val::Bool(_)) => None,
+            (InputType::Checkbox, _) => Some("a boolean"),
+            (InputType::Multiselect, Val::List(_)) => None,
+            (InputType::Multiselect, _) => Some("a list"),
+            (InputType::Date | InputType::Datepicker, Val::Str(_) | Val::Date(_)) => None,
+            (InputType::Date | InputType::Datepicker, _) => Some("a string or ISO date"),
+            _ => None,
+        };
+        if let Some(wanted) = wanted {
+            return Err(fail(format!(
+                "{input} default must be {wanted}, got {}",
+                v.type_name()
+            )));
+        }
+        let number = match v {
+            Val::Int(i) => Some(*i as f64),
+            Val::Float(f) => Some(*f),
+            Val::Bool(b) => Some(f64::from(u8::from(*b))),
+            _ => None,
+        };
+        if let (InputType::Slider, Some(value)) = (&self.input, number) {
+            if let Some(min) = var.min.map(|m| m.get()).filter(|m| value < *m) {
+                return Err(fail(format!("slider default {} < min {}", v.repr(), bound(min))));
+            }
+            if let Some(max) = var.max.map(|m| m.get()).filter(|m| value > *m) {
+                return Err(fail(format!("slider default {} > max {}", v.repr(), bound(max))));
+            }
+        }
+        if let (InputType::Date | InputType::Datepicker, Val::Str(text)) = (&self.input, v) {
+            if !text.trim().is_empty() && py_date(text).is_none() {
+                return Err(fail(format!(
+                    "{input} default must be an ISO date (YYYY-MM-DD), got {}",
+                    py_str_repr(text)
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The host's `presets` against the board's declarations: each names a declared daterange variable

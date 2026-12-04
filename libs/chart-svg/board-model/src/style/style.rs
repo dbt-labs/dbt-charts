@@ -1,6 +1,6 @@
-//! `style/theme/style.py` (and `style/theme/__init__.py`, which only re-exports): the theme root.
+//! The theme root.
 //!
-//! Dissolved, not ported: `_validate_fonts` and the `heading_ramp`, `section_ramp`,
+//! Dissolved, not ported: the fonts validator and the `heading_ramp`, `section_ramp`,
 //! `numeral_family` and `secondary_ink` readers. They check and read the merged `fonts` map, so
 //! they belong to the pass that has it (named fonts expand after the whole cascade has merged);
 //! `ERR-FONT-REGISTRY` is that pass's code. `box_shadow`'s `BeforeValidator` is the
@@ -16,9 +16,7 @@
 //! states nothing: Python's unset, the mark family's own color and width). A map, list or model
 //! Python defaults to empty (`default_factory`), or to a `None` its resolved style asserts away
 //! or reads as empty, is `default_empty` (the built value is the empty container or the model
-//! built from an empty patch, which `Schema::of` checks). `tests/fixtures/omittable.json`
-//! (written by `test_board_model_schema_fixture.py`) lists both and the schema parity gate fails
-//! on one the spine states and Python does not. A Rust-required leaf Python leaves optional is
+//! built from an empty patch, which `Schema::of` checks). A Rust-required leaf Python leaves optional is
 //! accepted only with `supplied_at`.
 
 use crate::facet::Color;
@@ -43,7 +41,7 @@ use model_derive::Model;
 use yaml::{Kind, Value};
 
 /// `style.gap`: pixels, written as a number or, in an authored layer, as a pixel length such as
-/// `4px` (Python's `_parse_gap`). A theme file holds the number only.
+/// `4px`. A theme file holds the number only.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gap(f64);
 
@@ -108,7 +106,13 @@ impl Leaf for Gap {
     type Authored = Option<Gap>;
     type Patch = Option<Gap>;
     const MERGE: Merge = Merge::Override;
-    const EXPR: TypeExpr = TypeExpr::Scalar(Scalar::Float);
+    const EXPR: TypeExpr = TypeExpr::Either(
+        &TypeExpr::Scalar(Scalar::Float),
+        &TypeExpr::Keyed(
+            &model_core::Keywords::pattern(r"^[0-9]+(?:\.[0-9]+)?(?:px)?$").in_arm(),
+            &TypeExpr::Scalar(Scalar::Str),
+        ),
+    );
 }
 build_leaf!(Gap);
 
@@ -156,8 +160,9 @@ pub struct Style {
     /// Data-freshness chrome: visibility, placement, format, and font.
     #[model(nested = drop)]
     pub timestamp: TimestampStyle,
-    /// Format alias map; empty means no aliases at this cascade level.
-    pub formats: IndexMap<String, FormatConfig>,
+    /// Format alias map; an explicit `null` clears the aliases an enclosing scope or the theme set.
+    #[model(absent = "no aliases")]
+    pub formats: Option<IndexMap<String, FormatConfig>>,
     /// Named fonts as `<name>: {family, size, weight, color}`, never a bare family string; other font slots reference one as `font: <name>` or `font: {extends: <name>, ...}`. `heading` carries the H1–H6 ramp in `sizes` and `section` the H2–H6 section-title sizes. Any other entry no slot references paints nothing.
     #[model(default_empty, merge = deep)]
     pub fonts: IndexMap<String, NamedFont>,

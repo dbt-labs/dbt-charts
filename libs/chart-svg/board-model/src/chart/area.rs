@@ -1,4 +1,4 @@
-//! `chart/authored/area.py`: a filled region under a line.
+//! A filled region under a line.
 
 use super::annotation::Annotation;
 use super::layer::CartesianLayer;
@@ -16,7 +16,7 @@ pub struct AreaChart {
     #[flatten]
     pub pattern: PatternChannelField,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: AreaChartStyle,
     /// Extra marks on one shared x, each with its own type. Not supported with a multi-measure `y:` list.
     #[model(fill = fill_empty, nullable)]

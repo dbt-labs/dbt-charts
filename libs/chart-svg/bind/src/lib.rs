@@ -32,8 +32,12 @@
 //!
 //! `feature = "test-support"` exposes the scope guards and locale builders engine tests use, and
 //! `fixtures::run_result`, the one constructor of a test's `RunResult`.
-//! Tests replay recorded production answers (`tests/it/*_production.json`) and Python's
+//! Tests replay recorded answers (`tests/it/*_recording.json`, regenerated with `UPDATE_RECORDINGS=1`) and Python's
 //! recorded style cascade (`tests/oracle/walks.rs` over `tests/oracle/walks.json`).
+
+#[cfg(test)]
+#[path = "../../test_support/recording.rs"]
+mod recording;
 
 pub mod annotation;
 pub mod annotation_stats;
@@ -157,7 +161,7 @@ pub fn palette_of(style: &Style) -> Result<Vec<String>, Diagnostic> {
     colors_of(&categorical_of(style)?.palette)
 }
 
-/// `_seed_spark_colors` (`compile/resolve/style/board.py`): the ink a table spark or a spark_bar takes when it sets
+/// The ink a table spark or a spark_bar takes when it sets
 /// none, the first stop of the style's `single_series_palette`, which no chart rhythm slot touches.
 pub fn single_series_ink(style: &Style) -> Result<String, Diagnostic> {
     single_series_colors(style)?.into_iter().next().ok_or_else(|| diag::err_internal("a single-series palette has a color"))
@@ -168,7 +172,7 @@ pub(crate) fn single_series_colors(style: &Style) -> Result<Vec<String>, Diagnos
     colors_of(&categorical_of(style)?.single_series_palette.0)
 }
 
-/// The palette a chart's `color:` series paint from (`_effective_palette`): the chart's own
+/// The palette a chart's `color:` series paint from: the chart's own
 /// `color.categorical.palette` when it sets one, else its scope's. `own` is the chart's own
 /// `color.categorical` leaf and `palette` reads the palette off it.
 pub fn effective_palette<T>(
@@ -293,7 +297,7 @@ pub fn plan_colors_ranked<'a>(
     seat(&encodings, &pins, &palette(board)?, seeded)
 }
 
-/// `style.charts.category_colors` of the root board and every nested board (`_authored_pins`). Pins apply to the
+/// `style.charts.category_colors` of the root board and every nested board. Pins apply to the
 /// whole board wherever they are authored: the root wins a whole field over any nested board, as the outer scope;
 /// sibling nested boards merge value by value, and two pinning one value differently is an error, since neither is
 /// the outer scope. A body with no style authors none.
@@ -326,7 +330,7 @@ pub fn authored_pins(board: &Board) -> Result<Pins, Diagnostic> {
     walk(&board.body, &ItemId::root())
 }
 
-/// How `chart` sizes the series it colors (`_size_field`, `_runs_backwards`, `_explicit_stack_order`): a cartesian
+/// How `chart` sizes the series it colors: a cartesian
 /// chart by its single `y:` column, a pie by its `theta:`, a scatter by the average of it, a ranged bar by each bar's
 /// drawn length.
 fn sizing_of(chart: &Chart) -> Sizing<'_> {

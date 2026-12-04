@@ -8,7 +8,7 @@ notation (predefined format members) pass ``notation="analytic"`` or
 user aliases) omit it so no post-process runs.
 
 No dependency on the theme/format-alias cascade (that lives in
-``dbt_charts.core.compile.format`` — see ``compile.format_value.format_value``
+``dbt_charts.core.format`` — see ``compile.format_value.format_value``
 for the cascade-aware caller). Lives in ``core`` so compile-time callers
 (e.g. axis-tick label formatting) can format a raw value without depending
 on render.
@@ -33,7 +33,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any, Literal, TypedDict, cast, get_args
+from typing import Literal, TypedDict, cast, get_args
 from zoneinfo import ZoneInfo
 
 from d3_format import (
@@ -43,13 +43,9 @@ from d3_format import (
     format_locale,
     parse as _d3_parse,
 )
-from d3_format.errors import D3FormatError
 from dbt_charts import _engine
 from dbt_charts.core.text.predefined_formats import (
     PREDEFINED_NATIVE,
-    PREDEFINED_NUMBER_NAMES,
-    PREDEFINED_TEXT_NAMES,
-    PREDEFINED_TIME_NAMES,
 )
 
 # The house notation vocabulary — analytic (SI-prefix, " K"/" M") or narrative
@@ -253,6 +249,15 @@ def house_locale(
     )
 
 
+def house_locale_from_wire(text: str) -> HouseLocale:
+    """The engine's `NumberLocale` JSON text (d3's locale definition beside its two
+    registers of magnitude words) as a house locale."""
+    wire = json.loads(text)
+    analytic, narrative = wire.pop("analytic"), wire.pop("narrative")
+    definition: LocaleDefinition = wire
+    return house_locale(definition, _four(analytic), _four(narrative))
+
+
 HOUSE_EN_US = HouseLocale(
     **vars(EN_US),
     analytic=magnitude_words("en-US")[0],
@@ -268,10 +273,6 @@ _TIME_LOCALE: ContextVar[TimeLocaleDefinition] = ContextVar(
     "dct_time_locale", default=EN_US_TIME
 )
 _WEEK_START: ContextVar[int] = ContextVar("dct_week_start", default=0)
-# The first weekday the board's time locale states; None when it states none.
-_STATED_WEEK_START: ContextVar[int | None] = ContextVar(
-    "dct_stated_week_start", default=None
-)
 # UTC outside a board scope: a value formatted with no board behind it (a
 # direct format_value call) prints as on a board with the default zone.
 _UTC_ZONE = ZoneInfo("UTC")
@@ -286,12 +287,10 @@ def regional_scope(
     week_start: int,
     zone: ZoneInfo,
     language: str = "en",
-    stated_week_start: int | None = None,
 ) -> Generator[None]:
     number_token = _NUMBER_LOCALE.set(number)
     time_token = _TIME_LOCALE.set(time)
     week_token = _WEEK_START.set(week_start)
-    stated_token = _STATED_WEEK_START.set(stated_week_start)
     zone_token = _TIME_ZONE.set(zone)
     language_token = _LANGUAGE.set(language)
     try:
@@ -299,7 +298,6 @@ def regional_scope(
     finally:
         _LANGUAGE.reset(language_token)
         _TIME_ZONE.reset(zone_token)
-        _STATED_WEEK_START.reset(stated_token)
         _WEEK_START.reset(week_token)
         _TIME_LOCALE.reset(time_token)
         _NUMBER_LOCALE.reset(number_token)
@@ -325,26 +323,6 @@ def active_time_locale() -> TimeLocaleDefinition:
     return _TIME_LOCALE.get()
 
 
-def active_week_start() -> int:
-    return _WEEK_START.get()
-
-
-def active_stated_week_start() -> int | None:
-    return _STATED_WEEK_START.get()
-
-
-def active_time_zone() -> ZoneInfo:
-    return _TIME_ZONE.get()
-
-
-def in_board_zone(value: datetime) -> datetime:
-    """An aware value is an instant, read on the board zone's wall clock; a
-    naive one is a wall-clock time, as written."""
-    if value.tzinfo is None:
-        return value
-    return value.astimezone(active_time_zone())
-
-
 def active_language() -> str:
     return _LANGUAGE.get()
 
@@ -353,23 +331,6 @@ def board_word(message_id: str, count: int | None = None, **args: str) -> str:
     """Message `message_id` in the board's language (`regional.language`);
     `count` picks a plural form and fills `{n}`, `args` fill other placeholders."""
     return _engine.message(_LANGUAGE.get(), message_id, count, args)
-
-
-def locale_definition(locale: FormatLocale) -> LocaleDefinition:
-    """``locale`` as the d3 definition Vega's ``config.locale.number`` takes."""
-    definition: LocaleDefinition = {
-        "decimal": locale.decimal,
-        "currency": list(locale.currency),
-        "percent": locale.percent,
-        "minus": locale.minus,
-        "nan": locale.nan,
-    }
-    if locale.grouping is not None:
-        definition["thousands"] = locale.thousands
-        definition["grouping"] = list(locale.grouping)
-    if locale.numerals is not None:
-        definition["numerals"] = list(locale.numerals)
-    return definition
 
 
 def currency_front(locale: FormatLocale) -> str:
@@ -384,16 +345,6 @@ def currency_front(locale: FormatLocale) -> str:
 def currency_suffix(spec: str) -> str:
     """The text the locale's currency places after the digits of ``spec``."""
     return active_format_locale().currency[1] if "$" in spec else ""
-
-
-def composed_currency(symbol: str, repeats: bool) -> tuple[str, str]:
-    """``(lead, trail)`` a ``$`` composes outside d3 around digits ending in a
-    magnitude suffix: empty where the locale's currency leads (d3 places it),
-    else trailing where it repeats (``500k €``) and leading where declared once."""
-    locale = active_format_locale()
-    if symbol != "$" or locale.currency[0].strip():
-        return "", ""
-    return ("", locale.currency[1]) if repeats else (currency_front(locale), "")
 
 
 def d3_format(spec: str) -> Callable[[float | int | Decimal], str]:
@@ -422,78 +373,6 @@ def is_time_format(fmt: str) -> bool:
     stripped before matching so ``"%%Y"`` does not trigger detection.
     """
     return bool(_TIME_FORMAT_RE.search(fmt.replace("%%", "")))
-
-
-# Spellings Python's float() accepts and JS's unary + does not, so the two
-# disagree on whether a tick paints as a number: digit separators, and the
-# non-finite words (JS reads "nan"/"inf" as NaN and paints exactly that).
-_NOT_JS_NUMERIC_RE = re.compile(r"_|^[+-]?(nan|inf(inity)?)$", re.IGNORECASE)
-
-
-def reads_as_number(value: Any) -> bool:  # type-state: explicit_any — a raw query cell
-    """Whether d3 can read this tick value as a number, i.e. JS ``+value``.
-
-    Neither of the two numeric predicates this repo already has answers this
-    question, which is why it is a third one:
-
-    - ``coerce_numeric_cell`` is the shared *null* rule ("no color, no domain
-      contribution") and excludes ``bool``, a contract this question does not
-      share — d3 reads ``+true`` as ``1`` and paints ``0``/``1`` over a boolean
-      dimension rather than NaN.
-    - ``is_vega_numeric_value`` (``core/utils.py``) is the "what VL type is
-      this column" rule and deliberately rejects numeric *strings*. d3
-      coerces those, so rejecting them here would refuse a column that
-      formats perfectly.
-
-    Do not consolidate this into either of them: each rejection above is a
-    board that renders today. Lives here (not ``type_inference.py``, the
-    render-layer module that originated it) so a leaf ``core/text/`` caller
-    — e.g. ``category_label_text`` — can reuse it without a render import.
-    """
-    if isinstance(value, (int, float, Decimal)):
-        return True
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return True  # JS reads +"" and +" " as 0
-        if _NOT_JS_NUMERIC_RE.search(text):
-            return False
-        try:
-            float(text)
-        except ValueError:
-            return False
-        return True
-    return False
-
-
-# Every strftime directive letter portable_strftime actually paints (native
-# strftime letters, plus the twelve CRT-unsupported ones _DIRECTIVE_COMPUTERS
-# substitutes in Python first). Padding modifiers (-, _, 0) between % and the
-# letter are accepted but don't change which letters are valid. `E`/`O` are
-# POSIX locale modifiers, not directives in their own right -- neither
-# belongs here.
-PYTHON_STRFTIME_DIRECTIVES: frozenset[str] = frozenset(
-    "aAbBcCdDefFgGhHIjklLmMnpPqQrRsSTuUVwWxXyYzZ"
-)
-
-# Matches a % directive sequence: optional padding modifier + letter.
-_DIRECTIVE_LETTER_RE = re.compile(r"%[-_0]?(.)")
-
-
-def find_unsupported_directive(fmt: str) -> str | None:
-    """Return the first %-directive letter in fmt not in
-    ``PYTHON_STRFTIME_DIRECTIVES``, or None when every directive is covered.
-
-    Python's strftime silently passes an unknown directive through
-    (``%Q`` -> the literal text ``Q``) rather than raising, so a spec with an
-    unimplemented directive must be rejected explicitly. ``%%`` is a
-    literal-percent escape and never counts as a directive.
-    """
-    for match in _DIRECTIVE_LETTER_RE.finditer(fmt.replace("%%", "")):
-        letter = match.group(1)
-        if letter not in PYTHON_STRFTIME_DIRECTIVES:
-            return letter
-    return None
 
 
 # Single-field numeric directives where the -/_/0 padding modifier is actually
@@ -612,11 +491,7 @@ _TIME_DIRECTIVE_RE = re.compile(r"%%|%([-_0])?([A-Za-z])")
 _NAME_DIRECTIVES = frozenset("aAbBpP")
 
 # The d3-time-format directive alphabet portable_strftime renders byte-
-# identical to Vega's utcFormat, bare and under every padding modifier --
-# enforced, not just asserted: ``test_format_d3_vega_parity.py`` probes real
-# Vega (``vl_convert``) for this exact set x every modifier and fails if one
-# drifts, so this comment cannot go stale the way an unverified claim did
-# before (``%_L``, bare ``%f``/``%g``, all silently wrong here at one point).
+# identical to Vega's utcFormat, bare and under every padding modifier.
 # The excluded real d3 directives are %Z (empty on a naive datetime, unlike
 # d3's "+0000"), and %s (Python's %s silently uses the host's local timezone
 # rather than a true UTC epoch count). %f and %g are real d3 directives whose
@@ -815,91 +690,6 @@ def format_d3(
 def _is_si_spec(spec: str) -> bool:
     """True when spec's type character is 's' (SI prefix)."""
     return _d3_parse(spec).type == "s"
-
-
-def is_d3_si_spec(spec: str) -> bool:
-    """True when spec is SI-shaped d3-format grammar. Never raises on a
-    compile-accepted non-d3 spec.
-
-    Public, unlike ``_is_si_spec`` above: this is the cross-module-safe
-    predicate a caller outside this module reaches for, and its whole job
-    is to answer that question without parsing.
-
-    A predefined format member name (``percent_number``, ``number``, …) or a
-    strftime directive (``%b %Y``) shares the ``format:`` authoring surface
-    with real d3-format specs -- ``validate.formats._validate_spec`` whitelists
-    both explicitly -- but neither is d3 grammar, and ``_is_si_spec`` calls
-    ``_d3_parse`` unguarded. Both are definitionally not SI-shaped, so this
-    answers "no" for them without parsing.
-
-    Anything else that ``_d3_parse`` rejects is likewise not an SI-shaped d3
-    spec -- which is the whole question -- so it answers False rather than
-    raising. The two compile-accepted inputs that reach here and would make
-    ``_d3_parse`` raise are an unresolved ``style.formats`` alias name and a
-    predefined *date* name (``date_short``); both answer False. Total by design:
-    ``build_resolved_axis`` computes this verdict once, up front, for an axis
-    whose authored format may be any of these grammars, and a raise there would
-    take a valid board down. Validation is not this function's job -- a
-    genuinely malformed spec (``%%Y``) is rejected earlier at compile() by
-    ``validate/formats.py`` with ``ERR-FORMAT-INVALID``, where the author gets a
-    diagnostic, not a traceback. The cost is a false negative: an unresolvable
-    alias whose target is SI-shaped answers False, a missed classification, not
-    a wrong render (the resolve path works from resolved specs).
-    """
-    if spec in PREDEFINED_NUMBER_NAMES or is_time_format(spec):
-        return False
-    try:
-        return _is_si_spec(spec)
-    except D3FormatError:
-        return False
-
-
-def is_d3_fixed_decimal_spec(spec: str) -> bool:
-    """True when spec is fixed-point d3 grammar ('f' or '%') that prints at
-    least one decimal place. Never raises on a compile-accepted non-d3 spec.
-
-    ``is_d3_si_spec``'s sibling, with the same totality contract for the same
-    reason. A zero-precision spec (``integer``, ``percent_whole``) has no
-    decimals to over-print, so it answers False.
-    """
-    if spec in PREDEFINED_NUMBER_NAMES or is_time_format(spec):
-        return False
-    try:
-        parsed = _d3_parse(spec)
-    except D3FormatError:
-        return False
-    return parsed.type in ("f", "%") and bool(parsed.precision)
-
-
-def is_d3_number_spec(spec: str) -> bool:
-    """True when spec parses as d3-format number grammar. Never raises.
-
-    A strftime directive, an unresolved alias, or a typo answers False, the
-    same totality contract as ``is_d3_si_spec``: callers that bake a measured
-    number layout from the spec use it to leave non-number formats alone.
-    """
-    if spec in PREDEFINED_NUMBER_NAMES or is_time_format(spec):
-        return False
-    try:
-        _d3_parse(spec)
-    except D3FormatError:
-        return False
-    return True
-
-
-def format_spec_kind(spec: str) -> Literal["text", "time", "number"] | None:
-    """The kind of value a ``format:`` spec writes, or ``None`` when it is none
-    this module can name: an unresolved ``style.formats`` alias or a typo.
-
-    Never raises, the same totality contract as ``is_d3_number_spec``.
-    """
-    if spec in PREDEFINED_TEXT_NAMES:
-        return "text"
-    if spec in PREDEFINED_TIME_NAMES or is_time_format(spec):
-        return "time"
-    if spec in PREDEFINED_NUMBER_NAMES or is_d3_number_spec(spec):
-        return "number"
-    return None
 
 
 def round_aware_spec(format_spec: str) -> str:

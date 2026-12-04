@@ -6,7 +6,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -26,10 +25,8 @@ rows:
 
 
 def test_the_engine_names_the_font_files_a_host_serves(tmp_path: Path) -> None:
-    result = compile_board(_BOARD)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
-    svg = render(result.board, run.ctx, run.ledger, format="svg").output
+    run = Run(_BOARD, build_exec_env(FilesystemProject(tmp_path)))
+    svg = render(run.ctx, run.ledger, format="svg").output
     assert isinstance(svg, str)
     assert "/static/fonts/" in svg
     assert svg.count("InterVariable.woff2") == 1

@@ -1,4 +1,4 @@
-//! A chart title as Vega draws it: the overflow wrap production's Python pre-pass runs, the ink the
+//! A chart title as Vega draws it: the overflow wrap, the ink the
 //! fit reserves for it, the nodes it paints as, and the card's [`FrameTitle`]. It lives in
 //! `layout` so a family crate (`custom`) and chart-renderer share one copy.
 
@@ -7,7 +7,7 @@ use crate::chrome::title_style::{effective_title_style, TitleStyle};
 use crate::title::TitleInk;
 use board_model::primitives::LineLimit;
 use diagnostic::{codes, Diagnostic};
-use measure::fit::{fit_lines, FittedText};
+use measure::fit::{fit_without_orphan, fit_lines, FittedText};
 use scene::{Attrs, Node, Role};
 use serde_json::json;
 
@@ -15,7 +15,7 @@ use serde_json::json;
 /// for `all`). A payload that carries no limit takes two lines. A whitespace-only string survives
 /// a one-line limit, so Vega reserves its full band; the wrapping limits join an empty list into
 /// `""`, which reserves nothing (probe: title group origin y 49 for `"   "` against 21 for `""`).
-/// Callers measure with the family production's `get_font_measurer(None)` resolves — Inter —
+/// Callers measure in Inter —
 /// regardless of the family the text paints in.
 pub fn prepare_title_lines(
     text: &str,
@@ -48,7 +48,7 @@ pub fn painted_title_size(titled: bool, style: Option<&TitleStyle>) -> Result<f6
 }
 
 
-/// A title block after production's overflow processing: the drawn lines
+/// A title block after the overflow processing: the drawn lines
 /// plus the `TitleInk` the fit margins reserve for them.
 pub struct TitleBlock {
     pub title_lines: Vec<String>,
@@ -56,24 +56,23 @@ pub struct TitleBlock {
     /// `None` when there is neither title nor subtitle: nothing paints and
     /// no band is reserved.
     pub ink: Option<crate::title::TitleInk>,
-    /// Whether production's pre-pass cut the title / subtitle
-    /// (`prepare_title_text`'s `truncated`); Vega's native clip below it
+    /// Whether the pre-pass cut the title / subtitle;
+    /// Vega's native clip below it
     /// does not count.
     pub title_truncated: bool,
     pub subtitle_truncated: bool,
 }
 
-/// Production's `apply_title_overflow_to_spec`, run before the chart render:
+/// The title overflow pass, run before the chart render:
 /// `limit = int(width − pad_l − pad_r)`, the title wrapped/truncated per its
 /// own `max_lines` and the subtitle per its own (both default
 /// `wrap-two`), each extra line advancing the title block by
 /// `fontSize + 2` — Vega's default text lineHeight.
 ///
-/// `cased_title` is the title with `font.case` already applied (production
-/// applies the case at spec-build time; the subtitle never takes one).
-/// Both wraps measure in Inter whatever family the text paints in: the two
-/// production call sites pass no family, so `get_font_measurer(None)`
-/// resolves InterVariable regardless.
+/// `cased_title` is the title with `font.case` already applied (the case
+/// is applied at spec-build time; the subtitle never takes one).
+/// Both wraps measure in Inter whatever family the text paints in: no
+/// family is passed, so the measurer resolves InterVariable regardless.
 ///
 /// `title_font_size` is the size the title PAINTS at (the width-resolved
 /// `style.title_font.size`). The pre-pass wrap, the reserved `ink`, the native
@@ -111,7 +110,14 @@ pub fn wrap_title_block(
         (None, _) => (vec![], false),
         (Some(sub), None) => (vec![sub.to_string()], false),
         (Some(sub), Some(limit)) => {
-            wrap(sub, sub_style.and_then(|f| f.max_lines), sub_fs, limit)?
+            let max_lines = sub_style.and_then(|f| f.max_lines);
+            let fitted = prepare_title_lines(sub, max_lines, limit, sub_fs, WRAP_MEASURE_FAMILY, fonts)?;
+            let fitted = if fitted.natural_lines == 2 && !fitted.cut {
+                fit_without_orphan(sub, limit, &|t| fonts.raw_width(t, WRAP_MEASURE_FAMILY, sub_fs), None)?
+            } else {
+                fitted
+            };
+            (fitted.lines, fitted.cut)
         }
     };
     let family = style.and_then(|ts| ts.font.family.as_deref()).unwrap_or("serif");
@@ -164,9 +170,8 @@ pub fn wrap_title_block(
     };
     // Vega draws every title/subtitle text mark with `limit` set and
     // enforces it NATIVELY at render time, in the row's own paint family —
-    // a separate mechanism from the wrap pass above, which mirrors
-    // production's own Python pre-pass (measured in Inter, mimicking
-    // `prepare_title_text`'s own estimate). A row that fits under Inter's
+    // a separate mechanism from the wrap pass above, which
+    // measures in Inter. A row that fits under Inter's
     // estimate can still overflow in its own, usually wider, family; Vega
     // clips it with an ellipsis at render time regardless of what the
     // pre-pass decided. Probed: `dual-y-axis-lab/revenue_vs_conversion_
@@ -191,8 +196,7 @@ pub fn wrap_title_block(
 }
 
 /// `WARN-CHART-TITLE-TRUNCATED` for each of the title and subtitle the pre-pass
-/// cut: production's `record_text_truncation(chart_id, "chart_title", text,
-/// field)`, with `cased_title` and `subtitle` as `wrap_title_block` received
+/// cut, with `cased_title` and `subtitle` as `wrap_title_block` received
 /// them. Each text pairs with whether the pre-pass cut it.
 pub fn warn_title_truncations(
     chart_id: &str,
@@ -239,8 +243,8 @@ pub fn title_block_nodes(
     title_font_size: f64,
 ) -> Vec<Node> {
     let advance = title_font_size + crate::title::TitleInk::LINE_ADVANCE_EXTRA;
-    // Production wraps every title line in ONE `role-title-text` group
-    // (`_stamp_chart_title_kind`'s regex matches the group, not each
+    // Every title line is wrapped in ONE `role-title-text` group
+    // (the kind stamp matches the group, not each
     // line), so `data-authored-kind="title"` appears exactly once
     // regardless of wrap -- stamp only the first line here too.
     let mut nodes: Vec<Node> = block
@@ -281,8 +285,8 @@ pub fn subtitle_lines_from(
     title_font_size: f64,
 ) -> Vec<Node> {
     let sf = style.and_then(|ts| ts.subtitle.as_ref());
-    // Same fallback the wrap/ink path uses (production's prepare_title_text
-    // falls back to the effective title size) — box and text agree.
+    // Same fallback the wrap/ink path uses (the
+    // effective title size) — box and text agree.
     let sub_fs = sf.and_then(|f| f.font.size).unwrap_or(title_font_size);
     let sub_family = sf.and_then(|f| f.font.family.as_deref()).unwrap_or("sans-serif");
     let sub_color = sf.and_then(|f| f.font.color.as_deref()).unwrap_or("#8A8C8F");
@@ -311,7 +315,7 @@ pub fn title_node(text: &str, style: Option<&TitleStyle>, x: f64, y: f64, stamp_
     Node::text(Role::Title, (x, baseline), Attrs::new().set("class", "role-title-text").vega("font-family", family).num("font-size", size).quick_some("font-style", f.and_then(|f| f.style.as_deref())).set("font-weight", weight).set("fill", color).set_if(stamp_kind, "data-authored-kind", "title"), text)
 }
 
-/// A chart title after production's overflow wrap, with the fit ink it
+/// A chart title after the overflow wrap, with the fit ink it
 /// reserves and the style it paints in.
 pub struct FrameTitle {
     block: TitleBlock,
@@ -396,4 +400,3 @@ impl FrameTitle {
         }
     }
 }
-

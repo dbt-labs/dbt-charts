@@ -6,12 +6,8 @@ predefined name — it is NOT a user alias in style.formats, so the engine decid
 what it means and both surfaces must agree on it.
 """
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.format import resolve_format
-from dbt_charts.core.compile.format_value import format_kpi_parts
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-
-_BOARD_RS, _BOARD_CTX = resolve_style_and_context(get_theme_style())
+from dbt_charts.core.format import resolve_format
+from dbt_charts.core.format_value import format_kpi_parts
 
 
 def test_compact_kpi_and_axis_share_spec_string_on_round_value():

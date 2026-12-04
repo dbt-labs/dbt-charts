@@ -10,7 +10,6 @@
     "details",
     "extends",
     "grid",
-    "height",
     "html_policy",
     "id",
     "incremental",
@@ -27,7 +26,6 @@
     "theme",
     "title",
     "variables",
-    "visible",
     "width"
   ],
   "enum_values_by_key": {

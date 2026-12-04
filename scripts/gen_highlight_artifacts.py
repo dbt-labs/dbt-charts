@@ -35,22 +35,17 @@ _TM_GRAMMAR_PATH: Path | None = (
 
 
 def main() -> None:
-    from dbt_charts.core.compile.schema.introspection import introspect
-    from dbt_charts.core.compile.schema.renderers.highlight_manifest import (
-        render_highlight_manifest,
-    )
+    from dbt_charts.core.board_grammar import board_grammar
+    from dbt_charts.integrations.highlight_manifest import render_highlight_manifest
 
-    schema = introspect()
-    manifest = render_highlight_manifest(schema)
+    manifest = render_highlight_manifest(board_grammar())
 
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
     MANIFEST_PATH.write_text(json.dumps(manifest.to_dict(), indent=2) + "\n")
     print(f"✓ {MANIFEST_PATH.relative_to(_DBT_CHARTS_DIR)}")
 
     if _TM_GRAMMAR_PATH is not None:
-        from dbt_charts.core.compile.schema.renderers.textmate_grammar import (
-            render_textmate_grammar,
-        )
+        from dbt_charts.integrations.textmate_grammar import render_textmate_grammar
 
         grammar = render_textmate_grammar(manifest)
         _TM_GRAMMAR_PATH.write_text(json.dumps(grammar, indent=2) + "\n")

@@ -1,4 +1,4 @@
-//! An axis's authored `color`, painted into the slots the chart did not author (`_axis_color.py`).
+//! An axis's authored `color`, painted into the slots the chart did not author.
 
 use board_model::rule::Auto;
 use board_model::style::axis::AxisYStyle;
@@ -113,7 +113,7 @@ pub fn readable(color: &str, canvas: &str, board_ink: Option<&str>) -> Result<St
     Ok(if ink == hex { color.to_string() } else { ink })
 }
 
-/// `_grid_opacity`: the opacity that lands `color` at the theme grid's canvas contrast.
+/// The opacity that lands `color` at the theme grid's canvas contrast.
 pub fn grid_opacity(color: &str, canvas: &str, theme_grid: &str) -> Result<f64, Diagnostic> {
     let target = color::wcag_contrast(theme_grid, canvas).map_err(diag::err_internal)?;
     color::opacity_for_contrast(color, canvas, target).map_err(diag::err_internal)

@@ -1,15 +1,12 @@
 """End-to-end: WARN-DUAL-AXIS-COMPETING-SCALES surfaces from render() for a
 layer pinned to its own y-axis side.
 
-Dropping the `dual_axis_competing_scales` entry in `registry.py`'s DETECTORS
-would leave this failing while the unit tests in
-`tests/render/warnings/test_dual_axis_competing_scales.py` still pass, since
-those call `detector.detect()` against a hand-built `WarningContext`.
+Proves the full seam — board text -> render() -> RenderResult.warnings — from a
+real board, with the engine raising and wording the warning.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -46,15 +43,13 @@ rows:
 
 
 def test_fires_for_layer_pinned_to_its_own_axis() -> None:
-    result = compile(_YAML)
-    assert result.success and result.board is not None, result.errors
     mock_registry = scripted_env(ScriptedBackend(_ROWS))
     executor = Run(
-        result.board,
+        _YAML,
         env=mock_registry,
     )
 
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    rendered = render(executor.ctx, executor.ledger, format="svg")
 
     assert rendered.board_error is None and rendered.output
     (w,) = [w for w in rendered.warnings if w.code == _CODE]

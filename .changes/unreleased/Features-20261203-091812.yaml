@@ -1,0 +1,3 @@
+kind: Features
+body: 'A line chart with two series can shade the gap between them with `style.fill_between`: one neutral tint, each series'' own color where it is on top, or colors you choose, switching where the lines cross.'
+time: 2026-12-03T09:18:12.866787-08:00

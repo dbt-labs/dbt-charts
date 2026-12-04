@@ -23,11 +23,6 @@ impl<R> Ladder<R> {
         first_set(self.0.iter().map(leaf))
     }
 
-    /// The walk as if rung `skip` were not authored: what the leaf would resolve to without it.
-    pub fn walk_without<T>(&self, skip: usize, leaf: impl Fn(&R) -> Tri<&T>) -> Option<&T> {
-        first_set(self.0.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, r)| leaf(r)))
-    }
-
     /// The rungs, highest first.
     pub fn rungs(&self) -> impl Iterator<Item = &R> {
         self.0.iter()

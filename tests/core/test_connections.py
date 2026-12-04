@@ -16,16 +16,7 @@ import pytest
 from pytest_postgresql.executors import PostgreSQLExecutor
 
 from dbt_charts._install_hint import install_hint
-from dbt_charts.core.compile.config import get_execution_config
-from dbt_charts.core.compile.models.source import (
-    BigQuerySourceConfig,
-    DatabricksSourceConfig,
-    DbtTargetSourceConfig,
-    DuckDBSourceConfig,
-    PostgresSourceConfig,
-    RedshiftSourceConfig,
-    SnowflakeSourceConfig,
-)
+from dbt_charts.core.config import get_execution_config
 
 # Aliased: pytest's default python_functions collector treats any top-level
 # callable named test_* as a test item, imported or not — a bare
@@ -49,6 +40,15 @@ from dbt_charts.core.connections import (
 )
 from dbt_charts.core.dialects import DuckDBDialect
 from dbt_charts.core.inspect.relations import Relation
+from dbt_charts.core.sources.models import (
+    BigQuerySourceConfig,
+    DatabricksSourceConfig,
+    DbtTargetSourceConfig,
+    DuckDBSourceConfig,
+    PostgresSourceConfig,
+    RedshiftSourceConfig,
+    SnowflakeSourceConfig,
+)
 
 
 @dataclass
@@ -568,7 +568,7 @@ def test_bulk_schema_for_config_scopes_bigquery_to_the_region(
     NotImplementedError and every BigQuery connection profiles as an error."""
     from types import SimpleNamespace
 
-    from dbt_charts.core.compile.models.source import BigQuerySourceConfig
+    from dbt_charts.core.sources.models import BigQuerySourceConfig
 
     captured: dict[str, str] = {}
 
@@ -1656,7 +1656,7 @@ def test_bulk_tables_for_config_reads_tables_not_columns_for_bigquery(
 ) -> None:
     from types import SimpleNamespace
 
-    from dbt_charts.core.compile.models.source import BigQuerySourceConfig
+    from dbt_charts.core.sources.models import BigQuerySourceConfig
 
     captured: dict[str, str] = {}
 

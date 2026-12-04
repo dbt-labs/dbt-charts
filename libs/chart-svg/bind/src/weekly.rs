@@ -1,7 +1,7 @@
 //! The day a chart's weekly rows put its weeks on.
 //!
 //! A board that states a time locale states its first weekday. A board that states none lets rows all on a Sunday or all on
-//! a Monday choose theirs and starts the weeks of rows on any other day on a Monday. Production raises no error for rows
+//! a Monday choose theirs and starts the weeks of rows on any other day on a Monday. The engine raises no error for rows
 //! off the week start: it floors them into the week that holds them.
 
 use board_model::chart::Chart;
@@ -30,7 +30,7 @@ pub fn rows_week_start(texts: &[String]) -> Option<u8> {
 }
 
 /// The week start a chart whose rows stand on `row_day` (0 = Sunday) draws with: the day the board's time locale states, else
-/// the day rows on a Sunday or a Monday stand on, else Monday. Production floors a week to the board's own first day whatever
+/// the day rows on a Sunday or a Monday stand on, else Monday. The engine floors a week to the board's own first day whatever
 /// day the rows are dated on.
 pub fn week_start_of(row_day: u8) -> u8 {
     stated_week_start().unwrap_or(if row_day <= 1 { row_day } else { 1 })
@@ -65,7 +65,7 @@ mod tests {
     use crate::time_locale::with_stated_week_start;
 
     /// A stated locale's first weekday wins; with none stated rows on a Sunday or a Monday keep their own day and every other day
-    /// starts its weeks on a Monday, where production labels them.
+    /// starts its weeks on a Monday, where the engine labels them.
     #[test]
     fn the_week_start_is_the_stated_day_else_the_rows_sunday_or_monday_else_monday() {
         let (sunday, monday, wednesday, saturday) = (0, 1, 3, 6);

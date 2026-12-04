@@ -1,12 +1,12 @@
 //! The theme's markdown style and the faces board prose and titles draw in: the port of
-//! `compile/resolve/style/markdown_style.py` (`compact_style_kwargs`, `title_renderer`,
-//! `prose_measure`, `max_chars_to_px`, `readable_measure`) and `typography.py::board_title_spec`.
+//! Python's markdown style (`compact_style_kwargs`, `title_renderer`,
+//! `prose_measure`, `max_chars_to_px`, `readable_measure`) and `board_title_spec`.
 //! `chart-renderer/src/prose.rs` (`prose_char_ratio`, `readable_measure`) and `title.rs` hold the
 //! same laws for the old composer; the cutover deletes those copies.
 //!
 //! Compile-time sizing measures prose and titles with this style and render paints with it, so both
 //! ask here. [`compact_style`], [`font_slots`], the root title's size and weight, [`char_ratio`] and
-//! [`readable_measure`] carry `markdown_style.py`'s laws. A word the theme sets that mdsvg paints differently from production (a code or
+//! [`readable_measure`] carry the markdown style laws. A word the theme sets that mdsvg paints differently (a code or
 //! blockquote font beyond its family and color, an upper or lower case) is refused by name.
 
 use board_model::style::board::TextAlign;
@@ -22,7 +22,7 @@ use model_core::Engine;
 
 use crate::families::failed::{code_family, Weight};
 
-/// `_PROSE_SAMPLE`: one sentence of ordinary English prose that calibrates a face's character width.
+/// One sentence of ordinary English prose that calibrates a face's character width.
 const PROSE_SAMPLE: &str = "North America's primary issue is insufficient MQL supply, not a regional Stage 0 target miss or a broad loss of selling capacity.";
 
 /// `MAX_CHARS`: the readable line length when the theme sets none.
@@ -76,7 +76,7 @@ pub(crate) fn heading_ramp<'a>(style: &'a Style, name: &str) -> Result<&'a [f64]
         })
 }
 
-/// `markdown_style.py::case_blocks`: `case` applied to the words of every run of spans (a paragraph,
+/// `case_blocks`: `case` applied to the words of every run of spans (a paragraph,
 /// heading, list item or table cell, at any depth), each run cased as one string
 /// (`apply_case_to_runs`) however inline formatting splits it. Code spans and images keep their text:
 /// code is literal, and an image's URL is data.
@@ -150,7 +150,7 @@ pub fn rewrite_images(blocks: &mut [AnyBlock], resolve: &mut dyn FnMut(&str) -> 
     Ok(())
 }
 
-/// `_case_words`: one run of spans cased as one string, its code and image spans left as written.
+/// One run of spans cased as one string, its code and image spans left as written.
 pub fn case_words(spans: &mut [Span], case: &LetterCase) -> Result<(), Diagnostic> {
     if *case == LetterCase::None {
         return Ok(());
@@ -194,15 +194,13 @@ impl Axes {
                 case: String::new(),
             });
         };
-        // `_mdsvg_case`: mdsvg paints upper and lower only.
+        // mdsvg paints upper and lower only.
         let case = match font.case.as_ref() {
             None | Some(LetterCase::None) => String::new(),
             Some(LetterCase::Upper) => "upper".to_string(),
             Some(LetterCase::Lower) => "lower".to_string(),
-            Some(_) => {
-                return Err(Diagnostic::refused(refuse!(
-                    "a {scope} font case other than upper or lower is not supported"
-                )))
+            Some(case) => {
+                return Err(diag::err_markdown_font_case_unsupported(scope, case.as_str()))
             }
         };
         Ok(Axes {
@@ -427,7 +425,7 @@ pub fn authored_title_level(style: &Style) -> Option<u32> {
     }
 }
 
-/// `_prose_char_ratio`: the mean width of real prose in the body face, as a fraction of its size.
+/// The mean width of real prose in the body face, as a fraction of its size.
 pub fn char_ratio(book: &FontBook, style: &MdsvgStyle) -> Result<f64, Diagnostic> {
     let measurer = font_slots(book, style)?.regular.measurer();
     Ok(measurer.measure(PROSE_SAMPLE, 1.0) / PROSE_SAMPLE.chars().count() as f64)
@@ -438,8 +436,8 @@ pub fn readable_measure(char_px: f64, max_chars: Option<u32>) -> f64 {
     f64::from(max_chars.unwrap_or(MAX_CHARS)) * char_px
 }
 
-/// An mdsvg error as a diagnostic: a gap mdsvg names (`mdsvg-rs: ... not supported`, markdown production
-/// draws by a law not ported) is a refusal by name; anything else is a broken invariant.
+/// An mdsvg error as a diagnostic: a gap mdsvg names (`mdsvg-rs: ... not supported`, markdown
+/// drawn by a law not ported) is a refusal by name; anything else is a broken invariant.
 pub fn mdsvg_error(error: String) -> Diagnostic {
     match error.strip_prefix("mdsvg-rs: ") {
         Some(gap) if gap.contains("not supported") => Diagnostic::refused(refuse!("{gap}")),

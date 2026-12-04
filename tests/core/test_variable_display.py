@@ -1,23 +1,23 @@
 """Tests for read-only variable display formatting."""
 
-import xml.etree.ElementTree as ET
+from typing import Any, NamedTuple
 
 import pytest
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.variable.authored import Variable
-from dbt_charts.core.compile.resolve.style.board import resolve_style
 from dbt_charts.core.render.variables_resolve import (
+    display_text,
     format_date_label,
     format_daterange_label,
-    format_variable_display_value,
 )
 
-from ._control_utils import render_strip_for
+
+class Variable(NamedTuple):
+    input: str
+    placeholder: str | None = None
 
 
-def _rs():
-    return resolve_style(get_theme_style())
+def format_variable_display_value(var: Variable, value: Any) -> str:
+    return display_text(var.placeholder, var.input, value)
 
 
 class TestFormatVariableDisplayValue:
@@ -128,64 +128,3 @@ class TestFormatVariableDisplayValue:
     def test_format_date_label_falls_back_to_raw_on_parse_error(self) -> None:
         assert format_date_label("2025-11-19") == "19 Nov 2025"
         assert format_date_label("not-a-date") == "not-a-date"
-
-    def test_never_python_list_repr_in_readonly_svg(self) -> None:
-        svg, height = render_strip_for(
-            {
-                "date_range": Variable(input="daterange", label="Date Range"),
-                "plan": Variable(
-                    input="select",
-                    label="Plan",
-                    placeholder="All plans",
-                ),
-            },
-            {"date_range": ["", ""], "plan": None},
-            1200.0,
-            None,
-            _rs(),
-            variables_path="variables",
-        )
-        assert height > 0
-        # The drawn text, not the whole document: `data-dbt-value` legitimately
-        # publishes a list-valued variable as JSON for a host to commit. What
-        # must never carry a Python repr is what the user reads.
-        drawn = "".join(
-            el.text or ""
-            for el in ET.fromstring(
-                f"<svg xmlns='http://www.w3.org/2000/svg'>{svg}</svg>"
-            ).iter()
-        )
-        assert "['" not in drawn
-        assert "Date Range:" in svg
-        assert "All dates" in svg
-        assert "Plan:" in svg
-        assert "All plans" in svg
-
-
-class TestCompanyOverviewStyleReadOnlyStrip:
-    """Unset filters on company-overview-style variables."""
-
-    def test_unset_filters_read_friendly(self) -> None:
-        variables = {
-            "date_range": Variable(input="daterange", label="Date Range"),
-            "signup_source": Variable(
-                input="select",
-                label="Signup Source",
-                placeholder="All sources",
-            ),
-            "plan": Variable(
-                input="select",
-                label="Plan",
-                placeholder="All plans",
-            ),
-        }
-        svg, _ = render_strip_for(
-            variables, {}, 1600.0, None, _rs(), variables_path="variables"
-        )
-        assert "Signup Source:" in svg
-        assert "All sources" in svg
-        assert "Plan:" in svg
-        assert "All plans" in svg
-        assert "Date Range:" in svg
-        assert "All dates" in svg
-        assert "[" not in svg

@@ -23,8 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.config import reset_config
+from dbt_charts.core.config import reset_config
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -61,14 +60,11 @@ def teardown_function() -> None:
 
 
 def _render_svg(theme: str, local_project: Callable[..., FilesystemProject]) -> str:
-    result = compile_board(_BOARD_YAML.format(theme=theme))
-    assert result.success, result.errors
-    assert result.board is not None
     executor = Run(
-        result.board,
+        _BOARD_YAML.format(theme=theme),
         env=build_exec_env(local_project(Path.cwd())),
     )
-    output = render(result.board, executor.ctx, executor.ledger, format="svg").output
+    output = render(executor.ctx, executor.ledger, format="svg").output
     assert isinstance(output, str)
     return output
 

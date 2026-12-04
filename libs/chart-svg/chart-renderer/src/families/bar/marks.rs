@@ -25,9 +25,9 @@ use ::layout::plot::bar_labels::{LabelSide, label_need, label_spot, plain_label_
 use super::time_x::TimeX;
 use super::{BarResolved, MIN_COLUMN_WIDTH, Overlap};
 
-/// The layers' rows of a ranged bar's combined block (`_span_values`): every layer but the
-/// nested ranged bar, each under its own name, and the bar's own swatch. Swatched only when
-/// every layer claims one paint, so a grouped layer leaves all unswatched.
+/// The layers' rows of a ranged bar's combined block: every layer but the nested ranged bar, each
+/// under its own name, and the bar's own swatch. Swatched only when every layer claims one paint,
+/// so a grouped layer leaves all unswatched.
 pub(super) fn layer_block_rows(layers: &[(&OverlayLayer, &LayerClaim)], bar_fill: &str) -> (Vec<span::BlockRow>, Option<String>) {
     let inner = layers.iter().position(|(l, _)| matches!(l, OverlayLayer::Bar(b) if b.y_start.is_some()));
     let named: Vec<_> = layers.iter().enumerate().filter(|(i, _)| Some(*i) != inner).map(|(_, l)| l).collect();
@@ -67,9 +67,9 @@ pub(super) struct LayerMark<'a> {
     pub(super) datum: usize,
 }
 
-/// The description of a ranged bar layer's mark over a base with no block of its own
-/// (`_layer_tooltip_description`): the layer named for its two ends, its start, end and
-/// difference rows, and its color value when the color splits its rows.
+/// The description of a ranged bar layer's mark over a base with no block of its own: the layer
+/// named for its two ends, its start, end and difference rows, and its color value when the color
+/// splits its rows.
 pub(super) struct RangedLayerAria {
     pub(super) block: span::SpanBlock,
     pub(super) name: String,
@@ -213,12 +213,10 @@ pub(super) fn strip_columns(
     Ok(support_table::band_columns(centers))
 }
 
-/// Port of `bar_sort_op` (`core/utils.py`): `Sum` only for a stacked bar
-/// sorted by its own measure; every other sort folds `Min`, the sort column's
-/// own value. "Stacked" is the resolved `stack` (production's
-/// `chart.stack not in (None, "none")`), not the presence of a color channel.
-/// A strip cell is described like the bar over the same category: `x_title: raw
-/// category`, plus `; Color: series` on a `per_series:` row.
+/// The sort aggregate: `Sum` only for a stacked bar sorted by its own measure; every other sort folds `Min`, the sort
+/// column's own value. "Stacked" is the resolved `stack` (the engine's `chart.stack not in (None,
+/// "none")`), not the presence of a color channel. A strip cell is described like the bar over the
+/// same category: `x_title: raw category`, plus `; Color: series` on a `per_series:` row.
 pub(super) fn strip_cell_aria(
     r: &BarResolved,
     x_title: &str,
@@ -243,17 +241,14 @@ pub(super) fn strip_cell_aria(
     })
 }
 
-/// The baseline rules the value axis paints over the bars: the zero rule and
-/// `_apply_unity`'s 100% rule, which share one stroke. Both fire only with a
-/// visible grid AND a visible threshold. Production reaches that conjunction
-/// two ways — the ordinary zero rule through `_insert_zero_rule`
-/// (`threshold_style.visible`) plus `build_zero_rule_if_applicable(
-/// grid_visible=...)`, and a normalize stack's 0%/100% rules through
-/// `_insert_top_rules`, which gates them identically rather than exempting
-/// them from `grid.visible`. A ranged bar (`ranged`: a `y_start`) has no zero
-/// baseline unless its axis reaches zero anyway (`baseline.py:375`:
-/// `should_fire = y_start is None or axis_style.zero_anchored`); the 100%
-/// rule has no such gate.
+/// The baseline rules the value axis paints over the bars: the zero rule and apply unity's 100%
+/// rule, which share one stroke. Both fire only with a visible grid AND a visible threshold.
+/// The engine reaches that conjunction two ways — the ordinary zero rule through
+/// insert zero rule (`threshold_style.visible`) plus `build_zero_rule_if_applicable(
+/// grid_visible=...)`, and a normalize stack's 0%/100% rules through insert top rules, which
+/// gates them identically rather than exempting them from `grid.visible`. A ranged bar (`ranged`: a
+/// `y_start`) has no zero baseline unless its axis reaches zero anyway; the 100% rule has no such
+/// gate.
 #[derive(Clone, Copy)]
 pub(super) struct BaselineRules {
     pub(super) width: f64,
@@ -281,7 +276,7 @@ pub(super) fn baseline_rules(ax_y: &AxisStyle, ranged: bool, unity: bool, has_ro
     (zero || unity).then_some(BaselineRules { width, zero, unity })
 }
 
-/// Whether the measure axis carries `_apply_unity`'s 100% rule: a normalize
+/// Whether the measure axis carries apply unity's 100% rule: a normalize
 /// stack's definitional ceiling always does; every other bar only when the
 /// axis is percent-formatted and its rendered domain reaches 1.0 over the
 /// measure column's raw extent (`common::unity_rule_fires`, the one copy of
@@ -345,7 +340,7 @@ pub(crate) fn layer_bar(
         (y1.min(y2), (y1 - y2).abs(), Rounded::by_sign(mark.value))
     };
     let border = &bl.bar_mark.border;
-    // Clipping a layer drops its corner radius (`_clip_layer_marks`).
+    // Clipping a layer drops its corner radius.
     let radius = if clipped { 0.0 } else { border.radius.unwrap_or(0.0) };
     let href = link.map(|link| link.href(mark.row)).transpose()?;
     bar_passes(
@@ -514,13 +509,11 @@ pub(crate) fn layer_mark(layer: usize, bl: &OverlayBarLayer, row: &serde_json::M
     Role::Mark { layer, series: bl.color.as_deref().map(|field| row_str(row, field)), datum: Some(datum) }
 }
 
-/// Which end of a bar takes the corner radius. A bar grows away from its
-/// baseline, so its FAR end rounds: the positive end (top / right) of a
-/// positive bar, the negative end (bottom / left) of a negative one. A
-/// ranged bar (`y_start`) rounds both ends — both cap a value
-/// (`vega-lite/src/compile/mark/encode/corner-radius.ts:27-34`) — unless it
-/// falls: a ranged fall keeps explicit tip-pair radii (`bar_corner_props`,
-/// `_layers.py::emit_bar_layer`).
+/// Which end of a bar takes the corner radius. A bar grows away from its baseline, so its FAR end
+/// rounds: the positive end (top / right) of a positive bar, the negative end (bottom / left) of a
+/// negative one. A ranged bar (`y_start`) rounds both ends — both cap a value
+/// (`vega-lite/src/compile/mark/encode/corner-radius.ts:27-34`) — unless it falls: a ranged fall
+/// keeps explicit tip-pair radii.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Rounded {
     Positive,
@@ -563,10 +556,9 @@ pub(super) fn ranged_extent(position: impl Fn(f64) -> f64, end: f64, start: Opti
     (end_y.min(from_y), (end_y - from_y).abs(), ends)
 }
 
-/// A ranged bar's paint order and layer count. With a corner radius configured
-/// (`radius`), a chart holding both rises (`end >= start`) and falls splits into
-/// a rise layer and then a fall layer so each rounds its own tip
-/// (`_layers.py::emit_bar_layer`); otherwise it stays one layer in row order.
+/// A ranged bar's paint order and layer count. With a corner radius configured (`radius`), a chart
+/// holding both rises (`end >= start`) and falls splits into a rise layer and then a fall layer so
+/// each rounds its own tip; otherwise it stays one layer in row order.
 pub(super) fn direction_layers<T>(bars: Vec<T>, rises: impl Fn(&T) -> bool, radius: Option<f64>) -> (Vec<T>, usize) {
     let flags: Vec<bool> = bars.iter().map(rises).collect();
     if radius.is_none() || flags.iter().all(|&f| f) || !flags.iter().any(|&f| f) {
@@ -633,17 +625,16 @@ pub(super) fn painted_series_bars(
     }
 }
 
-/// A bar chart's paint order and layer count when its measure holds both
-/// signs: with a corner radius configured, production splits each bar into a
-/// `>= 0` sub-layer and then a `< 0` one so each rounds its own tip
-/// (`_layers.py::emit_bar_layer`), and only a positive and a negative value
-/// together trigger it (`bar_data_signs`; a zero never does).
+/// A bar chart's paint order and layer count when its measure holds both signs: with a corner
+/// radius configured, the engine splits each bar into a `>= 0` sub-layer and then a `< 0` one so
+/// each rounds its own tip, and only a positive and a negative value together trigger it
+/// (`bar_data_signs`; a zero never does).
 pub(super) fn sign_layers<T>(bars: Vec<T>, value: impl Fn(&T) -> f64, radius: Option<f64>) -> (Vec<T>, usize) {
     let mixed = bars.iter().any(|b| value(b) > 0.0) && bars.iter().any(|b| value(b) < 0.0);
     direction_layers(bars, |b| value(b) >= 0.0, radius.filter(|_| mixed))
 }
 
-/// The panel's `BarHoverBandFeature` layer, `None` where production declares
+/// The panel's `BarHoverBandFeature` layer, `None` where the engine declares
 /// none: a facet panel, a layered, wide-measure or histogram bar, a `normalize`
 /// stack, or a stack with no series to carry the band.
 pub(super) fn hover_band_for(r: &BarResolved, rows: &[serde_json::Map<String, Value>], in_facet: bool) -> Option<HoverBand> {
@@ -667,13 +658,13 @@ pub(super) fn anchored(anchor: (f64, f64), nodes: Vec<Node>) -> Vec<Node> {
     vec![Node::group(Role::Chrome, Attrs::new(), nodes).translate(anchor.0, anchor.1)]
 }
 
-/// A bar as nodes: a `<path>` with rounded corners at its FAR end (production's `cornerRadiusEnd`
+/// A bar as nodes: a `<path>` with rounded corners at its FAR end (the engine's `cornerRadiusEnd`
 /// on a positive bar, the opposite pair on a negative one, which `ends` selects), or a `<rect>`
 /// when the radius is zero. `horizontal` bars grow rightward from the zero rule, columns upward;
 /// the near end, against the zero rule, is always square.
 ///
 /// A stroked bar paints its stroke TWICE when `double_stroke` — a fill+stroke pass, then the same
-/// outline stroke-only. Production's compiled bar is a clipped rounded group
+/// outline stroke-only. The engine's compiled bar is a clipped rounded group
 /// whose inner rect carries a stroke (clipped to the shape) AND whose
 /// foreground paints the rounded outline again, so edge pixels get two
 /// antialias contributions; a single stroke leaves every bar edge one
@@ -833,7 +824,7 @@ pub(super) fn bar_passes(
     grouped(nodes)
 }
 
-/// The keyword table of `_resolve_overlap_fraction`: `auto` (or no overlap)
+/// The keyword table of resolve overlap fraction: `auto` (or no overlap)
 /// is the series-count-dependent `auto`, keywords map through the table and a
 /// number passes through.
 pub(super) fn overlap_fraction(overlap: Option<&Overlap>, auto: f64) -> Result<f64, String> {
@@ -878,20 +869,18 @@ pub(super) fn leader_first(mut slots: Vec<String>, color_domain: &[String], lead
 /// The grouped-bar overlap fraction: unauthored (or `auto`) is +0.25 where one series clearly leads the other and
 /// −0.1 — a gap — otherwise; keywords map through its table and a number passes
 /// through. A positive overlap off two series and a full overlap are raised
-/// ahead of `render` by `production_errors`.
+/// ahead of `render` by `prerender_errors`.
 pub(super) fn grouped_overlap_fraction(overlap: Option<&Overlap>, leader: Option<usize>) -> Result<f64, String> {
     overlap_fraction(overlap, if leader.is_some() { 0.25 } else { -0.1 })
 }
 
 /// A color split that lays a band's columns side by side: `width_steps` is
-/// each column's width in sub-steps (`1 + overlap`, floored), and `layered`
-/// whether the chart is a layered spec.
+/// each column's width in sub-steps (`1 + overlap`, floored).
 pub(super) struct ColumnSplit {
     pub(super) n_series: usize,
     /// Sub-bands ahead of the first series: the strip cells' missing series value.
     pub(super) lead: usize,
     pub(super) width_steps: f64,
-    pub(super) layered: bool,
     /// Patterned columns on the chart's own ground close the gaps between them: they share one ink edge.
     pub(super) touching: bool,
 }
@@ -929,21 +918,7 @@ impl BandColumns {
             return Self { step: band_w, lead: 0, width, pad: (band_w - width) / 2.0, anchor: band_w / 2.0, split: false, coincident: false };
         };
         let step = support_table::sub_band_step(band_w, split.n_series + split.lead, false);
-        // `_fix_bar_band_width` (`_overlay.py:778`) runs ONLY inside a
-        // LAYERED spec: it rewrites the base bar's `{"band": f}` width
-        // shorthand to an explicit `f * bandwidth('xOffset')`, so both the
-        // mark width AND its centering offset resolve against the OFFSET
-        // scale's own bandwidth (`step`, since `xOffset.paddingInner` is
-        // hardcoded 0) there — a non-layered grouped bar keeps VL's
-        // un-rewritten shorthand, which resolves against the OUTER category
-        // bandwidth instead (probed: `two_series_take_the_partial_overlap`,
-        // no layer, vs. `grouped-bar-with-layer`'s reference Jan/Enterprise
-        // bar at x=26.671875 — `(1-1.25)/2 * step(71.125)`, not `* band_w`).
-        let pad_band_w = if split.layered { step } else { band_w };
-        let width = band_thickness(split.width_steps * step, size, max_size);
-        // An authored size or ceiling makes the width explicit, so it centers on the
-        // sub-band instead of resolving the shorthand against the outer band.
-        let pad = if size.is_some() || max_size.is_some() { (step - width) / 2.0 } else { (1.0 - split.width_steps) / 2.0 * pad_band_w };
+        let (width, pad) = ::layout::plot::bar_labels::grouped_column(step, split.width_steps, (size, max_size));
         Self { step, lead: split.lead, width, pad, anchor: step / 2.0, split: true, coincident: false }.touched(split)
     }
 

@@ -22,7 +22,7 @@ def sql_identifier(name: str, sqlglot_dialect: str | None) -> str:
         sqlglot_dialect: A sqlglot dialect name (``"bigquery"``, ``"tsql"``),
             or ``None`` for sqlglot's default (ANSI double-quoting). Not a
             dbt charts source type; translate with
-            ``compile.sql_guard.sqlglot_dialect``.
+            ``core.query.sql_guard.sqlglot_dialect``.
 
     Returns:
         Quoted SQL identifier string, e.g. ``"orders"`` (ANSI) or
@@ -67,7 +67,7 @@ def result_column_name(name: str, sqlglot_dialect: str | None) -> str:
     upper case (Snowflake): an all-uppercase name there is the fold of an
     unquoted one and reads lowercase, so `SELECT id` gives `id`. A quoted mixed
     case alias keeps its case. Boards match result columns ignoring case
-    (``compile.column_match``), so the spelling decides what is displayed, never
+    (``core.query.column_match``), so the spelling decides what is displayed, never
     whether a reference resolves.
     """
     if sqlglot_dialect is None:

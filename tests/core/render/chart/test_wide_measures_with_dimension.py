@@ -9,31 +9,18 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.chart._wide_fields import (
-    WIDE_LABEL_FIELD,
-    WIDE_VALUE_FIELD,
-    unfold_wide_rows,
-    wide_series_names,
-)
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style_and_context,
-)
 from dbt_charts.core.diagnostics import (
     ERR_BAR_DUPLICATE_ROWS,
     ERR_MULTI_Y_COLOR_CONFLICT,
-    ERR_WIDE_MEASURE_NAME_CONTAINS_SEPARATOR,
 )
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.diagnostics.codes_render import ERR_COLOR_NULL_SERIES
+from dbt_charts.core.diagnostics.codes_render import (
+    ERR_COLOR_NULL_SERIES,
+    ERR_ENGINE_REFUSED,
+    ERR_GAP_FILL_BUCKET_COLLISION,
+)
+from dbt_charts.core.render.render_result import RenderResult
 
-from ..._engine_render import render_chart_svg
-
-_BOARD_STYLE, _ = resolve_style_and_context(get_theme_style("stark"))
-_CTX = resolve_chart_style_context(get_theme_style("stark"))
+from ..._engine_render import render_chart_result
 
 # Two measures × two lists: the shape every semantic-layer / pivoted result has.
 _DATA: list[dict[str, Any]] = [
@@ -44,116 +31,96 @@ _DATA: list[dict[str, Any]] = [
 ]
 
 
-def _render(chart, data):
-    return render_chart_svg(
-        chart,
-        data,
-        width=480,
-        height=300,
-        board_style=_BOARD_STYLE,
-        chart_style_context=_CTX,
-    )
+def _render(chart: dict[str, Any], data: list[dict[str, Any]]) -> RenderResult:
+    return render_chart_result(chart, data, width=480, board={"theme": "stark"})
+
+
+def _codes(result: RenderResult) -> set[str]:
+    return {d.code for d in result.chart_errors}
 
 
 class TestCompositeSeries:
     @pytest.mark.parametrize("chart_type", ["line", "area", "bar"])
-    def test_dimension_in_data_no_longer_trips_duplicate_rows(
-        self, make_chart, chart_type
-    ):
+    def test_dimension_in_data_no_longer_trips_duplicate_rows(self, chart_type):
         """Two rows per x (one per list) is the right grain once color: names
         the list — the uniqueness key is (x, dim), not bare x.
 
         Scatter is deliberately excluded: two points sharing one x is not
         a duplicate for scatter the way it is for bar/line/area (no
         stack/line-continuity to corrupt), so it never runs
-        ERR_BAR_DUPLICATE_ROWS's check at all -- see
-        ``ScatterEmitter.emit()``, which calls neither
-        ``validate_preaggregated_data_per_panel`` nor
-        ``validate_color_series``.
+        ERR_BAR_DUPLICATE_ROWS's check at all.
         """
-        chart = make_chart(chart_type, x="date", y=["messages", "fixes"], color="list")
-        _render(chart, _DATA)
-        without_color = make_chart(chart_type, x="date", y=["messages", "fixes"])
-        with pytest.raises(ChartDataError) as exc:
-            _render(without_color, _DATA)
-        assert exc.value.code == ERR_BAR_DUPLICATE_ROWS
+        chart = {
+            "type": chart_type,
+            "x": "date",
+            "y": ["messages", "fixes"],
+            "color": "list",
+        }
+        assert _codes(_render(chart, _DATA)) == set()
+        without_color = {k: v for k, v in chart.items() if k != "color"}
+        # A bar over dates buckets its x before it checks for duplicates, so two
+        # rows in one bucket are the bucket collision there.
+        refused = (
+            ERR_GAP_FILL_BUCKET_COLLISION
+            if chart_type == "bar"
+            else ERR_BAR_DUPLICATE_ROWS
+        )
+        assert refused.code in _codes(_render(without_color, _DATA))
 
-    def test_single_measure_list_still_crosses_the_dimension(self, make_chart):
+    def test_single_measure_list_still_crosses_the_dimension(self):
         """``y: [a]`` is wide (the emitters branch on shape, not length), so
         one measure by two lists is two composite series."""
-        chart = make_chart("line", x="date", y=["messages"], color="list")
-        svg = _render(chart, _DATA)
+        chart = {"type": "line", "x": "date", "y": ["messages"], "color": "list"}
+        svg = _render(chart, _DATA).output
         assert "bugs - Messages" in svg
         assert "hackers - Messages" in svg
 
-    def test_null_dimension_is_rejected_whatever_its_dtype(self, make_chart):
+    def test_null_dimension_is_rejected_whatever_its_dtype(self):
         """A null dimension names no series in Python but VL's fold still
         paints it — so it is refused up front, even on a numeric column that
         the ordinary series-color null check would wave through as continuous."""
         data = [dict(r, list=(1 if r["list"] == "bugs" else None)) for r in _DATA]
-        chart = make_chart("line", x="date", y=["messages", "fixes"], color="list")
-        with pytest.raises(ChartDataError) as exc:
-            _render(chart, data)
-        assert exc.value.code == ERR_COLOR_NULL_SERIES
+        chart = {
+            "type": "line",
+            "x": "date",
+            "y": ["messages", "fixes"],
+            "color": "list",
+        }
+        assert ERR_COLOR_NULL_SERIES.code in _codes(_render(chart, data))
 
-    def test_gradient_color_still_conflicts(self, make_chart):
+    def test_gradient_color_still_conflicts(self):
         """A gradient binds color to a numeric scale; it names no series to
         cross the measures with, so the fold still refuses it."""
-        chart = make_chart(
-            "line",
-            x="date",
-            y=["messages", "fixes"],
-            color="messages",
-            style={"color": {"gradient": {"palette": ["#ffffff", "#0000ff"]}}},
-        )
-        with pytest.raises(CompilationError) as exc:
-            resolve(chart, _DATA, chart_style_context=_CTX)
-        assert exc.value.code == ERR_MULTI_Y_COLOR_CONFLICT
+        chart = {
+            "type": "line",
+            "x": "date",
+            "y": ["messages", "fixes"],
+            "color": "messages",
+            "style": {"color": {"gradient": {"palette": ["#ffffff", "#0000ff"]}}},
+        }
+        assert ERR_MULTI_Y_COLOR_CONFLICT.code in _codes(_render(chart, _DATA))
 
-    def test_measure_name_containing_separator_rejected_with_no_data(self, make_chart):
+    def test_measure_name_containing_separator_rejected_with_no_data(self):
         """A measure column whose own name contains the ``<value> - <measure>``
         composite separator can't be split back apart -- this must be caught
-        at resolve() from the authored y: list alone, with EMPTY rows. Before
-        this check moved here, it only fired from `humanize_wide_series_name`
-        once real rows produced a dimension value, so a board with no
-        distinct dimension values yet in its query result compiled clean and
-        only crashed the first time data supplied one."""
-        chart = make_chart(
-            "line", x="date", y=["messages", "gross - net"], color="list"
+        from the authored y: list alone, with EMPTY rows. The engine's failure
+        names no chart, so the host refuses the board."""
+        chart = {
+            "type": "line",
+            "x": "date",
+            "y": ["messages", "gross - net"],
+            "color": "list",
+        }
+        no_rows = {
+            "q": {
+                "type": "values",
+                "columns": ["date", "list", "messages", "gross - net"],
+                "values": [],
+            }
+        }
+        result = render_chart_result(
+            chart, [], width=480, board={"theme": "stark", "queries": no_rows}
         )
-        with pytest.raises(CompilationError) as exc:
-            resolve(chart, [], chart_style_context=_CTX)
-        assert exc.value.code == ERR_WIDE_MEASURE_NAME_CONTAINS_SEPARATOR
-
-
-class TestUnfoldHelpers:
-    def test_unfold_labels_are_dimension_dash_measure(self):
-        rows = unfold_wide_rows(_DATA[:2], ("messages", "fixes"), "list")
-        assert [(r[WIDE_LABEL_FIELD], r[WIDE_VALUE_FIELD]) for r in rows] == [
-            ("bugs - messages", 312),
-            ("bugs - fixes", 128),
-            ("hackers - messages", 2306),
-            ("hackers - fixes", 903),
-        ]
-
-    def test_unfold_without_dimension_keeps_measure_labels(self):
-        rows = unfold_wide_rows(_DATA[:1], ("messages", "fixes"), None)
-        assert [r[WIDE_LABEL_FIELD] for r in rows] == ["messages", "fixes"]
-
-    def test_series_names_cross_authored_measures_with_observed_dimension(self):
-        # An all-null measure still owns its palette slots; a null dimension
-        # value never names a series (same rule as distinct_series_values).
-        data = [
-            {"date": "d", "list": "bugs", "messages": 1, "fixes": None},
-            {"date": "d", "list": None, "messages": 2, "fixes": None},
-        ]
-        labels = {"messages": "messages", "fixes": "fixes"}
-        assert wide_series_names(("messages", "fixes"), "list", data, labels) == [
-            "bugs - messages",
-            "bugs - fixes",
-        ]
-        # Without a dimension the series keep their authored `y:` order.
-        assert wide_series_names(("messages", "fixes"), None, data, labels) == [
-            "messages",
-            "fixes",
-        ]
+        assert result.chart_errors == []
+        assert result.board_error is not None
+        assert result.board_error.code == ERR_ENGINE_REFUSED.code

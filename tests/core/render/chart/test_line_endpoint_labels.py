@@ -25,16 +25,3 @@ def test_label_pane_min_pixel_gap_at_least_font_size():
         f"line_height_multiplier ({multiplier}) must be >= 1.0 "
         f"or adjacent label bounding rects can overlap"
     )
-
-
-# ---------------------------------------------------------------------------
-# 7. Theme corpus smoke test
-# ---------------------------------------------------------------------------
-
-
-def test_all_themes_compile_with_endpoint_labels_field(compiled_themes):
-    """Every production theme must compile and resolve with the endpoint_labels field."""
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-    for _, style in compiled_themes.items():
-        resolve_style(style)  # must not raise

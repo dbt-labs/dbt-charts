@@ -270,8 +270,8 @@ fn first_error(root: &Json, schema: &Json, node: &Node, at: &mut Vec<String>) ->
     let value = || node.to_json();
     let ok = |sub: &Json| check(root, false, sub, node);
     // The frozen files are key-sorted, which puts `additionalProperties` ahead of
-    // `properties`; production validates its live schema, where the declared
-    // fields come first.
+    // `properties`; the live schema validates with the declared
+    // fields first.
     let (extras, rest): (Vec<_>, Vec<_>) =
         s.iter().partition(|(k, _)| *k == "additionalProperties");
     for (keyword, arg) in rest.into_iter().chain(extras) {

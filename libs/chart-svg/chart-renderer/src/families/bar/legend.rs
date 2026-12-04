@@ -108,17 +108,14 @@ impl LayeredBarLegend {
 
     pub(super) fn entries<'s>(&'s self, r: &'s BarResolved, layer_scale: &'s LayerScale) -> Vec<LegendEntry<'s>> {
     let legend_entries_typed: Vec<LegendEntry> = if self.shown && self.has_line {
-        // `_mixed_mark_legend_symbols`'s own `symbolStrokeColor`
-        // (`_overlay.py:717`): once a mixed legend carries ANY stroke
-        // (line) entry, every entry on the shared color scale strokes
-        // in its OWN fill, not the mark's border color — a bar's
-        // legend square reads as a solid swatch here, unlike a plain
-        // (non-layered) bar legend's border-stroked square. A grouped
-        // base keeps the grouped legend's OWN per-series entries here
-        // (probed: `grouped-bar-with-layer`'s reference legend carries
-        // "Enterprise, Mid-Market, Quota" — the base's two color-domain
-        // values, not a single y-field-labeled swatch); a colorless
-        // single-series base falls back to the one y-field swatch.
+        // mixed mark legend symbols's own `symbolStrokeColor`: once a mixed legend carries ANY
+        // stroke (line) entry, every entry on the shared color scale strokes in its OWN fill, not
+        // the mark's border color — a bar's legend square reads as a solid swatch here, unlike a
+        // plain (non-layered) bar legend's border-stroked square. A grouped base keeps the grouped
+        // legend's OWN per-series entries here (probed: `grouped-bar-with-layer`'s reference legend
+        // carries "Enterprise, Mid-Market, Quota" — the base's two color-domain values, not a
+        // single y-field-labeled swatch); a colorless single-series base falls back to the one
+        // y-field swatch.
         layer_scale.legend_entries(&self.base_entries, LegendSymbol::Square)
     } else if self.shown && self.bar_layer_colors.iter().any(|c| c.is_none() || c.as_deref() != self.color_field.as_deref()) {
         // A bar-type layer's own legend entry paints the SAME square glyph
@@ -257,7 +254,7 @@ pub(super) struct LegendState {
 /// to what it already computed inline:
 /// - `extra_admit`: `layer.is_some() || bar_layer.is_some()` — a layer/
 ///   bar-layer forces the legend on even off a colorless single-series base
-///   (production's `force_legend_visible`).
+///   (the force-legend-visible law).
 /// - `suppress`: `has_per_series` — a normal `support_table` per_series
 ///   entry suppresses an otherwise-shown legend at render time.
 /// - `reverse_stack_for_legend`: vertical's stacked legend reads
@@ -330,8 +327,8 @@ pub(super) fn grouped_legend_domain(
 /// Build `(label, fill)` legend entries in *display* order.
 ///
 /// Fill color keys off `palette_domain`; entries are sequenced independently
-/// by `legend_domain` — production's
-/// `apply_legend_entry_order` pins the legend to `order` (horizontal) or
+/// by `legend_domain`;
+/// the legend is pinned to `order` (horizontal) or
 /// `reversed(order)` (vertical) for a stacked bar; see `bind::stack::sorted_by_series_order`'s
 /// doc comment. A grouped (`stack = "none"`) color bar has no stack order to
 /// pin to, so its caller passes `grouped_legend_domain` as `legend_domain` —

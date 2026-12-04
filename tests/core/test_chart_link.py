@@ -10,16 +10,14 @@ authors to use `link:` instead.
 
 import re
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
+import pytest
+
+from dbt_charts.core.engine.theme_chrome import theme_chrome
 from dbt_charts.core.render.controls import controls_stylesheet
 
-_BOARD_STYLE = resolve_chart_style_context(get_theme_style())
+from ._chart_markup import chart_markup
+from ._svg_render import render_board_to_svg
+from .board._compile_board import compile_board
 
 # The row-link band is one static class; it carries its theme link color as
 # the --dbt-link custom property, which the host's hover rule reads.
@@ -36,253 +34,6 @@ def _row_link_index(svg: str) -> int:
     return match.start()
 
 
-_BASE_YAML = """\
-title: Test Dashboard
-queries:
-  q1:
-    type: values
-    rows:
-      - {month: "2024-01", revenue: 1000}
-      - {month: "2024-02", revenue: 1500}
-      - {month: "2024-03", revenue: 1200}
-variables:
-  region_var:
-    label: Region
-    default: All
-rows:
-  - c1
-"""
-
-
-def _yaml_with_chart(chart_yaml: str) -> str:
-    return _BASE_YAML + f"charts:\n  c1:\n{_indent(chart_yaml, 4)}\n"
-
-
-def _indent(text: str, spaces: int) -> str:
-    prefix = " " * spaces
-    return "\n".join(prefix + line for line in text.splitlines())
-
-
-# ---------------------------------------------------------------------------
-# Compile-time: link field
-# ---------------------------------------------------------------------------
-
-
-def test_link_compiles_to_compiled_chart():
-    yaml = _yaml_with_chart(
-        """\
-query: q1
-type: bar
-x: month
-y: revenue
-link: "/detail?month={{ x }}"
-"""
-    )
-    result = compile(yaml)
-    assert result.success, result.errors
-    chart = result.board.charts["c1"]
-    assert chart.link == "/detail?month={{ x }}"
-
-
-def test_link_none_by_default():
-    yaml = _yaml_with_chart(
-        """\
-query: q1
-type: bar
-x: month
-y: revenue
-"""
-    )
-    result = compile(yaml)
-    assert result.success, result.errors
-    assert result.board.charts["c1"].link is None
-
-
-def test_link_query_string_for_variable_update():
-    """link: '?var={{ x }}' is the idiomatic way to update a variable on click."""
-    yaml = _yaml_with_chart(
-        """\
-query: q1
-type: bar
-x: month
-y: revenue
-link: "?region_var={{ x }}"
-"""
-    )
-    result = compile(yaml)
-    assert result.success, result.errors
-    assert result.board.charts["c1"].link == "?region_var={{ x }}"
-
-
-# ---------------------------------------------------------------------------
-# Compile-time: href is rejected with actionable message
-# ---------------------------------------------------------------------------
-
-
-def test_href_is_rejected_with_link_message():
-    """href: must be rejected and the error must tell the author to use link:."""
-    yaml = _yaml_with_chart(
-        """\
-query: q1
-type: bar
-x: month
-y: revenue
-href: "/detail?month={{ x }}"
-"""
-    )
-    result = compile(yaml)
-    assert not result.success
-    error_text = " ".join(str(e) for e in result.errors)
-    assert "link" in error_text.lower(), (
-        f"Error should mention 'link:', got: {error_text}"
-    )
-
-
-def test_href_rejected_on_kpi():
-    """href: must be rejected on KPI charts too."""
-    yaml = """\
-title: Test
-queries:
-  q1:
-    type: values
-    rows:
-      - {count: 42}
-charts:
-  c1:
-    type: kpi
-    query: q1
-    value: count
-    href: "/detail"
-rows:
-  - c1
-"""
-    result = compile(yaml)
-    assert not result.success
-    error_text = " ".join(str(e) for e in result.errors)
-    assert "link" in error_text.lower(), (
-        f"Error should mention 'link:', got: {error_text}"
-    )
-
-
-def test_href_rejected_on_table():
-    """href: must be rejected on table charts too."""
-    yaml = """\
-title: Test
-queries:
-  q1:
-    type: values
-    rows:
-      - {name: "foo", count: 1}
-charts:
-  c1:
-    type: table
-    query: q1
-    href: "/detail"
-rows:
-  - c1
-"""
-    result = compile(yaml)
-    assert not result.success
-    error_text = " ".join(str(e) for e in result.errors)
-    assert "link" in error_text.lower(), (
-        f"Error should mention 'link:', got: {error_text}"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Compile-time: old interactions field is rejected
-# ---------------------------------------------------------------------------
-
-
-def test_interactions_field_is_rejected():
-    """The old dead interactions schema must no longer be accepted."""
-    yaml = _yaml_with_chart(
-        """\
-query: q1
-type: bar
-x: month
-y: revenue
-interactions:
-  click:
-    action: set_variable
-    target: region_var
-"""
-    )
-    result = compile(yaml)
-    assert not result.success
-
-
-# ---------------------------------------------------------------------------
-# Render-time: link → Vega-Lite spec with calculate transform + field encoding
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Render-time: temporal x-axis fields use timeFormat, not string concat
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# SVG post-processing: sentinel xlink:href → plain href
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Table: chart-root link as default + column override
-# ---------------------------------------------------------------------------
-
-
-def test_table_chart_root_link_compiles():
-    """Table chart accepts chart-root link."""
-    yaml = """\
-title: Test
-queries:
-  q1:
-    type: values
-    rows:
-      - {name: "foo", id: 1}
-charts:
-  c1:
-    type: table
-    query: q1
-    link: "/items/detail?id={{ id }}"
-rows:
-  - c1
-"""
-    result = compile(yaml)
-    assert result.success, result.errors
-    chart = result.board.charts["c1"]
-    assert chart.link == "/items/detail?id={{ id }}"
-
-
-def test_table_column_link_overrides_chart_root():
-    """Column-level link in style.columns overrides chart-root link for that column."""
-    yaml = """\
-title: Test
-queries:
-  q1:
-    type: values
-    rows:
-      - {name: "foo", status: "open", id: 1}
-charts:
-  c1:
-    type: table
-    query: q1
-    link: "/items/detail?id={{ id }}"
-    style:
-      columns:
-        status:
-          link: "/items/backlog?status={{ status }}"
-rows:
-  - c1
-"""
-    result = compile(yaml)
-    assert result.success, result.errors
-    chart = result.board.charts["c1"]
-    assert chart.link == "/items/detail?id={{ id }}"
-    assert chart.style.columns["status"].link == "/items/backlog?status={{ status }}"
-
-
 # ---------------------------------------------------------------------------
 # Board link resolution: chart/table links run through resolve_href
 # ---------------------------------------------------------------------------
@@ -290,18 +41,10 @@ rows:
 
 def test_kpi_link_board_resolver():
     """KPI link is run through board resolver at render time."""
-    from dbt_charts.core.render.board_links import (
-        LinkContext,
-        resolve_href,
-        set_link_context,
-    )
+    from dbt_charts.core.render.board_links import LinkContext, resolve_href
 
     ctx = LinkContext(root="/charts", current_board_slug="zendesk/overview")
-    set_link_context(ctx)
-    try:
-        resolved = resolve_href("/zendesk/tickets/detail", ctx)
-    finally:
-        set_link_context(None)
+    resolved = resolve_href("/zendesk/tickets/detail", ctx)
 
     assert resolved == "/charts/zendesk/tickets/detail"
 
@@ -316,15 +59,6 @@ def test_table_render_chart_root_link_is_row_scoped_column_link_wins() -> None:
     - a plain column (no link of its own) is NOT wired to the chart-root link
       — no per-cell anchor, no link-colored text
     """
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-    from ._engine_render import render_table_svg
-
-    data = [
-        {"ticket_id": "T1", "status": "Open"},
-        {"ticket_id": "T2", "status": "Closed"},
-    ]
-    board_style = resolve_style(get_theme_style())
 
     # style.columns is styling-only — every query column renders regardless.
     # Only status gets a column-level link.
@@ -350,13 +84,7 @@ charts:
 rows:
   - c1
 """
-    result = compile(yaml)
-    assert result.success, result.errors
-    chart = result.board.charts["c1"]
-    resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-    svg = render_table_svg(
-        resolved, data, width=800, height=400, board_style=board_style
-    )
+    svg = render_board_to_svg(yaml)
 
     # One row-band anchor per value row — not one anchor per non-linked cell.
     assert _row_link_count(svg) == 2
@@ -396,15 +124,6 @@ def test_table_chart_root_link_does_not_ink_plain_cells() -> None:
     ``dbt-table-link`` anchor — the row band is the sole clickable affordance,
     so ``priority``/``status``-style dimensions stay plain text.
     """
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-    from ._engine_render import render_table_svg
-
-    data = [
-        {"ticket_id": "T1", "priority": "low", "status": "new"},
-        {"ticket_id": "T2", "priority": "high", "status": "open"},
-    ]
-    board_style = resolve_style(get_theme_style())
 
     yaml = """\
 title: Tickets
@@ -422,13 +141,7 @@ charts:
 rows:
   - c1
 """
-    result = compile(yaml)
-    assert result.success, result.errors
-    chart = result.board.charts["c1"]
-    resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-    svg = render_table_svg(
-        resolved, data, width=800, height=400, board_style=board_style
-    )
+    svg = render_board_to_svg(yaml)
 
     # Row band exists, one per value row.
     assert _row_link_count(svg) == 2
@@ -460,14 +173,6 @@ rows:
 
 def test_table_row_link_skips_summary_and_total_rows() -> None:
     """Summary/total rows get no row-band link or hover affordance."""
-    from ._engine_render import render_table_svg
-
-    data = [
-        {"company": "Apex", "id": 1, "kind": "value"},
-        {"company": "Bright", "id": 2, "kind": "value"},
-        {"company": "Total", "id": 0, "kind": "total"},
-    ]
-    board_style = resolve_style(get_theme_style())
 
     yaml = """\
 title: Accounts
@@ -489,13 +194,7 @@ charts:
 rows:
   - c1
 """
-    result = compile(yaml)
-    assert result.success, result.errors
-    chart = result.board.charts["c1"]
-    resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-    svg = render_table_svg(
-        resolved, data, width=800, height=400, board_style=board_style
-    )
+    svg = render_board_to_svg(yaml)
 
     # Two value rows get a row band; the total row does not.
     assert _row_link_count(svg) == 2
@@ -510,10 +209,6 @@ def test_table_row_link_skips_row_number_column() -> None:
     With the index gutter visible the band must start to the RIGHT of where it
     starts without the gutter — the row link never covers the row-number column.
     """
-    from ._engine_render import render_table_svg
-
-    data = [{"company": "Apex", "id": 1}, {"company": "Bright", "id": 2}]
-    board_style = resolve_style(get_theme_style())
 
     def _render(row_numbers_visible: bool) -> str:
         yaml = f"""\
@@ -535,13 +230,7 @@ charts:
 rows:
   - c1
 """
-        result = compile(yaml)
-        assert result.success, result.errors
-        chart = result.board.charts["c1"]
-        resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        return render_table_svg(
-            resolved, data, width=800, height=400, board_style=board_style
-        )
+        return render_board_to_svg(yaml)
 
     def _band_x(svg: str) -> float:
         xs = re.findall(rf'<rect x="([0-9.]+)"[^>]*? class="{_ROW_LINK_CLASS}"', svg)
@@ -553,16 +242,65 @@ rows:
     assert x_with_gutter > x_no_gutter
 
 
-def test_table_links_use_body_color_medium_weight_and_hover_underline() -> None:
-    """Linked table cells stay neutral at rest and reveal underline on interaction."""
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-    from ._engine_render import render_table_svg
-
-    data = [{"company": "Cyberdyne", "bookings": 2787}]
-    board_style = resolve_style(get_theme_style())
+def test_table_render_no_link_produces_no_anchors() -> None:
+    """Table chart without link: renders no <a> wrappers."""
 
     yaml = """\
+title: Scores
+queries:
+  q1:
+    type: values
+    rows:
+      - {name: "Alice", score: 95}
+charts:
+  c1:
+    type: table
+    query: q1
+rows:
+  - c1
+"""
+    svg = render_board_to_svg(yaml)
+
+    assert "<a " not in chart_markup(svg, "c1")
+
+
+def test_row_link_band_carries_its_link_color_as_a_property():
+    """One class for every theme: the band carries its theme link color as
+    `--dbt-link`, which the host's single `:hover` rule reads off the rect
+    itself — so two tables with different link colors on one page cannot
+    collide the way a class minted per color once had to prevent. Pinned on
+    the emitted shape of one table."""
+
+    yaml = """\
+title: Tickets
+queries:
+  q1:
+    type: values
+    rows:
+      - {ticket_id: "T1", status: "new"}
+      - {ticket_id: "T2", status: "open"}
+charts:
+  c1:
+    type: table
+    query: q1
+    link: "/zendesk/ticket/{{ ticket_id }}"
+rows:
+  - c1
+"""
+    svg = render_board_to_svg(yaml)
+
+    bands = re.findall(
+        rf'<rect [^>]*class="{_ROW_LINK_CLASS}" fill="transparent" style="--dbt-link: (#[0-9A-Fa-f]{{6}})"',
+        svg,
+    )
+    assert bands, "no row-link band carrying --dbt-link"
+    assert len(set(bands)) == 1, "one table, one link color"
+    assert "var(--dbt-link)" in controls_stylesheet()
+
+
+def test_table_links_use_body_color_medium_weight_and_hover_underline() -> None:
+    """Linked table cells stay neutral at rest and reveal underline on interaction."""
+    board = """\
 title: Accounts
 queries:
   q1:
@@ -581,106 +319,58 @@ charts:
 rows:
   - c1
 """
-    result = compile(yaml)
-    assert result.success, result.errors
-    chart = result.board.charts["c1"]
-    resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-    svg = render_table_svg(
-        resolved, data, width=600, height=240, board_style=board_style
-    )
+
+    svg = render_board_to_svg(board)
+    css = controls_stylesheet()
 
     assert '<a href="/accounts/Cyberdyne">' in svg
-    css = controls_stylesheet()
     assert ".dbt-table-link:hover .dbt-table-link-text" in css
     assert "a:focus-visible .dbt-table-link-text" in css
     assert "text-decoration-thickness: 1px" in css
     assert "text-underline-offset: 1px" in css
     assert re.search(r"\.dbt-chart a text\s*\{\s*cursor: pointer;", css)
     assert ".dbt-table-link:hover" not in svg
-    assert f'fill="{board_style.font.color}"' in svg
+    assert f'fill="{theme_chrome(None)["font_color"]}"' in svg
     assert 'font-weight="500"' in svg
     assert "dbt-table-link-text" in svg
 
 
-def test_table_render_no_link_produces_no_anchors() -> None:
-    """Table chart without link: renders no <a> wrappers."""
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-    from ._engine_render import render_table_svg
-
-    data = [{"name": "Alice", "score": 95}]
-    board_style = resolve_style(get_theme_style())
-
-    yaml = """\
-title: Scores
+_LINK_BOARD = """\
+title: Test
 queries:
   q1:
     type: values
     rows:
-      - {name: "Alice", score: 95}
+      - {month: "2024-01", revenue: 1000, status: open, id: 1}
+variables:
+  region_var:
+    label: Region
+    default: All
 charts:
   c1:
-    type: table
-    query: q1
+%s
 rows:
   - c1
 """
-    result = compile(yaml)
+
+
+@pytest.mark.parametrize(
+    "chart",
+    [
+        '    type: bar\n    query: q1\n    x: month\n    y: revenue\n    link: "/detail?month={{ x }}"',
+        '    type: bar\n    query: q1\n    x: month\n    y: revenue\n    link: "?region_var={{ x }}"',
+        '    type: table\n    query: q1\n    link: "/items/detail?id={{ id }}"',
+        '    type: table\n    query: q1\n    link: "/items/detail?id={{ id }}"\n    style:\n      columns:\n        status:\n          link: "/items/backlog?status={{ status }}"',
+    ],
+    ids=[
+        "chart template",
+        "variable query string",
+        "table root",
+        "column overrides root",
+    ],
+)
+def test_a_link_compiles_on_a_chart_a_table_and_a_table_column(chart: str) -> None:
+    result = compile_board(_LINK_BOARD % chart)
+
     assert result.success, result.errors
-    chart = result.board.charts["c1"]
-    resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-    svg = render_table_svg(
-        resolved, data, width=600, height=200, board_style=board_style
-    )
-
-    assert "<a " not in svg
-
-
-def test_row_link_band_carries_its_link_color_as_a_property():
-    """One class for every theme: the band carries its theme link color as
-    `--dbt-link`, which the host's single `:hover` rule reads off the rect
-    itself — so two tables with different link colors on one page cannot
-    collide the way a class minted per color once had to prevent. Pinned on
-    the emitted shape of one table."""
-    from ._engine_render import render_table_svg
-
-    data = [
-        {"ticket_id": "T1", "status": "new"},
-        {"ticket_id": "T2", "status": "open"},
-    ]
-    yaml = """\
-title: Tickets
-queries:
-  q1:
-    type: values
-    rows:
-      - {ticket_id: "T1", status: "new"}
-      - {ticket_id: "T2", status: "open"}
-charts:
-  c1:
-    type: table
-    query: q1
-    link: "/zendesk/ticket/{{ ticket_id }}"
-rows:
-  - c1
-"""
-    result = compile(yaml)
-    assert result.success, result.errors
-    resolved = resolve(
-        result.board.charts["c1"], data, chart_style_context=_BOARD_STYLE
-    )
-    svg = render_table_svg(
-        resolved,
-        data,
-        width=800,
-        height=400,
-        board_style=resolve_style(get_theme_style()),
-    )
-
-    bands = re.findall(
-        rf'<rect [^>]*class="{_ROW_LINK_CLASS}" fill="transparent" style="--dbt-link: (#[0-9A-Fa-f]{{6}})"',
-        svg,
-    )
-    assert bands, "no row-link band carrying --dbt-link"
-    assert len(set(bands)) == 1, "one table, one link color"
-    assert "var(--dbt-link)" in controls_stylesheet()
+    assert result.warnings == []

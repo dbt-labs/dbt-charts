@@ -3,12 +3,13 @@
 //!
 //! Size-free: the verdict depends on the card's usable width, never on the plot the gutters leave.
 //!
-//! Over daily data production first tries the native labels: the day numbers, then the Mondays'
+//! Over daily data the native labels are tried first: the day numbers, then the Mondays'
 //! (`submonth_candidate_fits`), and when neither clears and the data holds fewer than two month
 //! starts, the Mondays alone, tilted rather than thinned. Weekly data over bucket-aligned marks (a
 //! bar's, `Crowding::bucket_aligned`) takes the same rungs, its own weeks standing for the Mondays;
-//! over a line's weekly data, with fewer than two month openers, production judges the native day
-//! labels as a flat, parity or tilted row (`generic_layout`). Every other case walks the bucketed
+//! over a line's weekly data, with fewer than two month openers, the native day
+//! labels are judged as a flat, parity or tilted row (`generic_layout`). Every other case walks the
+//! bucketed
 //! ladder from the label grain.
 
 use bind::temporal::TimeUnit;
@@ -23,25 +24,25 @@ use crate::time_labels::{
 };
 use measure::shaped::{Font, FontBook};
 
-/// Production's `LABEL_GAP_SPACES` (`constants/axis.py`): the spaces a clipped edge period's label
+/// The spaces a clipped edge period's label
 /// needs beyond its text, and a context row's between neighbors.
 pub(crate) const LABEL_GAP_SPACES: f64 = 1.0;
 
-/// Production's `TEMPORAL_LABEL_GAP_PX` (`constants/axis.py`): the pixels a ladder rung's neighboring
+/// The pixels a ladder rung's neighboring
 /// labels (and their year rows) keep clear of each other, on top of their half widths.
 pub(crate) const TEMPORAL_LABEL_GAP_PX: f64 = 8.0;
 
-/// Production's `SPARSE_CEILING_PX` (`constants/axis.py`): the label spacing past which a rung that fits is only a fallback.
+/// The label spacing past which a rung that fits is only a fallback.
 pub(crate) const SPARSE_CEILING_PX: f64 = 90.0;
 
-/// Production's `LABEL_GAP_SPACES_NUMERIC`: the spaces a day number needs beside its neighbor.
+/// The spaces a day number needs beside its neighbor.
 pub(crate) const LABEL_GAP_SPACES_NUMERIC: f64 = 2.0;
 
-/// The width production's cadence and tilt verdicts read for `text` (`ax_x.labels.measure`): raw
-/// advances at the painted weight, unkerned, in the family production maps the painted one to
+/// The width the cadence and tilt verdicts read for `text`: raw
+/// advances at the painted weight, unkerned, in the family the painted one maps to
 /// (`stand_in_family`: Inter for every sans face). Drawn ink, gutters and positions are shaped in
-/// the painted face ([`FontBook::run`]) and never read this; only a verdict production takes on
-/// these sums may. A stand-in face with no `wght` axis fails as production does.
+/// the painted face ([`FontBook::run`]) and never read this; only a verdict taken on
+/// these sums may. A stand-in face with no `wght` axis fails.
 pub fn decision_width(book: &FontBook, text: &str, font: &Font) -> Result<f64, Diagnostic> {
     let stand_in = Font {
         family: measure::stand_in_family(font.family),
@@ -92,7 +93,7 @@ pub struct Crowding<'a> {
     /// its full width from it; `None` centers every label.
     pub flush: Option<f64>,
     pub font_size: f64,
-    /// Production's `bucket_aligned_temporal`: the marks span buckets, as a bar's do
+    /// The marks span buckets, as a bar's do
     /// (`bar/time_x.rs:468`; a line or area never sets it, `temporal.rs:1442`). A weekly axis then
     /// tries its native week labels as a daily one does (`resolve_vega_label_layout`, `temporal.rs:1486`).
     pub bucket_aligned: bool,
@@ -284,7 +285,7 @@ impl Ladder<'_> {
 
     /// Weekly data, labels unset (the second native branch): with two month openers to promote to,
     /// the month ladder; else the day labels as they stand, each as wide as its widest row plus a
-    /// space. (Production also keeps them when the labels are in the day grain and clear, which
+    /// space. (They are also kept when the labels are in the day grain and clear, which
     /// `label_auto` over weekly data never is.)
     fn weekly(&self, format: TimeUnit, measure: Measure) -> Result<Cadence, Diagnostic> {
         if self.openers(TimeUnit::YearMonth, 1).len() >= 2 {
@@ -429,7 +430,7 @@ impl Ladder<'_> {
         )
     }
 
-    /// The width a label of `rows` reserves (`_cadence_token_width`): row one alone for a month or
+    /// The width a label of `rows` reserves: row one alone for a month or
     /// quarter, whose year row has its own clearance; the widest row for the others.
     fn token_width(
         rows: &(String, String),
@@ -509,8 +510,8 @@ pub fn label_rows(
     Ok((cased(words.case, &row_one)?, cased(words.case, &row_two)?))
 }
 
-/// `labels.font.case` over axis text: only `upper` and `lower` change what production paints and
-/// measures (`label_case`).
+/// `labels.font.case` over axis text: only `upper` and `lower` change what is painted and
+/// measured (`label_case`).
 pub(crate) fn cased(case: LetterCase, text: &str) -> Result<String, Diagnostic> {
     match case {
         LetterCase::Upper => display_text::case::apply_case(text, "upper").map_err(diag::err_internal),

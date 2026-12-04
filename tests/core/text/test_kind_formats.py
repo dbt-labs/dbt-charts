@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import re
-
 import pytest
-import vl_convert as vlc
 
-from dbt_charts.core.compile.compiler import compile as compile_board
-from dbt_charts.core.compile.format_value import format_kpi_parts, format_value
-from dbt_charts.core.compile.models.primitives import FormatTable
+from dbt_charts.core.format_value import format_kpi_parts, format_value
+from dbt_charts.core.models.primitives import FormatTable
 from dbt_charts.core.text.format_d3 import format_d3
-from dbt_charts.core.text.predefined_formats import PREDEFINED_NATIVE
 
 from .._svg_render import render_board_svg_result, render_board_to_svg
 
@@ -100,35 +95,6 @@ def test_a_board_redefinition_drops_the_engine_suffix() -> None:
     )
 
 
-_DURATION_VALUES = [0, 1, 45, 59.6, 60, 65, 3599, 3600, 5025, 86400, 273600, -5025]
-_BYTES_VALUES = [0, 0.5, 950, 999, 999600, 1000, 1534000, -1534000, 2.5e12, 3e24]
-
-
-def _vega_text(expression: str, value: float) -> str:
-    spec = {
-        "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
-        "data": {"values": [{"v": value}]},
-        "transform": [{"calculate": expression, "as": "label"}],
-        "mark": "text",
-        "encoding": {"text": {"field": "label", "type": "nominal"}},
-    }
-    match = re.search(r'aria-label="label: (.*?)"', vlc.vegalite_to_svg(spec))
-    assert match, "no label rendered"
-    return match.group(1)
-
-
-@pytest.mark.parametrize(
-    ("name", "values"),
-    [("duration", _DURATION_VALUES), ("bytes", _BYTES_VALUES)],
-)
-def test_vega_arm_matches_the_python_formatter(name: str, values: list[float]) -> None:
-    arm = PREDEFINED_NATIVE[name].vega
-    assert arm is not None
-    for value in values:
-        number, unit = PREDEFINED_NATIVE[name].python(value)
-        assert _vega_text(arm("datum.v"), value) == number + unit
-
-
 _BOARD = """
 title: T
 queries:
@@ -151,12 +117,6 @@ charts:
 rows:
   - c
 """
-
-
-@pytest.mark.parametrize("name", ["duration", "bytes"])
-def test_vega_capable_native_compiles_on_an_axis(name: str) -> None:
-    result = compile_board(_BOARD.format(name=name))
-    assert result.success, result.errors
 
 
 def test_duration_paints_on_the_axis() -> None:
@@ -286,7 +246,6 @@ x: date
 y: secs
 """,
 }
-
 
 _PIE_BOARD = """
 query: cat

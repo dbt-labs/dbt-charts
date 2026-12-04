@@ -10,9 +10,9 @@ use crate::node::Value;
 
 /// A plain scalar the engine does not carry, and why.
 pub enum Refusal {
-    /// Production raises (`=` value tag, an integer with no digits, an invalid date).
+    /// The Python loader raises (`=` value tag, an integer with no digits, an invalid date).
     Invalid(&'static str),
-    /// Production keeps a value JSON cannot (a number beyond 64 bits, inf, nan).
+    /// The Python loader keeps a value JSON cannot (a number beyond 64 bits, inf, nan).
     Uncarried(&'static str),
     /// The merge key `<<`.
     Merge,
@@ -97,6 +97,11 @@ fn tag_of(value: &str, t: &Tables) -> Option<Tag> {
         .iter()
         .find(|(_, firsts, re)| firsts.contains(first) && re.is_match(value))
         .map(|(tag, _, _)| *tag)
+}
+
+/// Whether PyYAML reads `value`, written plain, as the string it is.
+pub fn resolves_to_str(value: &str) -> bool {
+    tables().is_ok_and(|t| tag_of(value, t).is_none())
 }
 
 /// What a plain scalar's text is under YAML 1.1.

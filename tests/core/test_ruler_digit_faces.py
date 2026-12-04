@@ -9,42 +9,7 @@ from __future__ import annotations
 
 import re
 
-import pytest
-
-from dbt_charts.core.compile.config import get_theme_style, user_facing_theme_names
-from dbt_charts.core.compile.resolve.style.axis_cascade import resolved_axis_style
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_cascaded_font,
-    resolve_chart_style_context,
-)
-
 from ._svg_render import render_board_to_svg
-
-
-def _tabular(theme: str, axis_name: str, channel: str, chart_type: str) -> bool:
-    ctx = resolve_chart_style_context(get_theme_style(theme))
-    axis = resolved_axis_style(
-        ctx, axis_name, channel, chart_type=chart_type, labeled=False
-    )
-    return resolve_cascaded_font(axis.labels.font).tabular_figures
-
-
-@pytest.mark.parametrize("theme", user_facing_theme_names())
-@pytest.mark.parametrize(
-    ("axis_name", "channel", "chart_type", "expected"),
-    [
-        ("axis_x", "quantitative", "bar", True),  # bar x is the category axis
-        ("axis_x", "quantitative", "scatter", False),  # a horizontal ruler
-        ("axis_y", "quantitative", "bar", True),  # vertical bar value ruler
-        ("axis_y", "quantitative", "scatter", True),
-        ("axis_y", "ordinal", "bar", False),  # horizontal bar category labels
-        ("axis_x", "ordinal", "bar", False),
-    ],
-)
-def test_ruler_face_by_orientation(
-    theme: str, axis_name: str, channel: str, chart_type: str, expected: bool
-) -> None:
-    assert _tabular(theme, axis_name, channel, chart_type) is expected
 
 
 def _tick_label_families(

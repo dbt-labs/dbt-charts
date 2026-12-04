@@ -1,10 +1,5 @@
 """SVG utility functions for rendering.
 
-Attribute escaping (``escape_attr``/``attr_name``) is guarded by
-``tests/test_svg_attribute_escaping.py``: every attribute-value or
-attribute-name interpolation in ``core/render`` must route through one of
-these two, on pain of a failing test.
-
 Stage: RENDER
 Purpose: Provide SVG-specific utilities for dbt charts rendering.
 
@@ -12,7 +7,7 @@ This module handles:
 - SVG styles generation (loaded from template file)
 - Title rendering (using mdsvg)
 - Error message rendering (using template file)
-- SVG content extraction and dimension parsing
+- SVG dimension parsing
 
 Dependencies:
     - .template_loader (for Jinja2 template loading)
@@ -22,43 +17,14 @@ Dependencies:
 
 from __future__ import annotations
 
-import html
 import re
 from dataclasses import dataclass
 from typing import Literal
 
-from dbt_charts.core.colors import InvalidColorError, parse_css_color
 from dbt_charts.core.diagnostics.codes_render import (
-    ERR_CSS_COLOR_INVALID_AT_RENDER,
     ERR_INPUT_INVALID,
-    ERR_LINK_SCHEME_UNSAFE_AT_RENDER,
 )
-from dbt_charts.core.links import is_safe_href, link_scheme
 from dbt_charts.core.render.errors import RenderError
-
-# ---------------------------------------------------------------------------
-# Pixel snapping
-# ---------------------------------------------------------------------------
-
-
-# Jinja/Python identifiers permit Unicode letters (a variable named
-# "région" is legal), so attr_name rejects only characters that actually
-# break XML markup -- whitespace, quotes, "=", "<", ">", "/", and control
-# characters -- rather than requiring pure ASCII alphanumerics.
-_UNSAFE_ATTR_NAME_CHARS_RE = re.compile(r'[\s"\'=<>/\x00-\x1f\x7f]')
-
-
-def escape_attr(
-    value: object,  # type-state: object_annotation — callers pass str/int/float/None; narrowing to str | int | float fails pyright at 30 existing call sites
-) -> str:
-    """Escape ``value`` for a double-quoted XML attribute, byte-exact.
-
-    Order matters: escape ``&<>"`` first, then replace whitespace, so the
-    character references' own ``&`` isn't re-escaped.
-    """
-    escaped = html.escape(str(value), quote=True)
-    return escaped.replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;")
-
 
 _CSS_STRING_SAFE_RE = re.compile(r"[A-Za-z0-9 _-]")
 
@@ -78,41 +44,11 @@ def escape_css_string(value: str) -> str:
     return f'"{escaped}"'
 
 
-def checked_href(href: str) -> str:
-    """Return ``href`` unchanged if a browser navigating it lands on an
-    allowed scheme (http, https, mailto, or a relative board path).
-
-    Raises otherwise. This is the render-time half of the scheme check:
-    compile-time validation (``compile/validate/links.py``) cannot see a
-    table cell/row link built from query row data, or a chart link's
-    sentinel-stripped scheme, since both only exist once the query has run
-    or Vega has rendered — so every href sink re-validates here regardless
-    of whether its value already passed a compile-time check.
-    """
-    if not is_safe_href(href):
-        raise RenderError.from_code(
-            ERR_LINK_SCHEME_UNSAFE_AT_RENDER, href=href, scheme=link_scheme(href)
-        )
-    return href
-
-
-def css_color(value: str) -> str:
-    """Return ``value`` unchanged if it parses as exactly one CSS color.
-
-    Raises ``RenderError`` (``ERR-CSS-COLOR-INVALID-AT-RENDER``) otherwise —
-    never silently declines and never leaves the raw ``InvalidColorError``
-    to surface as a bare ``ERR-INTERNAL``. Escaping alone is not enough: a
-    value like ``red; background-image:url(//evil)`` needs no quote or angle
-    bracket to open a new declaration, so the value itself must be proven to
-    be nothing but a color.
-    """
-    try:
-        parse_css_color(value)
-    except InvalidColorError as e:
-        raise RenderError.from_code(
-            ERR_CSS_COLOR_INVALID_AT_RENDER, value=value, detail=str(e)
-        ) from e
-    return value
+# Jinja/Python identifiers permit Unicode letters (a variable named
+# "région" is legal), so attr_name rejects only characters that actually
+# break XML markup -- whitespace, quotes, "=", "<", ">", "/", and control
+# characters -- rather than requiring pure ASCII alphanumerics.
+_UNSAFE_ATTR_NAME_CHARS_RE = re.compile(r'[\s"\'=<>/\x00-\x1f\x7f]')
 
 
 def attr_name(name: str) -> str:
@@ -129,57 +65,8 @@ def attr_name(name: str) -> str:
     return name
 
 
-def format_svg_numeric(value: float) -> str:
-    """Render integer-valued floats without a trailing .0."""
-    numeric = float(value)
-    return str(int(numeric)) if numeric.is_integer() else str(numeric)
-
-
-def px(v: float) -> int:
-    """Snap a float coordinate to the nearest integer pixel.
-
-    SVG transforms are applied before pixel rasterization: a sub-pixel ancestor
-    translate pushes a 1px-tall rule onto fractional rows and the rasterizer
-    splits it across two pixels at reduced opacity — reading visually as "thin"
-    or "faded". Rounding each emitted translate keeps every cumulative transform
-    on an integer boundary, so rules, rects, and other 1px structural marks stay
-    crisp.
-
-    Uses Python's built-in ``round()``, which applies banker's rounding
-    (round-half-to-even): ``px(24.5) == 24``, ``px(25.5) == 26``. Values
-    that fall exactly on a .5 boundary may round either direction; this is
-    non-monotonic but produces the least cumulative drift over long sequences.
-    """
-    return int(round(v))
-
-
-def authored_attrs(path: str, kind: str) -> str:
-    """The ``data-authored-path``/``data-authored-kind`` pair every authoring-tagged
-    *block* carries, so every emission site (chart wrapper, prose header pieces)
-    stays in sync on its shape. Leaves take ``authored_kind_attr`` instead — the
-    two together are where this vocabulary is built, and nowhere else."""
-    return (
-        f' data-authored-path="{escape_attr(path)}"'
-        f' data-authored-kind="{escape_attr(kind)}"'
-    )
-
-
-def authored_kind_attr(kind: str) -> str:
-    """The bare ``data-authored-kind`` a *leaf* text run carries — no path.
-
-    A leaf sits inside a block that already carries the path (a chart's title
-    text run inside its ``data-authored-path="charts.rev"`` group, a nested
-    board's heading inside its combined ``header`` handle); repeating the path
-    on the leaf would just be the same identity twice. Kind alone says which
-    authored key the leaf is — see ``authored_attrs`` for the block-level pair.
-    """
-    return f' data-authored-kind="{escape_attr(kind)}"'
-
-
 from dbt_charts.core.render.template_loader import render_template
 
-# Compiled regex patterns for SVG parsing - avoids recompilation on each call
-_SVG_CONTENT_RE = re.compile(r"<svg[^>]*>(.*)</svg>", re.DOTALL)
 _SVG_WIDTH_RE = re.compile(r'width=["\'](\d+(?:\.\d+)?)["\']')
 _SVG_HEIGHT_RE = re.compile(r'height=["\'](\d+(?:\.\d+)?)["\']')
 _SVG_VIEWBOX_RE = re.compile(
@@ -193,27 +80,6 @@ class SVGDimensions:
 
     width: float
     height: float
-
-
-def extract_svg_inner_content(svg: str) -> str:
-    """Extract inner content from an SVG string (strip the <svg> wrapper).
-
-    Args:
-        svg: Full SVG string with wrapper
-
-    Returns:
-        Inner content without <svg>...</svg> wrapper
-
-    Raises:
-        ValueError: If SVG content cannot be extracted
-
-    TODO(mdsvg#10): Replace with structured RenderResult when available.
-    See: https://github.com/davefowler/markdown-svg/issues/10
-    """
-    match = _SVG_CONTENT_RE.search(svg)
-    if not match:
-        raise ValueError(f"Failed to extract SVG content from: {svg[:100]}...")
-    return match.group(1)
 
 
 def extract_svg_dimensions(

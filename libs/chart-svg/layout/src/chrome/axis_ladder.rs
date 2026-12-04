@@ -11,7 +11,7 @@ use measure::FontBook;
 use super::axis_labels::label_case;
 use super::axis_style::AxisStyle;
 
-/// `ResolvedAxisStyle.drawn_tick_values` (`axis_cascade.py`), the ladder its
+/// `ResolvedAxisStyle.drawn_tick_values`, the ladder its
 /// ruler anchor and its measured `labelPadding` read. A rung a merged scale's
 /// nice re-admits is drawn by Vega but never sizes the gutter; a rung past an
 /// unbaked edge (`domain_max: None`) sizes it even though Vega drops it.
@@ -147,13 +147,12 @@ impl MirrorGhost {
 }
 
 /// Non-compacting tick-label decision — `ruler`'s sibling for a ladder that
-/// does NOT abbreviate (`ResolvedTickLabel` in
-/// `compile/models/style/resolved/_base.py`). Mutually exclusive with
+/// does NOT abbreviate (Python's `ResolvedTickLabel`). Mutually exclusive with
 /// `RulerConfig`: a resolved axis carries at most one of the two, and is
 /// baked ONLY for the unauthored plain-digit default — an author who writes
 /// their own non-SI format (e.g. `axis_y.labels.format: currency_whole` →
-/// `"$,.0f"`) gets no `tick_label` at all; production reads `labels.format`
-/// (`axis.format` on the VL spec) directly in that case (measured:
+/// `"$,.0f"`) gets no `tick_label` at all; `labels.format`
+/// (`axis.format` on the VL spec) is read directly in that case (measured:
 /// charts/line-graphs_2's revenue_formatted).
 /// `prefix`/`anchor_at_start` mirror `RulerConfig`'s pair for the
 /// non-compacting case: when the author's format carries a currency symbol,
@@ -183,10 +182,8 @@ pub struct TickLabelConfig {
     #[serde(default)]
     pub si_format: Option<String>,
     /// The sub-`SUB_UNIT_SCIENTIFIC_FLOOR` register `si_format` falls back
-    /// to. Production's `ResolvedTickLabel.__post_init__` requires this
-    /// whenever `si_format` is set, but `sub_unit_guarded_format` still
-    /// treats it as optional, mirroring `_sub_unit_guarded_format`'s own
-    /// signature exactly.
+    /// to. It is required whenever `si_format` is set, but `sub_unit_guarded_format` still
+    /// treats it as optional.
     #[serde(default)]
     pub scientific_format: Option<String>,
     /// Whether this ladder-less axis's ticks stack into a column (a vertical value axis): the
@@ -279,7 +276,10 @@ impl AxisStyle {
             // A ruler that no longer applies to a literal format leaves its ticks to the format as written.
             return Ok(Labeling { ruler: None, tick_label: self.tick_label.clone() });
         };
-        let pad_table = if choice.pad_decimals { decimal_pad_table(&choice.digit_spec, choice.precision, ticks, family, fonts)? } else { Vec::new() };
+        let pad_table = match choice.precision {
+            Some(precision) if choice.pad_decimals => decimal_pad_table(&choice.digit_spec, precision, ticks, family, fonts)?,
+            _ => Vec::new(),
+        };
         Ok(Labeling {
             ruler: None,
             tick_label: Some(TickLabelConfig {
@@ -309,20 +309,17 @@ fn decimal_pad_table(digit_spec: &str, precision: usize, values: &[f64], family:
 ///
 /// mode "repeat": every non-zero tick carries the magnitude word at the
 /// ruler's register ("50k", or "50K" under an authored analytic
-/// notation); zero stays bare — matching production's repeat-mode labelExpr.
+/// notation); zero stays bare.
 /// mode "anchor" (default): the anchor tick gets the word, the others the
 /// invisible reservation padding, so the column width is constant.
-/// The exact per-tick choice production's `inject_axis_numeral_expr`
-/// composes into a ladder-less axis's `labelExpr` (`vl_field_maps.py`),
-/// ported here so both the drawn label (`format_y_label`) and its gutter
-/// estimate (`estimated_quantitative_tick_labels`'s own port) measure the
+/// The exact per-tick choice of a ladder-less axis's `labelExpr`, so both the drawn label
+/// (`format_y_label`) and its gutter
+/// estimate (`estimated_quantitative_tick_labels`) measure the
 /// same string the axis actually paints: magnitude >= 1 takes `si_format`
 /// (k/M compaction); below 1 and below `SUB_UNIT_SCIENTIFIC_FLOOR` (and
 /// nonzero) takes `scientific_format`; everything else, including zero,
-/// takes the plain `format_spec` — mirrors production's
-/// `_sub_unit_guarded_format` exactly, `scientific_format` optional and
-/// all (production's own signature, even though `ResolvedTickLabel.
-/// __post_init__` guarantees it whenever `si_format` is set).
+/// takes the plain `format_spec`; `scientific_format` is optional,
+/// though it is set whenever `si_format` is.
 ///
 /// `affix` is `Some(anchored)` to wear the authored `labels.format` prefix and suffix on a
 /// nonzero tick (`anchored`: the ladder baked an anchor, which fixes the sign placement), and
@@ -366,11 +363,11 @@ pub fn format_y_label(
     total: usize,
 ) -> Result<String, String> {
     let Some(ruler) = ruler else {
-        // Non-ruler axes: production bakes `tick_label.format` only for the
+        // Non-ruler axes: `tick_label.format` is baked only for the
         // *unauthored* default ladder (plain digits, "," grouped — measured:
         // charts/line-graphs_0's revenue_trend_minimal). An author who wrote
         // their own non-SI format (e.g. `axis_y.labels.format: currency_whole` →
-        // `"$,.0f"`) gets NO `tick_label` bake at all — production's VL spec
+        // `"$,.0f"`) gets NO `tick_label` bake at all — the VL spec
         // relies on `labels.format` (`axis.format`) directly in that case
         // (measured: charts/line-graphs_2's revenue_formatted — `tick_label`
         // is `None`, `labels.format` is `"$,.0f"`, no `labelExpr`). So the
@@ -385,14 +382,14 @@ pub fn format_y_label(
         // scatter, not dead code.
         if let Some(tl) = tick_label {
             // `si_format` is a THIRD, mutually exclusive shape from the
-            // prefix/anchor/decimal-pad machinery below (`vl_field_maps.py`'s
-            // own docstring): handled first, no ladder to derive a fixed
+            // prefix/anchor/decimal-pad machinery below (the
+            // house-format docstring): handled first, no ladder to derive a fixed
             // spec from, so magnitude alone (not a baked tick position)
             // picks the register.
             if let Some(si) = tl.si_format.as_deref() {
                 let guarded = |affix| sub_unit_guarded_format(value, &tl.format, si, tl.scientific_format.as_deref(), labels_format, affix);
                 let bare = guarded(None)?;
-                // The authored affix wraps the band's digits (`_affixed_digits_expr`)
+                // The authored affix wraps the band's digits
                 // on every tick, or on the anchor alone once resolve bakes one;
                 // zero stays the bare digits.
                 let affixed_text = guarded(Some(tl.anchor_at_start.is_some()))?;
@@ -437,8 +434,8 @@ pub fn format_y_label(
             if tl.decimal_pad_table.is_empty() {
                 return Ok(text);
             }
-            // `_apply_decimal_pad`: the pad slot follows the painted text's own
-            // fractional digits (`_decimal_pad_missing_len_expr`), the anchor's
+            // The pad slot follows the painted text's own
+            // fractional digits, the anchor's
             // symbol and an authored affix included, then the ternary chain
             // selects table[i] on an exact match for i in 0..len-1 and the
             // LAST entry for everything else.
@@ -447,7 +444,7 @@ pub fn format_y_label(
         if let Some(slot) = labels_format {
             return slot.paint_tick(&active_number_locale(), value).map_err(|e| format!("labels.format: {e}"));
         }
-        // Production's default (no ruler, no explicit format) axis emits
+        // The default (no ruler, no explicit format) axis emits
         // labelExpr `format(datum.value, ",.0~f")` — render exactly that
         // spec (U+2212 minus and all), not a hand-rolled approximation.
         return ::bind::formats::locale::d3_format(",.0~f", value)
@@ -460,7 +457,7 @@ pub fn format_y_label(
     })
 }
 
-/// The entry of a baked pad table an axis label wears (`_decimal_pad_missing_len_expr`): the slot follows the painted text's own
+/// The entry of a baked pad table an axis label wears: the slot follows the painted text's own
 /// fractional digits, an affix included, and the ternary chain takes `table[i]` on an exact match for `i` below the last index and
 /// the LAST entry for everything else, a text deeper than the table was built for among them.
 pub fn axis_decimal_pad<'a>(table: &'a [String], text: &str) -> &'a str {
@@ -471,7 +468,7 @@ pub fn axis_decimal_pad<'a>(table: &'a [String], text: &str) -> &'a str {
     usize::try_from(missing).ok().filter(|missing| *missing < last).map_or(table[last].as_str(), |missing| table[missing].as_str())
 }
 
-/// `fractional_digit_count` (`numeral_scale.py:431`): the digits after the
+/// The digits after the
 /// active locale's decimal mark. Only digits count, so a trailing non-digit
 /// (an accounting `)`) does not corrupt the depth.
 pub fn count_decimals(s: &str) -> usize {

@@ -58,6 +58,7 @@ cols:
       - orgs
   - filler_text
 """
+
 _ROOMY = "charts:\n  orgs:\n    query: q\n    type: table\nrows:\n  - orgs\n"
 
 _OVERFLOW: dict[str, Case] = {
@@ -76,6 +77,7 @@ def _squeeze(height: str, mode: str = "pages") -> dict[str, Any]:
 
 
 _NAMES = [{"name": f"row_{i}", "value": i} for i in range(1, 41)]
+
 _SQUEEZED: dict[str, Case] = {
     "a 220px slot for a page of 20": (_squeeze("220px"), _NAMES),
     "a scrolling viewport shorter than its page": (_squeeze("300px", "scroll"), _NAMES),
@@ -129,8 +131,11 @@ def _align(columns: str, rows: list[dict[str, Any]]) -> Case:
 
 
 _RAGGED = [{"month": "Oct", "docs": 7}, {"month": "Nov", "docs": 1234567}]
+
 _EQUAL = [{"month": "Oct", "docs": 10}, {"month": "Nov", "docs": 20}]
+
 _LEFT = "        month: {}\n        docs:\n          align: left\n"
+
 _ALIGN: dict[str, Case] = {
     "ragged widths aligned left": _align(_LEFT, _RAGGED),
     "equal widths aligned left": _align(_LEFT, _EQUAL),
@@ -181,6 +186,7 @@ _TABLES = {
     "table_align_no_visible_effect": _ALIGN,
     "support_table_cell_overflow": _SUPPORT,
 }
+
 _CASES = [(stem, case) for stem, table in _TABLES.items() for case in sorted(table)]
 
 

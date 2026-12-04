@@ -82,9 +82,13 @@ pub fn empty() -> Diagnostic {
 
 /// A document the engine does not carry, named at its position.
 pub fn refused(line: usize, column: usize, what: &str) -> Diagnostic {
-    Diagnostic::refused(format!(
-        "{what} at line {line}, column {column} is not supported"
-    ))
+    Diagnostic::new(
+        &codes::ERR_YAML_VALUE_UNSUPPORTED,
+        [
+            ("what", Value::from(what)),
+            ("where", Value::from(format!("line {line}, column {column}"))),
+        ],
+    )
 }
 
 pub fn internal(message: &str) -> Diagnostic {

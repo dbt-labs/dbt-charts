@@ -123,10 +123,11 @@ impl CompiledBoard {
         range.map(|range| json_to_py(py, &range)).transpose()
     }
 
-    /// What validate's host checks read (queries, column refs, unbound charts, links, suppressed
-    /// warnings), as versioned JSON text.
+    /// What validate's host checks and the render shell read (queries, column refs, unbound charts,
+    /// links, suppressed warnings, the root's regional, variables, placed charts and boards), as
+    /// versioned JSON text.
     fn host_facts_json(&self, py: Python<'_>) -> PyResult<String> {
-        let facts = self.0.host_facts().map_err(|d| crate::coded_error(py, &d))?;
+        let facts = self.1.host_facts(&self.0).map_err(|d| crate::coded_error(py, &d))?;
         Ok(serde_json::to_string(&facts).expect("host facts are plain data"))
     }
 
@@ -142,6 +143,36 @@ impl CompiledBoard {
     fn document_json(&self, py: Python<'_>) -> PyResult<String> {
         let document = self.0.document().map_err(|d| crate::coded_error(py, &d))?;
         Ok(serde_json::to_string(&document).expect("the document is plain data"))
+    }
+
+    /// The root board's resolved style as JSON text: the dump a custom template reads as `style`.
+    fn style_json(&self, py: Python<'_>) -> PyResult<String> {
+        let dump = engine::style_facts::style_dump(&self.0.style).map_err(|d| crate::coded_error(py, &d))?;
+        Ok(serde_json::to_string(&dump).expect("a style dump is plain data"))
+    }
+
+    /// Each named font's fields as the layers write them, as JSON text (`registry_fonts`).
+    fn registry_fonts_json(&self) -> String {
+        serde_json::to_string(&engine::style_facts::registry_fonts(&self.0.style)).expect("fonts are plain data")
+    }
+
+    /// The dotted paths of the leaves `style_json` decides that the cascade leaves on `auto`.
+    fn style_autos(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        engine::style_facts::style_autos(&self.0.style).map_err(|d| crate::coded_error(py, &d))
+    }
+
+    /// The root board's colors as the design panel's popover shows them, as JSON text.
+    fn swatches_json(&self, py: Python<'_>) -> PyResult<String> {
+        let swatches = engine::style_facts::swatches(&self.0.style).map_err(|d| crate::coded_error(py, &d))?;
+        Ok(serde_json::to_string(&swatches).expect("swatches are plain data"))
+    }
+
+    /// The named font the slot at `path` (a style path such as `title.font`) reads where the board
+    /// writes nothing, and whether a layer on the way sets fields of the slot's own; `family` is the
+    /// chart family whose text it is, `None` for the board's. `("", False)` when none names a font.
+    #[pyo3(signature = (family, path))]
+    fn inherited_font(&self, family: Option<&str>, path: &str) -> (String, bool) {
+        engine::style_facts::inherited_font(&self.0.style, family, path)
     }
 
     /// The board's index as versioned JSON text (see [`index_text`]).
@@ -412,11 +443,44 @@ fn index(
         })
 }
 
+/// `check_fragment(files, path, text, meta, *, boards_root, today, default_theme)`: the findings, as wire
+/// dicts, of a `meta.yml` (`meta`) or a partial read on its own as a board patch: what a board built over it
+/// would refuse, its `extends:` chain resolved through `files` and its `style:` folded over the chain's theme
+/// (`default_theme` when the chain names none). `text` is the fragment as the host holds it, and `files` serves
+/// the same text at `path`. `[]` when it reads. `today` is `YYYY-MM-DD`.
+#[pyfunction]
+#[pyo3(signature = (files, path, text, meta, *, boards_root, today, default_theme))]
+fn check_fragment<'py>(
+    py: Python<'py>,
+    files: Py<PyAny>,
+    path: &str,
+    text: &str,
+    meta: bool,
+    boards_root: &str,
+    today: &str,
+    default_theme: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let path = ProjectPath::try_from(path.to_string())
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let today = migrate::parse_date(today)
+        .ok_or_else(|| PyValueError::new_err("today must be YYYY-MM-DD"))?;
+    let escaped = Escaped::default();
+    let files = HostFiles(files, &escaped);
+    let found = py.detach(|| {
+        normalize::fragment_wire(&files, boards_root, &path, text, meta, today, default_theme)
+    });
+    if let Some(interrupt) = escaped.take() {
+        return Err(interrupt);
+    }
+    json_to_py(py, &found)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(index, m)?)?;
     m.add_class::<CompiledBoard>()?;
     m.add_class::<PyFocus>()?;
     m.add_function(wrap_pyfunction!(compile, m)?)?;
+    m.add_function(wrap_pyfunction!(check_fragment, m)?)?;
     m.add("CompileError", m.py().get_type::<CompileError>())?;
     Ok(())
 }

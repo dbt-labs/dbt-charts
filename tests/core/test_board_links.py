@@ -286,35 +286,6 @@ class TestRewriteBoardLinks:
 
 
 # ---------------------------------------------------------------------------
-# Context variable integration
-# ---------------------------------------------------------------------------
-
-
-class TestLinkContextVar:
-    """Test the contextvars-based link context."""
-
-    def test_get_returns_none_by_default(self) -> None:
-        from dbt_charts.core.render.board_links import (
-            get_link_context,
-            set_link_context,
-        )
-
-        set_link_context(None)
-        assert get_link_context() is None
-
-    def test_set_and_get(self) -> None:
-        from dbt_charts.core.render.board_links import (
-            get_link_context,
-            set_link_context,
-        )
-
-        ctx = LinkContext(root="/charts", current_board_slug="x")
-        set_link_context(ctx)
-        assert get_link_context() is ctx
-        set_link_context(None)  # cleanup
-
-
-# ---------------------------------------------------------------------------
 # Uniform root: dashboard and system-view links share the same root segment
 # ---------------------------------------------------------------------------
 

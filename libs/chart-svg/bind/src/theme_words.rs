@@ -1,5 +1,4 @@
-//! The words a theme leaves on `auto`, in the board language (`_bake_theme_words`,
-//! `compile/resolve/style/board.py`).
+//! The words a theme leaves on `auto`, in the board language.
 
 use board_model::style::board::PlaceholderStyle;
 use board_model::style::style::Style;

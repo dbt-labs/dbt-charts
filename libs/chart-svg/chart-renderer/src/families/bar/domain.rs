@@ -19,10 +19,9 @@ use super::{BAND_LABEL_LEADING, BarResolved, BarStyle, CHROME_PX, NORMALIZE_QUAR
 
 /// The order a categorical band domain renders in.
 ///
-/// Mirrors what production's bar emitter pins on the categorical encoding
-/// (`emitters/bar.py`, `_emit_horizontal` and `_emit_vertical`):
+/// What the bar emitter pins on the categorical encoding:
 ///
-/// | orientation | authored sort | color channel | production pins           | order       |
+/// | orientation | authored sort | color channel | the engine pins           | order       |
 /// |-------------|---------------|----------------|---------------------------|-------------|
 /// | any         | present       | any            | `{field, order}`          | `Field`     |
 /// | horizontal  | none          | none           | `{field, order: desc}`    | `ValueDesc` |
@@ -30,28 +29,22 @@ use super::{BAND_LABEL_LEADING, BarResolved, BarStyle, CHROME_PX, NORMALIZE_QUAR
 /// | horizontal  | none          | any, `y_start` | `sort: null`              | `Query`     |
 /// | vertical    | none          | any            | `sort: null`              | `Query`     |
 ///
-/// `Field` is `x_domain_order` (`core/utils.py`) folded with `bar_sort_op`'s
-/// verdict (`SortAggregate::Sum` for a stacked bar sorted by its own measure,
-/// `Min` for every other sort), and a category with no value for the sort
-/// field keeps its first-occurrence position after the ranked ones. One deliberate
-/// divergence: under `Min` a sort value that is present but not a JSON number
-/// is refused, where production compares strings and dates natively; under
-/// `Sum` a numeric string parses and any other non-number is refused, where
-/// production reads it as no value — the same refusal the `ValueDesc` arm
-/// applies to the value field. The
-/// vertical arm's chronological override for an ISO-date-looking domain
-/// still runs after `Field`, so an authored sort on such a domain is
+/// `Field` is the x domain order folded with `bar_sort_op`'s verdict (`SortAggregate::Sum` for a
+/// stacked bar sorted by its own measure, `Min` for every other sort), and a category with no value
+/// for the sort field keeps its first-occurrence position after the ranked ones. One deliberate
+/// divergence: under `Min` a sort value that is present but not a JSON number is refused, where
+/// the engine compares strings and dates natively; under `Sum` a numeric string parses and any
+/// other non-number is refused, where the engine reads it as no value — the same refusal the
+/// `ValueDesc` arm applies to the value field. The vertical arm's chronological override for an
+/// ISO-date-looking domain still runs after `Field`, so an authored sort on such a domain is
 /// clobbered there — pre-existing, no corpus case authors one.
 ///
-/// The unauthored cells but one are `sort: null`, which Vega-Lite reads as
-/// "keep first-occurrence row order" — `_emit_vertical` spreads
-/// `chart_sort_to_vl(chart.sort)` into the encoding, and that is `None`
-/// whenever nothing is authored; `_emit_horizontal` sets the literal for a
-/// colored bar since #8214. There is no alphabetical cell: VL's ascending
-/// default only applies when the key is ABSENT, and production never leaves
-/// it absent. Wide horizontal bars also pin `sort: null` in production; this
-/// renderer refuses a wide payload outright before either arm (see the
-/// `wide_measures` check in `render`), so no wide domain reaches here.
+/// The unauthored cells but one are `sort: null`, which Vega-Lite reads as "keep first-occurrence
+/// row order" — an unauthored sort is `None`, and a colored horizontal bar sets the literal since
+/// #8214. There is no alphabetical cell: VL's ascending default only applies when the key is
+/// ABSENT, and it is never left absent. Wide horizontal bars also pin `sort: null`; this renderer
+/// refuses a wide payload outright before either arm (see the `wide_measures` check in `render`),
+/// so no wide domain reaches here.
 #[derive(Clone, Copy)]
 pub(super) enum CatOrder<'a> {
     Query,
@@ -155,26 +148,20 @@ pub(super) fn niced_rail_domain(ax_y: &AxisStyle, domain_max: f64) -> (f64, Vec<
     (max, ax_y.tick_values.iter().copied().filter(|&tv| tv <= max + eps).collect())
 }
 
-/// The horizontal stacked bar's endpoint-label rail as production composes
-/// it: a vconcat (`translate.py` `_wrap_vconcat_label_rail`) of a
-/// `endpoint_labels.height`-tall text pane above the chart pane, root
-/// `spacing` = `label_offset`, both panes sharing the x scale and shrunk
-/// by the probe overshoot (`_correct_concat_overshoot`) — the chart pane
-/// gives up the vertical chrome, both give up the horizontal.
+/// The horizontal stacked bar's endpoint-label rail as the engine composes it: a vconcat of a
+/// `endpoint_labels.height`-tall text pane above the chart pane, root `spacing` = `label_offset`,
+/// both panes sharing the x scale and shrunk by the probe overshoot — the chart pane gives up the
+/// vertical chrome, both give up the horizontal.
 ///
-/// Vega's concat layout places the chart pane at the rail's bottom +
-/// spacing − the pane's own top ink, and the rail's text at the pane's
-/// mid-height with `baseline: bottom` — drawn at `round(−0.21·fs)` above
-/// that anchor (vega-scenegraph's text offset) with ink from
-/// `round(0.8·fs)` above the drawn baseline, so a tall enough font
-/// overhangs the pane top (probe-pinned: 1px at 11px in a 20px rail, 3px
-/// at 12–13px, 4px at 14px; none at ≤10px or in a 24px rail). The rail
-/// mark carries `series_label`'s own font props — `translate.py`'s
-/// `_wrap_vconcat_label_rail` stamps `label_mark_font_props` onto the
-/// vconcat text mark, same as the vertical rail's pane already does — so
-/// `fs` here is `series_label.font_size`, not the board's text-mark
-/// default (an authored value-label size is gated to the legacy margins
-/// in `use_top_rail` and never reaches this arm).
+/// Vega's concat layout places the chart pane at the rail's bottom + spacing − the pane's own top
+/// ink, and the rail's text at the pane's mid-height with `baseline: bottom` — drawn at
+/// `round(−0.21·fs)` above that anchor (vega-scenegraph's text offset) with ink from
+/// `round(0.8·fs)` above the drawn baseline, so a tall enough font overhangs the pane top
+/// (probe-pinned: 1px at 11px in a 20px rail, 3px at 12–13px, 4px at 14px; none at ≤10px or in a
+/// 24px rail). The rail mark carries `series_label`'s own font props — `label_mark_font_props` is
+/// stamped onto the vconcat text mark, same as the vertical rail's pane already does — so `fs` here
+/// is `series_label.font_size`, not the board's text-mark default (an authored value-label size is
+/// gated to the legacy margins in `use_top_rail` and never reaches this arm).
 pub(super) fn top_rail(style: &BarStyle) -> ::layout::plot::top_rail::RailStrip {
     ::layout::plot::top_rail::RailStrip::new(
         style.endpoint_labels.height,
@@ -258,29 +245,22 @@ pub(super) fn value_domain_and_ticks(
     ax_y: &AxisStyle,
     stack: &str,
     stacked_domain_max: Option<f64>,
-    // The unauthored `nice` default genuinely differs by orientation for
-    // the non-stacked, unbaked (no rung) shape — production's own two
-    // emitters disagree on purpose. Vertical's `bar_zero` branch
-    // (`emitters/bar.py:1083-1096`) always emits an explicit `{"nice":
-    // False, "zero": True}` when `zero_anchor_floor` finds no rung
-    // (empty `tick_values`) — reachable both for an independent-scale
-    // facet panel's own per-panel ladder and for a single-chart unbaked
-    // right-axis bar whenever `ax_y.ticks.count` is `None`
-    // (`compile/resolve/chart/_domain.py` ~405 leaves ticks unbaked
-    // there too). Horizontal's own branch (`emitters/bar.py:1517-1533`, its own
-    // comment: "No `nice: False` companion here, unlike y_zero_scale and
-    // the vertical branch... its domain has always been nice-rounded")
-    // never pins a ladder-less floor at all, so Vega-Lite's own "nice a
+    // The unauthored `nice` default genuinely differs by orientation for the non-stacked, unbaked
+    // (no rung) shape — the two orientations disagree on purpose. Vertical's `bar_zero` branch
+    // always emits an explicit `{"nice": False, "zero": True}` when `zero_anchor_floor` finds no
+    // rung (empty `tick_values`) — reachable both for an independent-scale facet panel's own
+    // per-panel ladder and for a single-chart unbaked right-axis bar whenever `ax_y.ticks.count` is
+    // `None` (resolve leaves ticks unbaked there too). Horizontal's own branch (its domain has
+    // always been nice-rounded) never pins a ladder-less floor at all, so Vega-Lite's own "nice a
     // linear scale with no domain bound" default stays live — pinned by
-    // `unbaked_value_axis_takes_vega_lite_defaults`
-    // (`quick-guide_7/revenue_by_month`'s own real shape).
+    // `unbaked_value_axis_takes_vega_lite_defaults` (`quick-guide_7/revenue_by_month`'s own real
+    // shape).
     vertical: bool,
     // A ranged bar's `y_start` column: its values join the axis's data extent
     // and the resolver's baked floor becomes the domain's low end.
     start_field: Option<&str>,
-    // A centered stack with a visible rail has its main pane's domain
-    // overwritten with `[0, max total]` (`endpoint_labels.py`), so an authored
-    // pair never reaches Vega and the scale is not niced.
+    // A centered stack with a visible rail has its main pane's domain overwritten with `[0, max
+    // total]`, so an authored pair never reaches Vega and the scale is not niced.
     rail_pins_domain: bool,
 ) -> Result<(f64, f64, Vec<f64>), String> {
     // A centered stack shares the zero stack's extent and ladder; only its
@@ -312,14 +292,13 @@ pub(super) fn value_domain_and_ticks(
         .iter()
         .flat_map(|row| [Some(val_field), start_field].into_iter().flatten().filter_map(|f| row_num(row, f)))
         .fold(if start_field.is_some() { f64::NEG_INFINITY } else { 0.0 }, f64::max);
-    // No baked ladder: production emits no `domainMax` for a non-stacked
+    // No baked ladder: the engine emits no `domainMax` for a non-stacked
     // axis (`apply_domain_headroom_bounds` with a `None` domain_max), so
     // Vega's domain is the data max itself — the headroom only ever reaches
     // Vega inside a baked `domain_max`.
     let unbaked = ax_y.tick_values.is_empty();
     let domain_max = if stack == "zero" {
-        // `emitters/bar.py`: a stack with no baked total takes its domain top
-        // from the baked ladder's last rung.
+        // A stack with no baked total takes its domain top from the baked ladder's last rung.
         stacked_domain_max.or(ax_y.tick_values.last().copied()).ok_or(
             "bar: stack=\"zero\" with no baked stacked_domain_max — \
              resolve() should always supply one for a real chart",
@@ -353,7 +332,7 @@ pub(super) fn value_domain_and_ticks(
         None => unbaked && !bound_emitted,
     };
     // Vega nices both ends of a stacked extent that holds a negative running
-    // sum (production paints a −400 floor over a −300 sum).
+    // sum (the engine paints a −400 floor over a −300 sum).
     let stack_floor = if stack == "zero" && !centered {
         stack_reach(rows, cat_field, val_field).0
     } else if stack == "none" && unbaked && start_field.is_none() {
@@ -403,24 +382,17 @@ pub(super) fn value_domain_and_ticks(
         crate::families::cartesian::unbaked_ticks(ax_y, nice_floor, domain_max, count)
     };
 
-    // Zero-anchored negative floor (`tick_values.py::zero_anchor_domain_floor`,
-    // `emitters/bar.py`'s horizontal-arm `floor_ticks[0]` bake / the
-    // vertical arm's `bar_zero` branch — the identical law on both
-    // orientations): the domain floor is the COMPUTED ladder's first rung,
-    // never an authored `scale.values` list (a stated set of tick
-    // positions, not a domain-bounds guarantee — an authored ladder's
-    // first entry could sit above the data minimum and silently clip it).
-    // `ticks` here is already that computed ladder whenever the axis
-    // carries a baked one; an unbaked axis keeps the legacy 0.0 floor
-    // (no corpus case needs a negative floor on an uncounted axis).
-    // Production only pins this floor when the scale's `zero` is not
-    // `False` (`emitters/bar.py:1297`'s `x_enc["scale"].get("zero") is not
-    // False` guard) — a non-stacked `zero: false` (zoomed) axis instead
-    // takes the ZOOMED `ay.domain_min` `apply_domain_headroom_bounds`
-    // already baked, unconditionally, ahead of the floor pin. No corpus
-    // case authors `axis_y.scale.continuous.zero: false` on a horizontal
-    // bar; refuse rather than apply the zero-anchored law outside its
-    // stated precondition.
+    // Zero-anchored negative floor (the horizontal arm's `floor_ticks[0]` bake and the vertical
+    // arm's `bar_zero` branch — the identical law on both orientations): the domain floor is the
+    // COMPUTED ladder's first rung, never an authored `scale.values` list (a stated set of tick
+    // positions, not a domain-bounds guarantee — an authored ladder's first entry could sit above
+    // the data minimum and silently clip it). `ticks` here is already that computed ladder whenever
+    // the axis carries a baked one; an unbaked axis keeps the legacy 0.0 floor (no corpus case
+    // needs a negative floor on an uncounted axis). This floor is only pinned when the scale's
+    // `zero` is not `False` — a non-stacked `zero: false` (zoomed) axis instead takes the ZOOMED
+    // `ay.domain_min` `apply_domain_headroom_bounds` already baked, unconditionally, ahead of the
+    // floor pin. No corpus case authors `axis_y.scale.continuous.zero: false` on a horizontal bar;
+    // refuse rather than apply the zero-anchored law outside its stated precondition.
     let authored_ladder = ax_y.scale.get("values").is_some_and(|v| !v.is_null());
     let neg_floor = nice_floor;
     let domain_min = if let (Some(_), Some(baked_floor)) = (start_field, ax_y.domain_min) {
@@ -449,16 +421,15 @@ pub(super) fn value_domain_and_ticks(
         // Vega's stackZero law (`vega-transforms/Stack.js`): a stacked axis
         // with no pinned floor fits it to the DATA's own negative extent —
         // the most negative per-category running sum — no headroom, and niced
-        // only on an authored `scale.nice` (production emits neither a
+        // only on an authored `scale.nice` (the engine emits neither a
         // `domainMin` nor a nice hint for this shape; `y_zero_scale` only pins `domainMin` when
         // `scale.continuous.zero` is literally `true` AND a ladder was baked
         // to take the floor from). An unbaked axis has no ladder to pin from,
         // so `zero: true` only adds 0 to an extent that already holds it.
         neg_floor
     } else if let Some(baked_floor) = ax_y.domain_min.filter(|_| stack == "none" && !unbaked) {
-        // `apply_domain_headroom_bounds` lays the baked floor over the
-        // ladder-derived `domainMin` (`emitters/bar.py:1204`): the ladder's
-        // bottom rung is the nice-rounded far edge, not the domain.
+        // `apply_domain_headroom_bounds` lays the baked floor over the ladder-derived `domainMin`:
+        // the ladder's bottom rung is the nice-rounded far edge, not the domain.
         baked_floor
     } else if !unbaked && !authored_ladder {
         ticks.first().copied().unwrap_or(0.0)
@@ -500,17 +471,14 @@ pub(super) fn value_domain_and_ticks(
     Ok((domain_min, domain_max, ticks))
 }
 
-/// The measure domain an authored `scale.continuous.domain` pins, and the
-/// baked ladder inside it. The authored pair reaches Vega verbatim
-/// (`_emit_vertical`'s `authored_domain` branch emits `scale.domain`;
-/// `_emit_horizontal` forwards it through `emit_resolved_scale_vl`), and
-/// resolve leaves `domain_min`/`domain_max`/headroom unbaked whenever one is
-/// authored — `nice` is the one term that still applies, only when the
-/// author asked for it (`configureDomain`, `vega.js:21556-21559`, `nice(null)`
-/// = d3's count 10). The axis draws the baked ladder's rungs that land inside
-/// the domain (`validTicks`, `vega.js:14547-14572`); an axis with no baked
-/// ladder takes d3's ticks over the domain at Vega-Lite's `tickCount`
-/// (`unbaked_rungs` re-derives them once the extent is known).
+/// The measure domain an authored `scale.continuous.domain` pins, and the baked ladder inside it.
+/// The authored pair reaches Vega verbatim (emitted as `scale.domain` on both orientations), and
+/// resolve leaves `domain_min`/`domain_max`/headroom unbaked whenever one is authored — `nice` is
+/// the one term that still applies, only when the author asked for it (`configureDomain`,
+/// `vega.js:21556-21559`, `nice(null)` = d3's count 10). The axis draws the baked ladder's rungs
+/// that land inside the domain (`validTicks`, `vega.js:14547-14572`); an axis with no baked ladder
+/// takes d3's ticks over the domain at Vega-Lite's `tickCount` (`unbaked_rungs` re-derives them
+/// once the extent is known).
 ///
 /// A descending pair keeps its order and inverts the axis: the bars hang from
 /// the zero rule at the plot top. A plain horizontal bar axis reaches 0
@@ -535,7 +503,7 @@ pub(super) fn authored_domain_and_ticks(ax_y: &AxisStyle, keeps_pair: bool, lo: 
 }
 
 /// An authored pair that pins one value gives the value scale no extent: every
-/// bar's two ends land on the same pixel, and production raises
+/// bar's two ends land on the same pixel, and the engine raises
 /// `ERR-CHART-PAINTED-NO-MARKS` once a bar has a nonzero value to draw.
 pub(super) fn collapsed_authored_domain(ax_y: &AxisStyle, rows: &[serde_json::Map<String, Value>], val_field: &str) -> bool {
     ax_y.authored_continuous_domain().is_some_and(|(lo, hi)| {
@@ -551,10 +519,10 @@ pub(super) fn stack_reach(rows: &[serde_json::Map<String, Value>], cat_field: &s
     piles.into_iter().fold((0.0, 0.0), |(lo, hi), (start, end)| (lo.min(start), hi.max(end)))
 }
 
-/// Port of `_stacked_midpoints` (features/endpoint_labels.py), default stack order only (this renderer refuses
-/// authored stack orders at the dispatch gate): [`::bind::stack::Stack::rail_anchors`], each series at its own last
-/// column carrying a value. A series with no value anywhere anchors zero-height at the domain's last column (its
-/// label must still appear: the rail replaces the legend).
+/// Port of stacked midpoints, default stack order only (this renderer refuses authored stack
+/// orders at the dispatch gate): [`::bind::stack::Stack::rail_anchors`], each series at its own
+/// last column carrying a value. A series with no value anywhere anchors zero-height at the
+/// domain's last column (its label must still appear: the rail replaces the legend).
 pub(super) fn stacked_rail_anchors(
     cat_domain: &[String],
     series_order: &[String],
@@ -604,9 +572,9 @@ pub(super) fn stacked_rail_anchors(
         .collect())
 }
 
-/// A grouped bar's rail anchors (`endpoint_labels.py`'s non-stacked branch): each series at its own last
-/// non-null value, in the order the series first appear, and the bounds the cascade packs into: the authored
-/// domain, else the raw data extent (`_y_domain`).
+/// A grouped bar's rail anchors: each series at its own last non-null value, in the order the
+/// series first appear, and the bounds the cascade packs into: the authored domain, else the raw
+/// data extent.
 pub(super) fn grouped_rail_anchors(
     rows: &[serde_json::Map<String, Value>],
     cat_domain: &[String],
@@ -637,7 +605,7 @@ pub(super) fn grouped_rail_anchors(
 
 /// Sum of `val_field` across all series, per category — the stacked total a
 /// `stack = "normalize"` segment divides into — the same group total the
-/// production tooltip bakes per category.
+/// the engine tooltip bakes per category.
 pub(super) fn category_totals(
     rows: &[serde_json::Map<String, Value>],
     cat_field: &str,
@@ -655,8 +623,8 @@ pub(super) fn category_totals(
 impl BarResolved {
     /// resolve's `stacked_domain_max` over `rows`: the tallest positive pile across the panels'
     /// categories, widened to the annotations' base-axis values, with the axis headroom applied
-    /// (`bar.py`, `stacked_totals_max` and `apply_headroom`). `None` when no pile is positive:
-    /// resolve then bakes no domain top and the scale fits itself.
+    /// (`stacked_totals_max` and `apply_headroom`). `None` when no pile is positive: resolve then
+    /// bakes no domain top and the scale fits itself.
     pub(super) fn stacked_domain_top(&self, rows: &[serde_json::Map<String, Value>]) -> Option<f64> {
         let mut piles: HashMap<Vec<String>, f64> = HashMap::new();
         for row in rows {
@@ -672,7 +640,7 @@ impl BarResolved {
     }
 }
 
-/// `_stacked_y_domain`'s `y_domain_max` for a `zero`/`center` stack: the
+/// stacked y domain's `y_domain_max` for a `zero`/`center` stack: the
 /// tallest category total, with no headroom and no nice. The one value the
 /// domain pin, the rail midpoints and the centered segments all read.
 pub(super) fn tallest_total(totals: &HashMap<String, f64>) -> f64 {
@@ -724,7 +692,7 @@ pub(super) fn base_series(series: &str) -> &str {
     series.split(TIER_SEP).next().expect("a split yields a part")
 }
 
-/// A category's series in the order production paints them: its `>= 0` layer, then its `< 0` one, which a
+/// A category's series in the order the engine paints them: its `>= 0` layer, then its `< 0` one, which a
 /// normalized stack lays over the first.
 pub(super) fn layered_by_sign<'a>(
     order: &'a [String],
@@ -764,7 +732,7 @@ pub(super) fn tier_depths(data_map: &HashMap<(String, String), f64>) -> HashMap<
     depths
 }
 
-/// `order` with each series followed by the tiers stacked over it, the order production stacks a bucket's rows in.
+/// `order` with each series followed by the tiers stacked over it, the order the engine stacks a bucket's rows in.
 pub(super) fn with_tiers(order: &[String], depths: &HashMap<String, usize>) -> Vec<String> {
     order.iter().flat_map(|series| (0..=depths.get(series).copied().unwrap_or(0)).map(|tier| tier_name(series, tier))).collect()
 }
@@ -845,7 +813,7 @@ impl Extras {
 }
 
 /// The dates a time axis's tooltips name: a row floored to its bucket keeps the date it carried, which
-/// production's header formats and whose stack its total sums.
+/// the engine's header formats and whose stack its total sums.
 pub(super) struct RawX {
     pub(super) header: HashMap<(String, String), String>,
     pub(super) total: HashMap<String, f64>,

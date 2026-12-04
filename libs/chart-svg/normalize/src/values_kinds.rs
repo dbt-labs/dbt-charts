@@ -1,4 +1,4 @@
-//! `validate/values.py`: every column of an inline values query declares one kind, as
+//! Every column of an inline values query declares one kind, as
 //! `column_types.literal_schema` reads it off the literals.
 
 use crate::chart_checks::Patch;
@@ -33,6 +33,14 @@ fn kind((v, node): Cell) -> &'static str {
         Value::Array(_) => "list",
         Value::Object(_) => "struct",
         Value::Null => unreachable!("nulls are filtered before a kind is read"),
+    }
+}
+
+/// A YAML boolean key as Python prints it.
+fn python_bool(text: &str) -> String {
+    match text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("yes") || text.eq_ignore_ascii_case("on") {
+        true => "True".to_string(),
+        false => "False".to_string(),
     }
 }
 
@@ -86,6 +94,22 @@ fn check(path: &str, values: &[Cell]) -> Result<Value, Diagnostic> {
             Ok(json!({"kind": kind, "element": element, "fields": null}))
         }
         "struct" => {
+            let keys = values.iter().filter_map(|(_, node)| match &(*node)?.kind {
+                Kind::Map(map) => Some(map.values()),
+                _ => None,
+            });
+            if let Some(entry) = keys.flatten().find(|e| e.key_kind != yaml::KeyKind::Str) {
+                let (shown, name) = match entry.key_kind {
+                    yaml::KeyKind::Int => (entry.key_text.clone(), "int"),
+                    yaml::KeyKind::Float => (entry.key_text.clone(), "float"),
+                    yaml::KeyKind::Bool => (python_bool(&entry.key_text), "bool"),
+                    _ => ("None".to_string(), "NoneType"),
+                };
+                return Err(diag::err_result_column_type(
+                    column,
+                    format!("{where_}has the key {shown} of type {name}; keys must be text"),
+                ));
+            }
             let mut names: Vec<&String> = Vec::new();
             for (v, _) in values {
                 for k in v.as_object().into_iter().flat_map(|o| o.keys()) {

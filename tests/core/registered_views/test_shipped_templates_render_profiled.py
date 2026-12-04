@@ -17,6 +17,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.registered_views.render_pipeline import (
@@ -249,15 +250,13 @@ def test_column_view_profile_query_projects_the_panel_columns() -> None:
     projection there is invisible to the HTML smoke test above — pin the
     template shape instead: the `profile` schema query projects exactly the
     keys its table styles."""
-    from dbt_charts.core.registered_views.expander import expand_registered_view
+    from dbt_charts.core.registered_views.expander import render_registered_view_yaml
     from dbt_charts.core.registered_views.loader import load_builtin_registry
     from dbt_charts.core.registered_views.router import RouteRouter
 
     match = RouteRouter(load_builtin_registry()).match("/inspector/wh/main/orders/id/")
     assert match is not None
-    board = expand_registered_view(match, query_results={})
-    assert board.queries is not None and board.charts is not None
-    profile = board.queries["profile"]
-    detail = board.charts["profile_detail"]
-    assert detail.style is not None and detail.style.columns is not None
-    assert list(profile.fields or []) == list(detail.style.columns)
+    board = yaml.safe_load(render_registered_view_yaml(match, query_results={}))
+    profile = board["queries"]["profile"]
+    detail = board["charts"]["profile_detail"]
+    assert list(profile["fields"]) == list(detail["style"]["columns"])

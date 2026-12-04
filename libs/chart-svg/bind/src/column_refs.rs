@@ -1,6 +1,6 @@
 //! A chart's column references and the columns its query returned: each reference takes the result's
-//! own spelling (`dbt_charts/core/compile/column_match.py`'s `match_column`), and a chart naming none
-//! of its channels binds the result's columns by position (`resolve/chart/positional.py`'s
+//! own spelling (`dbt_charts/core/query/column_match.py`'s `match_column`), and a chart naming none
+//! of its channels binds the result's columns by position (Python's
 //! `bind_channels`). Both run on the bound row's columns, in query order.
 
 use diagnostic::{diag, py_str_repr, Diagnostic};

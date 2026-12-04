@@ -851,9 +851,8 @@ def _checkout_board_lines(project: FilesystemProject) -> list[str]:
     agent reads this section on every `status` call, and pydantic/YAML
     error text can run to several lines and a URL.
     """
-    # Lazy: agent_api.boards imports core.compile at its own top level,
-    # which `dct cloud` must not pull in at module-import time -- `cli.main`
-    # loads every command module eagerly to build the Typer tree.
+    # Lazy: `cli.main` loads every command module eagerly to build the Typer
+    # tree, and `dct cloud` must not pull in agent_api.boards at import time.
     from dbt_charts.agent_api.boards import list_boards
 
     result = list_boards(project)

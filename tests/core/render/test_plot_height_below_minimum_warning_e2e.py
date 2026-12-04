@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -63,12 +62,8 @@ queries:
 
 
 def _codes(board: str) -> list[str]:
-    result = compile(board)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
-    return [
-        w.code for w in render(result.board, run.ctx, run.ledger, format="svg").warnings
-    ]
+    run = Run(board, env=scripted_env(ScriptedBackend(_ROWS)))
+    return [w.code for w in render(run.ctx, run.ledger, format="svg").warnings]
 
 
 _STARVED: list[Any] = [

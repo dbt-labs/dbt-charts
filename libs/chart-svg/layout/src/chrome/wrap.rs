@@ -3,7 +3,7 @@
 
 use crate::plot::bars::CHROME_PX;
 
-/// `wrap_axis_title` (`emitters/_cartesian.py`): an axis title wraps to at most two lines inside its budget, `extent`
+/// An axis title wraps to at most two lines inside its budget, `extent`
 /// less the chrome its `panels` share. `measure` is the width at the weight the title paints, raw advances. A word wider
 /// than the budget is ellipsized first: a split word is wrong output in a title. Returns the lines and whether authored
 /// text was cut (such a word, or a third line).
@@ -18,7 +18,7 @@ pub fn wrap_axis_title(text: &str, extent: f64, panels: f64, measure: &dyn Fn(&s
     Ok((fitted.lines, fitted.cut || words != authored))
 }
 
-/// `WARN-AXIS-TITLE-TRUNCATED`: production's `record_text_truncation(chart_id, "axis_title", text, authored_field)`.
+/// `WARN-AXIS-TITLE-TRUNCATED` for an axis title the wrap cut.
 pub fn axis_title_truncated(chart_id: &str, authored_field: &str, text: &str) -> diagnostic::Diagnostic {
     diagnostic::Diagnostic::new(
         &diagnostic::codes::WARN_AXIS_TITLE_TRUNCATED,

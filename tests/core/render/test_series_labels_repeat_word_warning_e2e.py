@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 import yaml
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import Diagnostic
 from dbt_charts.core.render import render
 
@@ -184,10 +183,8 @@ def _warnings(fields: dict[str, Any], rows: list[dict[str, Any]]) -> list[Diagno
         "rows": ["c"],
         "width": 600,
     }
-    result = compile(yaml.safe_dump(board))
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(yaml.safe_dump(board), env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None and rendered.output
     return [w for w in rendered.warnings if w.code == _CODE]
 

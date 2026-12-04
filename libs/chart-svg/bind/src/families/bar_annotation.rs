@@ -1,5 +1,5 @@
-//! A bar's rules, bands and notes baked into [`bound::Annotation`] (production's
-//! `resolve/chart/_annotations.py` for a bar, vertical or horizontal): the category x is a slot per band, the
+//! A bar's rules, bands and notes baked into [`bound::Annotation`] (the engine's
+//! `resolve_annotations` for a bar, vertical or horizontal): the category x is a slot per band, the
 //! `y` the measure on either axis. The shapes the engine's layout does not follow yet refuse by name here.
 
 use board_model::chart::{BarChart, Columns};
@@ -33,7 +33,7 @@ pub struct Plotted<'a> {
     pub(crate) time_x: Option<&'a [Option<Pos>]>,
     /// Where each row sits when the x draws on a continuous number scale (`bar/continuous.rs`).
     pub(crate) number_x: Option<&'a [Option<Pos>]>,
-    /// The dates stand on the point scale value labels give them: production still reads them as a time axis (`vertical.rs`: `time`).
+    /// The dates stand on the point scale value labels give them: the engine still reads them as a time axis (`vertical.rs`: `time`).
     pub(crate) on_point: bool,
     pub x_field: &'a str,
     pub y_field: &'a str,
@@ -63,9 +63,9 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
     if plotted.time_x.is_none() && plotted.number_x.is_none() && plotted.x_type == ChannelType::Quantitative && chart.annotations.iter().any(places_a_number_on_x) {
         return Err(err_annotation_unsupported(plotted.placed.public_id, "numeric-x category-axis bar"));
     }
-    // A category is the cell's `str()` (`_annotations.py`: `str(cell)`), so a null reads `None` and a boolean `True`, where a
+    // A category is the cell's `str()` (`str(cell)`), so a null reads `None` and a boolean `True`, where a
     // band is keyed by its Vega text (`row_str`): the slot is the band the row stands in.
-    // A date x on a band reads each row's date as a time x does (`_annotations.py`: `_x_days`), so a date anchor, a range, a computed
+    // A date x on a band reads each row's date as a time x does, so a date anchor, a range, a computed
     // `min()`/`max()` and a trend's samples are dates the layout places by interpolating over the bands' own days. A row whose x
     // reads as no date stands in no band and anchors nothing.
     let dated_band = plotted.time_x.is_none() && plotted.number_x.is_none() && plotted.x_type == ChannelType::Temporal;
@@ -103,7 +103,7 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
     let categories: Vec<String> = points.iter().map(|point| point.cell.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let coloring = plotted.color.filter(|_| wide_measures.is_empty()).map(|(field, _, palette, scales)| annotation::Coloring { rows: plotted.dataset, field, palette, scales });
     let ink = if wide_measures.is_empty() { annotation::SeriesInk::of(plotted.placed, coloring)? } else { annotation::SeriesInk::wide(plotted.placed)? };
-    // A computed anchor reads its own panel's rows (`_scopes`); a panel's key is its facet values as production's `_panel_key` writes them.
+    // A computed anchor reads its own panel's rows; a panel's key is its facet values.
     let panel_points = plotted
         .panels
         .iter()
@@ -191,7 +191,7 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
             }
         }
     }
-    // Production resolves every annotation first, then draws none over a vertical bar on a time axis (`vertical.rs`); the
+    // The engine resolves every annotation first, then draws none over a vertical bar on a time axis (`vertical.rs`); the
     // horizontal one never gets here.
     if plotted.time_x.is_some() || plotted.on_point {
         return Err(err_annotation_unsupported(plotted.placed.public_id, "time-axis bar"));

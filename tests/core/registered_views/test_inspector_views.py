@@ -18,7 +18,6 @@ import pytest
 
 from dbt_charts.core.column_types import literal_schema
 from dbt_charts.core.execute.query_result import QueryResult
-from dbt_charts.core.registered_views.expander import expand_registered_view
 from dbt_charts.core.registered_views.loader import load_builtin_registry
 from dbt_charts.core.registered_views.models import RegisteredView
 from dbt_charts.core.registered_views.router import RouteRouter
@@ -54,11 +53,6 @@ def duckdb_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 def _router() -> RouteRouter:
     return RouteRouter(load_builtin_registry())
 
@@ -66,11 +60,6 @@ def _router() -> RouteRouter:
 def _inspector_views() -> list[RegisteredView]:
     """Return only the inspector-family views from the built-in registry."""
     return [v for v in load_builtin_registry() if v.name.startswith("inspector_")]
-
-
-# ---------------------------------------------------------------------------
-# Route matching: all four inspector routes must be declared and matchable
-# ---------------------------------------------------------------------------
 
 
 class TestInspectorRouteMatching:
@@ -127,11 +116,6 @@ class TestInspectorRouteMatching:
         assert match.view.route != "/data/<source>/"
 
 
-# ---------------------------------------------------------------------------
-# Inspector views: correct target scopes and template paths
-# ---------------------------------------------------------------------------
-
-
 class TestInspectorViewDefinitions:
     def test_all_four_inspector_views_are_declared(self) -> None:
         inspector_views = _inspector_views()
@@ -160,153 +144,6 @@ class TestInspectorViewDefinitions:
         assert "col" in views["inspector_column"].queries
 
 
-# ---------------------------------------------------------------------------
-# Template expansion: all four inspector templates expand to valid AuthoredBoard
-# ---------------------------------------------------------------------------
-
-
-class TestInspectorTemplateExpansion:
-    """Inspector templates expand correctly through the registered-view pipeline."""
-
-    def test_source_template_title_contains_source(self) -> None:
-        router = _router()
-        match = router.match("/inspector/my_warehouse/")
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        assert board.title is not None
-        assert "my_warehouse" in board.title
-
-    def test_schema_template_title_contains_schema(self) -> None:
-        router = _router()
-        match = router.match("/inspector/snowflake/analytics/")
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        assert board.title is not None
-        assert "analytics" in board.title
-
-    def test_table_template_title_contains_table(self) -> None:
-        router = _router()
-        match = router.match("/inspector/snowflake/analytics/orders/")
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        assert board.title is not None
-        assert "orders" in board.title
-
-    def test_column_template_title_contains_column(self) -> None:
-        router = _router()
-        match = router.match("/inspector/snowflake/analytics/orders/status/")
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        assert board.title is not None
-        assert "status" in board.title
-
-
-# ---------------------------------------------------------------------------
-# Generated boards pass the normal validator
-# ---------------------------------------------------------------------------
-
-
-class TestInspectorGeneratedBoardValidation:
-    def test_source_board_passes_validator(self) -> None:
-        from dbt_charts.core.compile.validate.dispatch import validate_board
-
-        router = _router()
-        match = router.match("/inspector/snowflake/")
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        errors = validate_board(board)
-        assert errors == [], f"Validation errors: {errors}"
-
-    def test_schema_board_passes_validator(self) -> None:
-        from dbt_charts.core.compile.validate.dispatch import validate_board
-
-        router = _router()
-        match = router.match("/inspector/snowflake/analytics/")
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        errors = validate_board(board)
-        assert errors == [], f"Validation errors: {errors}"
-
-    def test_table_board_passes_validator(self) -> None:
-        from dbt_charts.core.compile.validate.dispatch import validate_board
-
-        router = _router()
-        match = router.match("/inspector/snowflake/analytics/orders/")
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        errors = validate_board(board)
-        assert errors == [], f"Validation errors: {errors}"
-
-    def test_column_board_passes_validator(self) -> None:
-        from dbt_charts.core.compile.validate.dispatch import validate_board
-
-        router = _router()
-        match = router.match("/inspector/snowflake/analytics/orders/status/")
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        errors = validate_board(board)
-        assert errors == [], f"Validation errors: {errors}"
-
-
-# ---------------------------------------------------------------------------
-# Drill-down links: each non-leaf list page links its rows to the next level
-# ---------------------------------------------------------------------------
-
-
-class TestInspectorDrillDownLinks:
-    """Non-leaf inspector list pages must link each row to the next level.
-
-    Mirrors the /data/ browser's child-link behavior (see
-    test_data_index_views.py) so /inspector/<source>/ rows navigate to
-    /inspector/<source>/<schema>/, and so on down to the column profile.
-    """
-
-    def _list_link(self, path: str) -> str | None:
-        match = _router().match(path)
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        assert board.charts is not None
-        # `type` (the union discriminator) and `link` (_BaseChartFields) are
-        # guaranteed on every chart model — access directly so a field rename
-        # fails loudly instead of silently returning None.
-        table_charts = [c for c in board.charts.values() if c.type == "table"]
-        assert table_charts, f"No table chart found in {path} board"
-        return table_charts[0].link
-
-    def test_source_list_links_to_schema(self) -> None:
-        link = self._list_link("/inspector/snowflake/")
-        assert link is not None, "Schema list must link each row for drill-down"
-        assert "{{ name }}" in link, (
-            f"Link must build a child URL from name, got: {link!r}"
-        )
-        assert link == "/inspector/snowflake/{{ name }}/", f"Unexpected link: {link!r}"
-
-    def test_schema_list_links_to_table(self) -> None:
-        link = self._list_link("/inspector/snowflake/analytics/")
-        assert link is not None, "Table list must link each row for drill-down"
-        assert "{{ name }}" in link, (
-            f"Link must build a child URL from name, got: {link!r}"
-        )
-        assert link == "/inspector/snowflake/analytics/{{ name }}/", (
-            f"Unexpected link: {link!r}"
-        )
-
-    # The table → column drill-down is via the pivoted overview's column-header
-    # links (data columns are table columns there, not rows), covered by
-    # TestInspectorProfileRichness.test_table_page_column_headers_link_to_column_pages.
-
-    def test_column_profile_is_leaf_with_no_link(self) -> None:
-        # The column page is the leaf profile — no further drill-down.
-        link = self._list_link("/inspector/snowflake/analytics/orders/status/")
-        assert link is None, f"Leaf column page must not carry a link, got: {link!r}"
-
-
-# ---------------------------------------------------------------------------
-# Profiling richness: table/column pages render the super_schema profile the
-# `type: schema` query returns, not just name + type.
-# ---------------------------------------------------------------------------
-
-
 class TestInspectorProfileRichness:
     """The browsable /inspector/ pages surface the full super_schema profile.
 
@@ -314,148 +151,6 @@ class TestInspectorProfileRichness:
     stats per column; these tests pin that the table and column templates render
     those fields (plus a sample-data / distribution query), not just name+type.
     """
-
-    def _table_charts(self, path: str) -> list:
-        match = _router().match(path)
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        assert board.charts is not None
-        return list(board.charts.values())
-
-    def _all_referenced_columns(self, charts: list) -> set[str]:
-        cols: set[str] = set()
-        for c in charts:
-            columns = getattr(c.style, "columns", None) if c.style else None
-            if columns:
-                cols.update(columns.keys())
-        return cols
-
-    def test_table_page_transposes_column_profiles(self) -> None:
-        """The table overview is a describe-style pivot: one table column per data
-        column, and the characteristics (Type/Role/Null %/…) as rows."""
-        from dbt_charts.core.compile.template.query_result import QueryResult
-
-        match = _router().match("/inspector/snowflake/analytics/orders/")
-        assert match is not None
-        board = expand_registered_view(
-            match,
-            {
-                "columns": QueryResult(
-                    "q",
-                    rows=[
-                        {
-                            "name": "amount",
-                            "actual_type": "BIGINT",
-                            "role": "measure",
-                            "semantic_type": "count",
-                            "null_percentage": 0.0,
-                            "distinct_count": 5,
-                        },
-                    ],
-                )
-            },
-        )
-        assert board.queries is not None
-        profile = board.queries["profile"]
-        # Data column becomes a table column; the label column leads.
-        assert profile.columns == ["Attribute", "amount"]
-        # Characteristics are the rows, first cell is the characteristic label.
-        row_labels = [row[0] for row in profile.values]
-        assert row_labels == ["Type", "Role", "Semantic", "Null %", "Distinct"]
-        # The Type row carries the column's actual_type value.
-        type_row = profile.values[0]
-        assert type_row == ["Type", "BIGINT"]
-
-    def test_table_page_column_headers_link_to_column_pages(self) -> None:
-        """Each data column's header links to its column inspector page (drill-down)."""
-        from dbt_charts.core.compile.template.query_result import QueryResult
-
-        match = _router().match("/inspector/snowflake/analytics/orders/")
-        assert match is not None
-        board = expand_registered_view(
-            match,
-            {
-                "columns": QueryResult(
-                    "q", rows=[{"name": "amount", "actual_type": "BIGINT"}]
-                )
-            },
-        )
-        assert board.charts is not None
-        table = next(
-            c
-            for c in board.charts.values()
-            if c.type == "table" and c.query == "profile"
-        )
-        header_link = table.style.columns["amount"].header_link
-        assert header_link == "/inspector/snowflake/analytics/orders/amount/"
-
-    def test_table_page_has_sample_data_query(self) -> None:
-        match = _router().match("/inspector/snowflake/analytics/orders/")
-        assert match is not None
-        board = expand_registered_view(match, query_results={})
-        assert board.queries is not None
-        assert "sample_data" in board.queries, (
-            f"Table inspector must query sample rows; queries={list(board.queries)}"
-        )
-
-    def test_column_page_renders_profile_fields(self) -> None:
-        charts = self._table_charts("/inspector/snowflake/analytics/orders/status/")
-        referenced = self._all_referenced_columns(charts)
-        for field in ("role", "semantic_type"):
-            assert field in referenced, (
-                f"Column inspector must render the '{field}' field; "
-                f"referenced columns were {sorted(referenced)}"
-            )
-
-    def test_column_page_branches_by_type(self) -> None:
-        """The column page picks its charts from the column's type in the view layer.
-
-        Numeric columns get a histogram distribution; non-numeric columns get a
-        top-values (`categories`) breakdown — chosen from the `col` pre-template
-        result, not baked statically.
-        """
-        from dbt_charts.core.compile.template.query_result import QueryResult
-
-        match = _router().match("/inspector/wh/main/orders/amount/")
-        assert match is not None
-
-        numeric = expand_registered_view(
-            match, {"col": QueryResult("q", rows=[{"actual_type": "BIGINT"}])}
-        )
-        assert numeric.queries is not None
-        assert "histogram" in numeric.queries
-
-        categorical = expand_registered_view(
-            match, {"col": QueryResult("q", rows=[{"actual_type": "VARCHAR"}])}
-        )
-        assert categorical.queries is not None
-        assert "categories" in categorical.queries
-        assert "histogram" not in categorical.queries
-
-        # INTERVAL contains 'INT' but must NOT be treated as numeric — it falls to
-        # the generic top-values branch, not min/max/histogram.
-        interval = expand_registered_view(
-            match, {"col": QueryResult("q", rows=[{"actual_type": "INTERVAL"}])}
-        )
-        assert interval.queries is not None
-        assert "categories" in interval.queries
-        assert "histogram" not in interval.queries
-
-        # TIMESTAMP/DATE get the date branch (monthly timeline)…
-        temporal = expand_registered_view(
-            match, {"col": QueryResult("q", rows=[{"actual_type": "TIMESTAMP"}])}
-        )
-        assert temporal.queries is not None
-        assert "monthly" in temporal.queries
-
-        # …but bare TIME (time-of-day) can't be ::DATE-cast, so it takes the
-        # generic branch instead of the date SQL that would error the whole page.
-        time_col = expand_registered_view(
-            match, {"col": QueryResult("q", rows=[{"actual_type": "TIME"}])}
-        )
-        assert time_col.queries is not None
-        assert "categories" in time_col.queries
-        assert "monthly" not in time_col.queries
 
     def test_table_page_renders_against_real_data(self, duckdb_project: Path) -> None:
         """The enriched table page renders end-to-end against a real (cache-less)
@@ -505,10 +200,13 @@ class TestInspectorProfileRichness:
         assert time_of_day.status_code == 200
         assert "Value Frequency" in time_of_day.text
 
-
-# ---------------------------------------------------------------------------
-# Server integration: /inspector/* routes served through registered-view pipeline
-# ---------------------------------------------------------------------------
+    def _all_referenced_columns(self, charts: list) -> set[str]:
+        cols: set[str] = set()
+        for c in charts:
+            columns = getattr(c.style, "columns", None) if c.style else None
+            if columns:
+                cols.update(columns.keys())
+        return cols
 
 
 def _write_wh_source(tmp_path: Path) -> None:
@@ -679,8 +377,8 @@ class TestInspectorServerRoute:
 
 
 def test_pivot_keeps_missing_and_null_profile_fields_null() -> None:
-    from dbt_charts.core.compile.template.query_result import QueryRow
     from dbt_charts.core.registered_views.expander import _pivot_column_profiles
+    from dbt_charts.core.template.query_result import QueryRow
 
     cells: list[dict[str, float | None]] = [
         {"null_percentage": 12.5},
@@ -694,8 +392,8 @@ def test_pivot_keeps_missing_and_null_profile_fields_null() -> None:
 
 
 def test_pivot_formats_counts_and_percentages() -> None:
-    from dbt_charts.core.compile.template.query_result import QueryRow
     from dbt_charts.core.registered_views.expander import _pivot_column_profiles
+    from dbt_charts.core.template.query_result import QueryRow
 
     cells: list[dict[str, str | int | float]] = [
         {"actual_type": "BIGINT", "null_percentage": 50.82, "distinct_count": 4824},

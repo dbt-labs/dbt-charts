@@ -15,18 +15,11 @@ from pathlib import Path  # noqa: TID251 — scratch files for DuckDB's readers
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     get_execution_config,
     resolve_file_source_max_bytes,
     resolve_file_source_max_tables,
 )
-from dbt_charts.core.compile.models.source import (
-    CsvSourceConfig,
-    JsonSourceConfig,
-    ParquetSourceConfig,
-)
-from dbt_charts.core.compile.sql_guard import reference_alias_advice
-from dbt_charts.core.compile.template.parameterized import render_parameterized
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BINDER_UNKNOWN_COLUMN,
@@ -48,6 +41,13 @@ from dbt_charts.core.execute.duckdb_cache import compute_source_hash
 from dbt_charts.core.execute.duckdb_types import duckdb_schema, typed_rows
 from dbt_charts.core.execute.query_result import QueryParams
 from dbt_charts.core.project import is_glob
+from dbt_charts.core.query.sql_guard import reference_alias_advice
+from dbt_charts.core.sources.models import (
+    CsvSourceConfig,
+    JsonSourceConfig,
+    ParquetSourceConfig,
+)
+from dbt_charts.core.template.parameterized import render_parameterized
 
 if TYPE_CHECKING:
     import duckdb
@@ -212,7 +212,11 @@ class FileSourceMaterializer:
 
         if params is None:
             parameterized = render_parameterized(
-                sql, variables, profile_type="duckdb", strict=strict
+                sql,
+                variables,
+                profile_type="duckdb",
+                strict=strict,
+                identifier_options={},
             )
             resolved_sql = parameterized.sql
             resolved_params = parameterized.params

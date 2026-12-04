@@ -12,18 +12,18 @@ from unittest.mock import patch
 
 import pytest
 
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.execute.drivers import (
+    DRIVER_SOURCE_TYPES,
+    is_driver_source,
+    open_driver,
+)
+from dbt_charts.core.sources.models import (
     DbtTargetSourceConfig,
     DuckDBSourceConfig,
     LakeComputeTokenSource,
     PostgresSourceConfig,
     ResolvedSourceConfig,
     TrinoSourceConfig,
-)
-from dbt_charts.core.execute.drivers import (
-    DRIVER_SOURCE_TYPES,
-    is_driver_source,
-    open_driver,
 )
 
 

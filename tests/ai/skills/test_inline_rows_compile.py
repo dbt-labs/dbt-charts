@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.engine import engine_compile_board
+from dbt_charts.core.engine.compile import engine_compile_board
 from dbt_charts.core.project import CHARTS_SUBDIR, InMemoryBoard
 
 _BOARD = """\

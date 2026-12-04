@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from typing import TYPE_CHECKING, Any
 
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     resolve_max_query_duration_seconds,
     resolve_max_workers,
 )
@@ -32,8 +32,8 @@ from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
 if TYPE_CHECKING:
     import nanoarrow as na
 
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 logger = logging.getLogger(__name__)
 

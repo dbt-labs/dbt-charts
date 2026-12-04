@@ -13,6 +13,7 @@ from ._oracle_table import Case, found, recorded
 _CODE = "WARN-CATEGORY-COLOR-PIN-UNSEEN"
 
 _FREE = "SELECT * FROM t"
+
 _FILTERED = "SELECT * FROM t {% if state %}WHERE state = '{{ state }}'{% endif %}"
 
 

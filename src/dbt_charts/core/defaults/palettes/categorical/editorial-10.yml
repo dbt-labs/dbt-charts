@@ -5,8 +5,7 @@
 # rather than compete with the themes' darker single-series marks.
 #
 # Every tier (dark, light, pale, deep) is derived live from these stops by
-# variant() (compile/resolve/style/palette.py) -- no companion file to keep
-# in sync. Address a tier with a third token segment appended to a direct
+# variant() -- no companion file to keep in sync. Address a tier with a third token segment appended to a direct
 # palette.slot reference or a role-indirected bracket/dotted token.
 
 name: editorial-10

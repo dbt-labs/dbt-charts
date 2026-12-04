@@ -8,8 +8,9 @@ from pathlib import Path
 from dbt_charts.agent_api import BoardRenderResult, ProjectSession
 from dbt_charts.agent_api.query import query_board
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.project import InMemoryBoard
+
+from ..._run import planned
 
 LocalProject = Callable[..., FilesystemProject]
 
@@ -86,13 +87,9 @@ def test_options_column_missing_from_the_query_raises(
 
 
 def test_a_board_with_options_label_column_still_compiles() -> None:
-    compiled = compile_board(
-        _BOARD.replace("COLUMN", "status_id").replace(
-            "      column: status_id\n",
-            "      column: status_id\n      label_column: status_name\n",
-        )
+    board = _BOARD.replace("COLUMN", "status_id").replace(
+        "      column: status_id\n",
+        "      column: status_id\n      label_column: status_name\n",
     )
-    assert compiled.board is not None, compiled
-    options = compiled.board.variables["status"].options
-    assert options is not None
-    assert options.column == "status_id"
+    queries = planned(board).plan["variable_queries"]["status"]
+    assert queries["options_column"] == "status_id"

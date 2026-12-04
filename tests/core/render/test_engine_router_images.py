@@ -6,7 +6,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -17,17 +16,6 @@ title: Logo
 text: |
   ![logo](/assets/images/logo.png)
 """
-
-
-def test_an_unreadable_board_text_image_is_the_engines_marker_and_a_reported_error(
-    tmp_path: Path,
-) -> None:
-    result = compile_board(_YAML)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    assert rendered.board_error is None, rendered.board_error
-    assert [e.code for e in rendered.chart_errors] == ["ERR-IMAGE-REF-UNRESOLVED"]
 
 
 def _draw_with_files(files: dict[str, str]) -> tuple[str, set[str]]:
@@ -67,18 +55,10 @@ def test_a_readable_board_text_image_is_embedded_by_the_engine() -> None:
     assert _EMBEDDED in svg and reads == {"logo.svg"}
 
 
-def test_an_image_in_text_that_is_never_drawn_is_not_read() -> None:
-    board = (
-        "rows:\n  - text: 'shown'\n  - visible: false\n    text: '![h](hidden.svg)'\n"
-    )
-    svg, reads = _draw_with_files({"sales.yml": board, "hidden.svg": _LOGO})
-    assert "hidden.svg" not in reads
-
-
 def test_a_reference_two_directories_read_differently_is_left_for_the_engine_to_refuse() -> (
     None
 ):
-    from dbt_charts.core.compile.image_assets import image_scope
+    from dbt_charts.core.image_assets import image_scope
     from dbt_charts.core.render.engine_cell import board_text_images
 
     from ...conftest import InMemoryProject
@@ -92,3 +72,39 @@ def test_a_reference_two_directories_read_differently_is_left_for_the_engine_to_
         one = board_text_images([("![l](logo.svg)", "a"), ("![m](logo.svg)", "a")])
     assert both == ({}, {})
     assert list(one[0]) == ["logo.svg"] and one[1] == {}
+
+
+def test_an_image_in_text_that_is_never_drawn_is_not_read() -> None:
+    board = (
+        "rows:\n  - text: 'shown'\n  - visible: false\n    text: '![h](hidden.svg)'\n"
+    )
+    svg, reads = _draw_with_files({"sales.yml": board, "hidden.svg": _LOGO})
+    assert "hidden.svg" not in reads
+
+
+def test_an_image_in_an_inactive_tab_is_not_read() -> None:
+    """The open tab's `logo.svg` and the inactive tab's nested file's `logo.svg` are two files:
+    reading both would make the reference ambiguous, so the engine would refuse the board."""
+    board = (
+        "tabs:\n  One:\n    text: '![l](./logo.svg)'\n"
+        "  Two:\n    rows:\n      - ./sub/inner.yml\n"
+    )
+    svg, reads = _draw_with_files(
+        {
+            "sales.yml": board,
+            "logo.svg": _LOGO,
+            "sub/inner.yml": "text: '![l](./logo.svg)'\n",
+            "sub/logo.svg": _LOGO.replace("40", "50"),
+        }
+    )
+    assert _EMBEDDED in svg and reads == {"logo.svg"}
+
+
+def test_an_unreadable_board_text_image_is_the_engines_marker_and_a_reported_error(
+    tmp_path: Path,
+) -> None:
+    text = _YAML
+    run = Run(text, build_exec_env(FilesystemProject(tmp_path)))
+    rendered = render(run.ctx, run.ledger, format="svg")
+    assert rendered.board_error is None, rendered.board_error
+    assert [e.code for e in rendered.chart_errors] == ["ERR-IMAGE-REF-UNRESOLVED"]

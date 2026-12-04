@@ -272,6 +272,15 @@ impl<T> Fold for Option<T> {
     }
 }
 
+impl<V: Slot + Lift> Fold for IndexMap<String, V>
+where
+    Self: SetLeaves,
+{
+    fn fold(lower: &mut Self, upper: Self) {
+        lower.merge(upper);
+    }
+}
+
 /// Merge an `Option<T>` field with `absent`: unset keeps lower, null sets the
 /// absent state, a value applies `T`'s strategy (replace for a leaf, deep for a model).
 pub fn merge_nullable<T: Leaf>(

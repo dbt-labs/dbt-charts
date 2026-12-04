@@ -7,7 +7,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -45,7 +44,6 @@ _NESTED = """rows:
 def _svg(executor: Run, variables: dict[str, object] | None = None) -> str:
     """The board's SVG from the public render, which the router wraps the engine in."""
     rendered = render(
-        executor.board,
         executor.under(variables),
         executor.ledger,
         format="svg",
@@ -57,10 +55,8 @@ def _svg(executor: Run, variables: dict[str, object] | None = None) -> str:
 
 
 def _board_svg(yaml_content: str, project: FilesystemProject) -> str:
-    result = compile(yaml_content)
-    assert result.success, result.errors
     executor = Run(
-        result.board,
+        yaml_content,
         env=build_exec_env(project),
     )
     return _svg(executor)
@@ -145,10 +141,8 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.success, result.errors
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
         svg = _svg(executor)
@@ -236,10 +230,8 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.success, result.errors
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
         svg = _svg(executor)
@@ -292,10 +284,8 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.success, result.errors
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
         svg = _svg(executor)
@@ -348,10 +338,8 @@ rows:
     def _render(
         self, position: str, local_project: Callable[..., FilesystemProject]
     ) -> str:
-        result = compile(self._YAML.format(position=position))
-        assert result.success, result.errors
         executor = Run(
-            result.board,
+            self._YAML.format(position=position),
             env=build_exec_env(local_project(Path.cwd())),
         )
         return _svg(executor)
@@ -411,10 +399,8 @@ rows:
     ) -> str:
         import re
 
-        result = compile(self._YAML.format(position=position))
-        assert result.success, result.errors
         executor = Run(
-            result.board,
+            self._YAML.format(position=position),
             env=build_exec_env(local_project(Path.cwd())),
         )
         svg = _svg(executor)
@@ -471,10 +457,8 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.success, result.errors
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
         svg = _svg(executor)

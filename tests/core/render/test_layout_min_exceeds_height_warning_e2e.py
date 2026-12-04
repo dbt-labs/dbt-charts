@@ -1,18 +1,15 @@
 """End-to-end: LAYOUT_MIN_EXCEEDS_HEIGHT surfaces from render() for a
 horizontal bar whose category-count floor exceeds its row's authored height.
 
-Proves the full seam — compile -> render() -> RenderResult.warnings — not a
-hand-built WarningContext. A hand-built context can pass while the real
-pipeline stays silent (the detector's authored-height input is overwritten
-by the layout sizing pass for `cols:`-wrapped charts; only an end-to-end
-render exercises the real value the detector receives).
+Proves the full seam — plan -> render() -> RenderResult.warnings. The
+authored height is overwritten by the layout sizing pass for `cols:`-wrapped
+charts; only an end-to-end render exercises the value the engine sees.
 """
 
 from __future__ import annotations
 
 import re
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -25,11 +22,8 @@ def _rows(n: int) -> list[dict[str, object]]:
     return [{"cat": f"cat{i:02d}", "val": i + 1} for i in range(n)]
 
 
-def _make_executor(
-    board: object, query_registry: object, rows: list[dict[str, object]]
-):
-    mock_registry = scripted_env(ScriptedBackend(rows))
-    return Run(board, env=mock_registry)
+def _make_executor(yaml_source: str, rows: list[dict[str, object]]) -> Run:
+    return Run(yaml_source, env=scripted_env(ScriptedBackend(rows)))
 
 
 def _board_yaml(*, wrapper: str, authored_height: str) -> str:
@@ -59,10 +53,8 @@ rows:
 
 
 def _render(yaml_source: str, n_categories: int) -> list[object]:
-    result = compile(yaml_source)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows(n_categories))
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    executor = _make_executor(yaml_source, _rows(n_categories))
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     return list(render_result.warnings)
 
 
@@ -80,8 +72,8 @@ def test_fires_through_rows_wrapper() -> None:
 def test_fires_through_cols_wrapper() -> None:
     """Same violation, but through a `cols:` wrapper — the layout sizing
     pass's cols-alignment step re-expands the chart's resolved height to its
-    natural (unconstrained) size afterward, so the detector must read its
-    authored-height input from a snapshot taken before that happens.
+    natural (unconstrained) size afterward, so the warning must compare against
+    the authored height as written, not the re-expanded one.
     """
     warnings = _render(_board_yaml(wrapper="cols", authored_height="280"), 17)
     codes = {w.code for w in warnings}
@@ -167,7 +159,7 @@ def test_fires_for_a_faceted_horizontal_bar_that_outgrows_its_slot() -> None:
     of one shared floor. 5 categories need ~267px per panel; three panels
     need ~801px total. A 400px authored height clears the un-faceted
     (single-panel, ~267px) floor comfortably but not three panels' worth, so
-    this only fires once the detector multiplies the floor by the baked row
+    this only fires once the floor is multiplied by the baked row
     cardinality — the pre-fix comparison (min_h <= authored_height, 267 <=
     400) would have stayed silent here."""
     yaml_source = """
@@ -196,12 +188,8 @@ rows:
         for g in range(3)
         for i in range(5)
     ]
-    result = compile(yaml_source)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, rows)
-    warnings = list(
-        render(result.board, executor.ctx, executor.ledger, format="svg").warnings
-    )
+    executor = _make_executor(yaml_source, rows)
+    warnings = list(render(executor.ctx, executor.ledger, format="svg").warnings)
     codes = {w.code for w in warnings}
     assert _CODE in codes, codes
     w = next(w for w in warnings if w.code == _CODE)
@@ -216,7 +204,7 @@ def test_fires_for_a_faceted_horizontal_bar_with_the_full_domain_in_every_panel(
     rows are a proper subset of anything) — the facet operator resolves the
     category ordinal scale as SHARED (only the measure channel ever gets
     `resolve.scale`, and only under `multiples.scale: independent`), and
-    domain-subset narrowing (`facet_bound_position_channels`) never fires
+    domain-subset narrowing never fires
     here either, since 15-of-15 is not a proper subset — so every panel
     needs room for all 15 categories. The floor is
     `count_horizontal_bar_categories` over the WHOLE dataset (15) multiplied
@@ -257,12 +245,8 @@ rows:
         for g in range(3)
         for i in range(15)
     ]
-    result = compile(yaml_source)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, rows)
-    warnings = list(
-        render(result.board, executor.ctx, executor.ledger, format="svg").warnings
-    )
+    executor = _make_executor(yaml_source, rows)
+    warnings = list(render(executor.ctx, executor.ledger, format="svg").warnings)
     codes = {w.code for w in warnings}
     assert _CODE in codes, codes
 
@@ -273,7 +257,7 @@ def test_silent_for_a_faceted_horizontal_bar_whose_disjoint_panel_categories_nar
     """Panels with DIFFERENT categories (the ordinary "top 5 per region"
     shape): 3 panels x 5 categories each, all 15 category values distinct
     across panels. Each panel's own 5 categories ARE a proper subset of the
-    15-value whole-dataset domain, so `facet_bound_position_channels`
+    15-value whole-dataset domain, so the engine
     narrows the category axis independently per panel — the height floor
     only needs the WIDEST panel's own count (5), not the whole-dataset
     union (15). 1000px comfortably clears the correct ~801px floor (5
@@ -306,12 +290,8 @@ rows:
         for g in range(3)
         for i in range(5)
     ]
-    result = compile(yaml_source)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, rows)
-    warnings = list(
-        render(result.board, executor.ctx, executor.ledger, format="svg").warnings
-    )
+    executor = _make_executor(yaml_source, rows)
+    warnings = list(render(executor.ctx, executor.ledger, format="svg").warnings)
     codes = {w.code for w in warnings}
     assert _CODE not in codes, codes
 
@@ -345,12 +325,8 @@ rows:
         for g in range(3)
         for i in range(5)
     ]
-    result = compile(yaml_source)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, rows)
-    warnings = list(
-        render(result.board, executor.ctx, executor.ledger, format="svg").warnings
-    )
+    executor = _make_executor(yaml_source, rows)
+    warnings = list(render(executor.ctx, executor.ledger, format="svg").warnings)
     codes = {w.code for w in warnings}
     assert _CODE not in codes
 
@@ -400,10 +376,8 @@ rows:
         rows: [wide]
       - rows: [donut, hbar]
 """
-    result = compile(yaml_source)
-    assert result.success, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows(7))
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    executor = _make_executor(yaml_source, _rows(7))
+    rendered = render(executor.ctx, executor.ledger, format="svg")
     assert isinstance(rendered.output, str)
     [warning] = [w for w in rendered.warnings if w.code == _CODE]
 

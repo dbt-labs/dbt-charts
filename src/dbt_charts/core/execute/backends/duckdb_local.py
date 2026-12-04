@@ -42,16 +42,10 @@ from urllib.parse import urlparse
 if TYPE_CHECKING:
     import duckdb
 
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 from dbt_charts.core.column_types import TypedRows
-from dbt_charts.core.compile.models.source import (
-    UNSUPPORTED_DUCKDB_FIELDS,
-    DuckDBSourceConfig,
-    SourceOptionScalar,
-)
-from dbt_charts.core.compile.sql_guard import reference_alias_advice
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_ADAPTER_DUCKDB_CONFIG_APPLY_FAILED,
@@ -77,6 +71,12 @@ from dbt_charts.core.execute.column_advice import duckdb_unknown_column_advice
 from dbt_charts.core.execute.duckdb_config import normalize_duckdb_config
 from dbt_charts.core.execute.duckdb_types import duckdb_schema, typed_rows
 from dbt_charts.core.execute.query_result import GROUP_BY_MESSAGE, take
+from dbt_charts.core.query.sql_guard import reference_alias_advice
+from dbt_charts.core.sources.models import (
+    UNSUPPORTED_DUCKDB_FIELDS,
+    DuckDBSourceConfig,
+    SourceOptionScalar,
+)
 
 # Relative read_csv()/read_parquet() paths resolve against data_dir via a
 # per-connection `SET file_search_path` applied at connection creation. This lock
@@ -623,8 +623,11 @@ class DuckDBBackend:
     idle server does not hold the DB file locked (a held read-only connection
     still denies a writer its exclusive lock — that is what blocked `refresh`
     while `serve` was up). ``:memory:`` is opened read-write and destroyed on
-    close, so it cannot be reopened: it is pooled per thread. One connection
-    spans a query's ``setup_sql`` and its main statement.
+    close, so it cannot be reopened: it is pooled for the backend's lifetime,
+    one per source config, and shared by every caller thread (execution is
+    serialized by ``_DUCKDB_EXECUTE_LOCK``). A connection per thread would keep
+    a DuckDB instance and its native threads alive for every worker of every
+    render. One connection spans a query's ``setup_sql`` and its main statement.
     """
 
     param_style: SQLDialect = get_dialect("duckdb")
@@ -678,9 +681,8 @@ class DuckDBBackend:
         self.allow_external_access_in_readonly = allow_external_access_in_readonly
         self.allow_writable_quack_attach = allow_writable_quack_attach
         self._duckdb_config = duckdb_config
-        self._tls = threading.local()
-        self._all_conns: list[duckdb.DuckDBPyConnection] = []
-        self._all_conns_lock = threading.Lock()
+        self._pooled: dict[str, duckdb.DuckDBPyConnection] = {}
+        self._pooled_lock = threading.Lock()
         self._interrupt_lock = threading.Lock()
         self._interrupted = False
         self._running: duckdb.DuckDBPyConnection | None = None
@@ -767,7 +769,7 @@ class DuckDBBackend:
     def _pooled_connection(
         self, source_config: RawSourceConfig, path: str, time_zone: str
     ) -> duckdb.DuckDBPyConnection:
-        """This thread's connection for *source_config*, opened on first use.
+        """The backend's connection for *source_config*, opened on first use.
 
         Keyed by path, schema, and a hash of every other field _connect applies
         (duckdb_config/extensions/settings/secrets/attach) and the session zone:
@@ -779,19 +781,10 @@ class DuckDBBackend:
             or ""  # type-state: silent_fallback — no schema is the empty cache-key part
         )
         cache_key = _duckdb_session_cache_key(source_config, path, schema, time_zone)
-        sources = getattr(
-            self._tls,
-            "sources",
-            None,  # type-state: silent_fallback — unset until this thread first connects
-        )
-        if sources is None:
-            sources = self._tls.sources = {}
-        if cache_key not in sources:
-            conn = self._connect(source_config, path, time_zone)
-            sources[cache_key] = conn
-            with self._all_conns_lock:
-                self._all_conns.append(conn)
-        return sources[cache_key]
+        with self._pooled_lock:
+            if cache_key not in self._pooled:
+                self._pooled[cache_key] = self._connect(source_config, path, time_zone)
+            return self._pooled[cache_key]
 
     def _resolve_duckdb_config(
         self, source_config: dict[str, Any]
@@ -1009,9 +1002,7 @@ class DuckDBBackend:
 
     def close(self) -> None:
         """Close all DuckDB connections."""
-        with self._all_conns_lock:
-            conns, self._all_conns = self._all_conns, []
+        with self._pooled_lock:
+            conns, self._pooled = list(self._pooled.values()), {}
         for conn in conns:
             conn.close()
-
-        self._tls.sources = {}

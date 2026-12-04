@@ -1,7 +1,7 @@
 //! Pie layout: every pixel decision. The wheel is the largest one whose labels and
 //! center total fit its box, solved in closed form (`d3rs::radial_fit`); the attached-table
-//! composition places the wheel's box beside or around the table, mirroring production's
-//! Python SVG composer. A pie has no height of its own and hugs nothing; only an attached
+//! composition places the wheel's box beside or around the table.
+//! A pie has no height of its own and hugs nothing; only an attached
 //! table makes the canvas differ from the cell.
 
 use ::layout::chrome::font::Font;
@@ -200,7 +200,7 @@ fn attached_wheel<'a>(
     report: bool,
 ) -> Result<AttachedWheel<'a>, Diagnostic> {
     // The wheel and table are two independently-backgrounded children placed side by side or
-    // stacked: the outer canvas itself carries no background fill, same as production leaves
+    // stacked: the outer canvas itself carries no background fill, same as the engine leaves
     // the gap between them unpainted.
     let (r, payload) = (&bound.r, bound.payload);
     let (pad_l, pad_r, pad_t, pad_b) = frame.pad;
@@ -243,12 +243,12 @@ fn attached_wheel<'a>(
     // geometry contract).
     let base_h = attached.view_height;
 
-    // `placement == "top"` (vega_lite.py:605-628): the table sits between the title and the
-    // plot, so the wheel's spec gains the table's height (heading included) plus the gap, added
-    // to the view height because `autosize: fit` holds the whole view to it, and to the plot's
-    // top through `shift_artifact_title` under a title (the same `shift_chart_title` law a row
-    // shift runs) or `bump_padding_top` without one. The table lands where the plot would have
-    // started: below the card padding and the title block.
+    // `placement == "top"`: the table sits between the title and the plot, so the wheel's spec
+    // gains the table's height (heading included) plus the gap, added to the view height because
+    // `autosize: fit` holds the whole view to it, and to the plot's top through
+    // `shift_artifact_title` under a title (the same `shift_chart_title` law a row shift runs) or
+    // `bump_padding_top` without one. The table lands where the plot would have started: below the
+    // card padding and the title block.
     let titled = r.title.as_deref().is_some_and(|t| !t.is_empty());
     let subtitled = r.subtitle.as_deref().is_some_and(|s| !s.is_empty());
     let (wheel_h, wheel_pad_t, title_style, top_table_y) = if attached.placement == Placement::Top {
@@ -307,9 +307,9 @@ pub(crate) fn solve_candidate(bound: &Bound, cell: Rect, measure: &Measure) -> R
     Ok((free, ink))
 }
 
-/// `title_band.py::vega_title_block_height`: a titled chart's title block down to the plot,
-/// padding excluded — the title font size, one subtitle line (its font size plus Vega's default
-/// 3px subtitle padding) and `title.offset` (Vega's own 4 when unset).
+/// A titled chart's title block down to the plot, padding excluded — the title font size, one
+/// subtitle line (its font size plus Vega's default 3px subtitle padding) and `title.offset`
+/// (Vega's own 4 when unset).
 fn vega_title_block_height(r: &Resolved) -> Result<f64, String> {
     let subtitle_size = || {
         r.title_style
@@ -415,7 +415,7 @@ struct WheelLayout<'a> {
 }
 
 /// The chart's title as `frame` sets it (width-resolved font slot). Overflowing text is
-/// processed exactly as production's `apply_title_overflow_to_spec` processes it BEFORE the
+/// processed exactly as the title-overflow pass processes it BEFORE the
 /// wheel render — the shared `wrap_title_block` law.
 fn frame_title(frame: &ChartFrame, r: &Resolved, title_style: Option<&TitleStyle>, measure: &Measure) -> Result<FrameTitle, String> {
     FrameTitle::new(

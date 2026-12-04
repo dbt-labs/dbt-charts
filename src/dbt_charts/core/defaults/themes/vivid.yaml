@@ -32,7 +32,7 @@ style:
       font:
         color: *mid
   text:
-    # Color inherits from `font.color` (InheritSlot) — no pin here so a
+    # Color inherits from `font.color` (the font cascade) — no pin here so a
     # board-root style.font.color override reaches prose.
     divider:
       color: *faint

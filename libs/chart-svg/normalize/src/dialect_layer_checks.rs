@@ -1,6 +1,6 @@
 //! Two Python checks with no home in the passes before them: `check_dialect_composition`
-//! (`compile/template/jinja.py`, the dialect half) and the layer half of
-//! `validate/chart_color_tokens.py`.
+//! (`core/template/jinja.py`, the dialect half) and the layer half of
+//! Python's `chart_color_tokens` check.
 
 use crate::compile::{public_id, CompileError, Structure};
 use board_model::chart::annotation::AnnotationAuthored;

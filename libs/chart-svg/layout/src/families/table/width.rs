@@ -146,7 +146,7 @@ fn hug_width(columns: &[NaturalColumn], auto_widths: impl FnOnce(&[&NaturalColum
 }
 
 /// layout.rs:`grow_toward_header_width`. Covers each column's header gap first (proportionally when the surplus cannot
-/// cover them all), then spreads any residual over 0.1 proportionally to width. Production sums its columns in the order
+/// cover them all), then spreads any residual over 0.1 proportionally to width. Columns are summed in the order
 /// of their source names, and a float sum depends on its order, so `names` order the columns here too.
 pub fn grow_toward_header(widths: &mut [f64], names: &[&str], header_demands: &[f64], surplus: f64) {
     let mut order: Vec<usize> = (0..widths.len()).collect();
@@ -177,7 +177,7 @@ pub fn grow_toward_header(widths: &mut [f64], names: &[&str], header_demands: &[
 /// layout.rs:`scale_to_budget_holding_floors`. `demands` shrunk to `budget` by one common factor, a wrapping text column
 /// (`held` holds its word floor) keeping that floor when the held floors fit the budget and the other columns sharing the
 /// rest: a text column squeezed under its widest word breaks it mid-glyph, where a numeric one just narrows. Floors that
-/// do not all fit leave every column on the common factor. Sums run in `names` order, as production's `BTreeMap` does.
+/// do not all fit leave every column on the common factor. Sums run in `names` order.
 pub fn scale_holding_floors(demands: &[f64], held: &[Option<f64>], names: &[&str], budget: f64) -> Vec<f64> {
     let mut order: Vec<usize> = (0..demands.len()).collect();
     order.sort_by_key(|&i| names[i]);

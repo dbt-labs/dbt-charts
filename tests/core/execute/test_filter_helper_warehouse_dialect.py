@@ -17,16 +17,15 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import TypedRows
-from dbt_charts.core.compile.compiler import compile
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    PostgresSourceConfig,
-    ResolvedSourceConfig,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.backends.dbt_core import DbtBackend
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    PostgresSourceConfig,
+    ResolvedSourceConfig,
+)
 
 from ..._run import Run
 from ..conftest import DbtHarness
@@ -85,12 +84,9 @@ def test_registry_composition_path(
     wire_sql: dict[str, str], local_project: Callable[..., FilesystemProject]
 ) -> None:
     """Executor → registry composition → backend with pre-rendered params."""
-    result = compile(BOARD)
-    assert result.success, [str(e) for e in result.errors]
-    assert result.board is not None
     project = local_project(Path.cwd())
-    vars(project)["sources"] = ProjectSourcesConfig(sources={"db": PG_SOURCE})
-    executor = Run(result.board, build_exec_env(project), use_cache=False)
+    vars(project)["declared_sources"] = ProjectSourcesConfig(sources={"db": PG_SOURCE})
+    executor = Run(BOARD, build_exec_env(project), use_cache=False)
 
     executor.execute_query("composed", {})
 

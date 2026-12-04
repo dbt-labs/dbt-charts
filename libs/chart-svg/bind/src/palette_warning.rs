@@ -1,8 +1,8 @@
-//! `palette_unsupported.py`: `WARN-PALETTE-UNSUPPORTED` for each discouraged palette name a chart authors, as its categorical
+//! `palette_unsupported`: `WARN-PALETTE-UNSUPPORTED` for each discouraged palette name a chart authors, as its categorical
 //! palette or as a continuous color scale. The palette still draws as authored.
 //!
 //! A categorical palette name is baked to stops by the cascade, so the name is read off the layers it was merged from
-//! (`Resolved::raw`, the scope's, and the chart's own tier), as `_effective_warned_palette` does.
+//! (`Resolved::raw`, the scope's, and the chart's own tier).
 
 use board_model::chart::Chart;
 use board_model::palette::warned_palette;

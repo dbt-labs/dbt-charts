@@ -7,11 +7,9 @@ the render walk after pre-execution.
 
 from __future__ import annotations
 
-from typing import Any
-from unittest.mock import Mock
-
 from dbt_charts.core.column_types import literal_schema
-from dbt_charts.core.compile import compile
+from dbt_charts.core.execute.env import ExecEnv
+from dbt_charts.core.execute.plan_names import document_keys
 from dbt_charts.core.execute.query_result import QueryResult
 
 from .._run import Run, planned, read_names
@@ -107,10 +105,6 @@ rows:
 """
 
 
-def _compile(yaml_text: str):
-    return compile(yaml_text)
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # the plan's reads
 # ─────────────────────────────────────────────────────────────────────────────
@@ -118,31 +112,26 @@ def _compile(yaml_text: str):
 
 class TestPlannedReads:
     def test_includes_chart_queries(self) -> None:
-        result = _compile(FILTERED_DASHBOARD_YAML)
-        names = read_names(result.board)
+        names = read_names(FILTERED_DASHBOARD_YAML)
         assert "sales" in names
 
     def test_includes_variable_options_query(self) -> None:
-        result = _compile(FILTERED_DASHBOARD_YAML)
-        names = read_names(result.board)
+        names = read_names(FILTERED_DASHBOARD_YAML)
         assert "city_opts" in names
         assert "country_opts" in names
 
     def test_includes_bool_probe_enabled_query(self) -> None:
-        result = _compile(FILTERED_DASHBOARD_YAML)
-        names = read_names(result.board)
+        names = read_names(FILTERED_DASHBOARD_YAML)
         assert "active_flag" in names
 
     def test_excludes_static_only_variables(self) -> None:
-        result = _compile(FILTERED_DASHBOARD_YAML)
-        found = planned(result.board).plan
+        found = planned(FILTERED_DASHBOARD_YAML).plan
         chart_keys = {queries["query"] for queries in found["chart_queries"].values()}
         # reads must be a strict superset — it includes option/probe queries beyond chart queries
         assert set(found["reads"]) > chart_keys
 
     def test_includes_layout_item_visible_probe(self) -> None:
-        result = _compile(BOOL_PROBE_VISIBLE_YAML)
-        names = read_names(result.board)
+        names = read_names(BOOL_PROBE_VISIBLE_YAML)
         assert "panel_flag" in names
 
     def test_simple_board_no_options_same_as_chart_names(self) -> None:
@@ -162,16 +151,14 @@ charts:
 rows:
   - c
 """
-        result = _compile(yaml)
-        found = planned(result.board).plan
+        found = planned(yaml).plan
         assert set(found["reads"]) == {
             queries["query"] for queries in found["chart_queries"].values()
         }
 
     def test_includes_promoted_column_option_queries(self) -> None:
         """Column-bound options are promoted to named queries and included."""
-        result = _compile(COLUMN_BOUND_YAML)
-        names = read_names(result.board)
+        names = read_names(COLUMN_BOUND_YAML)
         assert "_var_options_region" in names
         assert "_var_options_city" in names
 
@@ -182,35 +169,10 @@ rows:
 
 
 class TestPreExecutionCacheHits:
-    def test_option_queries_are_cache_hits_after_parallel_pre_execution(self) -> None:
-        """After pre-execution, variable_controls gets cache hits for options queries."""
-        from dbt_charts.core.render.variables_resolve import resolve_query_options
-
-        result = _compile(FILTERED_DASHBOARD_YAML)
-        executor, registry = _mock_executor(result)
-
-        backend_of(registry).rows = QueryResult(
-            data=[{"city": "Paris"}], schema=literal_schema([{"city": "Paris"}])
-        )
-
-        # Pre-execution: run all queries including options queries
-        all_names = executor.ctx.plan["reads"]
-        executor.run_misses(executor.lookup(all_names), 8)
-
-        calls_after_pre_exec = backend_of(registry).execute.call_count
-        assert calls_after_pre_exec >= 1  # at least one query was pre-executed
-
-        # Render walk: option query calls are cache hits — no new adapter calls
-        resolve_query_options("city", "city_opts", None, executor, variables={})
-        resolve_query_options("country", "country_opts", None, executor, variables={})
-
-        assert backend_of(registry).execute.call_count == calls_after_pre_exec
-
     def test_column_option_queries_are_cache_hits_after_pre_execution(self) -> None:
         """Promoted column-option queries are cache hits on second pre-execution."""
 
-        result = _compile(COLUMN_BOUND_YAML)
-        executor, registry = _mock_executor(result)
+        executor, registry = _mock_executor(COLUMN_BOUND_YAML)
 
         backend_of(registry).rows = QueryResult(
             data=[{"name": "East"}], schema=literal_schema([{"name": "East"}])
@@ -227,13 +189,13 @@ class TestPreExecutionCacheHits:
         assert backend_of(registry).execute.call_count == calls_after_first
 
 
-def _mock_executor(board_result: Any) -> tuple[Any, Mock]:
+def _mock_executor(board: str) -> tuple[Run, ExecEnv]:
     """Return (executor, mock_registry) with mock adapter that returns a single-row result."""
     registry_backend = ScriptedBackend(
         QueryResult(data=[{"v": 1}], schema=literal_schema([{"v": 1}]))
     )
     registry = scripted_env(registry_backend)
-    executor = Run(board=board_result.board, env=registry)
+    executor = Run(board, env=registry)
     return executor, registry
 
 
@@ -264,8 +226,7 @@ variables:
 rows:
   - c
 """
-        result = _compile(yaml)
-        names = read_names(result.board)
+        names = read_names(yaml)
         assert "opts_q" in names
 
     def test_top_level_var_column_promoted_to_named_query(self) -> None:
@@ -289,8 +250,7 @@ variables:
 rows:
   - c
 """
-        result = _compile(yaml)
-        # Promoted to board.queries at compile time
-        assert "_var_options_region" in result.board.queries
-        names = read_names(result.board)
+        # Promoted to the compiled document's queries at compile time
+        assert "_var_options_region" in document_keys(planned(yaml).compiled)
+        names = read_names(yaml)
         assert "_var_options_region" in names

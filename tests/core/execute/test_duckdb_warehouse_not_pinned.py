@@ -26,7 +26,6 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.query.normalized import SchemaQuery, SqlQuery
 from dbt_charts.core.execute.backends.dbt_adapter_factory import build_adapter
 from dbt_charts.core.execute.env import (
     LOCAL_AUTHORING_ENV_KWARGS,
@@ -34,6 +33,7 @@ from dbt_charts.core.execute.env import (
     close_env,
 )
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.query.normalized import SchemaQuery, SqlQuery
 
 _STRICT_READONLY_CONNECT = {
     "read_only": True,

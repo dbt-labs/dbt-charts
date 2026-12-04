@@ -51,7 +51,7 @@ def test_exec_env_init_does_no_io(
     even though tmp_path has a dbt_charts.yml on disk, the registry must use only the
     injected config, not fall back to reading the file.
     """
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.config import ProjectSourcesConfig
 
     (tmp_path / "dbt_charts.yml").write_text(
         "sources:\n  disk_src:\n    type: duckdb\n    path: disk.duckdb\n"

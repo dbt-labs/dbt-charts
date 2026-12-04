@@ -24,34 +24,26 @@ jiff = { version = "0.2", default-features = false, features = ["std"] }
 layout = { path = "../layout" }
 mdsvg = { path = "../mdsvg" }
 measure = { path = "../measure" }
+migrate = { path = "../migrate" }
 model-core = { path = "../model-core" }
 normalize = { path = "../normalize" }
 print = { path = "../print" }
+project = { path = "../project" }
 regex = "1"
 roxmltree = "0.20"
 scene = { path = "../scene" }
 schemars = { version = "1", features = ["indexmap2"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 template = { path = "../template" }
 
 [dev-dependencies]
 ttf-parser = "0.25"
-chart-renderer = { path = "../chart-renderer" }
 engine = { path = ".", features = ["schema"] }
 bind = { path = "../bind", features = ["test-support"] }
-normalize = { path = "../normalize", features = ["fixtures"] }
-project = { path = "../project" }
+normalize = { path = "../normalize", features = ["fixtures", "schema"] }
 board-model = { path = "../board-model", features = ["fixtures"] }
 diagnostic = { path = "../diagnostic", features = ["test-support"] }
 dbt-yaml = "=0.10.8"
-equivalence = { path = "../equivalence" }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
-
-[[example]]
-name = "refusal_tally"
-test = true
-
-[[example]]
-name = "chart_side"
-test = true

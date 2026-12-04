@@ -103,7 +103,7 @@ class TestCreateServerCacheBehavior:
         from fastapi.testclient import TestClient
 
         from dbt_charts.cli.filesystem_project import FilesystemProject  # noqa: PLC0415
-        from dbt_charts.core.compile.config import (
+        from dbt_charts.core.config import (
             DEFAULT_CACHE_MAX_AGE,
             default_cache_path,
         )

@@ -7,10 +7,6 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.compile.models.source import (
-    DbtProfileSourceConfig,
-    DbtTargetSourceConfig,
-)
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_DBT_CALL_UNSUPPORTED,
     ERR_DBT_MANIFEST_MISSING,
@@ -26,11 +22,15 @@ from dbt_charts.core.execute.dbt_jinja import (
     has_dbt_jinja,
 )
 from dbt_charts.core.execute.query_result import ResolvedRelation
+from dbt_charts.core.sources.models import (
+    DbtProfileSourceConfig,
+    DbtTargetSourceConfig,
+)
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
     from dbt_charts.core.dbt_manifest import RawTableFormats, RefIndex
     from dbt_charts.core.project import Project
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 DBT_PROJECT_DB_NAMES = ["sample.duckdb", "dbt_charts_examples.duckdb", "dev.duckdb"]
 

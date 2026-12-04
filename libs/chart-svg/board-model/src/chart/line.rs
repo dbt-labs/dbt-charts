@@ -1,4 +1,4 @@
-//! `chart/authored/line.py`: a line over x. It takes no size or shape channel.
+//! A line over x. It takes no size or shape channel.
 
 use super::annotation::Annotation;
 use super::layer::CartesianLayer;
@@ -14,7 +14,7 @@ pub struct LineChart {
     #[flatten]
     pub cartesian: CartesianChartFields,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: LineChartStyle,
     /// Column whose order the line follows, instead of x.
     #[model(absent = "the line follows x")]

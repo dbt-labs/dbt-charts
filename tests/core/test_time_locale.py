@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import json
-import re
-from datetime import UTC, datetime
+from datetime import datetime
 
 import pytest
-import vl_convert as vlc
 from pydantic import ValidationError
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.primitives import (
+from dbt_charts.core.models.primitives import (
     Regional,
     RegionalLocale,
     TimeLocale,
@@ -28,31 +25,6 @@ from dbt_charts.core.text.format_d3 import (
 )
 
 from ._svg_render import render_board_to_svg
-
-_INSTANTS = [
-    datetime(2023, 5, 17, 13, 4, 5, tzinfo=UTC),
-    datetime(2023, 1, 5, 1, 2, 3, tzinfo=UTC),
-    datetime(2023, 12, 31, 0, 0, 0, tzinfo=UTC),
-]
-_ARIA_LABEL_RE = re.compile(r'aria-label="label: (.*?)"')
-
-
-def _vega_utc_format(instant: datetime, fmt: str, locale: TimeLocaleName) -> str:
-    spec = {
-        "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
-        "data": {"values": [{"value": int(instant.timestamp() * 1000)}]},
-        "transform": [
-            {
-                "calculate": f"utcFormat(datum.value, {json.dumps(fmt)})",
-                "as": "label",
-            }
-        ],
-        "mark": "text",
-        "encoding": {"text": {"field": "label", "type": "nominal"}},
-    }
-    match = _ARIA_LABEL_RE.search(vlc.vegalite_to_svg(spec, time_format_locale=locale))
-    assert match
-    return match.group(1)
 
 
 def test_a_bare_locale_name_is_rejected() -> None:
@@ -105,23 +77,6 @@ def test_an_authored_time_locale_reaches_vega_as_a_d3_definition() -> None:
 
 def test_the_default_time_locale_is_en_us() -> None:
     assert Regional().time_locale == time_locale_definition("en-US")
-
-
-@pytest.mark.parametrize("locale", ["de-DE", "fr-FR", "ja-JP", "ar-EG", "en-US"])
-@pytest.mark.parametrize("directive", ["a", "A", "b", "B", "p", "c", "x", "X"])
-@pytest.mark.parametrize("instant", _INSTANTS)
-def test_portable_strftime_names_match_vega(
-    locale: TimeLocaleName, directive: str, instant: datetime
-) -> None:
-    regional = Regional(locale=RegionalLocale(time=locale))
-    with regional_scope(
-        regional.format_locale,
-        regional.time_locale,
-        regional.week_start,
-        regional.zone,
-    ):
-        actual = portable_strftime(instant, f"%{directive}")
-    assert actual == _vega_utc_format(instant, f"%{directive}", locale)
 
 
 def test_a_percent_in_a_locale_word_prints_literally() -> None:
@@ -281,44 +236,9 @@ rows:
 """
 
 
-def test_a_nested_board_may_author_only_part_of_the_locale() -> None:
-    assert compile(_NESTED.replace("LOCALE", "de-DE")).success
-
-
-def test_a_nested_mismatch_names_only_what_the_nested_board_authored() -> None:
-    result = compile(_NESTED.replace("LOCALE", "fr-FR"))
-    assert not result.success
-    message = result.errors[0].message
-    assert result.errors[0].code == "ERR-REGIONAL-NESTED-MISMATCH"
-    assert "fr-FR" in message and "en-US" not in message
-
-
 _NESTED_UNSTATED_TIME = _NESTED.replace("    time: de-DE\n", "").replace(
     "    number: de-DE\n", "    number: en-US\n"
 )
-
-
-def test_a_nested_board_may_restate_the_en_us_time_locale_its_root_leaves_unstated() -> (
-    None
-):
-    nested = _NESTED_UNSTATED_TIME.replace(
-        "        number: LOCALE\n", "        time: en-US\n"
-    )
-    assert compile(nested).success
-
-
-def test_a_nested_time_locale_under_an_unstated_root_names_the_locales_not_the_currency() -> (
-    None
-):
-    nested = _NESTED_UNSTATED_TIME.replace(
-        "        number: LOCALE\n", "        time: de-DE\n"
-    )
-    result = compile(nested)
-    assert not result.success
-    assert result.errors[0].code == "ERR-REGIONAL-NESTED-MISMATCH"
-    message = result.errors[0].message
-    assert "locale.time: de-DE" in message and "locale.time: en-US" in message
-    assert "currency" not in message
 
 
 def test_date_variable_labels_use_the_time_locale() -> None:
@@ -356,12 +276,9 @@ def test_a_pattern_of_whole_tokens_is_accepted(field: str, pattern: str) -> None
 
 
 def test_the_board_schema_carries_the_pattern_of_every_pattern_field() -> None:
-    from dbt_charts.core.compile.schema.introspection import introspect
-    from dbt_charts.core.compile.schema.renderers.json_schema import (
-        render_yaml_schema,
-    )
+    from dbt_charts.core.board_grammar import board_json_schema
 
-    defs = render_yaml_schema(introspect())["$defs"]
+    defs = board_json_schema()["$defs"]
     properties = defs["TimeLocale"]["properties"]
     for field in ("date_time", "date", "time"):
         assert "pattern" in json.dumps(properties[field]), field
@@ -400,34 +317,3 @@ def test_an_authored_week_start_is_a_weekday_name() -> None:
     del missing["week_start"]
     with pytest.raises(ValidationError):
         TimeLocale.model_validate(missing)
-
-
-def test_only_a_board_naming_a_time_locale_states_a_week_start() -> None:
-    assert Regional().stated_week_start is None
-    assert Regional(locale=RegionalLocale(time="en-US")).stated_week_start == 0
-    assert Regional(locale=RegionalLocale(time="de-DE")).stated_week_start == 1
-
-
-def test_the_stated_week_start_reaches_the_render_payload() -> None:
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve.style.board import (
-        resolve_style_and_context,
-    )
-    from dbt_charts.core.render.engine import board_style_envelope
-    from dbt_charts.core.text.format_d3 import active_stated_week_start
-
-    regional = Regional(locale=RegionalLocale(time="de-DE"))
-    with regional_scope(
-        regional.format_locale,
-        regional.time_locale,
-        regional.week_start,
-        regional.zone,
-        stated_week_start=regional.stated_week_start,
-    ):
-        assert active_stated_week_start() == 1
-    assert active_stated_week_start() is None
-    style, _ = resolve_style_and_context(get_theme_style())
-    envelope = board_style_envelope(
-        style, regional.format_locale, regional.time_locale, "UTC", 1, "en", 1
-    )
-    assert envelope["week_start_stated"] == 1

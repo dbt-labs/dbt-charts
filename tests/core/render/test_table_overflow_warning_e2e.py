@@ -1,13 +1,12 @@
 """End-to-end: TABLE_COLUMNS_OVERFLOW surfaces from render() for a narrow table,
 and the overflowing table stays inside its slot.
 
-Proves the full seam — the table renderer records its real slot overflow, then
-renderer.py threads that capture into the WarningContext, and the detector's
-warning lands on RenderResult.warnings — that a table with room to render
-stays silent, and that a data format (json/text/yaml/data) reports the same
-warning as svg: every format draws the board before choosing what to emit, so
-the capture that feeds this detector is never empty just because the caller
-asked for data instead of svg.
+Proves the full seam — the engine's finished warning lands on
+RenderResult.warnings — that a table with room to render stays silent, and
+that a data format (json/text/yaml/data) reports the same warning as svg:
+every format draws the board before choosing what to emit, so the engine's
+warnings are never missing just because the caller asked for data instead of
+svg.
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -35,11 +33,8 @@ def _rows(n: int) -> list[dict[str, object]]:
     ]
 
 
-def _make_executor(
-    board: object, query_registry: object, rows: list[dict[str, object]]
-):
-    mock_registry = scripted_env(ScriptedBackend(rows))
-    return Run(board, env=mock_registry)
+def _make_executor(board: str, rows: list[dict[str, object]]) -> Run:
+    return Run(board, env=scripted_env(ScriptedBackend(rows)))
 
 
 _NARROW = """
@@ -83,11 +78,9 @@ rows:
 
 def test_narrow_table_warns() -> None:
     """Five wide columns forced into a 220px tile overflow it — the warning fires."""
-    result = compile(_NARROW)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows(5))
+    executor = _make_executor(_NARROW, _rows(5))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = {w.code for w in render_result.warnings}
     assert "WARN-TABLE-COLUMNS-OVERFLOW" in codes, (
@@ -103,11 +96,9 @@ def test_narrow_table_warns() -> None:
 
 def test_roomy_table_silent() -> None:
     """A table with a full-width row has room; the warning stays quiet."""
-    result = compile(_ROOMY)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows(5))
+    executor = _make_executor(_ROOMY, _rows(5))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = {w.code for w in render_result.warnings}
     assert "WARN-TABLE-COLUMNS-OVERFLOW" not in codes
@@ -117,11 +108,9 @@ def test_non_svg_format_reports_same_warning_as_svg() -> None:
     """JSON output draws the board the same as svg, so it reports the same
     overflow warning — not the empty capture a data walk alone would produce.
     """
-    result = compile(_NARROW)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows(5))
+    executor = _make_executor(_NARROW, _rows(5))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="json")
+    render_result = render(executor.ctx, executor.ledger, format="json")
 
     codes = {w.code for w in render_result.warnings}
     assert "WARN-TABLE-COLUMNS-OVERFLOW" in codes
@@ -170,11 +159,9 @@ def test_overflowing_table_never_paints_past_its_slot() -> None:
     Every drawn element whose x lies past the slot must sit under a clip whose
     right edge is inside the slot, or it paints over the neighboring chart.
     """
-    result = compile(_SIDE_BY_SIDE)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _wide_rows(5))
+    executor = _make_executor(_SIDE_BY_SIDE, _wide_rows(5))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     assert "WARN-TABLE-COLUMNS-OVERFLOW" in {w.code for w in render_result.warnings}
     assert isinstance(render_result.output, str)

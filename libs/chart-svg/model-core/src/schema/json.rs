@@ -1,9 +1,7 @@
-//! JSON Schema 2020-12, shaped like the Python renderer's
-//! (`compile/schema/renderers/json_schema.py`) so the two compare exactly.
-//! Cross-field rules carry `x-dbt-charts-cross-field-rule`, as there.
-//! `extensions` adds the `x-dbt-*` annotations Python's schema does not carry:
+//! JSON Schema 2020-12, shaped like the Python renderer's did (now deleted). Cross-field rules carry `x-dbt-charts-cross-field-rule`.
+//! `extensions` adds the `x-dbt-*` annotations Python's schema did not carry:
 //! `x-dbt-facet`, `x-dbt-absent`, `x-dbt-inherit`, `x-dbt-inherit-slot`,
-//! `x-dbt-links`, `x-dbt-local`, `x-dbt-nested-drop`, `x-dbt-role`.
+//! `x-dbt-links`, `x-dbt-local`, `x-dbt-nested-drop`, `x-dbt-role`, `x-dbt-shorthand`.
 //!
 //! A facet's or unit's keywords (`pattern`, bounds, `minLength`, item counts) come from its
 //! declaration (`Keywords` on `TypeExpr::Keyed`) and are hoisted beside the `anyOf` of its field;
@@ -47,11 +45,29 @@ impl Schema {
     /// models every use of which, across the larger schema, is cascade-filled (see
     /// [`Schema::mirrored`]); a model's schema alone cannot see its parents.
     pub fn json_schema_in(&self, view: View, extensions: bool, mirrored: &BTreeSet<String>) -> J {
+        self.emit(view, extensions, mirrored, false)
+    }
+
+    /// The schema a host validates documents against: the Authored view, with the bare-string
+    /// arm of every model that reads one, as the parser does in both views.
+    pub fn json_schema_document(&self) -> J {
+        self.emit(View::Authored, false, &self.layer_mirrored(), true)
+    }
+
+    /// [`Schema::json_schema_document`] with the `x-dbt-*` annotations, for a host reading what
+    /// each field means (its facet, whether its string arm is a model's shorthand) as well as
+    /// what it validates.
+    pub fn json_schema_document_annotated(&self) -> J {
+        self.emit(View::Authored, true, &self.layer_mirrored(), true)
+    }
+
+    fn emit(&self, view: View, extensions: bool, mirrored: &BTreeSet<String>, document: bool) -> J {
         let e = Emit {
             schema: self,
             view,
             ext: extensions,
             mirrored,
+            document,
         };
         let mut out = Map::new();
         out.insert(
@@ -98,6 +114,9 @@ struct Emit<'a> {
     view: View,
     ext: bool,
     mirrored: &'a BTreeSet<String>,
+    /// A host document schema: state what the parser reads (a model's bare-string arm, a
+    /// partial layer of a `complete` model) in the Authored view too.
+    document: bool,
 }
 
 /// A number as JSON writes it: `0`, not `0.0`, so a bound equals the one Python emits.
@@ -435,22 +454,36 @@ impl Emit<'_> {
         match self.schema.models.get(name).map(|m| &m.body) {
             Some(Body::Struct {
                 shorthand: Some(_), ..
-            }) => any_of(vec![to, json!({"type": "string"})]),
+            }) => any_of(vec![to, self.sugar(json!({"type": "string"}))]),
             Some(Body::Struct {
                 shorthand_items: Some(items),
                 ..
-            }) => any_of(vec![self.ty(items), to]),
+            }) => any_of(vec![self.sugar(self.ty(items)), to]),
             // Python's string shorthand belongs to its patch tier and its total models take the mapping; the
             // gate compares the Authored view with those, so the arm is stated in the Patch view only.
             // The parser reads the string in both.
             Some(Body::Struct {
                 string_pattern: Some(p),
+                bare_number,
                 ..
-            }) if self.view == View::Patch => {
-                any_of(vec![json!({"type": "string", "pattern": p}), to])
+            }) if self.view == View::Patch || self.document => {
+                let mut arms = vec![self.sugar(json!({"type": "string", "pattern": p}))];
+                if *bare_number && self.document {
+                    arms.push(self.sugar(json!({"type": "number"})));
+                }
+                arms.push(to);
+                any_of(arms)
             }
             _ => to,
         }
+    }
+
+    /// An arm of a model's own shorthand: the value the parser turns into the model.
+    fn sugar(&self, mut arm: J) -> J {
+        if let (true, J::Object(o)) = (self.ext, &mut arm) {
+            o.insert("x-dbt-shorthand".into(), json!(true));
+        }
+        arm
     }
 
     fn bare_reference(&self, name: &str) -> J {
@@ -610,21 +643,43 @@ impl Emit<'_> {
     /// Whether an authored document must say `p`: the spine cannot fill it from a fallback,
     /// a `fill` or the slot it mirrors.
     fn needs(&self, owner: &SchemaModel, p: &Prop) -> bool {
-        needs_saying(p)
-            && !(self.mirrored.contains(owner.name)
-                && !matches!(owner.body, Body::Struct { complete: true, .. }))
+        let complete = !self.document && matches!(owner.body, Body::Struct { complete: true, .. });
+        needs_saying(p) && !(self.mirrored.contains(owner.name) && !complete)
+    }
+
+    /// Whether every field `c` names is under a field an inherit slot fills.
+    fn slot_rooted(&self, c: &Constraint, props: &[Prop]) -> bool {
+        !c.fields.is_empty()
+            && c.fields.iter().all(|f| {
+                let root = f.split('.').next().unwrap_or(f);
+                props
+                    .iter()
+                    .any(|p| p.key == root && p.field.attrs.inherit_slot.is_some())
+            })
     }
 
     fn model(&self, m: &SchemaModel) -> J {
         match &m.body {
             Body::Struct { .. } => self.strukt(m),
-            Body::Tagged { tag, variants, .. } => self.tagged(m, tag, variants),
+            Body::Tagged {
+                tag,
+                inferred,
+                variants,
+                ..
+            } => self.tagged(m, tag, *inferred, variants),
         }
     }
 
     fn strukt(&self, m: &SchemaModel) -> J {
         let flat = self.schema.flat(m);
-        let (props, groups, constraints) = (flat.props, flat.groups, flat.constraints);
+        let (props, groups) = (flat.props, flat.groups);
+        // A host document leaves a slot's own leaves to the cascade that fills the slot, so a
+        // rule that requires one (`font.color` of a footer font) is not the document's to state.
+        let constraints: Vec<&Constraint> = flat
+            .constraints
+            .into_iter()
+            .filter(|c| !(self.document && c.kind == ConstraintKind::Requires && self.slot_rooted(c, &props)))
+            .collect();
         let mut properties = Map::new();
         let mut required = Vec::new();
         for p in &props {
@@ -635,21 +690,29 @@ impl Emit<'_> {
         }
         // A variant model declares the tag that selects it, as Python's variants do.
         let selected = self.schema.models.values().find_map(|t| match &t.body {
-            Body::Tagged { tag, variants, .. } => {
+            Body::Tagged {
+                tag,
+                inferred,
+                explicit,
+                variants,
+                ..
+            } => {
                 let tags: Vec<&str> = variants
                     .iter()
                     .filter(|(_, ty)| matches!(ty, Ty::Ref(n) if n == m.name))
                     .map(|(t, _)| *t)
                     .collect();
-                (!tags.is_empty()).then_some((*tag, tags))
+                let stated = !*inferred || tags.iter().any(|t| explicit.contains(t));
+                (!tags.is_empty()).then_some((*tag, stated, tags))
             }
             _ => None,
         });
-        if let Some((tag, mut tags)) = selected {
+        if let Some((tag, stated, mut tags)) = selected {
             if !properties.contains_key(tag) {
                 tags.sort_unstable();
-                properties.insert(tag.into(), json!({"enum": tags}));
-                if self.view == View::Authored {
+                let one_of = format!("One of: {}.", tags.join(", "));
+                properties.insert(tag.into(), json!({"enum": tags, "description": one_of}));
+                if self.view == View::Authored && stated {
                     required.push(tag);
                 }
             }
@@ -734,7 +797,7 @@ impl Emit<'_> {
         J::Object(o)
     }
 
-    fn tagged(&self, m: &SchemaModel, tag: &str, variants: &[(&str, Ty)]) -> J {
+    fn tagged(&self, m: &SchemaModel, tag: &str, inferred: bool, variants: &[(&str, Ty)]) -> J {
         let mut all_tags: Vec<&str> = variants.iter().map(|(t, _)| *t).collect();
         all_tags.sort_unstable();
         // Variants selecting the same model share one branch.
@@ -744,6 +807,16 @@ impl Emit<'_> {
                 Some((_, tags)) => tags.push(t),
                 None => groups.push((ty, vec![t])),
             }
+        }
+        if inferred {
+            // The tag is read off the keys when absent, so the variants alone state the shape.
+            let arms: Vec<J> = groups.iter().map(|(ty, _)| self.ty(ty)).collect();
+            let mut o = Map::new();
+            o.insert("anyOf".into(), J::Array(arms));
+            if !m.doc.is_empty() {
+                o.insert("description".into(), json!(m.doc));
+            }
+            return J::Object(o);
         }
         let branches: Vec<J> = groups
             .into_iter()

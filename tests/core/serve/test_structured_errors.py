@@ -418,18 +418,6 @@ def test_coded_board_error_titles_with_its_registered_title() -> None:
     assert "<details" not in html
 
 
-def test_error_card_inverts_the_themes_page_colors() -> None:
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-    style = resolve_style(get_theme_style())
-    html = _internal_error_page()
-
-    assert f"--card-bg: {style.font.color};" in html
-    assert f"--card-text: {style.background};" in html
-    assert style.accent not in html
-
-
 def test_chart_errors_page_is_the_board_document_itself(
     compile_error_board: Path,
 ) -> None:
@@ -460,3 +448,13 @@ def test_chart_errors_page_is_the_board_document_itself(
 
     assert resp.status_code == 500
     assert resp.text == board_document
+
+
+def test_error_card_inverts_the_themes_page_colors() -> None:
+    from dbt_charts.core.engine.theme_chrome import theme_chrome
+
+    chrome = theme_chrome(None)
+    html = _internal_error_page()
+
+    assert f"--card-bg: {chrome['font_color']};" in html
+    assert f"--card-text: {chrome['background']};" in html

@@ -1,10 +1,10 @@
-//! The law that bakes a measure axis's tick ladder and domain bounds from the values it plots
-//! (`tick_values.py::_resolve_cartesian_ticks`), shared by the resolve stage and by the
+//! The law that bakes a measure axis's tick ladder and domain bounds from the values it plots,
+//! shared by the resolve stage and by the
 //! renderer, which runs it again over the shown rows once a legend view refits the axis.
 
 use crate::invariant::Invariant;
 
-/// `_resolve_cartesian_ticks`'s own mirrored negative-headroom formula
+/// The mirrored negative-headroom formula
 /// (the all-negative zero-anchored branch's own floor, and its shared
 /// `negative_floor` guard above it): `raw_min * (1 + h)` when headroom is
 /// set, else `raw_min` verbatim.
@@ -15,7 +15,7 @@ pub fn apply_negative_headroom(raw_min: f64, headroom: Option<f64>) -> f64 {
     }
 }
 
-/// `tick_values.py::apply_headroom`.
+/// `apply_headroom`.
 pub fn apply_headroom(value: f64, headroom: Option<f64>) -> f64 {
     match headroom {
         Some(h) if h != 0.0 && value > 0.0 => value * (1.0 + h),
@@ -59,7 +59,7 @@ pub struct TickBake {
 /// (height-derived, about ten on a default-height plot).
 const VEGA_DEFAULT_TICK_COUNT: usize = 11;
 
-/// `_resolve_cartesian_ticks`: the nice tick ladder and domain bounds for `y_floats`, every value
+/// The nice tick ladder and domain bounds for `y_floats`, every value
 /// drawn against the axis. An unauthored `ticks.count` bakes no ladder unless the axis's
 /// fixed-decimal format floors the step (`min_step`): then the domain bounds bake where the floor
 /// could bind, judged by a probe at about Vega-Lite's default density.
@@ -118,12 +118,12 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
                 });
             }
         } else {
-            // `_domain.py`'s own `else` arm bakes the mirror-of-positive
+            // The `else` arm bakes the mirror-of-positive
             // floor only when the max is strictly BELOW zero (the SAME
             // predicate `negative_floor` above already computed) — an
             // all-zero extent (`raw_max == 0.0`) reaches this branch too
             // (zero-anchored, `raw_max > 0.0` false) but bakes no floor at
-            // all, matching production exactly.
+            // all.
             domain_min = negative_floor;
         }
         (tick_min, tick_max)

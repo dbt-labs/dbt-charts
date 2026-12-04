@@ -1,4 +1,4 @@
-//! `WARN-LAYERED-CHART-SHARED-Y-AXIS-SCALE-MISMATCH` (`render/warnings/layered_chart_shared_y_axis_scale_mismatch.py`): a layered chart whose
+//! `WARN-LAYERED-CHART-SHARED-Y-AXIS-SCALE-MISMATCH`: a layered chart whose
 //! y series share one axis and one of them reaches a sliver of it. The one law, fed by the engine's bind for a chart it draws and by
 //! chart-renderer's payload for a chart it draws.
 

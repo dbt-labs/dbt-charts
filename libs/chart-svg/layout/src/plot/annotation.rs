@@ -376,27 +376,27 @@ pub fn nodes(ctx: &AnnotationCtx, plane: Plane) -> Result<Vec<scene::Node>, Diag
     emit::nodes(ctx, &resolve(ctx)?, plane)
 }
 
-/// The whole days that bound every date the annotations place on x.
-pub fn x_day_bounds(annotations: &[Annotation]) -> impl Iterator<Item = i64> + '_ {
-    annotations.iter().flat_map(Annotation::x_days).flat_map(|d| [d.floor() as i64, d.ceil() as i64])
+/// The whole days that bound every date the annotations pin x at over data spanning `data` (days).
+pub fn x_day_bounds(annotations: &[Annotation], data: (f64, f64)) -> impl Iterator<Item = i64> + '_ {
+    annotations.iter().flat_map(move |a| a.x_pin_days(data)).flat_map(|d| [d.floor() as i64, d.ceil() as i64])
 }
 
 /// The `axis` y extent widened to every number the annotations on that scale
-/// place on y: those drawn on `panel` when an independent scale fits one, else
-/// every annotation's. A log extent takes only the positive ones; the map
-/// refuses the rest by name when it draws them.
+/// pin y at ([`Annotation::y_pins`]): those drawn on `panel` when an independent
+/// scale fits one, else every annotation's. A log extent takes only the positive
+/// ones; the map refuses the rest by name when it draws them.
 pub fn widen_y(extent: (f64, f64), annotations: &[Annotation], axis: YAxis, panel: Option<&str>, log: bool) -> (f64, f64) {
     annotations
         .iter()
         .filter(|a| panel.is_none_or(|p| a.panel.as_deref().is_none_or(|own| own == p)))
-        .flat_map(|a| a.y_numbers(axis))
+        .flat_map(|a| a.y_pins(axis, extent))
         .filter(|&n| !log || n > 0.0)
         .fold(extent, |(lo, hi), n| (lo.min(n), hi.max(n)))
 }
 
-/// A quantitative x extent widened to every number the annotations place on x.
+/// A quantitative x extent widened to every number the annotations pin x at.
 pub fn widen_numbers(extent: (f64, f64), annotations: &[Annotation]) -> (f64, f64) {
-    annotations.iter().flat_map(Annotation::x_numbers).fold(extent, |(lo, hi), n| (lo.min(n), hi.max(n)))
+    annotations.iter().flat_map(|a| a.x_pin_numbers(extent)).fold(extent, |(lo, hi), n| (lo.min(n), hi.max(n)))
 }
 
 /// The plot edges an arm reserved room past for annotation text.
@@ -514,11 +514,13 @@ mod tests {
     }
 
     #[test]
-    fn a_range_adds_no_bucket_unless_asked() {
+    fn a_range_past_the_data_adds_only_its_near_edge() {
         let domain = days(&["2024-01-01".to_string(), "2024-06-01".to_string()]);
-        let band = [band_x("2024-08-01", "2025-03-01")];
-        assert!(dates_outside(&domain, band.iter().flat_map(Annotation::x_point_days)).is_empty());
-        assert_eq!(dates_outside(&domain, band.iter().flat_map(Annotation::x_covered_days)).text, ["2025-02-28"]);
+        let data = (domain[0], domain[1]);
+        let pins = |band: Annotation| dates_outside(&domain, band.x_pin_days(data)).text;
+        assert_eq!(pins(band_x("2024-08-01", "2025-03-01")), ["2024-08-01"]);
+        assert_eq!(pins(band_x("2023-02-01", "2023-08-01")), ["2023-07-31"]);
+        assert!(pins(band_x("2024-05-01", "2025-03-01")).is_empty());
     }
 
     fn band_x(from: &str, to: &str) -> Annotation {
@@ -533,18 +535,21 @@ mod tests {
         use ::bind::temporal::{TimeUnit};
         let domain: Vec<String> = domain.iter().map(|d| d.to_string()).collect();
         let mut widened = ::bind::time_axis::testing::dates(&domain);
-        widened.extend(dates_outside(&days(&domain), anns.iter().flat_map(Annotation::x_covered_days)));
+        let data = days(&domain);
+        let extent = (data[0], data[data.len() - 1]);
+        widened.extend(dates_outside(&data, anns.iter().flat_map(|a| a.x_pin_days(extent))));
         complete_buckets(&widened, TimeUnit::YearMonth, 1).text
     }
 
     #[test]
-    fn a_range_end_is_exclusive_and_alone_adds_no_bucket() {
+    fn a_range_end_is_exclusive_and_a_range_meeting_the_data_adds_no_bucket() {
         let data = ["2026-09-01", "2026-10-01"];
         let last = |anns: &[Annotation]| monthly_scaffold(&data, anns).pop().unwrap();
         assert_eq!(last(&[band_x("2026-10-01", "2026-11-01")]), "2026-10-01");
-        assert_eq!(last(&[band_x("2026-10-01", "2027-02-01")]), "2027-01-01");
-        assert_eq!(last(&[band_x("2026-10-01", "2027-02-15")]), "2027-02-01");
-        assert_eq!(monthly_scaffold(&data, &[band_x("2026-08-15", "2026-10-01")])[0], "2026-08-01");
+        assert_eq!(last(&[band_x("2026-10-01", "2027-02-01")]), "2026-10-01");
+        assert_eq!(last(&[band_x("2026-11-15", "2027-02-01")]), "2026-11-01");
+        assert_eq!(monthly_scaffold(&data, &[band_x("2026-08-15", "2026-10-01")])[0], "2026-09-01");
+        assert_eq!(monthly_scaffold(&data, &[band_x("2026-06-15", "2026-08-01")])[0], "2026-07-01");
     }
 
     #[test]
@@ -558,11 +563,27 @@ mod tests {
     }
 
     #[test]
-    fn a_range_never_widens_the_continuous_extent() {
-        let anns = [band_x("2026-10-01", "2026-11-01"), rule_x(Scalar::Date("2026-12-01".into()))];
+    fn a_range_widens_the_continuous_extent_only_to_its_near_edge() {
+        let anns = [band_x("2026-10-01", "2026-11-01"), rule_x(Scalar::Date("2026-12-01".into())), band_x("2026-11-01", "2027-03-01")];
         let extent = (day("2026-05-01"), day("2026-10-01"));
-        assert_eq!(widen_extent(extent, anns[..1].iter().flat_map(Annotation::x_point_days)), extent);
-        assert_eq!(widen_extent(extent, anns.iter().flat_map(Annotation::x_point_days)), (extent.0, day("2026-12-01")));
+        let widen = |anns: &[Annotation]| widen_extent(extent, anns.iter().flat_map(|a| a.x_pin_days(extent)));
+        assert_eq!(widen(&anns[..1]), extent);
+        assert_eq!(widen(&anns[..2]), (extent.0, day("2026-12-01")));
+        assert_eq!(widen(&anns[2..]), (extent.0, day("2026-11-01")));
+    }
+
+    #[test]
+    fn a_y_band_widens_only_to_its_near_edge_and_never_when_it_meets_the_data() {
+        let band = |from: f64, to: f64| {
+            let mut band = rule_at(0.0, YAxis::Base);
+            band.kind = model::Kind::Band;
+            band.y = Some(Anchor::Range { from: Some(Scalar::Number(from)), to: Some(Scalar::Number(to)) });
+            band
+        };
+        assert_eq!(widen_y((0.0, 10.0), &[band(8.0, 30.0)], YAxis::Base, None, false), (0.0, 10.0));
+        assert_eq!(widen_y((0.0, 10.0), &[band(20.0, 30.0)], YAxis::Base, None, false), (0.0, 20.0));
+        assert_eq!(widen_y((0.0, 10.0), &[band(-30.0, -20.0)], YAxis::Base, None, false), (-20.0, 10.0));
+        assert_eq!(widen_numbers((0.0, 10.0), &[{ let mut b = band(0.0, 0.0); b.y = None; b.x = Some(Anchor::Range { from: Some(Scalar::Number(40.0)), to: None }); b }]), (0.0, 40.0));
     }
 
     #[test]

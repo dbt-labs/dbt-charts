@@ -8,7 +8,6 @@ import re
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -16,13 +15,12 @@ from ..._run import Run
 
 
 def stamps(tmp_path: Path, yaml: str, base_dir: Path | None = None) -> list[str]:
-    result = compile_board(
+    run = Run(
         yaml,
+        build_exec_env(FilesystemProject(tmp_path)),
         base_dir=FilesystemProject(base_dir).directory() if base_dir else None,
     )
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
-    output = render(result.board, run.ctx, run.ledger, format="svg").output
+    output = render(run.ctx, run.ledger, format="svg").output
     assert isinstance(output, str)
     return sorted(set(re.findall(r'data-authored-path="([^"]+)"', output)))
 

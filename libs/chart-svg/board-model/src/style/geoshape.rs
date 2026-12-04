@@ -1,4 +1,4 @@
-//! `style/theme/geoshape.py`: the geoshape (choropleth) chart family.
+//! The geoshape (choropleth) chart family.
 
 use crate::chart::conditional_formatting::Predicate;
 use crate::primitives::PatternStyle;

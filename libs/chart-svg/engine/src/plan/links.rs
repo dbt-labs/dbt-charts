@@ -1,10 +1,8 @@
 //! The link planner: which charts offer an automatic link, which tables fetch foreign-key links, and
-//! the identity keys a table's row-detail link is built on. Each function ports one of production's,
-//! named by its symbol; the SQL spine analysis that finds a query's base table is not here, so the
-//! host passes each query's [`Loc`].
-//!
-//! The schema production reads (`execute/link_schema.py::LinkProbe`) is behind [`LinkSchemaReader`]:
-//! the host implements it, the engine reads no warehouse, manifest, env or disk.
+//! the identity keys a table's row-detail link is built on. The SQL spine analysis that finds a
+//! query's base table is not here, so the host passes each query's [`Loc`].  The schema the planner
+//! reads (`execute/link_schema.py::LinkProbe`) is behind [`LinkSchemaReader`]: the host implements
+//! it, the engine reads no warehouse, manifest, env or disk.
 
 use bind::rows::tag_at;
 use board_model::board::Board;
@@ -82,9 +80,8 @@ pub struct PlannedLinks {
     pub dialects: IndexMap<String, Option<String>>,
 }
 
-/// `getattr(normalized, "x", None)` and `getattr(normalized, "color", None)`: the families that
-/// carry the channel (a custom chart's channels are template slots, which production's normalized
-/// model does not expose as `x` or `color`).
+/// The `x` and `color` channels of the families that carry them (a custom chart's channels are
+/// template slots, not `x` or `color`).
 fn x_and_color(chart: &Chart) -> (Option<&str>, Option<&str>) {
     match chart {
         Chart::Scatter(c) => (c.cartesian.x.as_ref().map(|x| x.as_str()), c.cartesian.color.as_ref().map(|c| c.as_str())),
@@ -234,8 +231,8 @@ pub fn fetch_column_rows_for_link(rows: Vec<ColumnRow>) -> Result<Vec<ColumnMeta
 
 /// Plans the links of every chart of `board` that did not fail: `failed` charts show their error
 /// card and read no link. `datasets` holds each executed query's result; a chart that reads a query
-/// with none is an error. `locs` is the base table of each query that has one (production's
-/// `_loc_for_query`); a table over a query with none plans no keys and no foreign keys.
+/// with none is an error. `locs` is the base table of each query that has one; a table over a query
+/// with none plans no keys and no foreign keys.
 pub fn plan_links(
     board: &Board,
     datasets: &IndexMap<QueryId, Dataset>,

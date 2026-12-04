@@ -16,43 +16,8 @@ from __future__ import annotations
 
 import re
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.chart.normalized import (
-    PieChart,
-)
-from dbt_charts.core.compile.models.style.authored import (
-    LegendStylePatch,
-    PieChartStylePatch,
-)
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-
-from ._engine_render import render_pie_svg
+from ._engine_render import render_chart_svg
 from ._svg_render import legend_label_order, render_board_to_svg
-
-_BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
-
-# Legend entry order still has a contract wherever a legend is drawn; stacked
-# bars only draw one when direct labeling is off, so pin the order there.
-_BOARD_STYLE_NO_ENDPOINT_LABELS, _BOARD_CTX_NO_ENDPOINT_LABELS = (
-    resolve_style_and_context(
-        get_theme_style().model_copy(
-            update={
-                "charts": get_theme_style().charts.model_copy(
-                    update={
-                        "bar": get_theme_style().charts.bar.model_copy(
-                            update={
-                                "legend": LegendStylePatch.model_validate(
-                                    {"position": {"edge": "top"}}
-                                )
-                            }
-                        )
-                    }
-                )
-            }
-        )
-    )
-)
-
 
 # ---------------------------------------------------------------------------
 # Stacked vertical bar: legend must follow "top-of-stack first", and
@@ -173,21 +138,17 @@ rows:
 
 def test_pie_table_and_arc_paint_order_share_one_authority():
     """The key's table lists and the wedges paint in the data's own row order."""
-    chart = PieChart(
-        id="t",
-        query_name="q",
-        type="pie",
-        theta="val",
-        color="cat",
-        style=PieChartStylePatch.model_validate(
-            {"key": {"visible": True, "type": "legend"}}
-        ),
-    )
+    chart = {
+        "type": "pie",
+        "theta": "val",
+        "color": "cat",
+        "style": {"key": {"visible": True, "type": "legend"}},
+    }
     data = [
         {"cat": "zeta", "val": 10},
         {"cat": "alpha", "val": 30},
     ]
-    svg = render_pie_svg(chart, data)
+    svg = render_chart_svg(chart, data)
     names = [
         re.sub("<[^>]*>", "", text)
         for text in re.findall(r"<text[^>]*>(.*?)</text>", svg, re.S)

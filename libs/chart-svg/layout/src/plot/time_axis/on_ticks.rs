@@ -2,7 +2,8 @@
 //! data's grain), the openers of a coarser or thinned one (a tick where a label is), the first and
 //! last data points named where there is room, and a tilt or Vega's parity pass over the lot.
 //!
-//! Production decides this at `line/layout.rs:2657-2680` (the interval axis returned none), takes the
+//! chart-renderer decides this at `line/layout.rs:2657-2680` (the interval axis returned none),
+//! takes the
 //! ticks from `native_candidate` `:2565` or the opener rows `:3595`, the labels from `grain_labels`
 //! `:2813` and the end points from `with_edge_point_labels` (`temporal.rs:2659`), and thins by
 //! `labelOverlap: parity` over the labels' ink `:3549`.
@@ -98,7 +99,8 @@ impl TimeAxis<'_> {
     }
 
     /// Whether the ladder lands on the data's own grain, which ticks every bucket. One bucket has no extent to tick or
-    /// measure against: production (`label_extent` is `None`) labels the openers it holds and d3 centers them, so no
+    /// measure against: the axis (`label_extent` is `None`) labels the openers it holds and d3
+    /// centers them, so no
     /// native tick, no clip.
     fn native(&self, grained: &Grained) -> bool {
         let Grained { data, cadence, raw, .. } = grained;
@@ -133,7 +135,7 @@ impl TimeAxis<'_> {
         // ticks the cadence either way, and an authored count over an authored domain ticks that domain.
         let counted_domain = self.authored_domain && matches!(self.cadence, Some(AuthoredTickCadence::Count(_) | AuthoredTickCadence::UncappedCount(_)));
         if let Some(cadence) = self.cadence.filter(|_| native || self.is_line() || counted_domain) {
-            // Production ticks a bar's authored cadence over the rows' own dates, so no tick stands past
+            // A bar's authored cadence ticks over the rows' own dates, so no tick stands past
             // the last bucket's start though the marks span to its end; an authored domain is the scale's own span.
             let last = span.last().map_or(hi, |&(y, m, d)| days_from_civil(y, m, d) as f64);
             let ticks = cadence
@@ -171,7 +173,7 @@ impl TimeAxis<'_> {
         )? {
             let (y, m, d) = span[at];
             // The span's date is its bucket's start, except a week's, which keeps the weekday the
-            // rows are on: production floors it only for a week-visibility cadence, which is always
+            // rows are on: it floors only for a week-visibility cadence, which is always
             // the native one above (`label_raw_openers`, `line/layout.rs:2804`).
             let day = days_from_civil(y, m, d) as f64;
             if one || (lo..=hi).contains(&day) {
@@ -263,7 +265,7 @@ impl TimeAxis<'_> {
             .advance)
     }
 
-    /// An end-point label's row as production's clearance reads it (`measure_weighted`).
+    /// An end-point label's row as the clearance reads it.
     fn end_point_width(&self, text: &str) -> Result<f64, Diagnostic> {
         decision_width(self.book, text, &self.labels.font)
     }
@@ -377,8 +379,8 @@ impl TimeAxis<'_> {
 
     /// Places each label: flat it anchors on its tick and flushes to an edge within a pixel; turned
     /// by the cadence's tilt it takes Vega-Lite's anchor for that angle, a steep one (90 degrees or
-    /// more) printing its context inline. Vega's parity pass runs over the boxes production
-    /// measures (`text_ink`), the drawn ink being the face's own lines (quirk class Q2d).
+    /// more) printing its context inline. Vega's parity pass runs over the boxes
+    /// measured by `text_ink`, the drawn ink being the face's own lines (quirk class Q2d).
     pub(super) fn on_tick_labels(
         &self,
         grained: &Grained,
@@ -489,7 +491,8 @@ pub(super) struct Tilted {
 /// A label's boxes on its anchor (Vega-Lite's for a turned label, [`TimeAxis::tilt_anchor`]), turned about the tick by `angle`. The ink is
 /// the painted run (`ink_width`), the parity box the one Vega measures (`verdict_width`); `offset` is the label row below the
 /// plot's bottom edge, `plot_height` the plot's.
-// Production's box sits in the plot's frame, the row `offset` below its bottom edge, and turns about that anchor with
+// The box sits in the plot's frame, the row `offset` below its bottom edge, and turns about that
+// anchor with
 // `vega_bounds::Bounds::rotate`'s arithmetic; a gap that ties the separation is decided by its rounding.
 pub(super) fn tilted(anchor: (Align, Baseline), angle: f64, x: f64, (offset, plot_height): (f64, f64), (font_size, line): (f64, f64), rows: usize, (ink_width, verdict_width): (f64, f64)) -> Tilted {
     let (align, baseline) = anchor;

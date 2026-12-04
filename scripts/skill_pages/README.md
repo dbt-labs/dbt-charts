@@ -19,7 +19,7 @@ Regenerate (after any model, CLI, registry or allowlist change):
   and themes the pages show in full, and in what order. It carries no
   description, type, default or value; a name the engine no longer has fails
   generation with the list of names it does have.
-- `../gen_skill_pages.py`: reads the schema IR (`introspect()`), the Typer app,
+- `../gen_skill_pages.py`: reads the board JSON Schema and grammar facts (`core/board_grammar.py`), the Typer app,
   the diagnostics `REGISTRY`, the predefined-format and palette registries and
   the Jinja helper factories, and fills the template.
 
@@ -38,12 +38,14 @@ model, where the schema and the docs read it too.
     objects.<name>.detail  keys shown with their whole description
     objects.<name>.also    false drops the "Also exist" line (for a subset view of
                            an object another page lists in full)
+    rules.<name>           `model` (a model name) and `only` (substrings): the
+                           cross-field rules the engine states for that model
+                           (`board_grammar()["rules"]`) that contain one; a
+                           substring no rule contains fails generation
     chart_types            per chart type: keys it takes
     commands               one row each: `line` (an example line quoted in the
                            command's help) or `args`+`flags` (checked against the
                            command's real arguments and options); text comes from
                            `option` (that option's help) or `pick` ([paragraph,
                            sentence] pairs of the command's help)
-    rules                  cross-field constraints a model declares, picked by a
-                           substring of the validator's message
     formats                sample value and the format names printed against it

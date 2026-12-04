@@ -1,5 +1,5 @@
 //! Markdown fenced code blocks, which board text keeps out of Jinja
-//! (`compile/template/markdown_fence.py`): the one masker compile's
+//! (`core/template/markdown_fence.py`): the one masker compile's
 //! template scans and the renderer's prose share.
 
 use d3rs::invariant::Invariant;

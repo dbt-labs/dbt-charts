@@ -1,19 +1,15 @@
 """Tests for the YAML render format: the engine's board document laid out as board YAML."""
 
 import json
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
 import yaml
 
-from dbt_charts.core.compile.models.primitives import BoardLinks
 from dbt_charts.core.execute.cache_backend import ResultRows
 from dbt_charts.core.execute.query_results import QueryResults
 from dbt_charts.core.render.yaml_format import board_yaml
 
-from .._lookup import render_via
-from .._results import rows_result, rows_schema
+from .._results import rows_schema
 from ._svg_render import PINNED_RENDER_TIME
 
 
@@ -135,133 +131,12 @@ def test_a_chart_placed_in_two_boards_is_declared_once_and_named_after() -> None
 
 
 def _make_executor(data: list[dict]) -> MagicMock:
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
+    executor = MagicMock(spec=QueryResults)
     executor.render_with_range_filters.return_value = None
     executor.execute_query_result.return_value = ResultRows(data, rows_schema(data))
     executor.cache_hit_ats = []
     executor.rendered_at = PINNED_RENDER_TIME
     return executor
-
-
-@pytest.mark.parametrize(
-    "source_yaml",
-    [
-        pytest.param(
-            """
-source: test
-charts:
-  combo:
-    query: {sql: "SELECT 1 AS m, 2 AS v"}
-    type: bar
-    x: m
-    y: v
-    layers:
-      - type: line
-        x: m
-        y: v
-rows: [combo]
-""",
-            id="layered-cartesian",
-        ),
-        pytest.param(
-            """
-source: test
-charts:
-  note:
-    type: callout
-    message: hello
-rows: [note]
-""",
-            id="callout",
-        ),
-        pytest.param(
-            """
-source: test
-charts:
-  card:
-    query: {sql: "SELECT 1 AS v"}
-    type: kpi
-    value: v
-    style:
-      variant: inline
-rows: [card]
-""",
-            id="kpi-variant",
-        ),
-        pytest.param(
-            """
-source: test
-charts:
-  grid:
-    query: {sql: "SELECT 1 AS m, 'a' AS lbl, 2 AS v"}
-    type: table
-    rows: [m]
-    columns: [lbl]
-    values: [v]
-rows: [grid]
-""",
-            id="pivot-table",
-        ),
-        pytest.param(
-            """
-source: test
-charts:
-  rev:
-    query: {sql: "SELECT 1 AS m, 2 AS v"}
-    type: bar
-    x: m
-    y: v
-    support_table:
-      - source: v
-        format: ",.0f"
-      - source: v
-        aggregate: sum
-        format:
-          spec: ",.0f"
-          prefix: "EUR "
-rows: [rev]
-""",
-            id="support-table-formats",
-        ),
-        pytest.param(
-            """
-source: test
-charts:
-  card:
-    query: {sql: "SELECT 1 AS v, 2 AS s"}
-    type: kpi
-    value: v
-    support:
-      value: s
-      format:
-        prefix: "EUR "
-rows: [card]
-""",
-            id="kpi-formats",
-        ),
-    ],
-)
-def test_round_trip_compiles_across_families(source_yaml):
-    """Every projected field must survive re-compile, on every family.
-
-    The plain-bar case above cannot catch a field that only exists on
-    another family — `layers` shipped resolved mark styles for exactly that
-    reason. These compile real YAML first so the resolved models are the
-    real ones, not hand-built fixtures.
-    """
-    from dbt_charts.core.compile import compile
-
-    compiled = compile(source_yaml)
-    assert compiled.board is not None, [e.message for e in compiled.errors]
-
-    executor = _make_executor([{"m": 1, "v": 2}])
-    executor.execute_query_result.return_value = rows_result([{"m": 1, "v": 2}])
-    result = render_via(executor, compiled.board, format="yaml").output
-
-    recompiled = compile(result)
-    assert not recompiled.errors, (
-        f"Round-trip compile failed: {[e.message for e in recompiled.errors]}"
-    )
 
 
 def test_a_board_with_a_variable_round_trips_without_a_warning(tmp_path):

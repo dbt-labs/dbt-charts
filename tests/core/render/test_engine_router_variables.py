@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -34,12 +33,9 @@ text: "{{{{ name }}}}"
 
 
 def _draw(tmp_path: Path, enabled: str) -> str:
-    result = compile_board(_BOARD.format(enabled=enabled))
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
-    rendered = render(
-        result.board, run.ctx, run.ledger, format="svg", options={"controls": True}
-    )
+    board_text = _BOARD.format(enabled=enabled)
+    run = Run(board_text, build_exec_env(FilesystemProject(tmp_path)))
+    rendered = render(run.ctx, run.ledger, format="svg", options={"controls": True})
     assert rendered.board_error is None, rendered.board_error
     assert isinstance(rendered.output, str)
     return rendered.output

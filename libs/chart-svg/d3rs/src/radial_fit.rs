@@ -15,7 +15,11 @@
 //! No iteration and no tolerance hides an overflow: a box no positive radius
 //! fits is an error.
 //!
-//! The size stage (`chart-renderer`'s `pie_layout`) decides a pie's mode with
+//! The module also places a label inside a wedge: the anchor radius along the
+//! wedge's mid-angle at which the label's box has the most room on every side
+//! (`roomiest_anchor`).
+//!
+//! The size stage (`chart-renderer`'s `pie_layout_classified`) decides a pie's mode with
 //! this solve and the renderer draws with the same call, so the ring decided
 //! on is the ring drawn.
 
@@ -162,6 +166,77 @@ pub fn min_radius_for_hole(centered: &[Ink], margin: f64, inner_fraction: f64) -
         .flat_map(|c| [(c.x1, c.y1), (c.x1, c.y2), (c.x2, c.y1), (c.x2, c.y2)])
         .fold(0.0_f64, |m, (x, y)| m.max(x.hypot(y)));
     Some((reach + margin) / inner_fraction)
+}
+
+/// A wedge of the wheel: its start and end angles, clockwise from twelve
+/// o'clock (`0 ≤ start < end ≤ start + 2π`), and its outer radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wedge {
+    pub start: f64,
+    pub end: f64,
+    pub r: f64,
+}
+
+/// The gap, as a fraction of the label's font size, a label inside a wedge
+/// keeps at least from its edges and rim.
+pub const WEDGE_LABEL_MIN_GAP_EM: f64 = 0.25;
+
+/// The anchor radius along the wedge's mid-angle at which a box of half-extents
+/// `half` has the most room: the widest margin at which [`anchors_in_wedge`]
+/// still holds the box, where its interval of anchors has closed to a point.
+/// `None` when the box does not fit with `min_gap` on every side.
+pub fn roomiest_anchor(wedge: Wedge, half: (f64, f64), min_gap: f64) -> Option<f64> {
+    let mut anchors = anchors_in_wedge(wedge, half, min_gap)?;
+    // A margin that fits, and one that does not: the rim bounds any margin.
+    let (mut fits, mut overflows) = (min_gap, wedge.r);
+    for _ in 0..60 {
+        let margin = (fits + overflows) / 2.0;
+        match anchors_in_wedge(wedge, half, margin) {
+            Some(held) => (anchors, fits) = (held, margin),
+            None => overflows = margin,
+        }
+    }
+    Some((anchors.0 + anchors.1) / 2.0)
+}
+
+/// The interval of anchor radii `t` along the wedge's mid-angle at which a box
+/// of half-extents `half`, centered on the anchor and grown `margin` on every
+/// side, lies wholly inside the wedge; `None` when no radius holds it.
+///
+/// Each of the box's four corners `t·u + d` (`u` the mid-angle's direction,
+/// `(sin, −cos)`, relative to the wheel's center) must satisfy the rim,
+/// `|t·u + d| ≤ r`, an interval of `t`, and the edges. A wedge under a half turn
+/// is two half-planes through the center, `n·(t·u + d) ≥ 0` for each inward
+/// normal `n`, with `n·u = sin(span/2)`: a lower bound on `t`. A wedge of a half
+/// turn or more contains the half-disc on the mid-angle's side of the center, so
+/// `u·(t·u + d) ≥ 0` is sufficient there and keeps the region convex. The
+/// interval is the intersection of those with `t ≥ 0`.
+fn anchors_in_wedge(wedge: Wedge, half: (f64, f64), margin: f64) -> Option<(f64, f64)> {
+    let (hw, hh) = (half.0 + margin, half.1 + margin);
+    let span = wedge.end - wedge.start;
+    let mid = (wedge.start + wedge.end) / 2.0;
+    let u = (mid.sin(), -mid.cos());
+    let convex = span < std::f64::consts::PI;
+    // Inward normals of the start and end edges.
+    let normals = [(wedge.start.cos(), wedge.start.sin()), (-wedge.end.cos(), -wedge.end.sin())];
+    let along = (span / 2.0).sin();
+    let (mut lo, mut hi) = (0.0_f64, f64::INFINITY);
+    for d in [(hw, hh), (hw, -hh), (-hw, hh), (-hw, -hh)] {
+        let ud = u.0 * d.0 + u.1 * d.1;
+        let disc = ud * ud - d.0 * d.0 - d.1 * d.1 + wedge.r * wedge.r;
+        if disc < 0.0 {
+            return None;
+        }
+        hi = hi.min(-ud + disc.sqrt());
+        if convex {
+            for n in normals {
+                lo = lo.max(-(n.0 * d.0 + n.1 * d.1) / along);
+            }
+        } else {
+            lo = lo.max(-ud);
+        }
+    }
+    (lo <= hi).then_some((lo, hi))
 }
 
 #[cfg(test)]
@@ -349,5 +424,104 @@ mod tests {
             maximal += 1;
         }
         assert!(maximal > 25, "{maximal} solvable wheels");
+    }
+
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+    fn wedge(start: f64, end: f64, r: f64) -> Wedge {
+        Wedge { start, end, r }
+    }
+
+    /// Whether all four corners of the margin-inflated box anchored at `t` along
+    /// the mid-angle lie inside the wedge, read in polar coordinates.
+    fn inside(w: Wedge, t: f64, half: (f64, f64), margin: f64) -> bool {
+        let mid = (w.start + w.end) / 2.0;
+        let (ax, ay) = (t * mid.sin(), -t * mid.cos());
+        let (hw, hh) = (half.0 + margin, half.1 + margin);
+        [(hw, hh), (hw, -hh), (-hw, hh), (-hw, -hh)].iter().all(|&(dx, dy)| {
+            let (x, y) = (ax + dx, ay + dy);
+            let angle = x.atan2(-y).rem_euclid(TAU);
+            let into = (angle - w.start).rem_euclid(TAU);
+            x.hypot(y) <= w.r + 1e-9 && (into <= w.end - w.start + 1e-9 || into > TAU - 1e-9)
+        })
+    }
+
+    /// The widest `min_gap` at which `roomiest_anchor` still places the box.
+    fn room(w: Wedge, half: (f64, f64)) -> f64 {
+        let (mut fits, mut overflows) = (0.0, w.r);
+        for _ in 0..60 {
+            let gap = (fits + overflows) / 2.0;
+            if roomiest_anchor(w, half, gap).is_some() { fits = gap } else { overflows = gap }
+        }
+        fits
+    }
+
+    #[test]
+    fn the_roomiest_anchor_balances_the_rim_gap_against_the_nearest_edge_gap() {
+        let w = wedge(0.0, FRAC_PI_2, 100.0);
+        let half = (10.0, 6.0);
+        let t = roomiest_anchor(w, half, 0.0).unwrap();
+        let most = room(w, half);
+        assert!(inside(w, t, half, most - 1e-6), "{t} {most}");
+        // One more pixel toward the vertex or the rim loses what the balance gained.
+        for off in [t - 1.0, t + 1.0] {
+            assert!(!inside(w, off, half, most - 1e-3), "{off}");
+        }
+        assert!(t > 0.0 && t < w.r);
+    }
+
+    #[test]
+    fn a_gap_just_over_the_room_has_no_anchor() {
+        let w = wedge(0.0, FRAC_PI_2, 100.0);
+        let half = (10.0, 6.0);
+        let most = room(w, half);
+        assert!(roomiest_anchor(w, half, most - 0.01).is_some());
+        assert_eq!(roomiest_anchor(w, half, most + 0.01), None);
+    }
+
+    #[test]
+    fn a_box_wider_than_its_wedge_at_any_radius_has_no_anchor() {
+        assert_eq!(roomiest_anchor(wedge(0.0, 20.0_f64.to_radians(), 100.0), (60.0, 5.0), 0.0), None);
+    }
+
+    #[test]
+    fn a_box_larger_than_the_wheel_has_no_anchor() {
+        assert_eq!(roomiest_anchor(wedge(0.0, FRAC_PI_2, 100.0), (200.0, 200.0), 0.0), None);
+    }
+
+    #[test]
+    fn a_reflex_wedge_holds_a_box_on_the_mid_angle_side_of_the_center() {
+        let w = wedge(0.0, 223.0_f64.to_radians(), 130.0);
+        let half = (46.5, 17.0);
+        let t = roomiest_anchor(w, half, 4.0).unwrap();
+        assert!(inside(w, t, half, 4.0));
+        assert_eq!(roomiest_anchor(wedge(0.0, 223.0_f64.to_radians(), 97.0), half, 4.0), None);
+    }
+
+    #[test]
+    fn a_half_turn_wedge_holds_a_box() {
+        let w = wedge(0.0, PI, 100.0);
+        let half = (20.0, 8.0);
+        let t = roomiest_anchor(w, half, 4.0).unwrap();
+        assert!(inside(w, t, half, 4.0), "{t}");
+    }
+
+    #[test]
+    fn a_roomiest_box_never_crosses_its_wedge() {
+        let mut found = 0;
+        for span in [0.5, 1.5, PI - 0.1, PI, 4.0, 5.5, TAU] {
+            for start in [0.0, 1.0, 2.5, 4.0, 5.5] {
+                for half in [(5.0, 4.0), (20.0, 8.0), (45.0, 15.0)] {
+                    for r in [60.0, 95.0, 130.0] {
+                        let w = wedge(start, start + span, r);
+                        if let Some(t) = roomiest_anchor(w, half, 4.0) {
+                            assert!(inside(w, t, half, 4.0), "{w:?} {half:?} {t}");
+                            found += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found > 50, "{found} anchored boxes");
     }
 }

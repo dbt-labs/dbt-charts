@@ -1,4 +1,4 @@
-//! `style/theme/callout.py`: the callout chart family.
+//! The callout chart family.
 
 use crate::facet::Color;
 use crate::primitives::{BorderStyle, Tone};

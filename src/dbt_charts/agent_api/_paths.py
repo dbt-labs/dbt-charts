@@ -44,7 +44,7 @@ from dbt_charts.core.project_roots import (
 if TYPE_CHECKING:
     from pydantic import ValidationError as PydanticValidationError
 
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.config import ProjectSourcesConfig
     from dbt_charts.core.diagnostics.registry import ErrorCode
 
 
@@ -76,60 +76,63 @@ def _pydantic_diagnostics(
     ]
 
 
-def _patch_diagnostics(patch_data: dict[str, Any], relpath: str) -> list[Diagnostic]:
-    """Validate a parsed meta.yml or private-partial dict as a BoardPatch."""
-    from pydantic import ValidationError as PydanticValidationError
+def _patch_findings(
+    text: str, path: ProjectPath
+) -> tuple[list[Diagnostic], list[Diagnostic]]:
+    """The engine's findings of *text* read on its own as the board patch at *path*, as
+    ``(errors, warnings)``: each error is reported as ``ERR-META-SCHEMA`` with the
+    engine's message and location."""
+    from dbt_charts.core.engine.compile import engine_check_fragment, wire_diagnostic
 
-    from dbt_charts.core.compile.models.board.patch import BOARD_PATCH_ADAPTER
-    from dbt_charts.core.compile.models.factories import AUTHORED_INPUT
+    errors: list[Diagnostic] = []
+    warnings: list[Diagnostic] = []
+    for wire in engine_check_fragment(path, text):
+        found = wire_diagnostic(wire)
+        if found.level == "warning":
+            warnings.append(found)
+            continue
+        located = DbtChartsError.from_code(
+            ERR_META_SCHEMA, message=found.message
+        ).to_diagnostic(file=path.relpath)
+        errors.append(
+            located.model_copy(
+                update={"path": found.path, "range": found.range or located.range}
+            )
+        )
+    return errors, warnings
 
-    try:
-        BOARD_PATCH_ADAPTER.validate_python(patch_data, context=AUTHORED_INPUT)
-    except PydanticValidationError as exc:
-        return _pydantic_diagnostics(exc, ERR_META_SCHEMA, relpath)
-    return []
 
-
-def patch_file_diagnostics(resolved: ProjectPath) -> list[Diagnostic]:
-    """Validate *resolved* off disk as a BoardPatch fragment (meta.yml or a
-    private ``_``-prefixed partial). Returns ``[]`` on success.
+def patch_file_diagnostics(
+    resolved: ProjectPath,
+) -> tuple[list[Diagnostic], list[Diagnostic]]:
+    """Validate *resolved* off disk as a board patch fragment (meta.yml or a
+    private ``_``-prefixed partial). Returns ``(errors, warnings)``, both empty on
+    success.
 
     Used by ``agent_api.validate``, validating the file as saved. See
     ``patch_content_diagnostics`` for the unsaved-editor-buffer counterpart,
     used by ``compile_editor_buffer``.
     """
-    from dbt_charts.core.compile.errors import CompilationError
-    from dbt_charts.core.compile.parse.meta import load_meta_file
-
     relpath = resolved.relpath
     try:
-        patch_data, _ = load_meta_file(resolved)
-    except CompilationError as exc:
+        text = resolved.read_text()
+    except OSError as exc:
         return [
-            DbtChartsError.from_code(ERR_META_SCHEMA, message=str(exc)).to_diagnostic(
-                file=relpath
-            )
-        ]
-    return _patch_diagnostics(patch_data, relpath)
+            DbtChartsError.from_code(
+                ERR_META_SCHEMA, message=f"Failed to read {relpath}: {exc}"
+            ).to_diagnostic(file=relpath)
+        ], []
+    return _patch_findings(text, resolved)
 
 
-def patch_content_diagnostics(content: str, relpath: str) -> list[Diagnostic]:
-    """Validate unsaved editor-buffer *content* as a BoardPatch fragment -
+def patch_content_diagnostics(
+    content: str, path: ProjectPath
+) -> tuple[list[Diagnostic], list[Diagnostic]]:
+    """Validate unsaved editor-buffer *content* as the board patch fragment at *path* -
     the live-text counterpart to ``patch_file_diagnostics``, for the file
     currently open in the editor rather than what is on disk.
     """
-    from dbt_charts.core.compile.errors import CompilationError
-    from dbt_charts.core.compile.parse.meta import parse_meta_content
-
-    try:
-        patch_data, _ = parse_meta_content(content, relpath)
-    except CompilationError as exc:
-        return [
-            DbtChartsError.from_code(ERR_META_SCHEMA, message=str(exc)).to_diagnostic(
-                file=relpath
-            )
-        ]
-    return _patch_diagnostics(patch_data, relpath)
+    return _patch_findings(content, path)
 
 
 def _project_config_diagnostics_for_data(data: Any, relpath: str) -> list[Diagnostic]:
@@ -142,8 +145,8 @@ def _project_config_diagnostics_for_data(data: Any, relpath: str) -> list[Diagno
     """
     from pydantic import ValidationError as PydanticValidationError
 
-    from dbt_charts.core.compile.config import validate_project_config_data
-    from dbt_charts.core.compile.errors import CompilationError
+    from dbt_charts.core.config import validate_project_config_data
+    from dbt_charts.core.errors import CompilationError
 
     try:
         validate_project_config_data(data, filename=relpath)
@@ -190,9 +193,8 @@ def project_config_diagnostics(resolved: ProjectPath) -> list[Diagnostic]:
     try:
         data = resolved.read_yaml()
     except (yaml.YAMLError, OSError) as exc:
-        # OSError: mirrors load_meta_file's disk-read peer (parse/meta.py) -
-        # an existing-but-unreadable file (permissions, vanished mid-read)
-        # is a diagnostic, not an unhandled traceback.
+        # OSError: an existing-but-unreadable file (permissions, vanished
+        # mid-read) is a diagnostic, not an unhandled traceback.
         return [
             DbtChartsError.from_code(
                 ERR_PROJECT_CONFIG_SCHEMA, message=f"Failed to parse {relpath}: {exc}"
@@ -603,7 +605,7 @@ def _engine_findings(
 ) -> tuple[list[Diagnostic], list[Diagnostic]]:
     """The errors and warnings of the engine's compile of *path* with *content* as its text."""
     from dbt_charts import _engine
-    from dbt_charts.core.compile.engine import (
+    from dbt_charts.core.engine.compile import (
         engine_compile,
         refusal_diagnostics,
         wire_diagnostic,
@@ -639,7 +641,7 @@ def compile_editor_buffer(content: str, file: Path) -> EditorCompileResult:
     broken `dbt_charts.yml` into the compile result would replace every real
     finding on the board with one line-1 error blaming the wrong document.
     """
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.config import ProjectSourcesConfig
 
     no_sources = ProjectSourcesConfig(sources={})
     root = find_dct_root(file.parent)
@@ -670,8 +672,8 @@ def compile_editor_buffer(content: str, file: Path) -> EditorCompileResult:
         errors = project_config_content_diagnostics(content, board_path.relpath)
         return EditorCompileResult(EditorFindings(errors, []), board_path.relpath)
     if is_patch_fragment(board_path):
-        errors = patch_content_diagnostics(content, board_path.relpath)
-        return EditorCompileResult(EditorFindings(errors, []), board_path.relpath)
+        errors, warnings = patch_content_diagnostics(content, board_path)
+        return EditorCompileResult(EditorFindings(errors, warnings), board_path.relpath)
 
     if sources is None:
         try:

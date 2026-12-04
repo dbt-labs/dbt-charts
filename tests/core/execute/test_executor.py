@@ -12,7 +12,6 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_MANIFEST_MISSING
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure
@@ -52,19 +51,17 @@ def _project(tmp_path: Path, *, manifest_table: str | None) -> FilesystemProject
     return FilesystemProject(tmp_path)
 
 
-def _board(sql: str) -> Any:
+def _board(sql: str) -> str:
     document = {
         "queries": {"q": {"sql": sql, "source": "wh"}},
         "charts": {"c": {"query": "q", "type": "table"}},
     }
-    board = compile_board(yaml.dump(document)).board
-    assert board is not None
-    return board
+    return yaml.dump(document)
 
 
 def _run(
     project: FilesystemProject,
-    board: Any,
+    board: str,
     cache: TrivialDuckDBCache,
     registry: Any = None,
 ) -> int:

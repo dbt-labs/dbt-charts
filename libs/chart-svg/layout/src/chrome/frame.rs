@@ -60,7 +60,7 @@ pub struct FitMargins {
     /// Title group position in plot coordinates (anchor start / frame
     /// bounds: x at the view ink's left edge in the FINAL layout pass, y
     /// stacked above it), already clamped to `padding.left` the way
-    /// production's `fix_title_alignment` post-pass does — where the title
+    /// the title clamp does — where the title
     /// must actually be drawn. `None` for an untitled chart.
     pub title_pos: Option<(f64, f64)>,
     /// `left` before the `.ceil()` — the drawn ink's own raw `-b.x1`, never
@@ -147,8 +147,7 @@ pub fn fit_from(
     // The title group is placed in that same layout, so its x is the drawn
     // ink's `x1` — on a sequence that has not converged that is left of the
     // `x1` whose ceil fixed `left`, and the title hangs outside the padded
-    // view. Production then post-processes the rendered SVG with
-    // `title_overflow.py::fix_title_alignment`: whenever `padding.left` is
+    // view. The title is then clamped: whenever `padding.left` is
     // positive, a title group whose absolute x (`main_group_x +
     // title_group_x`) sits below it is moved right to exactly
     // `padding.left`. Absolute x here is `pad_l + left + tx`.

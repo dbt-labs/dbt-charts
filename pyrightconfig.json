@@ -20,7 +20,7 @@
     "**/.pytest_cache",
     "**/.ruff_cache",
     // excluded — full sweep (sub-trees not yet cleaned)
-    "tests/core/compile",
+    "tests/core/board",
     "tests/core/diagnostics",
     "tests/core/execute",
     "tests/core/inspect",

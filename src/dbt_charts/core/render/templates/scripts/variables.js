@@ -1574,6 +1574,15 @@
                 });
             }
             input.style.position = 'fixed';
+            /*{# Painted as the field it covers, not as the page around the #}*/
+            /*{# board: the field's own fill, and the ink a value is drawn in #}*/
+            /*{# (published apart, since an emptied field draws its hint in the #}*/
+            /*{# placeholder's). The drawn value hides while the input is up, so #}*/
+            /*{# a transparent field shows the canvas under it, not two texts. #}*/
+            input.style.background = field.getAttribute('fill');
+            input.style.color = el.getAttribute('data-dbt-ink');
+            var drawn = _drawnValueText(el, field);
+            drawn.setAttribute('visibility', 'hidden');
             /*{# Placed from the field's client rect, and re-placed from it on #}*/
             /*{# every scroll and resize (_repositionOpenPopovers): a fixed #}*/
             /*{# element does not move with the document, so without that the #}*/
@@ -1639,6 +1648,7 @@
                 if (inputType === 'number') next = _constrainNumber(next, bounds);
                 input.remove();
                 el.removeAttribute('data-dbt-active');
+                drawn.removeAttribute('visibility');
                 if (keepCaret && el.focus) el.focus();
                 if (save && next !== (el.getAttribute('data-dbt-value') || '')) {
                     _drawCommitted(el, next || hint || '');
@@ -1650,6 +1660,7 @@
                 done = true;
                 input.remove();
                 el.removeAttribute('data-dbt-active');
+                drawn.removeAttribute('visibility');
             };
             input.addEventListener('blur', function(e) {
                 /*{# A blur with somewhere to go is another control claiming the #}*/

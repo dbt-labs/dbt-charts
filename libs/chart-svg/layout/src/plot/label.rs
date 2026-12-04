@@ -1,5 +1,5 @@
 //! What every axis's labels share: how a label sits on its anchor, Vega's flush anchor, the parity
-//! rule and its measure, and Vega's baseline. [`vega_space`] is the room production reserves for a
+//! rule and its measure, and Vega's baseline. [`vega_space`] is the room reserved for a
 //! label, which every gutter reads while the ink stays the face's own.
 
 use bind::bound::{Ladder, ValueDomain, ValueScale};
@@ -27,7 +27,7 @@ pub enum Baseline {
 
 /// Vega's `labelFlush` with its default `labelFlushOffset` of 0: a label within `threshold` pixels
 /// of a range end anchors on it, the nearer end winning a tie; no threshold centers every label
-/// (production's `flush_edge`, with `axis.labels.flush` read through `flush_threshold`).
+/// (`flush_edge`, with `axis.labels.flush` read through `flush_threshold`).
 pub(crate) fn flush_align(x: f64, span: f64, threshold: Option<f64>) -> Align {
     let Some(threshold) = threshold else {
         return Align::Center;
@@ -54,7 +54,7 @@ pub(crate) fn vega_baseline(anchor: f64, baseline: Baseline, size: f64) -> f64 {
 }
 
 /// The vertical span Vega reserves for one line of such a text: the font size tall, its top
-/// `round(0.8 fs)` above the baseline (production's `text_ink`). Space is decided on it; the ink
+/// `round(0.8 fs)` above the baseline (`text_ink`). Space is decided on it; the ink
 /// is the face's own.
 pub(crate) fn vega_line(anchor: f64, baseline: Baseline, size: f64) -> (f64, f64) {
     let top = vega_baseline(anchor, baseline, size) - (0.8 * size).round();
@@ -66,7 +66,7 @@ pub(crate) fn vega_row(size: f64) -> f64 {
     size + 2.0
 }
 
-/// The box production reserves for a label of `rows` rows spanning `x1..x2`: its Vega line
+/// The box reserved for a label of `rows` rows spanning `x1..x2`: its Vega line
 /// ([`vega_line`]) plus a row height for each row after the first, turned `angle` degrees about
 /// its anchor `(x, y)` as `vega_bounds::Bounds::rotate` turns it. Gutters are decided on it; the
 /// ink is the face's own.
@@ -101,7 +101,7 @@ pub(crate) fn vega_turn(b: Bounds, degrees: f64, (x, y): (f64, f64)) -> Bounds {
 }
 
 /// The width Vega's parity pass judges a label's text by on the axes that measure it raw (a band
-/// axis, a continuous x, a y axis): production sums the raw advances of the face's upright default
+/// axis, a continuous x, a y axis): it sums the raw advances of the face's upright default
 /// instance in the family as authored (`FontBook::measure`), whatever the painted weight and style.
 /// A horizontal bar's value axis judges by shaped advances instead (`ValueAxis::shaped_parity`).
 pub(crate) fn parity_advance(book: &FontBook, text: &str, font: &Font) -> Result<f64, Diagnostic> {
@@ -256,7 +256,7 @@ pub fn tilted_anchor(angle: f64, orient_bottom: bool) -> (Align, Baseline) {
 }
 
 /// Vega-Lite's default label anchor on a left or right axis for an angle in `[0, 360)`
-/// (`defaultLabelAlign` and `defaultLabelBaseline`; production's `vega_fit::vl_y_label_anchor`):
+/// (`defaultLabelAlign` and `defaultLabelBaseline`; `vega_fit::vl_y_label_anchor`):
 /// centered at 90° and 270°, else the text's start or end on the anchor by which half-turn the
 /// angle is in relative to the axis side, and the baseline at the edge facing away from the plot
 /// between 45° and 135° (and its mirror), else the middle. The one copy, which chart-renderer's

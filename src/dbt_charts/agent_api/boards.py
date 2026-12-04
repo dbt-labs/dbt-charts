@@ -28,16 +28,15 @@ from dbt_charts.agent_api.query import (
     variables_to_dict as _vars_to_dict,
 )
 from dbt_charts.core.board import BoardRenderResult as BoardRenderResult
-from dbt_charts.core.compile.document import Document, parse_document
-from dbt_charts.core.compile.engine import (
+from dbt_charts.core.board_grammar import board_keys_with
+from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.engine.compile import (
     engine_compile,
     refusal_diagnostics,
     wire_diagnostic,
 )
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.models.markers import Content, Extends
-from dbt_charts.core.compile.schema import board_keys_with
-from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.engine.document import Document, parse_document
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.project import (
     CHARTS_SUBDIR,
     Project,
@@ -57,7 +56,7 @@ def board_declaring_keys() -> frozenset[str]:
     YAML — they must show a file that does not compile — so they classify by
     key rather than by validating the model.
     """
-    return board_keys_with(Content) | board_keys_with(Extends)
+    return board_keys_with("content") | board_keys_with("extends")
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +318,7 @@ def get_board(
     project: Project,
     include_raw: bool = False,
 ) -> CompiledBoard:
-    """Get the compiled structure of a dashboard: its board document (`core/compile/document.py`)."""
+    """Get the compiled structure of a dashboard: its board document (`core/engine/document.py`)."""
     # One boards-first resolve/exists/is-file seam, shared with the render path.
     board = resolve_board_or_error(path, project)
     if isinstance(board, Diagnostic):

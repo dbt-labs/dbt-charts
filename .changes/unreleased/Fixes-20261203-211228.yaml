@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'Typing into a text or number control on a dark board is readable: the input you type in now takes the field''s `style.variables.input.background` and value color.'
+time: 2026-12-03T21:12:28.062665751Z

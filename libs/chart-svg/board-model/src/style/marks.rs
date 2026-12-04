@@ -1,4 +1,4 @@
-//! `style/theme/marks.py`: the per-mark-type styles shared by every chart family.
+//! The per-mark-type styles shared by every chart family.
 //!
 //! A `None` that only means "not set at this tier" is a total field here: the
 //! patch twin carries unset. A `stroke: StrokeStyle | None` whose `None` is the absent
@@ -474,8 +474,8 @@ pub struct ValueLabelFontStyle {
 /// The value-label fields every mark shares, before its font.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct MarkLabelsBase {
-    /// Show numeric value labels on every mark or on listed anchors (`first`,
-    /// `last`, `min`, `max`, per series; a tie labels every tied mark).
+    /// Show numeric value labels on every mark or on listed anchors: `first`,
+    /// `last`, `min`, `max`, per series; a tie labels every tied mark.
     #[model(fill = false)]
     pub visible: Engine<LabelVisible, Auto>,
     /// Column whose text labels each mark; `''` where unlabeled, never NULL.

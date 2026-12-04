@@ -1,5 +1,4 @@
-//! A chart's `color:` gradient and magnitude-color verdicts (`_channels.py::_flag_quantitative_color`,
-//! `_is_magnitude_colored`).
+//! A chart's `color:` gradient and magnitude-color verdicts.
 
 use crate::temporal::{infer_vega_type, VegaType};
 use board_model::chart::{CartesianChartFields, Chart, ColorColumn, Columns};
@@ -103,17 +102,17 @@ pub fn color_facts(
     (color, wide)
 }
 
-/// `_flag_quantitative_color`'s test (`core/utils.py::vega_infers_quantitative`): the verdict
+/// The quantitative-color test (`vega_infers_quantitative`): the verdict
 /// `infer_vega_type_from_data` returns first, over the first rows' cells.
 pub(crate) fn infers_quantitative(dataset: &Dataset, field: &str) -> Result<bool, Diagnostic> {
     let kind = infer_vega_type(&dataset.schema, &dataset.rows, field).map_err(Diagnostic::refused)?;
     Ok(kind == VegaType::Quantitative)
 }
 
-/// A heatmap or bar whose error production raises while it renders is still painted by a number or not: `ChartIdentity.from_resolved`
-/// reads the resolved chart, which exists by then. A failure while production resolves the chart carries the normalized
+/// A heatmap or bar whose error the engine raises while it renders is still painted by a number or not: `ChartIdentity.from_resolved`
+/// reads the resolved chart, which exists by then. A failure while the engine resolves the chart carries the normalized
 /// identity, never marked, so the caller gates on [`crate::checks::raised_at_render`]. Only a heatmap and a bar are read here: a line card
-/// raised at render differs from production in the same way. A dataset the render-time error left unread is a bug.
+/// raised at render differs from the engine in the same way. A dataset the render-time error left unread is a bug.
 pub fn failed_magnitude_colored(chart: &Chart, own: &Patch<Style>, run: &crate::run::RunResult) -> Result<bool, Diagnostic> {
     let (cartesian, wide) = match chart {
         Chart::Heatmap(heat) => (&heat.cartesian, matches!(&heat.cartesian.y, Some(Columns::Many(_)))),
@@ -126,7 +125,7 @@ pub fn failed_magnitude_colored(chart: &Chart, own: &Patch<Style>, run: &crate::
 }
 
 
-/// `_is_magnitude_colored`: the `color:` channel paints a quantitative value, by an authored gradient (`style_gradient`) or by
+/// The `color:` channel paints a quantitative value, by an authored gradient (`style_gradient`) or by
 /// the first ten cells of the column (`infers_quantitative`). A chart with no `color:` paints none.
 pub(crate) fn magnitude_colored(chart: &Chart, own: &Patch<Style>, dataset: &Dataset, color: Option<&str>) -> Result<bool, Diagnostic> {
     match color {

@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -61,14 +60,12 @@ OPEN_TAG = re.compile(r"<g data-dbt-variables?=[^>]*>")
 
 
 def _controls(tmp_path: Path, board: str = BOARD) -> list[str]:
-    result = compile_board(board)
-    assert result.success and result.board is not None, result.errors
     run = Run(
-        result.board,
+        board,
         build_exec_env(FilesystemProject(tmp_path)),
         clock=lambda: datetime(2026, 11, 6, tzinfo=UTC),
     )
-    rendered = render(result.board, run.ctx, run.ledger, format="svg", controls=True)
+    rendered = render(run.ctx, run.ledger, format="svg", controls=True)
     return OPEN_TAG.findall(rendered.output)
 
 
@@ -90,3 +87,21 @@ def test_the_strip_carries_the_board_language_words_a_runtime_prints(
 ) -> None:
     board = f"regional:\n  language: {language}\n" + BOARD
     assert any("data-dbt-language" in tag for tag in _controls(tmp_path, board))
+
+
+def test_a_text_control_publishes_the_ink_typed_text_is_painted_in(
+    tmp_path: Path,
+) -> None:
+    # Emptied with a hint, the drawn text is in the placeholder ink, so the
+    # value ink the lifted input types in has to be published on its own.
+    board = (
+        BOARD.replace(
+            "  note:\n    input: text\n",
+            "  note:\n    input: text\n    placeholder: Search\n",
+        )
+        + "style:\n  variables:\n    value:\n      font:\n        color: '#123456'\n"
+    )
+    (note,) = [
+        tag for tag in _controls(tmp_path, board) if 'data-dbt-variable="note"' in tag
+    ]
+    assert 'data-dbt-ink="#123456"' in note

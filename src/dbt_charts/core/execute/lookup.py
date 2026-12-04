@@ -26,7 +26,6 @@ from datetime import datetime
 from typing import Any
 
 from dbt_charts.core.column_types import TruncatedReason
-from dbt_charts.core.compile.models.cache import CachePolicy
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_QUERY_DURATION_EXCEEDED,
@@ -59,6 +58,7 @@ from dbt_charts.core.execute.query_result import (
     take,
 )
 from dbt_charts.core.execute.rows_wire import JsonDict
+from dbt_charts.core.models.cache import CachePolicy
 
 _logger = logging.getLogger(__name__)
 

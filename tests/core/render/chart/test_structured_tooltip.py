@@ -19,20 +19,10 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile.config import get_theme_style, reset_config
-from dbt_charts.core.compile.models.chart.authored import ChartTotal
-from dbt_charts.core.compile.models.chart.normalized import (
-    PieChart,
-)
-from dbt_charts.core.compile.models.style.authored import (
-    PieChartStylePatch,
-)
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
+from dbt_charts.core.config import reset_config
 
-from ..._engine_render import render_pie_svg
+from ..._engine_render import render_chart_svg
 from ..._svg_render import render_board_to_svg
-
-_BOARD_RS, _BOARD_CTX = resolve_style_and_context(get_theme_style())
 
 # The engine's zero-width role markers (libs/chart-svg layout `contract.rs`).
 ROLE_HEADER_SWATCHED = "\u2064"
@@ -47,8 +37,8 @@ def reset():
     reset_config()
 
 
-def _render_pie(chart: PieChart, data: list[dict[str, Any]]) -> list[str]:
-    return re.findall(r'aria-label="([^"]+)"', render_pie_svg(chart, data))
+def _render_pie(chart: dict[str, Any], data: list[dict[str, Any]]) -> list[str]:
+    return re.findall(r'aria-label="([^"]+)"', render_chart_svg(chart, data, width=500))
 
 
 _PIE_DATA = [
@@ -58,28 +48,26 @@ _PIE_DATA = [
 
 
 def test_pie_header_and_value_present():
-    chart = PieChart(
-        id="t",
-        type="pie",
-        theta="user_count",
-        color="plan",
-        total=ChartTotal(),
-        style=PieChartStylePatch.model_validate({"inner_radius": 0.6}),
-    )
+    chart = {
+        "type": "pie",
+        "theta": "user_count",
+        "color": "plan",
+        "total": {"visible": True},
+        "style": {"inner_radius": 0.6},
+    }
     labels = _render_pie(chart, _PIE_DATA)
     assert any(f"{ROLE_HEADER_SWATCHED}starter_monthly" in lb for lb in labels), labels
     assert any("User count: 8.5" in lb for lb in labels), labels
 
 
 def test_pie_header_before_value():
-    chart = PieChart(
-        id="t",
-        type="pie",
-        theta="user_count",
-        color="plan",
-        total=ChartTotal(),
-        style=PieChartStylePatch.model_validate({"inner_radius": 0.6}),
-    )
+    chart = {
+        "type": "pie",
+        "theta": "user_count",
+        "color": "plan",
+        "total": {"visible": True},
+        "style": {"inner_radius": 0.6},
+    }
     labels = _render_pie(chart, _PIE_DATA)
     row = next(lb for lb in labels if f"{ROLE_HEADER_SWATCHED}starter_monthly" in lb)
     assert row.index(ROLE_HEADER_SWATCHED) < row.index("User count")
@@ -88,7 +76,7 @@ def test_pie_header_before_value():
 def test_pie_carries_percent_and_grand_total():
     """Pie/donut: % leads, raw beneath, grand total footer (always -- pie
     values are inherently one commensurable unit)."""
-    chart = PieChart(id="t", type="pie", theta="user_count", color="plan")
+    chart = {"type": "pie", "theta": "user_count", "color": "plan"}
     labels = _render_pie(chart, _PIE_DATA)
     row = next(lb for lb in labels if f"{ROLE_HEADER_SWATCHED}starter_monthly" in lb)
     assert "%: 72%" in row, row
@@ -101,7 +89,7 @@ def test_pie_mutes_raw_count_and_total_but_not_the_share_lead():
     """On a pie the share % is the lead; the raw slice count and the grand
     total are context, so both carry the MUTED marker (rendered low-contrast)
     while the share % and swatched header do not."""
-    chart = PieChart(id="t", type="pie", theta="user_count", color="plan")
+    chart = {"type": "pie", "theta": "user_count", "color": "plan"}
     labels = _render_pie(chart, _PIE_DATA)
     row = next(lb for lb in labels if f"{ROLE_HEADER_SWATCHED}starter_monthly" in lb)
     # raw count and total are muted (MUTED prepended, composing with ROLE_TOTAL)

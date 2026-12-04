@@ -23,15 +23,13 @@ import re
 from collections.abc import Callable
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile_file
-from dbt_charts.core.compile.config import load_project_sources
+from dbt_charts.core.config import load_project_sources
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.render import render
 
-from .._compile import remember
 from .._paths import DBT_CHARTS_DIR
-from .._results import rows_result
 from .._run import Run
 
 EXAMPLES_DIR = DBT_CHARTS_DIR / "examples"
@@ -51,51 +49,28 @@ def _registry(local_project: Callable[..., FilesystemProject]) -> ExecEnv:
 def _compile_and_render(
     chart_id: str, local_project: Callable[..., FilesystemProject]
 ) -> str:
-    """Compile the specimen board and render chart *chart_id* to SVG."""
+    """Compile and render the specimen board; the SVG of chart *chart_id*."""
     assert SPECIMEN.exists(), f"Specimen file not found: {SPECIMEN}"
     # Use absolute paths throughout — avoids os.chdir which is process-global
     # state and causes failures when running in parallel with other tests that
     # also chdir.
     project = local_project(EXAMPLES_DIR / "playground")
     board_file = project.path("charts/cards/table-emphasis.yml").read_board()
-    result = compile_file(board_file)
-    assert result.success, f"Compile failed: {result.errors}"
-    board = result.board
-    assert board is not None
-    # compile_file bypasses the recorder; Run plans the board from its text.
-    remember(board, board_file.content)
-
     cache = TrivialDuckDBCache()
     executor = Run(
-        board,
+        board_file.content,
         env=_registry(local_project),
         result_cache=cache,
     )
 
-    # board.charts is a dict keyed by chart id.
-    chart = board.charts.get(chart_id)
-    assert chart is not None, (
-        f"No chart with id '{chart_id}' found in specimen. "
-        f"Available: {list(board.charts.keys())}"
-    )
-
-    from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.render.engine import render_native
-
-    data = executor.execute_chart(chart, {})
-    resolved = resolve(
-        board.charts[chart_id], data, chart_style_context=board.chart_style_context
-    )
-    svg, _ = render_native(
-        resolved,
-        rows_result(data),
-        width=800.0,
-        height=2000.0,
-        padding=None,
-        board_style=board.resolved_style,
-        variables={},
-    )
-    return svg
+    rendered = render(executor.ctx, executor.ledger, format="svg")
+    svg = rendered.output
+    assert isinstance(svg, str)
+    # Each chart's wrapper carries its data-chart-id; the chart is what lies
+    # between its wrapper and the next one.
+    start = svg.index(f'data-chart-id="{chart_id}"')
+    end = svg.find('data-chart-id="', start + 1)
+    return svg[start : end if end != -1 else len(svg)]
 
 
 class TestM2aDivergingAutoHinge:
@@ -341,8 +316,6 @@ class TestM6aScaleWithTotal:
 
     Mutation probe: remove ``not is_summary_role(row_role)`` from line 965.
     The total row gets fill=#4a985d → test_total_row_has_no_green_fill fails.
-    Unit-level coverage of the same guard: TestResolveCellConditionalStylesRowRole
-    in tests/core/render/test_table_emphasis_resolution.py.
     """
 
     # Expected total-row fill if the summary-skip guard is absent.

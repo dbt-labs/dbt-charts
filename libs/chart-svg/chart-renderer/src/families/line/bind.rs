@@ -120,19 +120,15 @@ fn bind_chart(payload: &Payload, draw_areas: bool, name_inside: bool) -> Result<
     let faceted = r.multiples.is_some();
 
     let overlays = validate_line_layers(&r, payload)?;
-    // A wide (`y: [a, b]`) chart unfolds into long rows once, here, before
-    // any other law runs: the resolver already bakes `y` as
-    // `WIDE_VALUE_FIELD` (`bake_wide_measures_kwargs`), so the only
-    // substitution left is the rows themselves and the synthetic color
-    // field — every downstream law (rail, legend, palette, domains) then
-    // runs exactly as it would for an authored `color:` chart, since it's
-    // already generic over `color_field`/`payload.rows`. `wide_series` is
-    // the SORTED, authored-measure-COMPLETE color domain
-    // (`wide_series_names`, computed off the pre-fold rows/dimension,
-    // before either is overwritten below) — production threads this exact
-    // list into the palette index, never a scan of the folded rows, so a
-    // measure null on every row still owns its domain/palette slot
-    // (`_wide.py::fold_wide_measures`). Seeds `spatial_domain` in layout.
+    // A wide (`y: [a, b]`) chart unfolds into long rows once, here, before any other law runs: the
+    // resolver already bakes `y` as `WIDE_VALUE_FIELD` (`bake_wide_measures_kwargs`), so the only
+    // substitution left is the rows themselves and the synthetic color field — every downstream law
+    // (rail, legend, palette, domains) then runs exactly as it would for an authored `color:`
+    // chart, since it's already generic over `color_field`/`payload.rows`. `wide_series` is the
+    // SORTED, authored-measure-COMPLETE color domain (`wide_series_names`, computed off the
+    // pre-fold rows/dimension, before either is overwritten below) — the engine threads this exact
+    // list into the palette index, never a scan of the folded rows, so a measure null on every row
+    // still owns its domain/palette slot. Seeds `spatial_domain` in layout.
     let wide = unfold_wide(&mut r, payload)?;
     let mut prepared: Cow<Payload> = Cow::Borrowed(payload);
     if let Some(folded) = wide.payload {
@@ -243,7 +239,7 @@ fn x_axis(r: &LineResolved, payload: &Payload, overlays: &[OverlayLayer], draw_a
     let fam = if draw_areas { "area" } else { "line" };
     // The one x-type law (`::bind::x_type::resolve_cartesian_x_type`) decides the grain
     // and whether x is a category; the labeled-bucket and year rewrites run
-    // ahead of it exactly as production's emitters apply them.
+    // ahead of it exactly as the emitters apply them.
     let x_axis = r.style.axis_x.x_axis();
     let law_rows = x_axis.law_rows(&payload.schema.rows, &payload.rows, x_field)?;
     let law = ::bind::x_type::resolve_cartesian_x_type(
@@ -263,7 +259,7 @@ fn x_axis(r: &LineResolved, payload: &Payload, overlays: &[OverlayLayer], draw_a
         .map(|(normalized, raw)| (row_str(raw, x_field), row_str(normalized, x_field)))
         .filter(|(raw, normalized)| raw != normalized)
         .collect();
-    // A null x on a date axis is no bucket: production's ordinal scaffold places rows
+    // A null x on a date axis is no bucket: the engine's ordinal scaffold places rows
     // by their bucket and drops the rest, though the row still counts toward the y domain.
     let is_dates = !x_axis.is_nominal()
         && (is_year_shaped(&payload.schema.rows, domain_rows, x_field)?
@@ -330,9 +326,8 @@ fn x_axis(r: &LineResolved, payload: &Payload, overlays: &[OverlayLayer], draw_a
     Ok(XAxis { law, is_dates, is_band, time, unparsed, domain })
 }
 
-/// A quarterly date a fiscal start places inside another quarter's bucket is keyed by the
-/// bucket that encloses it (`_enclosing_bucket`); the link still reads the date it carried.
-/// `None` when no row moves.
+/// A quarterly date a fiscal start places inside another quarter's bucket is keyed by the bucket
+/// that encloses it; the link still reads the date it carried. `None` when no row moves.
 fn rekey_to_enclosing_buckets(r: &LineResolved, payload: &Payload, draw_areas: bool) -> Result<Option<Payload>, String> {
     let curve = if draw_areas { r.style.area_mark.as_ref().and_then(|a| a.curve.as_deref()) } else { r.style.line_mark.curve.as_deref() };
     if payload.rows.is_empty() {
@@ -358,7 +353,7 @@ fn rekey_to_enclosing_buckets(r: &LineResolved, payload: &Payload, draw_areas: b
 
 /// A calendar-bucketed x that resolves an ordinal axis (a `curve: step`'s band
 /// axis, `step_band.is_band_step`, an authored `axis_x.type: ordinal`, a fiscal
-/// start's year or quarter grain) is gap-filled by production before anything
+/// start's year or quarter grain) is gap-filled by the engine before anything
 /// else reads the rows: labeled buckets rewritten to their ISO start, then one
 /// row per bucket and panel, in chronological order, the missing ones null in
 /// every measure (`gap_fill_ordinal_time_per_panel`). `None` when no fill applies.
@@ -422,9 +417,8 @@ fn unfold_wide(r: &mut LineResolved, payload: &Payload) -> Result<WideFold, Stri
     if r.wide_measures.is_empty() {
         return Ok(WideFold { payload: None, series: Vec::new(), labels: HashMap::new() });
     }
-    // A wide chart always renders solid: production's dash encoding lives only
-    // in `_apply_line_color_encoding`, which the folded arm never reaches
-    // (`emitters/line.py:462`).
+    // A wide chart always renders solid: the engine's dash encoding lives only in
+    // apply line color encoding, which the folded arm never reaches.
     let series = ::bind::wide::wide_series_names(&r.wide_measures, r.color.as_deref(), &payload.rows);
     let cloned = payload
         .with_inputs(payload.resolved.clone(), ::bind::wide::unfold_wide_rows(&payload.rows, &r.wide_measures, r.color.as_deref()))
@@ -436,71 +430,4 @@ fn unfold_wide(r: &mut LineResolved, payload: &Payload) -> Result<WideFold, Stri
     r.color = Some(::bind::wide::WIDE_LABEL_FIELD.to_string());
     let labels = display_text::wide_measure_labels(&r.wide_measures, &r.field_labels)?.labels;
     Ok(WideFold { payload: Some(cloned), series, labels })
-}
-
-/// `bind::legend`'s warning fed from this payload's bind, for the line or area chart it renders where a legend names the series: the authored
-/// `legend.values` against the series the legend lists, the law the engine's bind reads (`series_warning` for an unlayered chart,
-/// `layered_warning` for a layered one). Whether a legend names them or the end rail does is the card's width's to settle (`series_on_rail`),
-/// which only this bind sees. The warning carries the `path` and `field` its sink reads.
-pub fn unresolved_legend_values(payload: &Payload, draw_areas: bool) -> Result<Option<Diagnostic>, Diagnostic> {
-    use ::bind::legend::{layered_warning, series_warning, wide_entries, LayerEntry, LayeredBase, SeriesSource};
-    let bound = bind_chart(payload, draw_areas, false)?;
-    let r = &bound.r;
-    let layered = !bound.overlays.is_empty();
-    let on_rail = if layered { r.layered_rail(&bound.overlays) } else { r.series_on_rail(false) };
-    let Some(authored) = r.legend.values.as_deref().filter(|_| r.legend.visible && !on_rail && (layered || r.color.is_some())) else {
-        return Ok(None);
-    };
-    let chart_id = payload.chart_id()?;
-    let wide = !r.wide_measures.is_empty();
-    let dimension = r.link_color.as_deref().filter(|field| *field != ::bind::wide::WIDE_KEY_FIELD);
-    let (warning, field) = if layered {
-        let labels = &r.field_labels;
-        let mut entries = Vec::with_capacity(bound.overlays.len());
-        for overlay in &bound.overlays {
-            let rows = crate::families::layers::resolve_layer_rows(payload, overlay.query_name(), r.query_name.as_deref(), "line")?;
-            let label = crate::common::axis_title_text(overlay.y(), overlay.label(), labels)?;
-            entries.push(LayerEntry { label, y: overlay.y(), legend: overlay.legend(), own_values: overlay.color().and_then(|field| ::bind::layers::own_values_in(rows, field)) });
-        }
-        let name = crate::common::axis_title_text(&r.y, None, labels)?;
-        let color = r.color.as_deref().map(|field| (field, ::bind::rows::color_domain_of(&bound.payload.rows, field)));
-        let wide_base = wide.then(|| wide_entries(&r.wide_measures, dimension, &r.prefold_rows, labels)).transpose()?;
-        let base = LayeredBase { chart_id, wide: wide_base, color, name: &name, y: &r.y, quantitative_y: true };
-        (layered_warning(&base, Some(authored), &entries, labels)?, if wide { None } else { Some(r.color.as_deref().unwrap_or(&r.y)) })
-    } else {
-        let source = match (wide, r.color.as_deref()) {
-            (true, _) => SeriesSource::Wide { measures: &r.wide_measures, dimension, rows: &r.prefold_rows, field_labels: &r.field_labels },
-            (false, Some(field)) => SeriesSource::Color { field, rows: &bound.payload.rows },
-            (false, None) => return Ok(None),
-        };
-        (series_warning(chart_id, authored, &source)?, if wide { None } else { r.color.as_deref() })
-    };
-    Ok(warning.map(|warning| {
-        let warning = warning.with_sink_param("path", format!("charts.{chart_id}.style.key.legend.values").into());
-        match field {
-            Some(field) => warning.with_sink_param("field", field.into()),
-            None => warning,
-        }
-    }))
-}
-
-/// `bind::plot::missing_periods::detect` fed from this payload's bind, for the line or area chart it renders: the one law the engine's
-/// own bind reads, over the rows this chart draws (after its wide fold, bucket rekey and calendar gap fill). `None` where the chart is not
-/// on a time scale, piles its series, or carries layers, as the engine's bind gates it.
-pub fn missing_periods(payload: &Payload, draw_areas: bool) -> Result<Option<Diagnostic>, Diagnostic> {
-    let bound = bind_chart(payload, draw_areas, false)?;
-    let r = &bound.r;
-    let piled = draw_areas && r.stack.as_deref().is_some_and(|mode| mode != "none");
-    if !bound.x.is_dates || bound.x.is_band || piled || !bound.overlays.is_empty() {
-        return Ok(None);
-    }
-    let wide = !r.wide_measures.is_empty();
-    let y_names: Vec<&str> = if wide { r.wide_measures.iter().map(String::as_str).collect() } else { vec![r.y.as_str()] };
-    // A wide chart's series colors are its measures; its authored dimension is the only color field there is.
-    let color = if wide { r.link_color.as_deref().filter(|field| *field != ::bind::wide::WIDE_KEY_FIELD) } else { r.color.as_deref() };
-    let panels = r.multiples.iter().flat_map(|multiples| [&multiples.rows, &multiples.columns]).flatten().map(String::as_str);
-    let groups: Vec<&str> = panels.chain(color).collect();
-    let rows: &[serde_json::Map<String, Value>] = if wide { &r.prefold_rows } else { &bound.payload.rows };
-    let series = ::bind::plot::missing_periods::Series { x: r.x.as_str(), groups: &groups, y_fields: &y_names, wide };
-    Ok(::bind::plot::missing_periods::detect(payload.chart_id()?, if draw_areas { "area" } else { "line" }, rows, &series, r.style.line_mark.connect == Some(true)))
 }

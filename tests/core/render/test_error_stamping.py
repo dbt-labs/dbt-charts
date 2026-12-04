@@ -30,24 +30,10 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # terminal_layouts.py: the wire schema leaves a grid's `columns` optional,
         # so a document that omits it is an engine bug, not a finding.
         ("terminal_layouts.py", "render_layout"),
-        # chart/time_unit_detect.py
-        ("chart/time_unit_detect.py", "detect_time_unit"),
-        ("chart/time_unit_detect.py", "_week_to_iso"),
-        ("chart/time_unit_detect.py", "_bucket_to_iso"),
-        ("chart/time_unit_detect.py", "normalize_labeled_temporal"),
-        ("chart/time_unit_detect.py", "_next_bucket"),
-        ("chart/time_unit_detect.py", "_floor_to_bucket_start"),
-        ("chart/time_unit_detect.py", "next_coarser_label_unit"),
-        ("chart/time_unit_detect.py", "cadence_label_text"),
-        ("chart/time_unit_detect.py", "_cadence_token_width"),
-        # chart/type_inference.py
-        ("chart/type_inference.py", "<module>"),
-        # svg_utils.py
-        ("svg_utils.py", "extract_svg_inner_content"),
         # terminal_charts.py
         ("terminal_charts.py", "_color_field"),
         # variables_resolve.py
-        ("variables_resolve.py", "format_variable_display_value"),
+        ("variables_resolve.py", "display_text"),
         # engine.py: the engine emitting a non-error code as an error, or a
         # warning with no sink, is an engine/registry contract break, never
         # author input.
@@ -55,8 +41,6 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # engine_cell.py: an execute error with no code is a host bug, never author input.
         ("engine_cell.py", "failure_wire"),
         ("engine_cell.py", "_template_params"),
-        # conditions.py
-        ("conditions.py", "eval_bool_condition"),
     }
 )
 

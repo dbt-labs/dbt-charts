@@ -63,72 +63,66 @@ _UNSERVED_FAMILIES = tuple(
 
 
 @pytest.fixture
-def board_and_executor(tmp_path: Path, local_project: Callable[..., Project]):
-    from dbt_charts.core.compile import compile
+def executor(tmp_path: Path, local_project: Callable[..., Project]):
     from dbt_charts.core.execute.env import build_exec_env
 
     from ..._run import Run
 
-    result = compile(_BOARD_YAML)
-    assert result.board is not None
-    return result.board, Run(
-        result.board,
+    return Run(
+        _BOARD_YAML,
         env=build_exec_env(local_project(tmp_path)),
     )
 
 
-def _render(board_and_executor, **options: object) -> str:
+def _render(executor, **options: object) -> str:
     from dbt_charts.core.render import render
 
-    board, executor = board_and_executor
-    output = render(board, executor.ctx, executor.ledger, **options).output
+    output = render(executor.ctx, executor.ledger, **options).output
     assert isinstance(output, str)
     return output
 
 
 class TestStandaloneHtmlCarriesTheBytes:
-    def test_declares_data_uris(self, board_and_executor) -> None:
-        html = _render(board_and_executor, format="html", standalone=True)
+    def test_declares_data_uris(self, executor) -> None:
+        html = _render(executor, format="html", standalone=True)
         assert _DATA_URI in html
 
-    def test_names_no_static_url(self, board_and_executor) -> None:
+    def test_names_no_static_url(self, executor) -> None:
         """A root-relative URL resolves only while a server is running."""
-        html = _render(board_and_executor, format="html", standalone=True)
+        html = _render(executor, format="html", standalone=True)
         assert _STATIC_URL not in html
 
-    def test_no_board_is_embedded_twice(self, board_and_executor) -> None:
+    def test_no_board_is_embedded_twice(self, executor) -> None:
         """One base64 payload per board. The page used to declare the whole block
         twice — once from page.css, once inside the board SVG — so the same font's
         bytes would land in the file twice over."""
-        html = _render(board_and_executor, format="html", standalone=True)
+        html = _render(executor, format="html", standalone=True)
         payloads = re.findall(r"data:font/woff2;base64,([A-Za-z0-9+/=]+)", html)
         assert payloads
         assert len(payloads) == len(set(payloads))
 
-    def test_carries_no_unserved_board(self, board_and_executor) -> None:
-        html = _render(board_and_executor, format="html", standalone=True)
+    def test_carries_no_unserved_board(self, executor) -> None:
+        html = _render(executor, format="html", standalone=True)
         boards = re.findall(r"@font-face \{[^}]*\}", html)
         assert boards
         for family in _UNSERVED_FAMILIES:
             assert not any(f"'{family}'" in block for block in boards), family
 
-    def test_omits_a_family_the_board_never_paints(self, board_and_executor) -> None:
+    def test_omits_a_family_the_board_never_paints(self, executor) -> None:
         """Selection is the point: no built-in theme names the oldstyle serifs."""
-        html = _render(board_and_executor, format="html", standalone=True)
+        html = _render(executor, format="html", standalone=True)
         assert DBT_SERIF_OLDSTYLE_TABULAR_FONT_FAMILY not in html
         assert DBT_SERIF_OLDSTYLE_PROPORTIONAL_FONT_FAMILY not in html
 
 
 class TestLiveHostKeepsUrls:
-    def test_html_without_the_flag_names_urls(self, board_and_executor) -> None:
-        html = _render(board_and_executor, format="html")
+    def test_html_without_the_flag_names_urls(self, executor) -> None:
+        html = _render(executor, format="html")
         assert _STATIC_URL in html
         assert _DATA_URI not in html
 
-    def test_declared_once_now_that_page_css_dropped_its_copy(
-        self, board_and_executor
-    ) -> None:
-        html = _render(board_and_executor, format="html")
+    def test_declared_once_now_that_page_css_dropped_its_copy(self, executor) -> None:
+        html = _render(executor, format="html")
         assert html.count("InterVariable.woff2") == 1
 
 
@@ -140,22 +134,20 @@ class TestSvgFollowsTheFlag:
     is excluded.
     """
 
-    def test_svg_without_the_flag_names_urls(self, board_and_executor) -> None:
-        svg = _render(board_and_executor, format="svg")
+    def test_svg_without_the_flag_names_urls(self, executor) -> None:
+        svg = _render(executor, format="svg")
         assert _STATIC_URL in svg
         assert _DATA_URI not in svg
 
-    def test_svg_with_the_flag_carries_the_bytes(self, board_and_executor) -> None:
-        svg = _render(board_and_executor, format="svg", standalone=True)
+    def test_svg_with_the_flag_carries_the_bytes(self, executor) -> None:
+        svg = _render(executor, format="svg", standalone=True)
         assert _DATA_URI in svg
         assert _STATIC_URL not in svg
 
-    def test_the_golden_harness_call_shape_stays_on_urls(
-        self, board_and_executor
-    ) -> None:
+    def test_the_golden_harness_call_shape_stays_on_urls(self, executor) -> None:
         """Pinned as the harness calls it (discovery.py renders with no options), so
         a future default flip is caught here rather than in 132 rewritten goldens."""
-        svg = _render(board_and_executor, format="svg")
+        svg = _render(executor, format="svg")
         assert _DATA_URI not in svg
 
 
@@ -180,20 +172,17 @@ class TestItalicFollowsTheText:
     """
 
     def _export(self, yaml_source: str, tmp_path, local_project) -> str:
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
         from ..._run import Run
 
-        result = compile(yaml_source)
-        assert result.board is not None
         executor = Run(
-            result.board,
+            yaml_source,
             env=build_exec_env(local_project(tmp_path)),
         )
         output = render(
-            result.board, executor.ctx, executor.ledger, format="html", standalone=True
+            executor.ctx, executor.ledger, format="html", standalone=True
         ).output
         assert isinstance(output, str)
         return output
@@ -335,20 +324,17 @@ class TestItalicOutsideMarkdownEmphasis:
     """
 
     def _export(self, yaml_source: str, tmp_path, local_project) -> str:
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
         from ..._run import Run
 
-        result = compile(yaml_source)
-        assert result.board is not None, result.errors
         executor = Run(
-            result.board,
+            yaml_source,
             env=build_exec_env(local_project(tmp_path)),
         )
         output = render(
-            result.board, executor.ctx, executor.ledger, format="html", standalone=True
+            executor.ctx, executor.ledger, format="html", standalone=True
         ).output
         assert isinstance(output, str)
         return output
@@ -426,7 +412,6 @@ class TestItalicIsAlwaysAttributable:
     def test_every_italic_start_tag_names_a_family(
         self, tmp_path, local_project
     ) -> None:
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -440,15 +425,11 @@ class TestItalicIsAlwaysAttributable:
             _CONDITIONAL_ITALIC_YAML,
             _NARROW_PROSE_YAML,
         ):
-            result = compile(yaml_source)
-            assert result.board is not None, result.errors
             executor = Run(
-                result.board,
+                yaml_source,
                 env=build_exec_env(local_project(tmp_path)),
             )
-            svg = render(
-                result.board, executor.ctx, executor.ledger, format="svg"
-            ).output
+            svg = render(executor.ctx, executor.ledger, format="svg").output
             assert isinstance(svg, str)
             body = svg.split("</style>")[-1]
             for tag in re.findall(r"<[^<>]*>", body):
@@ -496,20 +477,17 @@ rows: [t]
 """
 
     def _blocks(self, yaml_source: str, tmp_path, local_project) -> str:
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
         from ..._run import Run
 
-        result = compile(yaml_source)
-        assert result.board is not None, result.errors
         executor = Run(
-            result.board,
+            yaml_source,
             env=build_exec_env(local_project(tmp_path)),
         )
         output = render(
-            result.board, executor.ctx, executor.ledger, format="html", standalone=True
+            executor.ctx, executor.ledger, format="html", standalone=True
         ).output
         assert isinstance(output, str)
         return "".join(re.findall(r"@font-face \{[^}]*\}", output))
@@ -540,7 +518,6 @@ class TestSelectionCostIsBounded:
     def test_a_table_of_decimals_selects_promptly(
         self, tmp_path, local_project
     ) -> None:
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.render import render
 
@@ -553,14 +530,12 @@ class TestSelectionCostIsBounded:
             'title: "Decimals"\nqueries:\n  q:\n    type: values\n    rows:\n'
             f"{rows}\ncharts:\n  t: {{query: q, type: table}}\nrows: [t]\n"
         )
-        result = compile(yaml_source)
-        assert result.board is not None, result.errors
         executor = Run(
-            result.board,
+            yaml_source,
             env=build_exec_env(local_project(tmp_path)),
         )
         output = render(
-            result.board, executor.ctx, executor.ledger, format="html", standalone=True
+            executor.ctx, executor.ledger, format="html", standalone=True
         ).output
         assert isinstance(output, str)
         assert _DATA_URI in output

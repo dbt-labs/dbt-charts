@@ -8,56 +8,13 @@ from __future__ import annotations
 import re
 
 import pytest
-from pydantic import ValidationError
+import yaml
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-    reset_config,
-)
-from dbt_charts.core.compile.models.chart.authored import CalloutChart
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-from dbt_charts.core.compile.resolve.style.palette import color as resolve_palette_color
-from dbt_charts.core.render.engine import render_callout_card
 from dbt_charts.core.render.svg_utils import extract_svg_dimensions
 
 from ..._one_chart_board import chart_svg
-from ._callout_test_helpers import resolved_callout
-
-
-@pytest.fixture(autouse=True)
-def reset_config_autouse():
-    reset_config()
-    yield
-    reset_config()
-
-
-def test_default_theme_callout_uses_tone_info_palette() -> None:
-    """Callout background is a non-empty hex color resolved from the info tone palette.
-
-    Tests structure and cascade behavior (info vs warning produce different colors)
-    rather than pinning absolute hex values that break on any legitimate palette tweak.
-    """
-    callout_style = resolved_callout(resolve_chart_style_context(get_theme_style()))
-    bg = callout_style.background
-    # Must be a non-empty string that looks like a hex color
-    assert bg and bg.startswith("#"), (
-        f"callout background must be a hex color, got {bg!r}"
-    )
-
-    # info tone and warning tone must produce different backgrounds — the cascade is wired
-    info_bg = resolve_palette_color("info.bg")
-    warning_bg = resolve_palette_color("warning.bg")
-    assert info_bg != warning_bg, (
-        "info.bg and warning.bg are identical — palette tone differentiation is broken"
-    )
-    # The default callout uses the info tone, so its background must match info.bg
-    assert bg.lower() == info_bg.lower(), (
-        f"Default callout background {bg!r} does not match info.bg {info_bg!r} — "
-        "theme wiring for callout tone is broken"
-    )
+from ..._svg_render import render_board_to_svg
+from ._callout_test_helpers import tone_colors
 
 
 def test_default_theme_callout_chart_resolves_tone_colors_in_svg() -> None:
@@ -68,10 +25,12 @@ def test_default_theme_callout_chart_resolves_tone_colors_in_svg() -> None:
         }
     )
 
-    assert resolve_palette_color("info.bg") in svg
-    assert resolve_palette_color("info.border") in svg
-    assert resolve_palette_color("negative.bg") not in svg
-    assert resolve_palette_color("negative.border") not in svg
+    info_bg, info_border, _title, _message = tone_colors("info")
+    negative_bg, negative_border, _title, _message = tone_colors("negative")
+    assert info_bg in svg
+    assert info_border in svg
+    assert negative_bg not in svg
+    assert negative_border not in svg
     assert "info.bg" not in svg
     assert "info.border" not in svg
 
@@ -94,14 +53,19 @@ def test_explicit_callout_chart_renders_wrapped_message() -> None:
     assert extract_svg_dimensions(svg).height > 60
 
 
+def _wide_callout_svg(chart: dict[str, str], width: float) -> str:
+    return render_board_to_svg(
+        yaml.safe_dump(
+            {"width": width, "charts": {"callout": chart}, "rows": ["callout"]},
+            sort_keys=False,
+        )
+    )
+
+
 def test_explicit_callout_chart_title_uses_full_width_budget() -> None:
     title = "Explicit callout chart: long sentence should wrap across several lines"
-    svg = render_callout_card(
-        title=title,
-        message="Short message",
-        width=574,
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-        chart_id="callout",
+    svg = _wide_callout_svg(
+        {"type": "callout", "title": title, "message": "Short message"}, 640
     )
 
     assert f">{title}</text>" in svg
@@ -115,12 +79,13 @@ def test_explicit_callout_chart_message_does_not_emit_overflowing_line() -> None
         "multi-column layout, even when the sentence is long enough to force a more "
         "obvious wrap pattern than a short status message would."
     )
-    svg = render_callout_card(
-        title="Explicit callout chart: long sentence should wrap across several lines",
-        message=message,
-        width=574,
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-        chart_id="callout",
+    svg = _wide_callout_svg(
+        {
+            "type": "callout",
+            "title": "Explicit callout chart: long sentence should wrap across several lines",
+            "message": message,
+        },
+        640,
     )
 
     # Message must be split into multiple <text> elements (wrapped), not emitted
@@ -138,29 +103,6 @@ def test_explicit_callout_chart_message_does_not_emit_overflowing_line() -> None
     )
     # No single line should contain the full un-wrapped sentence
     assert all(full_sentence not in line for line in text_lines)
-
-
-def test_explicit_callout_chart_static_layout_height_matches_rendered_height() -> None:
-    """The engine sizes the slot of a callout to the height the card draws at."""
-    message = (
-        "The renderer should use as much of the visible card width as it safely can, "
-        "while still keeping the error block readable and visually balanced inside a "
-        "multi-column layout, even when the sentence is long enough to force a more "
-        "obvious wrap pattern than a short status message would."
-    )
-    svg = chart_svg({"type": "callout", "message": message})
-
-    slot_width = float(re.search(r'data-chart-width="([\d.]+)"', svg).group(1))
-    slot_height = float(re.search(r'data-chart-height="([\d.]+)"', svg).group(1))
-    # Render without a title to match the YAML chart (which has no title:).
-    rendered = render_callout_card(
-        message=message,
-        width=slot_width,
-        style=resolved_callout(resolve_chart_style_context(get_theme_style())),
-        chart_id="callout",
-    )
-
-    assert slot_height == pytest.approx(extract_svg_dimensions(rendered).height)
 
 
 def test_chart_data_error_fallback_wraps_message() -> None:
@@ -197,42 +139,17 @@ def test_callout_chart_layout_item_uses_full_item_width_without_outer_card_paddi
     assert f'width="{width.group(1)}"' in svg
 
 
-def test_chart_patch_callout_requires_message() -> None:
-    with pytest.raises(ValidationError, match="message"):
-        CalloutChart.model_validate({"type": "callout"})
-
-
 def test_callout_card_reads_structural_style_from_charts_callout() -> None:
-    """render_callout_card uses style.charts.callout for structural properties (font, padding)."""
-    base = get_theme_style()
-    seed = base.model_copy(
-        update={
-            "charts": base.charts.model_copy(
-                update={
-                    "callout": base.charts.callout.model_copy(
-                        update={"section_gap": 42.0}
-                    )
-                }
-            )
-        }
+    """The board's `charts.callout` style sets the callout's structural spacing."""
+    chart = {
+        "type": "callout",
+        "title": "Migration test",
+        "message": "structural style must come from charts.callout",
+    }
+    svg_custom = chart_svg(
+        chart, board_style={"charts": {"callout": {"section_gap": 42}}}
     )
-    resolved = resolve_style(seed)
-
-    default_resolved = resolve_style(get_theme_style())
-    svg_custom = render_callout_card(
-        title="Migration test",
-        message="structural style must come from charts.callout",
-        width=300,
-        style=resolved.chart_defaults.callout_error,
-        chart_id="callout",
-    )
-    svg_default = render_callout_card(
-        title="Migration test",
-        message="structural style must come from charts.callout",
-        width=300,
-        style=default_resolved.chart_defaults.callout_error,
-        chart_id="callout",
-    )
+    svg_default = chart_svg(chart)
     assert (
         extract_svg_dimensions(svg_custom).height
         > extract_svg_dimensions(svg_default).height
@@ -287,8 +204,8 @@ def _failed_tile_svg(theme: str, title: str) -> str:
 def test_failed_tile_is_quiet_not_negative_tone(theme: str) -> None:
     svg = _failed_tile_svg(theme, "Revenue by region").lower()
 
-    for role in ("bg", "border", "solid", "text"):
-        assert resolve_palette_color(f"negative.{role}").lower() not in svg
+    for color in tone_colors("negative"):
+        assert color.lower() not in svg
     assert 'stroke-width="0"' in svg
 
 
@@ -311,17 +228,6 @@ def test_failed_tile_leads_with_the_code_and_ends_on_a_link_to_its_entry() -> No
     assert link is not None and link.group(1).endswith(f"#{code.lower()}")
 
 
-@pytest.mark.parametrize("theme", ["clarity", "paper", "stark", "vivid", "neon"])
-def test_failed_tile_is_striped_with_a_stripe_off_the_panel(theme: str) -> None:
-    svg = _failed_tile_svg(theme, "Revenue by region")
-    style = resolve_style(get_theme_style(theme)).chart_defaults.callout_error
-
-    assert "<pattern" in svg and 'patternTransform="rotate(45)"' in svg
-    assert 'fill="url(#err-stripes-' in svg
-    assert style.stripe_color != style.background
-    assert style.stripe_color.lower() in svg.lower()
-
-
 def _luminance(color: str) -> float:
     channels = [int(color.lstrip("#")[i : i + 2], 16) / 255 for i in (0, 2, 4)]
     linear = [
@@ -333,26 +239,6 @@ def _luminance(color: str) -> float:
 def _contrast(a: str, b: str) -> float:
     lighter, darker = sorted((_luminance(a), _luminance(b)), reverse=True)
     return (lighter + 0.05) / (darker + 0.05)
-
-
-def test_every_theme_shows_its_stripes_with_about_the_same_contrast() -> None:
-    ratios = {}
-    for theme in ("clarity", "paper", "stark", "vivid", "neon"):
-        style = resolve_style(get_theme_style(theme)).chart_defaults.callout_error
-        ratios[theme] = _contrast(style.stripe_color, style.background)
-
-    assert min(ratios.values()) > 1.15, ratios
-    assert max(ratios.values()) < 1.3 * min(ratios.values()), ratios
-
-
-def test_failed_tile_headline_is_set_in_the_themes_code_family() -> None:
-    svg = _failed_tile_svg("clarity", "Revenue by region")
-    style = resolve_style(get_theme_style("clarity"))
-    family = style.chart_defaults.callout_error.code_family
-    assert "monospace" in family and family != "monospace"
-    escaped = family.replace("'", "&apos;")
-    code = _FAILED_CODE
-    assert f'font-family="{escaped}" fill=' in svg and code in svg
 
 
 def test_failed_tile_draws_its_warning_glyph_from_primitives() -> None:

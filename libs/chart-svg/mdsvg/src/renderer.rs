@@ -551,7 +551,7 @@ pub struct InlineImage {
     pub alt: String,
     pub width: f64,
     pub height: f64,
-    /// Production holds a `data:` image's decoded width as an `int` until
+    /// Python holds a `data:` image's decoded width as an `int` until
     /// scaling makes it a float, and `sum()` adds an int without compensation.
     pub width_is_int: bool,
 }
@@ -671,14 +671,13 @@ pub struct SVGRenderer {
 
 impl SVGRenderer {
     /// Mirrors `SVGRenderer.__init__(style=..., fonts=...)` — the only
-    /// construction shape production reaches (`font_path`/`mono_font_path`/
+    /// construction shape the Python host reaches (`font_path`/`mono_font_path`/
     /// system-default fallbacks are not ported; see the module doc).
     pub fn new(style: Style, fonts: FontSlots) -> Result<Self, String> {
-        // `build_mdsvg_style` (`markdown_style.py:135-146`) reports the
-        // `ValueError` of `Style.__post_init__` as `ERR-STYLE-CSS-VALUE-INVALID`
-        // (`codes_compile.py:1956-1972`, message_template `Invalid style value
-        // for markdown text: {detail}.`); every production `Style` is built
-        // there, so a style that reaches a renderer here was refused there.
+        // The `ValueError` of `Style.__post_init__` is reported as
+        // `ERR-STYLE-CSS-VALUE-INVALID` (`codes_compile.py`, message_template
+        // `Invalid style value for markdown text: {detail}.`), so a style that
+        // fails validation is refused here with the same code.
         style.validate_css().map_err(|detail| {
             format!("ERR-STYLE-CSS-VALUE-INVALID: Invalid style value for markdown text: {detail}.")
         })?;
@@ -1368,7 +1367,7 @@ impl SVGRenderer {
         } else {
             &s.code_font_weight
         };
-        // An attribute value, not a CSS declaration: production
+        // An attribute value, not a CSS declaration: Python
         // (`renderer.py:1448`) does not route the family through
         // `css_font_family_stack`.
         let mut attrs = vec![

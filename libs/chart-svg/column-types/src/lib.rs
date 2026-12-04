@@ -17,7 +17,7 @@ use serde::Deserialize;
 use diagnostic::{codes, Diagnostic};
 use serde_json::{json, Map, Value};
 
-/// Production's `_DATE_RE` (`core/utils.py`): ISO (`2024-03`, `2024-03-15`), US (`03/15/2024`), quarter
+/// Date-like text: ISO (`2024-03`, `2024-03-15`), US (`03/15/2024`), quarter
 /// (`Q1 2024`), the short and long month-day forms and a bare year. Pattern-based, not semantic: an
 /// impossible `\d{2}/\d{2}/\d{4}` still matches.
 pub fn is_date_like(text: &str) -> bool {

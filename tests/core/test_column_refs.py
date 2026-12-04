@@ -11,9 +11,9 @@ import yaml
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core import column_refs
 from dbt_charts.core.column_refs import parse_sql_statements
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.engine import engine_compile
-from dbt_charts.core.compile.host_facts import HostQuery, parse_host_facts
+from dbt_charts.core.config import ProjectSourcesConfig
+from dbt_charts.core.engine.compile import engine_compile
+from dbt_charts.core.engine.host_facts import HostQuery, parse_host_facts
 
 _SOURCES = ProjectSourcesConfig(sources={"s": {"type": "duckdb", "path": ":memory:"}})
 

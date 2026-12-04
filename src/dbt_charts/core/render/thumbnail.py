@@ -34,7 +34,7 @@ from dbt_charts.core.colors import (
     relative_luminance,
     rgb01_to_hex,
 )
-from dbt_charts.core.compile.config import get_rendering_config
+from dbt_charts.core.config import get_rendering_config
 from dbt_charts.core.diagnostics import ERR_INPUT_INVALID
 from dbt_charts.core.font_measure import (
     FontMeasurer,

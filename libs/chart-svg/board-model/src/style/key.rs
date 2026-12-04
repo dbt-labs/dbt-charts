@@ -1,4 +1,4 @@
-//! `style/theme/key.py`: how a chart names its series, in a legend or on the chart itself.
+//! How a chart names its series, in a legend or on the chart itself.
 
 use crate::chart::annotation::AnchorScalar;
 use crate::rule::Auto;

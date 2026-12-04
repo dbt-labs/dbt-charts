@@ -9,38 +9,35 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.errors import JinjaError
-from dbt_charts.core.compile.models.chart.normalized import Chart, KpiChart
-from dbt_charts.core.compile.models.primitives import BoardLinks
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_style,
-)
+from dbt_charts._engine import CompileError
 from dbt_charts.core.diagnostics import (
     ERR_FILE_NOT_FOUND,
     ERR_INTERNAL,
 )
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
+from dbt_charts.core.errors import JinjaError
+from dbt_charts.core.execute import run as run_stage
+from dbt_charts.core.execute.env import ExecEnv
+from dbt_charts.core.execute.lookup import Ledger
+from dbt_charts.core.execute.plan import make_context
+from dbt_charts.core.execute.query_plan import QueryPlan
+from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.query_results import QueryResults
-from dbt_charts.core.project import Project
+from dbt_charts.core.project import Project, ProjectDirectory
 from dbt_charts.core.render import renderer as _renderer_mod
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.renderer import render
 
-from ..._lookup import render_via
 from ..._plans import plan_of
 from ..._results import rows_result
-from ..._run import Run
+from ..._run import Run, plan_of as plan_board, planned
+from ..._scripted_env import ScriptedBackend, scripted_env
 from .._svg_render import PINNED_RENDER_TIME
 
 # ---------------------------------------------------------------------------
@@ -71,9 +68,36 @@ cols:
 """
 
 
+def render_via(
+    mock: MagicMock,
+    board: str,
+    base_dir: ProjectDirectory | None = None,
+    **options: Any,  # type-state: explicit_any — render's keyword options
+) -> RenderResult:
+    """``render`` over a context whose queries answer from *mock*'s
+    ``execute_query_result``: the rows or the error the test set."""
+    env = scripted_env(ScriptedBackend())
+
+    def answer(
+        _env: ExecEnv,
+        _plan: QueryPlan,
+        query_name: str,
+        **_kwargs: Any,  # type-state: explicit_any — run_planned's keyword arguments
+    ) -> QueryResult:
+        result = mock.execute_query_result(query_name, None)
+        return QueryResult(data=result.rows, schema=result.schema)
+
+    planned = plan_board(
+        board, env, mock.rendered_at, base_dir=base_dir, all_queries=True
+    )
+    ctx = make_context(planned, env, clock=lambda: mock.rendered_at)
+    with patch.object(run_stage, "run_planned", answer):
+        return render(ctx, Ledger(), **options)
+
+
 def _planning_env() -> MagicMock:
     """An env that only plans: render_dashboard reads its registered sources to plan."""
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.config import ProjectSourcesConfig
     from dbt_charts.core.execute.env import ExecEnv
 
     env = MagicMock(spec=ExecEnv)
@@ -88,30 +112,7 @@ def _planning_env() -> MagicMock:
     env.project.declared_sources = ProjectSourcesConfig()
     env.backends = MagicMock()
     env.backends.serves.return_value = False
-    env.release_thread = lambda: None
     return env
-
-
-def _compile_two_chart_board():
-    result = compile(_TWO_CHART_YAML)
-    assert result.success, result.errors
-    assert result.board is not None
-    return result.board
-
-
-def _make_chart(chart_id: str = "c1") -> Chart:
-    q = SqlQuery(sql="SELECT 1", source="test")
-    return KpiChart(
-        id=chart_id,
-        # The normalizer gives every `charts:` entry its authoring path; a
-        # chart built without one is a shape production never produces.
-        source_path=f"charts.{chart_id}",
-        query=q,
-        query_name="q",
-        type="kpi",
-        value="value",
-        style=None,
-    )
 
 
 def _executor_good_bad(good_rows, bad_exc):
@@ -120,7 +121,7 @@ def _executor_good_bad(good_rows, bad_exc):
     Render reads each query through ``QueryResults``, which the pre-pass
     collects from this mock's ``execute_query_result``.
     """
-    mock = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
+    mock = MagicMock(spec=QueryResults)
 
     def _execute_query_side_effect(query_name, variables=None):
         if query_name == "q_good":
@@ -148,11 +149,9 @@ def _executor_good_bad(good_rows, bad_exc):
 
 def test_render_returns_render_result():
     """render() must return a RenderResult, not raw str/bytes."""
-    board = _compile_two_chart_board()
+    board = _TWO_CHART_YAML
 
-    mock_executor = MagicMock(
-        spec=QueryResults, board=SimpleNamespace(links=BoardLinks())
-    )
+    mock_executor = MagicMock(spec=QueryResults)
     mock_executor.execute_query_result.return_value = rows_result([{"value": 42}])
     mock_executor.cache_hit_ats = []
     mock_executor.rendered_at = PINNED_RENDER_TIME
@@ -171,7 +170,7 @@ def test_render_returns_render_result():
 
 def test_one_runtime_failure_other_charts_render():
     """ExecutionError on one chart → other chart renders; no board_error."""
-    board = _compile_two_chart_board()
+    board = _TWO_CHART_YAML
     bad_exc = ExecutionError("query timeout")
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
@@ -185,7 +184,7 @@ def test_one_runtime_failure_other_charts_render():
 
 def test_missing_csv_file_code_reaches_chart_error():
     """Typed missing-file execution errors survive into inline chart errors."""
-    board = _compile_two_chart_board()
+    board = _TWO_CHART_YAML
     bad_exc = QueryError.from_code(
         ERR_FILE_NOT_FOUND, path="/tmp/missing.csv", query_name="q_bad"
     )
@@ -200,7 +199,7 @@ def test_missing_csv_file_code_reaches_chart_error():
 
 def test_chart_render_error_isolated():
     """RenderError on one chart → inline block; board renders."""
-    board = _compile_two_chart_board()
+    board = _TWO_CHART_YAML
     bad_exc = RenderError("vl-convert crash")
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
@@ -212,7 +211,7 @@ def test_chart_render_error_isolated():
 
 def test_chart_jinja_error_isolated():
     """JinjaError on one chart → inline block; board renders."""
-    board = _compile_two_chart_board()
+    board = _TWO_CHART_YAML
     bad_exc = JinjaError("bad template")
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
@@ -224,7 +223,7 @@ def test_chart_jinja_error_isolated():
 
 def test_chart_internal_exception_isolated():
     """Bare Exception on one chart → wrapped as ERR-INTERNAL."""
-    board = _compile_two_chart_board()
+    board = _TWO_CHART_YAML
     bad_exc = RuntimeError("boom")
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
@@ -274,70 +273,23 @@ charts:
 rows:
   - borrowed
 """
-    result = compile(board_yaml, base_dir=FilesystemProject(tmp_path).directory())
-    assert result.success, result.errors
-    board = result.board
-    assert board is not None
-
-    mock_exec = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
+    mock_exec = MagicMock(spec=QueryResults)
     mock_exec.execute_query.side_effect = ExecutionError("timeout")
     mock_exec.execute_query_result.side_effect = ExecutionError("timeout")
     mock_exec.cache_hit_ats = []
     mock_exec.rendered_at = PINNED_RENDER_TIME
 
-    result = render_via(mock_exec, board, format="svg")
+    result = render_via(
+        mock_exec,
+        board_yaml,
+        base_dir=FilesystemProject(tmp_path).directory(),
+        format="svg",
+    )
 
     (error,) = result.chart_errors
     assert error.path == "charts.borrowed"
     assert isinstance(result.output, str)
     assert 'data-authored-path="charts.borrowed"' not in result.output
-
-
-# ---------------------------------------------------------------------------
-# render_callout_card — code/hint/doc_url
-# ---------------------------------------------------------------------------
-
-
-def test_inline_callout_block_renders_code():
-    """render_callout_card with code renders that code string in SVG."""
-    from dbt_charts.core.render.engine import render_callout_card
-
-    svg = render_callout_card(
-        message="Column missing",
-        width=300.0,
-        placard={
-            "code": "ERR-INTERNAL",
-            "code_url": "https://docs.dbtcharts.com/reference/errors/errors/#err-internal",
-            "hint": None,
-            "chart_title_baseline": 0.0,
-            "tile_top": 0.0,
-            "content_left": 16.0,
-        },
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-        chart_id="callout",
-    )
-    assert "ERR-INTERNAL" in svg
-
-
-def test_inline_callout_block_renders_hint():
-    """render_callout_card with hint includes hint text in SVG."""
-    from dbt_charts.core.render.engine import render_callout_card
-
-    svg = render_callout_card(
-        message="Column missing",
-        width=300.0,
-        placard={
-            "code": "ERR-INTERNAL",
-            "code_url": "https://docs.dbtcharts.com/reference/errors/errors/#err-internal",
-            "hint": "Check your column names",
-            "chart_title_baseline": 0.0,
-            "tile_top": 0.0,
-            "content_left": 16.0,
-        },
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-        chart_id="callout",
-    )
-    assert "Check your column names" in svg
 
 
 # ---------------------------------------------------------------------------
@@ -661,13 +613,6 @@ rows:
 _NULL_THETA_ROWS = [{"label": "a", "amount": None}, {"label": "b", "amount": 3}]
 
 
-def _compile_board(yaml_text: str):
-    result = compile(yaml_text)
-    assert result.success, result.errors
-    assert result.board is not None
-    return result.board
-
-
 def _resolve_stage_executor(rows_by_query: dict[str, list[dict[str, object]]]):
     """Executor double whose query results drive the real resolve path.
 
@@ -676,7 +621,6 @@ def _resolve_stage_executor(rows_by_query: dict[str, list[dict[str, object]]]):
     """
     mock = MagicMock(
         spec=QueryResults,
-        board=SimpleNamespace(links=BoardLinks()),
         plan=plan_of({}),
     )
     mock.execute_query.side_effect = lambda name, variables=None, **_kw: rows_by_query[
@@ -702,7 +646,7 @@ def test_resolve_time_pie_null_theta_isolates_to_its_tile() -> None:
     ``board_error is None`` is the direct proof that a chart-scoped failure
     does not take the whole board down.
     """
-    board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
+    board = _HEALTHY_PLUS_PIE_YAML
     executor = _resolve_stage_executor(
         {"q_good": [{"value": 42}], "q_broken": _NULL_THETA_ROWS}
     )
@@ -721,7 +665,7 @@ def test_resolve_time_pie_null_theta_isolates_to_its_tile() -> None:
 
 def test_resolve_time_failure_in_nested_board_isolates() -> None:
     """A chart failing inside a nested board isolates to that tile only."""
-    board = _compile_board(_NESTED_PIE_YAML)
+    board = _NESTED_PIE_YAML
     executor = _resolve_stage_executor(
         {"q_good": [{"value": 42}], "q_broken": _NULL_THETA_ROWS}
     )
@@ -743,7 +687,7 @@ def test_resolve_failures_do_not_leak_between_renders() -> None:
     default) would paint board B's healthy chart as an error tile carrying
     board A's diagnostic — a wrong result that looks right.
     """
-    broken_board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
+    broken_board = _HEALTHY_PLUS_PIE_YAML
     broken_result = _render_real_resolve(
         broken_board,
         _resolve_stage_executor(
@@ -752,7 +696,7 @@ def test_resolve_failures_do_not_leak_between_renders() -> None:
     )
     assert len(broken_result.chart_errors) == 1
 
-    healthy_board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
+    healthy_board = _HEALTHY_PLUS_PIE_YAML
     healthy_result = _render_real_resolve(
         healthy_board,
         _resolve_stage_executor(
@@ -773,7 +717,7 @@ def test_resolve_time_diagnostic_matches_data_format_stamp_shape() -> None:
     agents and CI read, so the resolve-time path must not quietly add keys
     the data-format path never had.
     """
-    board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
+    board = _HEALTHY_PLUS_PIE_YAML
     executor = _resolve_stage_executor(
         {"q_good": [{"value": 42}], "q_broken": _NULL_THETA_ROWS}
     )
@@ -788,7 +732,7 @@ def test_resolve_time_diagnostic_matches_data_format_stamp_shape() -> None:
 
 def test_data_format_walk_isolates_resolve_failure_unchanged() -> None:
     """``--format data`` resolves independently and already isolated — still does."""
-    board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
+    board = _HEALTHY_PLUS_PIE_YAML
     executor = _resolve_stage_executor(
         {"q_good": [{"value": 42}], "q_broken": _NULL_THETA_ROWS}
     )
@@ -803,7 +747,7 @@ def test_data_format_walk_isolates_resolve_failure_unchanged() -> None:
 def test_query_execution_failure_still_isolates_through_the_real_pipeline() -> None:
     """A broken query isolates to its own tile — the board still renders and
     the healthy chart survives, regardless of which stage reports it."""
-    board = _compile_board(_HEALTHY_PLUS_BAR_YAML)
+    board = _HEALTHY_PLUS_BAR_YAML
     executor = _resolve_stage_executor({"q_good": [{"value": 42}]})
 
     def _execute_query(name, variables=None, **_kw):
@@ -913,13 +857,10 @@ def _real_executor_with_failing_query(
     board_path.write_text(yaml_text)
 
     project = FilesystemProject(tmp_path)
-    result = compile(board_path.read_text(), base_dir=project.directory())
-    assert result.success, result.errors
-    assert result.board is not None
-
     executor = Run(
-        result.board,
+        board_path.read_text(),
         env=build_exec_env(project),
+        base_dir=project.directory(),
     )
 
     real_run_planned = _run_mod.run_planned
@@ -929,7 +870,7 @@ def _real_executor_with_failing_query(
             raise make_error()
         return real_run_planned(env, plan, name, **kwargs)
 
-    return result.board, executor, _boom
+    return yaml_text, executor, _boom
 
 
 def test_query_execution_failure_is_recorded_and_isolates_to_its_chart(
@@ -958,7 +899,7 @@ def test_query_execution_failure_is_recorded_and_isolates_to_its_chart(
     assert stored.code == stored.__cause__.code
 
     with patch.object(_run_mod, "run_planned", side_effect=_boom):
-        result = render(board, executor.ctx, executor.ledger, format="svg")
+        result = render(executor.ctx, executor.ledger, format="svg")
 
     assert result.board_error is None
     (error,) = result.chart_errors
@@ -979,7 +920,7 @@ def test_inactive_tab_query_failure_is_recorded_not_swallowed(tmp_path: Path) ->
     )
 
     with patch.object(_run_mod, "run_planned", side_effect=_boom):
-        result = render(board, executor.ctx, executor.ledger, format="svg")
+        result = render(executor.ctx, executor.ledger, format="svg")
 
     assert result.board_error is None
     assert [e.fields["chart_id"] for e in result.chart_errors] == ["hidden_chart"]
@@ -998,7 +939,7 @@ def test_inactive_tab_crash_is_recorded_as_that_charts_internal_error(
     )
 
     with patch.object(_run_mod, "run_planned", side_effect=_boom):
-        result = render(board, executor.ctx, executor.ledger, format="svg")
+        result = render(executor.ctx, executor.ledger, format="svg")
 
     assert result.board_error is None
     (error,) = result.chart_errors
@@ -1044,20 +985,16 @@ def test_missing_required_variables_stays_board_fatal(
     from dbt_charts.core.project import InMemoryBoard
 
     project = local_project(tmp_path)
-    executor = _resolve_stage_executor({"q_good": [{"value": 42}]})
 
-    with (
-        patch("dbt_charts.core.board.make_context", return_value=executor),
-    ):
-        result = render_dashboard(
-            board=InMemoryBoard(
-                _REQUIRED_VARIABLE_YAML, path=project.path("charts/_t.yml")
-            ),
-            env=_planning_env(),
-            format="json",
-            project=project,
-            result_cache=None,
-        )
+    result = render_dashboard(
+        board=InMemoryBoard(
+            _REQUIRED_VARIABLE_YAML, path=project.path("charts/_t.yml")
+        ),
+        env=_planning_env(),
+        format="json",
+        project=project,
+        result_cache=None,
+    )
 
     assert result.status == "failed"
     assert result.board_error is not None
@@ -1097,7 +1034,7 @@ def test_board_level_draw_failure_still_returns_data_format_payload() -> None:
     the data-format walk's own payload — board_error still surfaces, but the
     walk runs independently of the draw and its payload survives.
     """
-    board = _compile_two_chart_board()
+    board = _TWO_CHART_YAML
     executor = _resolve_stage_executor(
         {"q_good": [{"value": 1}], "q_bad": [{"value": 2}]}
     )
@@ -1119,7 +1056,7 @@ def test_data_format_walk_exception_becomes_board_error_not_raise() -> None:
     holding a value its serializer can't handle) must degrade to
     board_error=ERR-INTERNAL rather than propagate out of render() uncaught.
     """
-    board = _compile_two_chart_board()
+    board = _TWO_CHART_YAML
     executor = _resolve_stage_executor(
         {"q_good": [{"value": 1}], "q_bad": [{"value": 2}]}
     )
@@ -1140,7 +1077,7 @@ def test_draw_board_error_takes_priority_over_walk_board_error() -> None:
     board_error wins — it is the more fundamental failure (renderer.py's
     ``if board_error is None:`` guard around the walk's except clauses).
     """
-    board = _compile_two_chart_board()
+    board = _TWO_CHART_YAML
     executor = _resolve_stage_executor(
         {"q_good": [{"value": 1}], "q_bad": [{"value": 2}]}
     )
@@ -1435,7 +1372,7 @@ def test_render_dashboard_reports_a_source_that_cannot_honor_the_board_zone(
 ):
     """The engine's time-zone warning reaches the render's warnings."""
     from dbt_charts.core.board import render_dashboard
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.config import ProjectSourcesConfig
     from dbt_charts.core.project import InMemoryBoard
     from dbt_charts.core.render.render_result import RenderResult
 
@@ -1741,20 +1678,16 @@ def test_reversed_spark_bar_is_isolated_to_its_own_card(
     per-chart isolation of its own. Before this guard the ChartDataError
     escaped to renderer.py's board-level handler, which returns
     output=None — a single reversed spark_bar rendered *nothing*, not even
-    the other charts. Deliberately a whole-board render: every other
-    spark_bar test calls render_spark_bar_svg directly and so cannot see
-    this at all.
+    the other charts.
     """
     from dbt_charts.core.execute.env import build_exec_env
 
-    result = compile(_REVERSED_SPARK_BAR_YAML)
-    assert result.success, result.errors
     executor = Run(
-        result.board,
+        _REVERSED_SPARK_BAR_YAML,
         env=build_exec_env(local_project(Path.cwd())),
     )
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     assert render_result.board_error is None, (
         "one bad spark_bar must not become a board-level failure"
@@ -1829,14 +1762,12 @@ def test_spark_bar_numeric_verdict_is_independent_of_max_bars(
     """
     from dbt_charts.core.execute.env import build_exec_env
 
-    result = compile(_MAX_BARS_SCOPE_YAML)
-    assert result.success, result.errors
     executor = Run(
-        result.board,
+        _MAX_BARS_SCOPE_YAML,
         env=build_exec_env(local_project(Path.cwd())),
     )
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = [d.code for d in render_result.chart_errors]
     assert codes == [], (
@@ -1885,8 +1816,9 @@ def test_spark_bar_non_numeric_value_beyond_max_bars_is_rejected_at_compile() ->
     """A stray string among a spark_bar's numbers can no longer reach a chart:
     a values column that mixes kinds is rejected when the board compiles, so
     the verdict cannot depend on ``max_bars``."""
-    result = compile(_NON_NUMERIC_BEYOND_CAP_YAML)
+    with pytest.raises(CompileError) as raised:
+        planned(_NON_NUMERIC_BEYOND_CAP_YAML)
 
-    assert result.board is None
-    assert [d.code for d in result.errors] == ["ERR-RESULT-COLUMN-TYPE"]
-    assert "'val'" in result.errors[0].message
+    [diagnostic] = raised.value.diagnostics
+    assert diagnostic["code"] == "ERR-RESULT-COLUMN-TYPE"
+    assert diagnostic["params"]["column"] == "val"

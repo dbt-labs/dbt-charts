@@ -121,7 +121,7 @@ impl ContinuousColor {
                             Ramp::Diverging { domain, colors }
                         }
                         Palette::Ramp(ramp) if asymmetric => {
-                            // `_diverging_scheme_extent`: the ramp positions the domain's ends reach.
+                            // The ramp positions the domain's ends reach.
                             Ramp::Windowed { ramp, extent: (0.5 - (pivot - lo) / (2.0 * neg), 0.5 + (hi - pivot) / (2.0 * pos)) }
                         }
                         Palette::Ramp(ramp) => Ramp::Halved { ramp, pivot, hcl: false },
@@ -156,7 +156,7 @@ impl ContinuousColor {
     /// The color at `v`, printed the way d3 formats an `rgb()`. A one-value
     /// domain maps everything to the middle of the ramp.
     /// Whether the scale gives a mark a color: Vega's interpolator over a
-    /// one-color range yields none, so production's chart paints no marks.
+    /// one-color range yields none, so the engine's chart paints no marks.
     pub(crate) fn paints(&self) -> bool {
         !matches!(&self.ramp, Ramp::Stops(colors) if colors.len() == 1)
     }
@@ -266,11 +266,10 @@ impl ContinuousColor {
     }
 }
 
-/// The d3 spec `compose_axis_format` hands Vega-Lite as a legend's own `format`
-/// (`vl_field_maps.py:221`): a bare spec, with no affix, no SI notation and
-/// none of the two Vega arms (`bytes`, `duration`), which it paints through
-/// `labelExpr` instead. The mark's tooltip reads it too: a color whose legend
-/// carries no `format` prints as the bare number.
+/// The d3 spec `compose_axis_format` hands Vega-Lite as a legend's own `format`: a bare spec, with
+/// no affix, no SI notation and none of the two Vega arms (`bytes`, `duration`), which it paints
+/// through `labelExpr` instead. The mark's tooltip reads it too: a color whose legend carries no
+/// `format` prints as the bare number.
 pub(crate) fn legend_format_spec(format: &ResolvedFormat) -> Option<&str> {
     let notated_si = format.notation.is_some() && d3rs::format::parse_parts(&format.spec).is_ok_and(|p| p.type_ == 's');
     let painted_by_expr = !format.prefix.is_empty() || !format.suffix.is_empty() || notated_si;
@@ -288,7 +287,7 @@ enum Palette {
 }
 
 /// One authored palette stop: as Vega reads its text (`vega`, undefined when d3 cannot parse it, as
-/// for a space-separated `hsl()`), and as production's own parser reads it for the HCL blends it
+/// for a space-separated `hsl()`), and as the parser reads it for the HCL blends it
 /// bakes (`python`).
 #[derive(Clone, Copy)]
 struct Stop {
@@ -378,8 +377,8 @@ pub(crate) fn nice_domain(min: Option<f64>, max: Option<f64>, nice: bool, (lo, h
     (ticks[0], ticks[ticks.len() - 1])
 }
 
-/// The data extent a diverging pivot is decided from, never nice-widened: an
-/// authored bound wins per edge (`_raw_diverging_bounds`).
+/// The data extent a diverging pivot is decided from, never nice-widened: an authored bound wins
+/// per edge.
 fn raw_bounds(scale: &ScaleTarget, all: Option<(f64, f64)>) -> Option<(f64, f64)> {
     let bounds = scale.domain.unwrap_or_default();
     if let (Some(lo), Some(hi)) = (bounds.min, bounds.max) {
@@ -389,9 +388,8 @@ fn raw_bounds(scale: &ScaleTarget, all: Option<(f64, f64)>) -> Option<(f64, f64)
     Some((bounds.min.unwrap_or(lo), bounds.max.unwrap_or(hi)))
 }
 
-/// The bounds a diverging scale renders within (`_diverging_bounds`): both
-/// authored, else the nice-widened data extent when neither is, else the raw
-/// bounds.
+/// The bounds a diverging scale renders within: both authored, else the nice-widened data extent
+/// when neither is, else the raw bounds.
 fn diverging_bounds(scale: &ScaleTarget, all: Option<(f64, f64)>, nice: bool) -> Option<(f64, f64)> {
     let bounds = scale.domain.unwrap_or_default();
     if let (Some(lo), Some(hi)) = (bounds.min, bounds.max) {
@@ -403,7 +401,7 @@ fn diverging_bounds(scale: &ScaleTarget, all: Option<(f64, f64)>, nice: bool) ->
     raw_bounds(scale, all)
 }
 
-/// An HCL blend of two stops as production hands it to Vega (`interpolate_hcl`): a hex color
+/// An HCL blend of two stops as the engine hands it to Vega (`interpolate_hcl`): a hex color
 /// when opaque, else `rgba(r, g, b, a)` with the linearly blended alpha rounded to four
 /// places; either way each channel is already a byte. An unreadable stop raises there.
 fn blended(a: Stop, b: Stop, t: f64) -> Result<Stop, String> {
@@ -421,10 +419,9 @@ fn blended(a: Stop, b: Stop, t: f64) -> Result<Stop, String> {
     Ok(Stop { vega: color, python: Some(color) })
 }
 
-/// `_diverging_breakpoints_truncated`: the palette's stops at their natural
-/// breakpoints about the pivot, cut to `[lo, hi]` with one HCL-blended stop
-/// at a bound a dropped breakpoint crossed. An even stop count gains a
-/// center stop blended from the two middle ones.
+/// The palette's stops at their natural breakpoints about the pivot, cut to `[lo, hi]` with one
+/// HCL-blended stop at a bound a dropped breakpoint crossed. An even stop count gains a center stop
+/// blended from the two middle ones.
 fn breakpoints_truncated(
     mut palette: Vec<Stop>,
     pivot: f64,
@@ -581,8 +578,7 @@ impl ContinuousColor {
 /// a column of circles.
 pub(crate) struct NumericLegends<'a> {
     parts: Vec<NumericPart<'a>>,
-    /// A line layer's unlisted entry still collapses the base legend's cells to the
-    /// font size (`_mixed_mark_legend_symbols`).
+    /// A line layer's unlisted entry still collapses the base legend's cells to the font size.
     pub(crate) unlisted_line: bool,
 }
 
@@ -932,7 +928,7 @@ mod tests {
         assert_eq!(d3rs::js_math::js_number_string(123456789012.0), "123456789012");
     }
 
-    /// Oracle: production's compiled histogram `color: w` over `w` in 2.5..20,
+    /// Oracle: the recorded histogram `color: w` over `w` in 2.5..20,
     /// `ladder/histogram/15`: the blues ramp end to end.
     #[test]
     fn a_blues_scale_runs_the_ramp_over_the_extent() {
@@ -949,7 +945,7 @@ mod tests {
         assert_eq!(ContinuousColor::dates(&BLUES, 19000.0, 19000.0, false).fill(19000.0), "rgb(96, 161, 206)");
     }
 
-    /// Oracle: a production histogram dated 2024-01-01 .. 2024-06-01 (a time
+    /// Oracle: a recorded histogram dated 2024-01-01 .. 2024-06-01 (a time
     /// scale over `blues`, ends 134/188/220 and 56/135/192).
     #[test]
     fn a_date_scale_mixes_two_samples_of_blues_in_hcl() {
@@ -959,7 +955,7 @@ mod tests {
         assert_eq!(scale.fill(31.0), "rgb(119, 177, 214)");
     }
 
-    /// Oracle: a production histogram over `w` in 2.5..20 with
+    /// Oracle: a recorded histogram over `w` in 2.5..20 with
     /// `style.color.gradient.palette: ['#ffffcc', '#800026']`.
     #[test]
     fn an_authored_palette_mixes_in_hcl() {
@@ -1005,7 +1001,7 @@ mod tests {
         ws.iter().map(|&w| scale.fill(w)).collect()
     }
 
-    /// Oracle: production's `histogram` over `w` in 2.5..20, `ladder/histogram/79`
+    /// Oracle: the recorded `histogram` over `w` in 2.5..20, `ladder/histogram/79`
     /// to `81`: a Vega scheme name, sampled by position, re-windowed about an
     /// asymmetric pivot, or halved about a symmetric one.
     #[test]
@@ -1185,7 +1181,7 @@ mod tests {
         assert!(breakpoints_truncated(vec![stop((0, 0, 0))], 0.0, (0.0, 1.0), (1.0, 1.0)).is_err());
     }
 
-    /// A blended stop keeps the alpha production's `interpolate_hcl` blends, printed to four places.
+    /// A blended stop keeps the alpha `interpolate_hcl` blends, printed to four places.
     #[test]
     fn a_blended_translucent_stop_keeps_its_alpha() {
         let stop = |text: &str| Stop { vega: d3rs::color::parse_color(text).unwrap_or(Color::UNDEFINED), python: python_color(text) };

@@ -1,6 +1,6 @@
 //! A chart whose query returned no rows.
 //!
-//! Production draws each family's zero-row chart through that family's own
+//! The engine draws each family's zero-row chart through that family's own
 //! path, and the results differ by family: a table paints its "No results"
 //! text, a KPI a muted dash, and a Vega-Lite family compiles over an empty dataset, so every scale is
 //! degenerate and its axes, marks and legends come out empty. A family is
@@ -59,9 +59,8 @@ pub fn render(chart_type: &str, payload: &Payload, fonts: &FontBook) -> Result<S
         "table" => table::render(payload, fonts)?,
         // A KPI with no rows paints its dash in `kpi::render`.
         "kpi" => kpi::render(payload, fonts)?,
-        // `spark_bar.py::_validate_spark_bar_value_field` returns on `not data`
-        // (`spark_bar.py:109`) and the render paints no bar rows: its ordinary
-        // path is the empty chart, with nothing to decide here.
+        // Validation passes on `not data` and the render paints no bar rows: its ordinary path is
+        // the empty chart, with nothing to decide here.
         "spark_bar" => spark_bar::render(payload, fonts)?,
         other => return Err(format!("{other}: empty result set not supported").into()),
     })
@@ -180,7 +179,7 @@ impl Head {
         let labels = display_text::wide_measure_labels(&self.wide_measures, &self.field_labels)?.labels;
         let names: Vec<String> = series.iter().map(|s| ::bind::wide::wide_series_display(s, &labels)).collect();
         let pane = crate::families::cartesian::rail_pane_width(&names, &sl.font_family, sl.font_size, &sl.font_weight, fonts, chart_w)?;
-        // `_correct_concat_overshoot` works in whole pixels: the pane's width rounds up.
+        // correct concat overshoot works in whole pixels: the pane's width rounds up.
         Ok(pane.ceil() + el.label_offset)
     }
 
@@ -421,7 +420,7 @@ impl Head {
     /// The legends a zero-row chart of `family` draws, in registration order
     /// (color, size, shape). Vega lays a legend with no entries out at
     /// `-Number.MAX_VALUE`, which moves a top-oriented one's whole view to
-    /// `translate(…, Infinity)`; production drops those (`drop_empty_legends`).
+    /// `translate(…, Infinity)`; the engine drops those.
     pub(crate) fn legends<'a>(
         &'a self,
         family: &str,
@@ -467,7 +466,7 @@ impl Head {
         let wide = !self.wide_measures.is_empty();
         let color = self.color().filter(|_| !wide);
         // A wide fold split by a color dimension has no title and, over no rows, no entries:
-        // production drops that legend (`drop_empty_legends`).
+        // the engine drops that legend.
         if !cfg.visible || top_oriented || (color.is_none() && !wide && self.layers.is_empty()) || (wide && self.color.is_some()) {
             return Ok(None);
         }

@@ -89,19 +89,6 @@ print(json.dumps(dict(zip(names, (b - a for a, b in zip(marks, marks[1:]))))))
 """
 
 
-NO_BOARD_MODEL = """
-import sys
-
-built = [
-    name
-    for name in sys.modules
-    if name.startswith("dbt_charts.core.compile.models.")
-    and name.endswith(("board.authored", "board.normalized", "chart.authored"))
-]
-assert not built, built
-"""
-
-
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
     (tmp_path / "dbt_charts.yml").write_text(CONFIG)
@@ -207,35 +194,6 @@ def test_search_cold_start(project: Path, capsys: pytest.CaptureFixture[str]) ->
         pytest.skip("runner speed varies; the import guards below hold there")
     assert cold_cpu < COLD_LIMIT_SECONDS
     assert warm_cpu < WARM_LIMIT_SECONDS
-
-
-def _assert_no_board_model_in(probe: str, project: Path) -> None:
-    subprocess.run(
-        [sys.executable, "-c", f"{probe}\n{NO_BOARD_MODEL}"],
-        cwd=project,
-        env=_env(),
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
-
-
-def test_importing_search_builds_no_board_model(project: Path) -> None:
-    _assert_no_board_model_in(
-        "import dbt_charts.agent_api.search, dbt_charts.cli.main", project
-    )
-
-
-def test_a_warm_search_builds_no_board_model(project: Path) -> None:
-    _dct_search(project)
-    _assert_no_board_model_in(
-        """
-from dbt_charts.cli.main import app
-
-app(["search", "revenue", "--limit", "3"], standalone_mode=False)
-""",
-        project,
-    )
 
 
 def test_validate_loads_no_web_server(project: Path) -> None:

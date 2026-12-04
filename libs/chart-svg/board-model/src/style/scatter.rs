@@ -1,4 +1,4 @@
-//! `style/theme/scatter.py`: the scatter chart family.
+//! The scatter chart family.
 
 use crate::chart::conditional_formatting::Predicate;
 use crate::primitives::SizeScaleStyle;

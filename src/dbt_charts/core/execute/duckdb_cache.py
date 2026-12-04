@@ -28,11 +28,11 @@ import json
 from collections.abc import Collection
 from typing import Any
 
-from dbt_charts.core.compile.models.board.normalized import VariableValues
-from dbt_charts.core.compile.models.query.normalized import AnyQuery, is_sql_query
-from dbt_charts.core.compile.models.source import SourceConfig
 from dbt_charts.core.execute.cache_keys import source_identity
 from dbt_charts.core.execute.plan_sources import RawSource
+from dbt_charts.core.query.normalized import AnyQuery, is_sql_query
+from dbt_charts.core.sources.models import SourceConfig
+from dbt_charts.core.template.variables import VariableValues
 from dbt_charts.core.text.time_zones import UTC, TimeZoneName
 
 # ─────────────────────────────────────────────────────────────────────────────

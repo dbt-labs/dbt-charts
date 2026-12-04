@@ -1,6 +1,5 @@
 //! An axis slot's priority list: which style layers speak for an axis, in what
-//! order, picked by the channel type the data gave it. Mirrors `_axis_layers` /
-//! `_merge_axis_cascade` (`resolve/style/axis_cascade.py`) read top down:
+//! order, picked by the channel type the data gave it, and the axis's own style they merge to. Read top down:
 //!
 //! ```text
 //! chart.<type>, chart.<axis>, chart.axis, <column's declared format>,
@@ -9,18 +8,20 @@
 //!
 //! `<type>` is `axis_quantitative` for a quantitative channel, `axis_band` for a
 //! nominal one and absent for a temporal one; `<axis>` is `axis_x` or `axis_y`. Only
-//! `board.axis` is total; it ends the list. The computed `RulerFont` rung joins when a
-//! font leaf is walked.
+//! `board.axis` is total; it ends the list. Every rung is lifted to the axis's own shape (`axis_x` or `axis_y`) and
+//! merged lowest first into [`Merged`], which every leaf reads; the board's overlays merge without their nulls. Only what
+//! asks which rung authored a key reads the rungs one by one.
 
 use board_model::primitives::{AffixRepeat, FormatConfig, Notation, SignPlacement, NumberTimeFormatSpec};
 use board_model::rule::Auto;
 use board_model::style::axis::{
-    FillMode, LabelDates, AxisXStyle, AxisYStyle, BandAxisStyle, BaseAxisStyle, BaseScaleStyle, DomainBound, QuantitativeAxisStyle, ScaleType, TickValue, TimeUnit, XAxisType,
+    AxisDomain, AxisLabelStyle, AxisTitleStyle, AxisXStyle, AxisYStyle, BandAxisStyle, BaseAxisGridStyle, BaseAxisStyle, BaseAxisStylePatch, BaseScaleStyle, DomainBound, FillMode, LabelDates,
+    QuantitativeAxisStyle, ScaleContinuousStyle, ScaleLogStyle, ScalePowStyle, ScaleSymlogStyle, ScaleType, TickValue, TicksRest, TimeUnit, XAxisPosition, XAxisType, XScaleStylePatch,
 };
 use diagnostic::{diag, Diagnostic};
 use crate::bound::{TickCadence, ValueScale};
 use crate::plot::zero::Setting;
-use model_core::{Engine, Leaf, Patch, Spell, Tri};
+use model_core::{DropNulls, Engine, Leaf, Patch, Slot, Spell, Tri};
 
 use super::{Tier, Tiers};
 use crate::column_kind::ChannelType;
@@ -60,7 +61,7 @@ pub enum AxisRung<'a> {
 
 /// A rung and how it reads `null`. The chart's and the family's patches state it: a `null`
 /// clears every layer below. The board's `charts.axis_*` slots are overlays Python rebuilds
-/// without their nulls (`_full_model_as_overlay`), so a `null` there inherits.
+/// without their nulls, so a `null` there inherits.
 pub(super) struct Layer<'a> {
     pub(super) rung: AxisRung<'a>,
     pub(super) overlay: bool,
@@ -88,30 +89,6 @@ impl<'a> Layer<'a> {
             own: false,
         }
     }
-
-    fn read<'s, T>(&'s self, leaf: impl FnOnce(&'s AxisRung<'a>) -> Tri<&'s T>) -> Tri<&'s T> {
-        match leaf(&self.rung) {
-            Tri::Null if self.overlay => Tri::Unset,
-            read => read,
-        }
-    }
-
-    fn format(&self) -> Tri<&NumberTimeFormatSpec> {
-        self.read(AxisRung::labels_format)
-    }
-
-    /// One field of a block format. A block merges field by field over the blocks below
-    /// it (`merge_onto_base` recurses into models); a name or a `null` below ends every
-    /// field, since a block laid over a bare name replaces it whole.
-    fn format_field<T>(&self, select: impl FnOnce(&Block) -> &Tri<T>) -> Tri<&T> {
-        let format = self.format();
-        let block = matches!(format, Tri::Value(NumberTimeFormatSpec::Block(_)));
-        match crate::formats::block_leaf(format, select) {
-            // The overlay's nulls are dropped at every depth, in a block's fields too.
-            Tri::Null if self.overlay && block => Tri::Unset,
-            field => field,
-        }
-    }
 }
 
 impl<'a> AxisRung<'a> {
@@ -127,195 +104,6 @@ impl<'a> AxisRung<'a> {
         }
     }
 
-    fn labels_format(&self) -> Tri<&NumberTimeFormatSpec> {
-        match self {
-            AxisRung::Axis(p) => p.labels.format.as_ref(),
-            AxisRung::X(p) => p.labels.label.format.as_ref(),
-            AxisRung::Y(p) => p.labels.label.format.as_ref(),
-            AxisRung::Quantitative(p) => p.base.labels.format.as_ref(),
-            AxisRung::Band(p) => p.base.labels.format.as_ref(),
-            AxisRung::Total(t) => absent(&t.labels.format),
-            AxisRung::Column(f) => Tri::Value(f.as_ref()),
-        }
-    }
-
-    fn labels_expr(&self) -> Tri<&String> {
-        match self {
-            AxisRung::Axis(p) => p.labels.expr.as_ref(),
-            AxisRung::X(p) => p.labels.label.expr.as_ref(),
-            AxisRung::Y(p) => p.labels.label.expr.as_ref(),
-            AxisRung::Quantitative(p) => p.base.labels.expr.as_ref(),
-            AxisRung::Band(p) => p.base.labels.expr.as_ref(),
-            AxisRung::Total(t) => absent(&t.labels.expr),
-            AxisRung::Column(_) => Tri::Unset,
-        }
-    }
-
-    fn labels_tilt(&self) -> Tri<&board_model::style::axis::TiltIncrements> {
-        match self {
-            AxisRung::X(p) => p.labels.tilt_increments.as_ref(),
-            _ => Tri::Unset,
-        }
-    }
-
-    fn labels_clock(&self) -> Tri<&u32> {
-        match self {
-            AxisRung::X(p) => p.labels.clock.as_ref(),
-            _ => Tri::Unset,
-        }
-    }
-
-    fn labels_visible(&self) -> Tri<&Engine<bool, Auto>> {
-        match self {
-            AxisRung::Axis(p) => sparse(&p.labels.visible),
-            AxisRung::X(p) => sparse(&p.labels.label.visible),
-            AxisRung::Y(p) => sparse(&p.labels.label.visible),
-            AxisRung::Quantitative(p) => sparse(&p.base.labels.visible),
-            AxisRung::Band(p) => sparse(&p.base.labels.visible),
-            AxisRung::Total(t) => Tri::Value(&t.labels.visible),
-            AxisRung::Column(_) => Tri::Unset,
-        }
-    }
-
-    fn title_visible(&self) -> Tri<&Engine<bool, Auto>> {
-        match self {
-            AxisRung::Axis(p) => sparse(&p.title.visible),
-            AxisRung::X(p) => sparse(&p.title.visible),
-            AxisRung::Y(p) => sparse(&p.title.visible),
-            AxisRung::Quantitative(p) => sparse(&p.base.title.visible),
-            AxisRung::Band(p) => sparse(&p.base.title.visible),
-            AxisRung::Total(t) => Tri::Value(&t.title.visible),
-            AxisRung::Column(_) => Tri::Unset,
-        }
-    }
-
-    /// The rung's tick visibility: only an x axis's own slot holds the `auto` rule.
-    fn ticks_visible(&self) -> Tri<&TicksShown> {
-        let shown = |visible: &bool| -> &'static TicksShown { if *visible { &TicksShown::Yes } else { &TicksShown::No } };
-        match self {
-            AxisRung::Axis(p) => map(sparse(&p.ticks.visible), shown),
-            AxisRung::X(p) => match sparse(&p.ticks.visible) {
-                Tri::Value(Engine::Value(visible)) => Tri::Value(shown(visible)),
-                Tri::Value(Engine::Rule(_)) => Tri::Value(&TicksShown::Auto),
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            },
-            AxisRung::Y(p) => map(sparse(&p.ticks.visible), shown),
-            AxisRung::Quantitative(p) => map(sparse(&p.base.ticks.visible), shown),
-            AxisRung::Band(p) => map(sparse(&p.base.ticks.visible), shown),
-            AxisRung::Total(t) => Tri::Value(shown(&t.ticks.visible)),
-            AxisRung::Column(_) => Tri::Unset,
-        }
-    }
-
-    fn grid_visible(&self) -> Tri<&bool> {
-        match self {
-            AxisRung::Axis(p) => sparse(&p.grid.visible),
-            AxisRung::X(p) => sparse(&p.grid.visible),
-            AxisRung::Y(p) => sparse(&p.grid.visible),
-            AxisRung::Quantitative(p) => sparse(&p.base.grid.visible),
-            AxisRung::Band(p) => sparse(&p.base.grid.visible),
-            AxisRung::Total(t) => Tri::Value(&t.grid.visible),
-            AxisRung::Column(_) => Tri::Unset,
-        }
-    }
-
-    fn threshold_visible(&self) -> Tri<&bool> {
-        match self {
-            AxisRung::Axis(p) => sparse(&p.grid.threshold.visible),
-            AxisRung::X(p) => sparse(&p.grid.threshold.visible),
-            AxisRung::Y(p) => sparse(&p.grid.threshold.visible),
-            AxisRung::Quantitative(p) => sparse(&p.base.grid.threshold.visible),
-            AxisRung::Band(p) => sparse(&p.base.grid.threshold.visible),
-            AxisRung::Total(t) => Tri::Value(&t.grid.threshold.visible),
-            AxisRung::Column(_) => Tri::Unset,
-        }
-    }
-
-    /// The rung's `scale` block, with an x scale's own `x_reverse`.
-    fn scale(&self) -> Tri<Scale<'_>> {
-        fn patch(scale: &Tri<Patch<BaseScaleStyle>>) -> Tri<Scale<'_>> {
-            map(scale.as_ref(), |base| Scale::Patch(base, None))
-        }
-        match self {
-            AxisRung::Axis(p) => patch(&p.scale),
-            AxisRung::X(p) => map(p.scale.as_ref(), |x| Scale::Patch(&x.base, Some(&x.x_reverse))),
-            AxisRung::Y(p) => patch(&p.scale),
-            AxisRung::Quantitative(p) => patch(&p.base.scale),
-            AxisRung::Band(p) => patch(&p.base.scale),
-            AxisRung::Total(t) => map(absent(&t.scale), Scale::Total),
-            AxisRung::Column(_) => Tri::Unset,
-        }
-    }
-
-    fn ticks_count(&self) -> Tri<&Engine<i64, Auto>> {
-        match self {
-            AxisRung::Axis(p) => p.ticks.rest.count.as_ref(),
-            AxisRung::X(p) => p.ticks.rest.count.as_ref(),
-            AxisRung::Y(p) => p.ticks.rest.count.as_ref(),
-            AxisRung::Quantitative(p) => p.base.ticks.rest.count.as_ref(),
-            AxisRung::Band(p) => p.base.ticks.rest.count.as_ref(),
-            AxisRung::Total(t) => absent(&t.ticks.rest.count),
-            AxisRung::Column(_) => Tri::Unset,
-        }
-    }
-
-    fn x_type(&self) -> Tri<&Engine<XAxisType, Auto>> {
-        match self {
-            AxisRung::X(p) => p.r#type.as_ref(),
-            _ => Tri::Unset,
-        }
-    }
-
-    fn time_unit(&self) -> Tri<&Engine<TimeUnit, Auto>> {
-        match self {
-            AxisRung::X(p) => p.time_unit.as_ref(),
-            _ => Tri::Unset,
-        }
-    }
-
-    fn fiscal_start(&self) -> Tri<&u32> {
-        match self {
-            AxisRung::X(p) => p.fiscal_year_start_month.as_ref().map_or(Tri::Unset, Tri::Value),
-            _ => Tri::Unset,
-        }
-    }
-
-    fn fill(&self) -> Tri<&FillMode> {
-        match self {
-            AxisRung::X(p) => p.fill.as_ref().map_or(Tri::Unset, Tri::Value),
-            _ => Tri::Unset,
-        }
-    }
-
-    fn ticks_time_unit(&self) -> Tri<&Engine<TimeUnit, Auto>> {
-        match self {
-            AxisRung::X(p) => p.ticks.time_unit.as_ref(),
-            _ => Tri::Unset,
-        }
-    }
-
-    fn ticks_step(&self) -> Tri<&i64> {
-        match self {
-            AxisRung::X(p) => p.ticks.rest.step.as_ref(),
-            _ => Tri::Unset,
-        }
-    }
-
-    fn labels_time_unit(&self) -> Tri<&Engine<TimeUnit, Auto>> {
-        match self {
-            AxisRung::X(p) => p.labels.time_unit.as_ref(),
-            _ => Tri::Unset,
-        }
-    }
-
-    fn labels_values(&self) -> Tri<&LabelDates> {
-        match self {
-            AxisRung::X(p) => p.labels.values.as_ref(),
-            _ => Tri::Unset,
-        }
-    }
-
     fn sets_ticks_step(&self) -> bool {
         match self {
             AxisRung::Axis(p) => !matches!(p.ticks.rest.step, Tri::Unset),
@@ -328,17 +116,399 @@ impl<'a> AxisRung<'a> {
         }
     }
 
-    /// `_axis_layers`'s band position reads `is not None`: an authored `null` falls
-    /// through to the next band slot, where a patch's `null` ends every other leaf's walk.
-    fn band_position(&self) -> Tri<&f64> {
-        match self {
-            AxisRung::Band(p) => match &p.band_position {
-                Tri::Value(v) => Tri::Value(v),
-                Tri::Null | Tri::Unset => Tri::Unset,
-            },
-            _ => Tri::Unset,
+    /// The rung in `axis`'s own shape with its `band_position`, `None` for the total, which [`Merged`] seeds as its
+    /// lowest layer. The band position reads `is not None`: an authored `null` falls through to the next band slot.
+    fn lifted(&self, axis: AxisName) -> Option<(AxisPatch, Option<f64>)> {
+        let base = match self {
+            AxisRung::X(p) => return Some((AxisPatch::X((*p).clone()), None)),
+            AxisRung::Y(p) => return Some((AxisPatch::Y((*p).clone()), None)),
+            AxisRung::Total(_) => return None,
+            AxisRung::Axis(p) => (*p).clone(),
+            AxisRung::Quantitative(p) => p.base.clone(),
+            AxisRung::Band(p) => p.base.clone(),
+            AxisRung::Column(format) => {
+                let mut base = Patch::<BaseAxisStyle>::default();
+                base.labels.format = Tri::Value(format.clone().into_owned());
+                base
+            }
+        };
+        let band = match self {
+            AxisRung::Band(p) => tri_value(p.band_position.as_ref()).copied(),
+            _ => None,
+        };
+        Some((AxisPatch::lift(axis, base), band))
+    }
+}
+
+/// An axis's style in its own shape: an x axis's or a y axis's patch.
+pub(super) enum AxisPatch {
+    X(Patch<AxisXStyle>),
+    Y(Patch<AxisYStyle>),
+}
+
+impl AxisPatch {
+    /// A shared rung in `axis`'s shape. An x axis's tick cadence reads its own `ticks.step` alone: a measure axis rejects
+    /// one on `axis`.
+    fn lift(axis: AxisName, base: Patch<BaseAxisStyle>) -> Self {
+        let BaseAxisStylePatch { grid, line, ticks, labels, title, scale } = base;
+        match axis {
+            AxisName::X => {
+                let mut x = Patch::<AxisXStyle>::default();
+                (x.grid, x.line, x.title, x.labels.label) = (grid, line, title, labels);
+                x.ticks.visible = ticks.visible.map(Engine::Value);
+                x.ticks.rest = ticks.rest;
+                x.ticks.rest.step = Tri::Unset;
+                x.scale = map(scale, |base| XScaleStylePatch { base, ..Default::default() });
+                AxisPatch::X(x)
+            }
+            AxisName::Y => {
+                let mut y = Patch::<AxisYStyle>::default();
+                (y.grid, y.line, y.ticks, y.title, y.labels.label, y.scale) = (grid, line, ticks, title, labels, scale);
+                AxisPatch::Y(y)
+            }
         }
     }
+
+    fn empty(axis: AxisName) -> Self {
+        match axis {
+            AxisName::X => AxisPatch::X(Patch::<AxisXStyle>::default()),
+            AxisName::Y => AxisPatch::Y(Patch::<AxisYStyle>::default()),
+        }
+    }
+
+    /// An overlay's nulls, dropped at every depth, a format block's fields too.
+    fn drop_nulls(&mut self) {
+        match self {
+            AxisPatch::X(p) => p.drop_nulls(),
+            AxisPatch::Y(p) => p.drop_nulls(),
+        }
+        if let Tri::Value(NumberTimeFormatSpec::Block(block)) = &mut self.labels_mut().format {
+            fn unset<T>(leaf: &mut Tri<T>) {
+                if matches!(leaf, Tri::Null) {
+                    *leaf = Tri::Unset;
+                }
+            }
+            let Block { spec, prefix, suffix, notation, sign_placement, repeat } = block;
+            unset(spec);
+            unset(prefix);
+            unset(suffix);
+            unset(notation);
+            unset(sign_placement);
+            unset(repeat);
+        }
+    }
+
+    /// `upper` laid over this. A format block over a block merges field by field (nested models merge the same way),
+    /// where the patch's whole-leaf merge would replace it.
+    fn merge(&mut self, mut upper: Self) {
+        // A block over a block merges field by field; over a name or a `null` its unset fields end there, so a lower rung
+        // or the total cannot fill them.
+        if let Tri::Value(NumberTimeFormatSpec::Block(block)) = &mut upper.labels_mut().format {
+            let lower = match &self.labels().format {
+                Tri::Value(NumberTimeFormatSpec::Block(lower)) => Some(lower),
+                Tri::Unset => return self.merge_whole(upper),
+                _ => None,
+            };
+            fn keep<T: Clone>(upper: &mut Tri<T>, lower: Option<&Tri<T>>) {
+                if matches!(upper, Tri::Unset) {
+                    *upper = lower.map_or(Tri::Null, Clone::clone);
+                }
+            }
+            let Block { spec, prefix, suffix, notation, sign_placement, repeat } = block;
+            keep(spec, lower.map(|l| &l.spec));
+            keep(prefix, lower.map(|l| &l.prefix));
+            keep(suffix, lower.map(|l| &l.suffix));
+            keep(notation, lower.map(|l| &l.notation));
+            keep(sign_placement, lower.map(|l| &l.sign_placement));
+            keep(repeat, lower.map(|l| &l.repeat));
+        }
+        self.merge_whole(upper)
+    }
+
+    fn merge_whole(&mut self, upper: Self) {
+        match (self, upper) {
+            (AxisPatch::X(lower), AxisPatch::X(upper)) => lower.merge(upper),
+            (AxisPatch::Y(lower), AxisPatch::Y(upper)) => lower.merge(upper),
+            _ => unreachable!("an axis's rungs lift to its own shape"),
+        }
+    }
+
+    fn labels(&self) -> &Patch<AxisLabelStyle> {
+        match self {
+            AxisPatch::X(p) => &p.labels.label,
+            AxisPatch::Y(p) => &p.labels.label,
+        }
+    }
+
+    fn labels_mut(&mut self) -> &mut Patch<AxisLabelStyle> {
+        match self {
+            AxisPatch::X(p) => &mut p.labels.label,
+            AxisPatch::Y(p) => &mut p.labels.label,
+        }
+    }
+
+    fn grid(&self) -> &Patch<BaseAxisGridStyle> {
+        match self {
+            AxisPatch::X(p) => &p.grid,
+            AxisPatch::Y(p) => &p.grid,
+        }
+    }
+
+    fn title(&self) -> &Patch<AxisTitleStyle> {
+        match self {
+            AxisPatch::X(p) => &p.title,
+            AxisPatch::Y(p) => &p.title,
+        }
+    }
+
+    fn ticks_rest(&self) -> &Patch<TicksRest> {
+        match self {
+            AxisPatch::X(p) => &p.ticks.rest,
+            AxisPatch::Y(p) => &p.ticks.rest,
+        }
+    }
+
+    pub(super) fn scale(&self) -> Tri<&Patch<BaseScaleStyle>> {
+        match self {
+            AxisPatch::X(p) => then(p.scale.as_ref(), |scale| Tri::Value(&scale.base)),
+            AxisPatch::Y(p) => p.scale.as_ref(),
+        }
+    }
+}
+
+/// `leaf` of a slot's value: a `null` slot is the stated absence of every leaf under it.
+fn then<'s, P, T>(slot: Tri<&'s P>, leaf: impl FnOnce(&'s P) -> Tri<&'s T>) -> Tri<&'s T> {
+    match slot {
+        Tri::Value(value) => leaf(value),
+        Tri::Null => Tri::Null,
+        Tri::Unset => Tri::Unset,
+    }
+}
+
+/// An axis's rungs merged lowest first into its own shape, over the total seeded beneath every rung: a leaf is what the
+/// highest rung that sets it says, a `null` its stated absence.
+pub(super) struct Merged {
+    axis: AxisPatch,
+    band_position: Option<f64>,
+}
+
+impl Merged {
+    /// `total` lies under every rung, so a rung's `null` clears its value too.
+    fn of<'a: 'l, 'l>(axis: AxisName, lowest_first: impl IntoIterator<Item = &'l Layer<'a>>, total: Option<&BaseAxisStyle>) -> Self {
+        let mut merged = Self { axis: total.map_or_else(|| AxisPatch::empty(axis), |total| AxisPatch::lift(axis, seed(total))), band_position: None };
+        for layer in lowest_first {
+            let Some((mut upper, band)) = layer.rung.lifted(axis) else { continue };
+            if layer.overlay {
+                upper.drop_nulls();
+            }
+            merged.axis.merge(upper);
+            merged.band_position.merge(band);
+        }
+        merged
+    }
+
+    fn leaf<'s, T>(&'s self, leaf: impl FnOnce(&'s AxisPatch) -> Tri<&'s T>) -> Option<&'s T> {
+        tri_value(leaf(&self.axis))
+    }
+
+    fn scaled<'s, T>(&'s self, leaf: impl FnOnce(&'s Patch<BaseScaleStyle>) -> Tri<&'s T>) -> Option<&'s T> {
+        self.leaf(|axis| then(axis.scale(), leaf))
+    }
+
+    fn x<'s, T>(&'s self, leaf: impl FnOnce(&'s Patch<AxisXStyle>) -> Tri<&'s T>) -> Option<&'s T> {
+        match &self.axis {
+            AxisPatch::X(p) => tri_value(leaf(p)),
+            AxisPatch::Y(_) => None,
+        }
+    }
+
+    pub(super) fn y<'s, T>(&'s self, leaf: impl FnOnce(&'s Patch<AxisYStyle>) -> Tri<&'s T>) -> Option<&'s T> {
+        match &self.axis {
+            AxisPatch::Y(p) => tri_value(leaf(p)),
+            AxisPatch::X(_) => None,
+        }
+    }
+
+    fn format(&self) -> Option<&NumberTimeFormatSpec> {
+        self.leaf(|a| a.labels().format.as_ref())
+    }
+
+    /// One field of a block format: a name or a `null` ends every field, since a block laid over a bare name replaces it whole.
+    fn format_field<T>(&self, select: impl Fn(&Block) -> &Tri<T>) -> Option<&T> {
+        tri_value(crate::formats::block_leaf(self.axis.labels().format.as_ref(), &select))
+    }
+
+    fn labels_expr(&self) -> Option<&String> {
+        self.leaf(|a| a.labels().expr.as_ref())
+    }
+
+    fn labels_visible(&self) -> Option<&Engine<bool, Auto>> {
+        self.leaf(|a| sparse(&a.labels().visible))
+    }
+
+    fn title_visible(&self) -> Option<&Engine<bool, Auto>> {
+        self.leaf(|a| sparse(&a.title().visible))
+    }
+
+    /// Tick visibility: only an x axis's own shape holds the `auto` rule.
+    fn ticks_shown(&self) -> Option<&TicksShown> {
+        let shown = |visible: &bool| -> &'static TicksShown { if *visible { &TicksShown::Yes } else { &TicksShown::No } };
+        self.leaf(|a| match a {
+            AxisPatch::X(p) => match sparse(&p.ticks.visible) {
+                Tri::Value(Engine::Value(visible)) => Tri::Value(shown(visible)),
+                Tri::Value(Engine::Rule(_)) => Tri::Value(&TicksShown::Auto),
+                Tri::Null => Tri::Null,
+                Tri::Unset => Tri::Unset,
+            },
+            AxisPatch::Y(p) => map(sparse(&p.ticks.visible), shown),
+        })
+    }
+
+    fn grid_visible(&self) -> Option<&bool> {
+        self.leaf(|a| sparse(&a.grid().visible))
+    }
+
+    fn threshold_visible(&self) -> Option<&bool> {
+        self.leaf(|a| sparse(&a.grid().threshold.visible))
+    }
+
+    fn ticks_count(&self) -> Option<&Engine<i64, Auto>> {
+        self.leaf(|a| a.ticks_rest().count.as_ref())
+    }
+
+    fn headroom(&self) -> Option<&f64> {
+        self.scaled(|s| s.headroom.as_ref())
+    }
+
+    fn round(&self) -> Option<&bool> {
+        self.scaled(|s| s.round.as_ref())
+    }
+
+    fn nice(&self) -> Option<&bool> {
+        self.scaled(|s| s.nice.as_ref())
+    }
+
+    fn values(&self) -> Option<&Vec<TickValue>> {
+        self.scaled(|s| s.values.as_ref())
+    }
+
+    fn padding(&self) -> Option<&f64> {
+        self.scaled(|s| s.padding.as_ref())
+    }
+
+    fn zero(&self) -> Option<&Engine<bool, Auto>> {
+        self.scaled(|s| then(s.continuous.as_ref(), |c| c.zero.as_ref()))
+    }
+
+    /// One end of `scale.continuous.domain`: the ends merge one by one.
+    fn domain_end(&self, max: bool) -> Option<&DomainBound> {
+        self.scaled(|s| then(s.continuous.as_ref(), |c| then(c.domain.as_ref(), |d| if max { d.max.as_ref() } else { d.min.as_ref() })))
+    }
+
+    fn continuous_type(&self) -> Option<&ScaleType> {
+        self.scaled(|s| then(s.continuous.as_ref(), |c| c.r#type.as_ref()))
+    }
+
+    fn log_base(&self) -> Option<&f64> {
+        self.scaled(|s| then(s.continuous.as_ref(), |c| then(c.log.as_ref(), |log| log.base.as_ref())))
+    }
+
+    fn pow_exponent(&self) -> Option<&f64> {
+        self.scaled(|s| then(s.continuous.as_ref(), |c| then(c.pow.as_ref(), |pow| pow.exponent.as_ref())))
+    }
+
+    fn symlog_constant(&self) -> Option<&f64> {
+        self.scaled(|s| then(s.continuous.as_ref(), |c| then(c.symlog.as_ref(), |symlog| symlog.constant.as_ref())))
+    }
+
+    fn x_reverse(&self) -> Option<&bool> {
+        self.x(|p| then(p.scale.as_ref(), |s| s.x_reverse.as_ref()))
+    }
+
+    pub(super) fn position_x(&self) -> Option<&XAxisPosition> {
+        self.x(|p| p.position.as_ref())
+    }
+
+    fn time_unit(&self) -> Option<&Engine<TimeUnit, Auto>> {
+        self.x(|p| p.time_unit.as_ref())
+    }
+
+    fn x_type(&self) -> Option<&Engine<XAxisType, Auto>> {
+        self.x(|p| p.r#type.as_ref())
+    }
+
+    fn fill(&self) -> Option<&FillMode> {
+        self.x(|p| sparse(&p.fill))
+    }
+
+    fn fiscal_start(&self) -> Option<&u32> {
+        self.x(|p| sparse(&p.fiscal_year_start_month))
+    }
+
+    fn ticks_time_unit(&self) -> Option<&Engine<TimeUnit, Auto>> {
+        self.x(|p| p.ticks.time_unit.as_ref())
+    }
+
+    fn ticks_step(&self) -> Option<&i64> {
+        self.x(|p| p.ticks.rest.step.as_ref())
+    }
+
+    fn labels_time_unit(&self) -> Option<&Engine<TimeUnit, Auto>> {
+        self.x(|p| p.labels.time_unit.as_ref())
+    }
+
+    fn labels_values(&self) -> Option<&LabelDates> {
+        self.x(|p| p.labels.values.as_ref())
+    }
+
+    fn labels_tilt(&self) -> Option<&board_model::style::axis::TiltIncrements> {
+        self.x(|p| p.labels.tilt_increments.as_ref())
+    }
+
+    fn labels_clock(&self) -> Option<&u32> {
+        self.x(|p| p.labels.clock.as_ref())
+    }
+}
+
+/// The total as the lowest layer, holding the leaves [`Merged`] reads: a `None` is its stated absent state.
+fn seed(total: &BaseAxisStyle) -> Patch<BaseAxisStyle> {
+    fn owned<T: Clone>(leaf: &Option<T>) -> Tri<T> {
+        map(absent(leaf), Clone::clone)
+    }
+    fn nested<T, P: Default>(model: &Option<T>, fill: impl FnOnce(&T, &mut P)) -> Tri<P> {
+        let Some(model) = model else { return Tri::Null };
+        let mut patch = P::default();
+        fill(model, &mut patch);
+        Tri::Value(patch)
+    }
+    let mut patch = Patch::<BaseAxisStyle>::default();
+    patch.labels.format = owned(&total.labels.format);
+    patch.labels.expr = owned(&total.labels.expr);
+    patch.labels.visible = Some(total.labels.visible.clone());
+    patch.title.visible = Some(total.title.visible.clone());
+    patch.ticks.visible = Some(total.ticks.visible);
+    patch.ticks.rest.count = owned(&total.ticks.rest.count);
+    patch.grid.visible = Some(total.grid.visible);
+    patch.grid.threshold.visible = Some(total.grid.threshold.visible);
+    patch.scale = nested(&total.scale, |s: &BaseScaleStyle, p: &mut Patch<BaseScaleStyle>| {
+        p.headroom = owned(&s.headroom);
+        p.round = owned(&s.round);
+        p.nice = owned(&s.nice);
+        p.values = owned(&s.values);
+        p.padding = owned(&s.padding);
+        p.continuous = nested(&s.continuous, |c: &ScaleContinuousStyle, p: &mut Patch<ScaleContinuousStyle>| {
+            p.zero = owned(&c.zero);
+            p.r#type = owned(&c.r#type);
+            p.domain = nested(&c.domain, |d: &AxisDomain, p: &mut Patch<AxisDomain>| {
+                p.min = owned(&d.min);
+                p.max = owned(&d.max);
+            });
+            p.log = nested(&c.log, |l: &ScaleLogStyle, p: &mut Patch<ScaleLogStyle>| p.base = owned(&l.base));
+            p.pow = nested(&c.pow, |l: &ScalePowStyle, p: &mut Patch<ScalePowStyle>| p.exponent = owned(&l.exponent));
+            p.symlog = nested(&c.symlog, |l: &ScaleSymlogStyle, p: &mut Patch<ScaleSymlogStyle>| p.constant = owned(&l.constant));
+        });
+    });
+    patch
 }
 
 fn map<T, U>(tri: Tri<T>, f: impl FnOnce(T) -> U) -> Tri<U> {
@@ -346,153 +516,6 @@ fn map<T, U>(tri: Tri<T>, f: impl FnOnce(T) -> U) -> Tri<U> {
         Tri::Value(value) => Tri::Value(f(value)),
         Tri::Null => Tri::Null,
         Tri::Unset => Tri::Unset,
-    }
-}
-
-/// A rung's `scale` block: a tier's patch or the total's value.
-enum Scale<'a> {
-    Patch(&'a Patch<BaseScaleStyle>, Option<&'a Tri<bool>>),
-    Total(&'a BaseScaleStyle),
-}
-
-impl<'a> Scale<'a> {
-    fn headroom(&self) -> Tri<&'a f64> {
-        match self {
-            Scale::Patch(p, _) => p.headroom.as_ref(),
-            Scale::Total(t) => absent(&t.headroom),
-        }
-    }
-
-    /// `scale.round` as this rung sets it.
-    fn round(&self) -> Tri<&'a bool> {
-        match self {
-            Scale::Patch(p, _) => p.round.as_ref(),
-            Scale::Total(t) => absent(&t.round),
-        }
-    }
-
-    /// An x scale's `x_reverse` as this rung sets it.
-    fn x_reverse(&self) -> Tri<&'a bool> {
-        match self {
-            Scale::Patch(_, Some(x_reverse)) => x_reverse.as_ref(),
-            Scale::Patch(_, None) | Scale::Total(_) => Tri::Unset,
-        }
-    }
-
-    /// `scale.nice` as this rung sets it.
-    fn nice(&self) -> Tri<&'a bool> {
-        match self {
-            Scale::Patch(p, _) => p.nice.as_ref(),
-            Scale::Total(t) => absent(&t.nice),
-        }
-    }
-
-    /// `scale.values` as this rung sets it.
-    fn values(&self) -> Tri<&'a Vec<TickValue>> {
-        match self {
-            Scale::Patch(p, _) => p.values.as_ref(),
-            Scale::Total(t) => absent(&t.values),
-        }
-    }
-
-    /// The unified `scale.padding` as this rung sets it.
-    fn padding(&self) -> Tri<&'a f64> {
-        match self {
-            Scale::Patch(p, _) => p.padding.as_ref(),
-            Scale::Total(t) => absent(&t.padding),
-        }
-    }
-
-    /// `scale.continuous.zero` as this rung sets it.
-    fn zero(&self) -> Tri<&'a Engine<bool, Auto>> {
-        match self {
-            Scale::Patch(p, _) => match &p.continuous {
-                Tri::Value(c) => c.zero.as_ref(),
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            },
-            Scale::Total(t) => t.continuous.as_ref().map_or(Tri::Unset, |c| absent(&c.zero)),
-        }
-    }
-
-    /// One end of `scale.continuous.domain` as this rung sets it: the ends merge one by one.
-    fn domain_end(&self, max: bool) -> Tri<&'a DomainBound> {
-        match self {
-            Scale::Patch(p, _) => match &p.continuous {
-                Tri::Value(c) => match &c.domain {
-                    Tri::Value(d) => (if max { &d.max } else { &d.min }).as_ref(),
-                    Tri::Null => Tri::Null,
-                    Tri::Unset => Tri::Unset,
-                },
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            },
-            Scale::Total(t) => t
-                .continuous
-                .as_ref()
-                .and_then(|c| c.domain.as_ref())
-                .map_or(Tri::Unset, |d| absent(if max { &d.max } else { &d.min })),
-        }
-    }
-
-    /// `scale.continuous.type` as this rung sets it.
-    fn continuous_type(&self) -> Tri<&'a ScaleType> {
-        match self {
-            Scale::Patch(p, _) => match &p.continuous {
-                Tri::Value(c) => c.r#type.as_ref(),
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            },
-            Scale::Total(t) => t.continuous.as_ref().map_or(Tri::Unset, |c| absent(&c.r#type)),
-        }
-    }
-
-    /// `scale.continuous.log.base` as this rung sets it.
-    fn log_base(&self) -> Tri<&'a f64> {
-        match self {
-            Scale::Patch(p, _) => match &p.continuous {
-                Tri::Value(c) => match &c.log {
-                    Tri::Value(log) => log.base.as_ref(),
-                    Tri::Null => Tri::Null,
-                    Tri::Unset => Tri::Unset,
-                },
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            },
-            Scale::Total(t) => t.continuous.as_ref().and_then(|c| c.log.as_ref()).map_or(Tri::Unset, |log| absent(&log.base)),
-        }
-    }
-
-    /// `scale.continuous.pow.exponent` as this rung sets it.
-    fn pow_exponent(&self) -> Tri<&'a f64> {
-        match self {
-            Scale::Patch(p, _) => match &p.continuous {
-                Tri::Value(c) => match &c.pow {
-                    Tri::Value(pow) => pow.exponent.as_ref(),
-                    Tri::Null => Tri::Null,
-                    Tri::Unset => Tri::Unset,
-                },
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            },
-            Scale::Total(t) => t.continuous.as_ref().and_then(|c| c.pow.as_ref()).map_or(Tri::Unset, |pow| absent(&pow.exponent)),
-        }
-    }
-
-    /// `scale.continuous.symlog.constant` as this rung sets it.
-    fn symlog_constant(&self) -> Tri<&'a f64> {
-        match self {
-            Scale::Patch(p, _) => match &p.continuous {
-                Tri::Value(c) => match &c.symlog {
-                    Tri::Value(symlog) => symlog.constant.as_ref(),
-                    Tri::Null => Tri::Null,
-                    Tri::Unset => Tri::Unset,
-                },
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            },
-            Scale::Total(t) => t.continuous.as_ref().and_then(|c| c.symlog.as_ref()).map_or(Tri::Unset, |symlog| absent(&symlog.constant)),
-        }
     }
 }
 
@@ -504,7 +527,7 @@ fn engine_unit_name(unit: &Engine<TimeUnit, Auto>) -> String {
     }
 }
 
-/// A domain's bounds when both are numbers: production's `numeric_domain_bounds`. An open end
+/// A domain's bounds when both are numbers: the engine's `numeric_domain_bounds`. An open end
 /// has no number yet, so a one-sided domain is not numeric.
 fn numeric(min: Option<&DomainBound>, max: Option<&DomainBound>) -> Option<(f64, f64)> {
     match (min, max) {
@@ -514,7 +537,7 @@ fn numeric(min: Option<&DomainBound>, max: Option<&DomainBound>) -> Option<(f64,
 }
 
 /// Whether a chart's own `axis_y` pins a numeric `scale.continuous.domain` that runs backwards (`domain: [6, 1]`, a
-/// rank where 1 is best): `_runs_backwards`.
+/// rank where 1 is best).
 pub fn runs_backwards(axis_y: Option<&Patch<AxisYStyle>>) -> bool {
     let Some(Tri::Value(scale)) = axis_y.map(|axis| &axis.scale) else { return false };
     let Tri::Value(continuous) = &scale.continuous else { return false };
@@ -526,6 +549,21 @@ fn tri_value<T>(tri: Tri<T>) -> Option<T> {
     match tri {
         Tri::Value(v) => Some(v),
         Tri::Null | Tri::Unset => None,
+    }
+}
+
+fn redundant<T: Spell>(
+    own: &[(&'static str, Merged, Merged)],
+    leaf: &'static str,
+    read: impl for<'m> Fn(&'m Merged) -> Option<&'m T>,
+    same: impl Fn(&T, Option<&T>) -> bool,
+    out: &mut Vec<Restated>,
+) {
+    for (slot, alone, rest) in own {
+        let Some(value) = read(alone) else { continue };
+        if same(value, read(rest)) {
+            out.push(Restated { slot, leaf, value: value.spell() });
+        }
     }
 }
 
@@ -545,13 +583,17 @@ pub struct AxisLadder<'a> {
     pub(super) axis: AxisName,
     pub(super) channel: ChannelType,
     pub(super) rungs: Ladder<Layer<'a>>,
+    /// The rungs merged into the axis's own style, which every leaf reads.
+    pub(super) merged: Merged,
+    /// `board.axis`, under every rung.
+    total: Option<&'a BaseAxisStyle>,
     /// The axis draws its labels and tick marks whatever their `visible` says (a hidden tick set is zero long): a faceted
     /// heatmap's y axis never reads it.
     pub(super) ignores_visibility: bool,
     /// The axis belongs to a horizontal bar, whose category axis (`axis_x`) stands on a left or right edge and whose value axis
     /// (`axis_y`) runs along the top or bottom.
     pub(crate) horizontal_bar: bool,
-    /// The domain an outlier's tear bakes onto the axis (`_bake_measure_domain`): it seats only the ends the author left open.
+    /// The domain an outlier's tear bakes onto the axis: it seats only the ends the author left open.
     baked_domain: Option<[DomainBound; 2]>,
     /// The chart whose axis this is, which names it in the errors a one-sided domain raises.
     pub(crate) chart: String,
@@ -614,7 +656,7 @@ impl<'a> AxisLadder<'a> {
             AxisName::X => AxisRung::X(&board.axis_x),
             AxisName::Y => AxisRung::Y(&board.axis_y),
         };
-        let rungs = tier(&tiers.own)
+        let rungs: Vec<_> = tier(&tiers.own)
             .into_iter()
             .map(|layer| layer.map(Layer::owned))
             .chain([column_format.map(|f| Layer::patch(AxisRung::Column(f)))])
@@ -626,56 +668,61 @@ impl<'a> AxisLadder<'a> {
             ])
             .flatten()
             .collect();
-        Ok(Self {
+        Ok(Self::over(axis, channel, Ladder::new(rungs), Some(&board.axis)))
+    }
+
+    fn over(axis: AxisName, channel: ChannelType, rungs: Ladder<Layer<'a>>, total: Option<&'a BaseAxisStyle>) -> Self {
+        let merged = Merged::of(axis, rungs.lowest_first(), total);
+        Self {
             axis,
             channel,
-            rungs: Ladder::new(rungs),
+            rungs,
+            merged,
+            total,
             ignores_visibility: false,
             horizontal_bar: false,
             baked_domain: None,
             chart: String::new(),
             laid: Default::default(),
-        })
+        }
     }
 
-    fn field<T>(&self, select: impl Fn(&Block) -> &Tri<T>) -> Option<&T> {
-        self.rungs.walk(|layer| layer.format_field(&select))
+    /// The rungs merged without rung `skip`: what each leaf would read were it not authored.
+    fn without(&self, skip: usize) -> Merged {
+        let kept: Vec<_> = self.rungs.rungs().enumerate().filter(|(i, _)| *i != skip).map(|(_, layer)| layer).collect();
+        Merged::of(self.axis, kept.into_iter().rev(), self.total)
+    }
+
+    /// Rung `layer` merged alone: what it states.
+    fn alone(&self, layer: &Layer<'a>) -> Merged {
+        Merged::of(self.axis, [layer], None)
     }
 
     /// The format the chart's own `axis_x` or `axis_y` sets, alone: `auto` is the default, not a choice, and no
-    /// other rung of the cascade speaks (`_measure_tooltip_format` reads `primary.axis_y`).
+    /// other rung of the cascade speaks (the measure tooltip format reads `primary.axis_y`).
     pub fn own_axis_format(axis: AxisName, tiers: &Tiers<'a>) -> Option<AuthoredFormat> {
         let rung = match axis {
             AxisName::X => AxisRung::X(tiers.own.axis_x?),
             AxisName::Y => AxisRung::Y(tiers.own.axis_y?),
         };
-        let only = Self {
-            axis,
-            channel: ChannelType::Quantitative,
-            rungs: Ladder::new(vec![Layer::patch(rung).owned()]),
-            ignores_visibility: false,
-            horizontal_bar: false,
-            baked_domain: None,
-            chart: String::new(),
-            laid: Default::default(),
-        };
-        match only.rungs.walk(Layer::format)? {
+        let only = Self::over(axis, ChannelType::Quantitative, Ladder::new(vec![Layer::patch(rung).owned()]), None);
+        match only.merged.format()? {
             NumberTimeFormatSpec::Name(name) if name.as_str() == "auto" => None,
             _ => only.labels_format(),
         }
     }
 
-    /// The authored `labels.expr`, as walked: the first rung that sets one.
+    /// The authored `labels.expr`: the highest rung that sets one.
     pub fn labels_expr(&self) -> Option<&String> {
-        self.rungs.walk(|layer| layer.read(AxisRung::labels_expr))
+        self.merged.labels_expr()
     }
 
-    /// The tick label format: the first rung that sets one. A name or bare spec is one
-    /// value; a block is walked field by field. `auto` is decided here from the channel
+    /// The tick label format: the highest rung that sets one. A name or bare spec is one
+    /// value; a block is merged field by field. `auto` is decided here from the channel
     /// type: the bounded SI `number` on a quantitative axis, no format on any other, whose
     /// labels name themselves.
     pub fn labels_format(&self) -> Option<AuthoredFormat> {
-        Some(match self.rungs.walk(Layer::format)? {
+        Some(match self.merged.format()? {
             NumberTimeFormatSpec::Name(name) if name.as_str() == "auto" => {
                 return (self.channel == ChannelType::Quantitative)
                     .then(|| AuthoredFormat::named("number"));
@@ -683,20 +730,21 @@ impl<'a> AxisLadder<'a> {
             NumberTimeFormatSpec::Name(name) => AuthoredFormat::named(name.as_str()),
             NumberTimeFormatSpec::Block(_) => AuthoredFormat {
                 spec: self
-                    .field(|b| &b.spec)
+                    .merged
+                    .format_field(|b| &b.spec)
                     .cloned()
                     .filter(|spec| !spec.is_empty()),
-                prefix: self.field(|b| &b.prefix).cloned(),
-                suffix: self.field(|b| &b.suffix).cloned(),
-                notation: self.field(|b| &b.notation).map(|n| match n {
+                prefix: self.merged.format_field(|b| &b.prefix).cloned(),
+                suffix: self.merged.format_field(|b| &b.suffix).cloned(),
+                notation: self.merged.format_field(|b| &b.notation).map(|n| match n {
                     Notation::Analytic => formats::Notation::Analytic,
                     Notation::Narrative => formats::Notation::Narrative,
                 }),
-                sign_placement: self.field(|b| &b.sign_placement).map(|p| match p {
+                sign_placement: self.merged.format_field(|b| &b.sign_placement).map(|p| match p {
                     SignPlacement::AfterPrefix => formats::SignPlacement::AfterPrefix,
                     SignPlacement::BeforePrefix => formats::SignPlacement::BeforePrefix,
                 }),
-                repeat: self.field(|b| &b.repeat).map(|r| match r {
+                repeat: self.merged.format_field(|b| &b.repeat).map(|r| match r {
                     AffixRepeat::Anchor => formats::Repeat::Anchor,
                     AffixRepeat::Every => formats::Repeat::Every,
                 }),
@@ -704,92 +752,61 @@ impl<'a> AxisLadder<'a> {
         })
     }
 
-    /// Whether the walked `labels.format` is authored: anything but `auto`, which the range frame's end labels replace with their own rule.
+    /// Whether the merged `labels.format` is authored: anything but `auto`, which the range frame's end labels replace with their own rule.
     pub fn labels_format_authored(&self) -> bool {
-        match self.rungs.walk(Layer::format) {
+        match self.merged.format() {
             None => false,
             Some(NumberTimeFormatSpec::Name(name)) => name.as_str() != "auto",
             Some(NumberTimeFormatSpec::Block(_)) => true,
         }
     }
 
-    /// Whether the labels show, as walked: `auto` stays `Engine::Rule`, which Python's
-    /// `unset_autos` (part of `_finalize_style`'s derived tail) turns into unset later.
+    /// Whether the labels show: `auto` stays `Engine::Rule`, which Python's
+    /// `unset_autos` (part of the style finalization's derived tail) turns into unset later.
     pub fn labels_visible(&self) -> Option<&Engine<bool, Auto>> {
-        self.rungs
-            .walk(|layer| layer.read(AxisRung::labels_visible))
+        self.merged.labels_visible()
     }
 
-    /// Whether the ticks draw, as walked: `auto` on an x axis stays the rule.
+    /// Whether the ticks draw: `auto` on an x axis stays the rule.
     pub fn ticks_shown(&self) -> Option<TicksShown> {
-        self.rungs.walk(|layer| layer.read(AxisRung::ticks_visible)).copied()
+        self.merged.ticks_shown().copied()
     }
 
     /// Whether the grid draws, and with it the zero and unity threshold rules.
     pub fn grid_visible(&self) -> Option<bool> {
-        self.rungs.walk(|layer| layer.read(AxisRung::grid_visible)).copied()
+        self.merged.grid_visible().copied()
     }
 
     /// Whether the grid's threshold rule draws where the axis crosses zero or one.
     pub fn threshold_visible(&self) -> Option<bool> {
-        self.rungs
-            .walk(|layer| layer.read(AxisRung::threshold_visible))
-            .copied()
+        self.merged.threshold_visible().copied()
     }
 
-    /// `scale.headroom`, as walked.
+    /// `scale.headroom`.
     pub fn headroom(&self) -> Option<f64> {
-        self.rungs
-            .walk(|layer| layer.read(|rung| match rung.scale() {
-                Tri::Value(scale) => scale.headroom(),
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            }))
-            .copied()
+        self.merged.headroom().copied()
     }
 
-    /// `scale.round`, as walked: whether the scale rounds each position it yields to a pixel.
+    /// `scale.round`: whether the scale rounds each position it yields to a pixel.
     pub fn round(&self) -> bool {
-        self.rungs
-            .walk(|layer| layer.read(|rung| match rung.scale() {
-                Tri::Value(scale) => scale.round(),
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            }))
-            .is_some_and(|round| *round)
+        self.merged.round().is_some_and(|round| *round)
     }
 
-    /// `scale.x_reverse`, as walked: a horizontal bar's value axis runs from its high end (`horizontal.rs`); every other family draws it as if unset.
+    /// `scale.x_reverse`: a horizontal bar's value axis runs from its high end (`horizontal.rs`); every other family draws it as if unset.
     pub fn x_reverse(&self) -> bool {
-        self.rungs
-            .walk(|layer| layer.read(|rung| match rung.scale() {
-                Tri::Value(scale) => scale.x_reverse(),
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            }))
-            .is_some_and(|reversed| *reversed)
+        self.merged.x_reverse().is_some_and(|reversed| *reversed)
     }
 
-    /// `scale.nice`, as walked: an authored bool forces the scale's rounding on or off.
+    /// `scale.nice`: an authored bool forces the scale's rounding on or off.
     pub fn nice(&self) -> Option<bool> {
-        self.rungs
-            .walk(|layer| layer.read(|rung| match rung.scale() {
-                Tri::Value(scale) => scale.nice(),
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            }))
-            .copied()
+        self.merged.nice().copied()
     }
 
-    /// `scale.values`, as walked: the authored ladder, read as floats (`_authored_tick_ladder`'s `float(v)`:
+    /// `scale.values`: the authored ladder, read as floats (`float(v)`:
     /// numbers, booleans and numeric text).
     pub fn values(&self) -> Result<Option<Vec<f64>>, Diagnostic> {
-        let walked = self.rungs.walk(|layer| layer.read(|rung| match rung.scale() {
-            Tri::Value(scale) => scale.values(),
-            Tri::Null => Tri::Null,
-            Tri::Unset => Tri::Unset,
-        }));
-        walked
+        self.merged
+            .values()
             .map(|values| {
                 values
                     .iter()
@@ -814,37 +831,31 @@ impl<'a> AxisLadder<'a> {
             .transpose()
     }
 
-    /// `scale.padding`, as walked: the share of a step a point scale keeps outside its first and
+    /// `scale.padding`: the share of a step a point scale keeps outside its first and
     /// last category. Only a 0 ever reaches here.
     pub fn padding(&self) -> Option<f64> {
-        self.rungs
-            .walk(|layer| layer.read(|rung| match rung.scale() {
-                Tri::Value(scale) => scale.padding(),
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            }))
-            .copied()
+        self.merged.padding().copied()
     }
 
-    /// The walked `labels.tilt_increments`: the angles the tilt remedy walks, `None` where no rung sets them.
+    /// `labels.tilt_increments`: the angles the tilt remedy walks, `None` where no rung sets them.
     pub(crate) fn tilt_increments(&self) -> Option<Vec<f64>> {
-        self.rungs.walk(|layer| layer.read(AxisRung::labels_tilt)).map(|angles| angles.0.clone())
+        self.merged.labels_tilt().map(|angles| angles.0.clone())
     }
 
-    /// Whether the walked `labels.clock` is 24: a sub-day axis words its clock in 24-hour numerals.
+    /// Whether `labels.clock` is 24: a sub-day axis words its clock in 24-hour numerals.
     pub fn hours24(&self) -> bool {
-        self.rungs.walk(|layer| layer.read(AxisRung::labels_clock)) == Some(&24)
+        self.merged.labels_clock() == Some(&24)
     }
 
-    /// Whether the walked `time_unit` is `none`: production's continuous temporal axis, authored.
+    /// Whether `time_unit` is `none`: the engine's continuous temporal axis, authored.
     pub fn time_unit_none(&self) -> bool {
         self.time_unit() == Some("none")
     }
 
-    /// The walked `time_unit` as the x-type law reads it (`XAxis::time_unit`): the authored grain, a time part or `none`.
+    /// `time_unit` as the x-type law reads it (`XAxis::time_unit`): the authored grain, a time part or `none`.
     /// `auto` is no authored unit.
     pub fn time_unit(&self) -> Option<&'static str> {
-        match self.rungs.walk(|layer| layer.read(AxisRung::time_unit)) {
+        match self.merged.time_unit() {
             Some(Engine::Value(unit)) => Some(unit.as_str()),
             Some(Engine::Rule(_)) | None => None,
         }
@@ -864,10 +875,9 @@ impl<'a> AxisLadder<'a> {
         }
     }
 
-    /// The walked `type`, as the x-type law reads it (`XAxis::raw_type`): `auto` is authored.
+    /// `type`, as the x-type law reads it (`XAxis::raw_type`): `auto` is authored.
     pub fn x_type(&self) -> Option<&'static str> {
-        let walked = self.rungs.walk(|layer| layer.read(AxisRung::x_type));
-        let authored = walked.map(|walked| match walked {
+        let authored = self.merged.x_type().map(|kind| match kind {
             Engine::Rule(_) => "auto",
             Engine::Value(XAxisType::Ordinal) => "ordinal",
             Engine::Value(XAxisType::Temporal) => "temporal",
@@ -881,45 +891,40 @@ impl<'a> AxisLadder<'a> {
         }
     }
 
-    /// How the walked `fill` synthesizes a missing time bucket: `null` unless the axis sets it.
+    /// How `fill` synthesizes a missing time bucket: `null` unless the axis sets it.
     pub fn fill_mode(&self) -> FillMode {
-        self.rungs.walk(|layer| layer.read(AxisRung::fill)).copied().unwrap_or(FillMode::Null)
+        self.merged.fill().copied().unwrap_or(FillMode::Null)
     }
 
-    /// The walked `fiscal_year_start_month`: the month a fiscal year opens in, `None` for a calendar year.
+    /// `fiscal_year_start_month`: the month a fiscal year opens in, `None` for a calendar year.
     pub fn fiscal_start(&self) -> Option<crate::bound::Month> {
-        let walked = self.rungs.walk(|layer| layer.read(AxisRung::fiscal_start))?;
-        let month = crate::bound::Month::new(u8::try_from(*walked).expect("the model bounds the fiscal start month to 1..=12")).expect("the model bounds the fiscal start month to 1..=12");
+        let set = self.merged.fiscal_start()?;
+        let month = crate::bound::Month::new(u8::try_from(*set).expect("the model bounds the fiscal start month to 1..=12")).expect("the model bounds the fiscal start month to 1..=12");
         (month.get() != 1).then_some(month)
     }
 
-    /// Whether a `time_unit` is walked at all, `none` and `auto` included: `bar.py`'s
+    /// Whether a `time_unit` is set at all, `none` and `auto` included: `bar.py`'s
     /// `ax_merged.time_unit is not None`, which buckets a bar's x and keeps it vertical.
     pub fn time_unit_set(&self) -> bool {
-        self.rungs.walk(|layer| layer.read(AxisRung::time_unit)).is_some()
+        self.merged.time_unit().is_some()
     }
 
-    /// `scale.continuous.zero`, as walked: `auto` is authored, absent is `None`.
+    /// `scale.continuous.zero`: `auto` is authored, absent is `None`.
     pub fn zero_setting(&self) -> Option<Setting> {
-        let walked = self.rungs.walk(|layer| layer.read(|rung| match rung.scale() {
-            Tri::Value(scale) => scale.zero(),
-            Tri::Null => Tri::Null,
-            Tri::Unset => Tri::Unset,
-        }));
-        walked.map(|zero| match zero {
+        self.merged.zero().map(|zero| match zero {
             Engine::Value(value) => Setting::Value(*value),
             Engine::Rule(_) => Setting::Auto,
         })
     }
 
-    /// Whether the walked `scale.continuous.domain` has a bound that is not a number. A family that reads
+    /// Whether `scale.continuous.domain` has a bound that is not a number. A family that reads
     /// the domain as Vega's scale does (a bound through JS `Number`) cannot draw it; the others read it as
-    /// unset, as production's `numeric_domain_bounds` does.
+    /// unset, as the engine's `numeric_domain_bounds` does.
     pub fn domain_has_text(&self) -> bool {
         [false, true].into_iter().any(|max| matches!(self.domain_end(max), Some(DomainBound::Text(_))))
     }
 
-    /// The walked `scale.continuous.domain` as authored, `[low, high]`, with an unset end as `null`.
+    /// `scale.continuous.domain` as authored, `[low, high]`, with an unset end as `null`.
     pub fn domain_text(&self) -> String {
         let end = |max| match self.domain_end(max) {
             Some(DomainBound::Number(number)) => number.to_string(),
@@ -929,26 +934,19 @@ impl<'a> AxisLadder<'a> {
         format!("[{}, {}]", end(false), end(true))
     }
 
-    /// Whether any `scale.continuous.domain` end is walked: production's gate on the x axis' scale reads it set.
+    /// Whether any `scale.continuous.domain` end is set: the engine's gate on the x axis' scale reads it set.
     pub fn domain_set(&self) -> bool {
         self.domain_end(false).is_some() || self.domain_end(true).is_some()
     }
 
-    /// The first rung that authors `scale.continuous.domain: null`, which production rejects where it reads the key: that rung's
+    /// The first rung that authors `scale.continuous.domain: null`, which the engine rejects where it reads the key: that rung's
     /// axis key, and whether it is the chart's own.
     pub fn null_domain(&self) -> Option<(&'static str, bool)> {
         self.rungs.find_map(|layer| {
-            let Tri::Value(Scale::Patch(scale, _)) = layer.rung.scale() else { return None };
+            let (alone, _) = layer.rung.lifted(self.axis)?;
+            let Tri::Value(scale) = alone.scale() else { return None };
             let Tri::Value(continuous) = &scale.continuous else { return None };
-            let key = match layer.rung {
-                AxisRung::Axis(_) => "axis",
-                AxisRung::X(_) => "axis_x",
-                AxisRung::Y(_) => "axis_y",
-                AxisRung::Quantitative(_) => "axis_quantitative",
-                AxisRung::Band(_) => "axis_band",
-                AxisRung::Total(_) | AxisRung::Column(_) => return None,
-            };
-            matches!(continuous.domain, Tri::Null).then_some((key, layer.own))
+            matches!(continuous.domain, Tri::Null).then_some((layer.rung.slot(), layer.own))
         })
     }
 
@@ -961,40 +959,35 @@ impl<'a> AxisLadder<'a> {
         }
     }
 
-    /// Whether the walked `scale.continuous.domain` pins one end and leaves the other open.
+    /// Whether `scale.continuous.domain` pins one end and leaves the other open.
     pub fn domain_open_end(&self) -> bool {
         self.domain_end(false).is_some() != self.domain_end(true).is_some()
     }
 
-    /// One end of the walked `scale.continuous.domain`: the ends merge one by one.
+    /// One end of `scale.continuous.domain`, else the end a tear baked.
     fn domain_end(&self, max: bool) -> Option<&DomainBound> {
-        let walked = self.rungs.walk(|layer| layer.read(|rung| match rung.scale() {
-            Tri::Value(scale) => scale.domain_end(max),
-            Tri::Null => Tri::Null,
-            Tri::Unset => Tri::Unset,
-        }));
-        walked.or_else(|| self.baked_domain.as_ref().map(|baked| &baked[usize::from(max)]))
+        self.merged.domain_end(max).or_else(|| self.baked_domain.as_ref().map(|baked| &baked[usize::from(max)]))
     }
 
-    /// Bakes `(low, high)` onto the axis where the author left an end open (`_bake_measure_domain`).
+    /// Bakes `(low, high)` onto the axis where the author left an end open.
     pub fn bake_domain(&mut self, (low, high): (f64, f64)) {
         self.baked_domain = Some([DomainBound::Number(low), DomainBound::Number(high)]);
     }
 
-    /// The authored numeric `scale.continuous.domain`, as walked; a bound that is not a number reads as
+    /// The authored numeric `scale.continuous.domain`; a bound that is not a number reads as
     /// no domain.
     pub fn domain(&self) -> Option<(f64, f64)> {
         numeric(self.domain_end(false), self.domain_end(true))
     }
 
-    /// The walked `scale.continuous.domain` of a temporal x axis as its two ends in days (`authored_day_domain`): a number
-    /// is milliseconds, a text an ISO date. `family` heads the error a text that names no date raises, as production words it.
+    /// `scale.continuous.domain` of a temporal x axis as its two ends in days (`authored_day_domain`): a number
+    /// is milliseconds, a text an ISO date. `family` heads the error a text that names no date raises.
     pub fn day_domain(&self, family: &str) -> Result<Option<(f64, f64)>, Diagnostic> {
-        // Production's bar reads the authored domain through the scatter axis first, which names itself.
+        // The engine's bar reads the authored domain through the scatter axis first, which names itself.
         let family = if family == "bar" { "scatter" } else { family };
         let day = |bound: &DomainBound| match bound {
             DomainBound::Number(ms) => Ok(ms / 864e5),
-            DomainBound::Text(text) => crate::time_axis::date_text_day(text).ok_or_else(|| Diagnostic::refused(format!("{family}: the authored date domain value {text:?} is not an ISO date"))),
+            DomainBound::Text(text) => crate::time_axis::date_text_day(text).ok_or_else(|| diag::err_axis_scale_invalid(format!("the {family} x axis's authored date domain value {text:?} is not an ISO date"))),
         };
         match (self.domain_end(false), self.domain_end(true)) {
             (Some(low), Some(high)) => Ok(Some((day(low)?, day(high)?))),
@@ -1003,43 +996,25 @@ impl<'a> AxisLadder<'a> {
         }
     }
 
-    /// The continuous scale type of a value axis, `scale.continuous.type` walked with the parameter its
+    /// The continuous scale type of a value axis, `scale.continuous.type` with the parameter its
     /// type reads (`log.base`, `pow.exponent`, `symlog.constant`) beside it. An unset parameter takes
     /// d3-scale's default (`scaleLog` base 10, `scalePow` exponent 1, `scaleSymlog` constant 1), as
-    /// production does (`AxisStyle::transform`, `log_base`). A `temporal` type is an x axis's, not a
+    /// the engine does (`AxisStyle::transform`, `log_base`). A `temporal` type is an x axis's, not a
     /// value scale.
     pub fn value_scale(&self) -> Result<ValueScale, Diagnostic> {
-        macro_rules! walked {
-            ($leaf:ident) => {
-                self.rungs.walk(|layer| {
-                    layer.read(|rung| match rung.scale() {
-                        Tri::Value(scale) => scale.$leaf(),
-                        Tri::Null => Tri::Null,
-                        Tri::Unset => Tri::Unset,
-                    })
-                })
-            };
-        }
-        Ok(match walked!(continuous_type) {
+        Ok(match self.merged.continuous_type() {
             None | Some(ScaleType::Linear) => ValueScale::Linear,
-            Some(ScaleType::Log) => ValueScale::Log { base: walked!(log_base).copied().unwrap_or(10.0) },
-            Some(ScaleType::Pow) => ValueScale::Pow { exponent: walked!(pow_exponent).copied().unwrap_or(1.0) },
+            Some(ScaleType::Log) => ValueScale::Log { base: self.merged.log_base().copied().unwrap_or(10.0) },
+            Some(ScaleType::Pow) => ValueScale::Pow { exponent: self.merged.pow_exponent().copied().unwrap_or(1.0) },
             Some(ScaleType::Sqrt) => ValueScale::Sqrt,
-            Some(ScaleType::Symlog) => ValueScale::Symlog { constant: walked!(symlog_constant).copied().unwrap_or(1.0) },
-            Some(ScaleType::Temporal) => return Err(Diagnostic::refused(format!("axis aria: no numeric Vega scale named {:?}", "temporal"))),
+            Some(ScaleType::Symlog) => ValueScale::Symlog { constant: self.merged.symlog_constant().copied().unwrap_or(1.0) },
+            Some(ScaleType::Temporal) => return Err(diag::err_axis_scale_invalid("`scale.continuous.type: temporal` is not a numeric scale, and a value axis takes one")),
         })
     }
 
-    /// The walked `scale.continuous.type`, by name; none where no rung sets it.
+    /// `scale.continuous.type`, by name; none where no rung sets it.
     pub fn continuous_scale(&self) -> Option<&'static str> {
-        let walked = self.rungs.walk(|layer| {
-            layer.read(|rung| match rung.scale() {
-                Tri::Value(scale) => scale.continuous_type(),
-                Tri::Null => Tri::Null,
-                Tri::Unset => Tri::Unset,
-            })
-        });
-        walked.map(|kind| match kind {
+        self.merged.continuous_type().map(|kind| match kind {
             ScaleType::Linear => "linear",
             ScaleType::Log => "log",
             ScaleType::Pow => "pow",
@@ -1049,15 +1024,15 @@ impl<'a> AxisLadder<'a> {
         })
     }
 
-    /// `ticks.count`, as walked: `auto` stays the rule.
+    /// `ticks.count`: `auto` stays the rule.
     pub fn ticks_count(&self) -> Option<&Engine<i64, Auto>> {
-        self.rungs.walk(|layer| layer.read(AxisRung::ticks_count))
+        self.merged.ticks_count()
     }
 
-    /// The walked `ticks.time_unit` by name (`auto` included) with the walked `ticks.step`.
+    /// `ticks.time_unit` by name (`auto` included) with `ticks.step`.
     pub fn tick_cadence(&self) -> Option<TickCadence> {
-        let unit = self.rungs.walk(|layer| layer.read(AxisRung::ticks_time_unit))?;
-        let step = self.rungs.walk(|layer| layer.read(AxisRung::ticks_step)).map(|&step| step as f64);
+        let unit = self.merged.ticks_time_unit()?;
+        let step = self.merged.ticks_step().map(|&step| step as f64);
         Some(TickCadence { unit: engine_unit_name(unit), step })
     }
 
@@ -1066,28 +1041,28 @@ impl<'a> AxisLadder<'a> {
         self.rungs.find_map(|layer| layer.rung.sets_ticks_step().then_some(())).is_some()
     }
 
-    /// The walked `ticks.step` as Vega's `tickMinStep`: the floor a quantitative x's tick step never falls under.
+    /// `ticks.step` as Vega's `tickMinStep`: the floor a quantitative x's tick step never falls under.
     pub fn min_step(&self) -> Option<f64> {
-        self.rungs.walk(|layer| layer.read(AxisRung::ticks_step)).map(|step| *step as f64)
+        self.merged.ticks_step().map(|step| *step as f64)
     }
 
-    /// Whether the walked `ticks.step` is set.
+    /// Whether `ticks.step` is set.
     pub fn ticks_step_set(&self) -> bool {
-        self.rungs.walk(|layer| layer.read(AxisRung::ticks_step)).is_some()
+        self.merged.ticks_step().is_some()
     }
 
-    /// The walked `labels.time_unit` by name, `auto` included.
+    /// `labels.time_unit` by name, `auto` included.
     pub fn label_unit(&self) -> Option<String> {
-        self.rungs.walk(|layer| layer.read(AxisRung::labels_time_unit)).map(engine_unit_name)
+        self.merged.labels_time_unit().map(engine_unit_name)
     }
 
-    /// The walked `labels.values`: the dates a label keeps.
+    /// `labels.values`: the dates a label keeps.
     pub fn label_values(&self) -> Option<Vec<serde_json::Value>> {
-        self.rungs.walk(|layer| layer.read(AxisRung::labels_values)).map(|dates| dates.0.iter().map(|date| date.as_json().clone()).collect())
+        self.merged.labels_values().map(|dates| dates.0.iter().map(|date| date.as_json().clone()).collect())
     }
 
     /// The own keys redundant against what the other rungs answer: for each leaf an own rung sets,
-    /// the same walk with that rung dropped. Where the fallback is an `auto` rule, the leaf is
+    /// the merge with that rung dropped. Where the fallback is an `auto` rule, the leaf is
     /// restated when the rule decides the authored value: both rules the channel type decides
     /// (`labels.visible` draws, `labels.format` is `number` on a quantitative axis) need no data and no
     /// second bind. `ticks.count` and the other `auto` leaves are decided by the data, never equal to an authored one.
@@ -1101,61 +1076,32 @@ impl<'a> AxisLadder<'a> {
         let auto_shown = |own: &Engine<bool, Auto>, fallback: Option<&Engine<bool, Auto>>| {
             fallback == Some(own) || matches!((own, fallback), (Engine::Value(true), Some(Engine::Rule(_))))
         };
-        self.redundant("labels.format", Layer::format, auto_number, &mut out);
-        self.redundant("labels.visible", |l| l.read(AxisRung::labels_visible), auto_shown, &mut out);
-        self.redundant("grid.visible", |l| l.read(AxisRung::grid_visible), equal, &mut out);
-        self.redundant("grid.threshold.visible", |l| l.read(AxisRung::threshold_visible), equal, &mut out);
-        self.redundant("ticks.count", |l| l.read(AxisRung::ticks_count), equal, &mut out);
-        self.redundant("band_position", |l| l.read(AxisRung::band_position), equal, &mut out);
-        self.redundant(
-            "scale.headroom",
-            |l| {
-                l.read(|rung| match rung.scale() {
-                    Tri::Value(scale) => scale.headroom(),
-                    Tri::Null => Tri::Null,
-                    Tri::Unset => Tri::Unset,
-                })
-            },
-            equal,
-            &mut out,
-        );
+        // Each own rung alone, and the rest merged without it.
+        let own: Vec<_> = self.rungs.rungs().enumerate().filter(|(_, l)| l.own).map(|(i, l)| (l.rung.slot(), self.alone(l), self.without(i))).collect();
+        redundant(&own, "labels.format", Merged::format, auto_number, &mut out);
+        redundant(&own, "labels.visible", Merged::labels_visible, auto_shown, &mut out);
+        redundant(&own, "grid.visible", Merged::grid_visible, equal, &mut out);
+        redundant(&own, "grid.threshold.visible", Merged::threshold_visible, equal, &mut out);
+        redundant(&own, "ticks.count", Merged::ticks_count, equal, &mut out);
+        redundant(&own, "band_position", |m| m.band_position.as_ref(), equal, &mut out);
+        redundant(&own, "scale.headroom", Merged::headroom, equal, &mut out);
         out
     }
 
-    fn redundant<T: Spell>(
-        &self,
-        leaf: &'static str,
-        read: impl for<'l> Fn(&'l Layer<'a>) -> Tri<&'l T>,
-        same: impl Fn(&T, Option<&T>) -> bool,
-        out: &mut Vec<Restated>,
-    ) {
-        for (i, layer) in self.rungs.rungs().enumerate().filter(|(_, l)| l.own) {
-            let Tri::Value(own) = read(layer) else { continue };
-            if same(own, self.rungs.walk_without(i, &read)) {
-                out.push(Restated { slot: layer.rung.slot(), leaf, value: own.spell() });
-            }
-        }
-    }
-
-    /// The axis title's `title.visible` as the rungs walk it.
+    /// The axis title's `title.visible`.
     pub fn title_visible(&self) -> Option<&Engine<bool, Auto>> {
-        self.rungs.walk(|layer| layer.read(AxisRung::title_visible))
+        self.merged.title_visible()
     }
 
-    /// The chart's own `style.<slot>.title.visible: false`, as what `title.visible` walks to without it; `None` where that
+    /// The chart's own `style.<slot>.title.visible: false`, as what `title.visible` merges to without it; `None` where that
     /// slot does not hide the title.
-    pub fn title_hidden_by(&self, slot: &str) -> Option<Option<&Engine<bool, Auto>>> {
-        fn read<'l>(layer: &'l Layer<'_>) -> Tri<&'l Engine<bool, Auto>> {
-            layer.read(AxisRung::title_visible)
-        }
-        let (i, _) = self.rungs.rungs().enumerate().find(|(_, l)| l.own && l.rung.slot() == slot && read(l) == Tri::Value(&Engine::Value(false)))?;
-        Some(self.rungs.walk_without(i, read))
+    pub fn title_hidden_by(&self, slot: &str) -> Option<Option<Engine<bool, Auto>>> {
+        let (i, _) = self.rungs.rungs().enumerate().find(|(_, l)| l.own && l.rung.slot() == slot && self.alone(l).title_visible() == Some(&Engine::Value(false)))?;
+        Some(self.without(i).title_visible().cloned())
     }
 
     /// Where a band sits within its step (0 to 1).
     pub fn band_position(&self) -> Option<f64> {
-        self.rungs
-            .walk(|layer| layer.read(AxisRung::band_position))
-            .copied()
+        self.merged.band_position
     }
 }

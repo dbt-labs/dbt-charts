@@ -1,9 +1,9 @@
 //! A point map's marks: its circles, the basemap under them and the legends its channels draw, over
 //! the geo source the host sent (`RunResult.geo`). `chart-renderer/src/families/geo/point_map.rs` (`bind`,
-//! `bind_marks`, `bind_color`) and `compile/resolve/chart/geo.py` (`_resolve_point_map`) decide the same facts;
+//! `bind_marks`, `bind_color`) decide the same facts;
 //! an inline source or anything else this slice does not model is refused by name.
 //!
-//! Production hands Vega-Lite the circles of the rows it keeps: a negative `size`, and under `albersUsa` a
+//! The engine hands Vega-Lite the circles of the rows it keeps: a negative `size`, and under `albersUsa` a
 //! coordinate outside its three boxes, are dropped (and warned of, counted over the rows as they arrived), and
 //! Vega-Lite's own invalid filter drops a row whose size or continuous color is no finite number from the marks,
 //! though not from the projection fit. Cells are read as Vega reads them after `normalize_data_types`.
@@ -17,6 +17,7 @@ use board_model::board::Board;
 use board_model::chart::projection::ProjectionChoice;
 use board_model::chart::PointMapChart;
 use board_model::facet::{Color, FontWeightValue};
+use board_model::primitives::SizeScaleType;
 use board_model::ids::ChartId;
 use board_model::rule::Auto;
 use board_model::style::font::{FontSlant, TextDecoration};
@@ -43,14 +44,14 @@ use crate::pie::field_display_text;
 use crate::run::RunResult;
 use crate::temporal::{infer_vega_type, VegaType};
 
-/// (min_lat, min_lon, max_lat, max_lon) of `albersUsa`'s three regions: the boxes production filters rows with
-/// (`_ALBERS_USA_REGIONS`), an approximation of the projection's own insets that this port keeps so output matches.
+/// (min_lat, min_lon, max_lat, max_lon) of `albersUsa`'s three regions: the boxes the engine filters rows with,
+/// an approximation of the projection's own insets that this port keeps so output matches.
 const ALBERS_USA_REGIONS: [(f64, f64, f64, f64); 3] = [(24.0, -125.0, 50.0, -66.0), (51.0, -180.0, 72.0, -130.0), (18.0, -162.0, 23.0, -154.0)];
-/// The size scale's range top: mark area is proportional to the value (`_AREA_PROPORTIONAL_SIZE_RANGE_MAX`).
+/// The size scale's range top: mark area is proportional to the value.
 const AREA_RANGE_MAX: f64 = 1000.0;
 /// The tooltip list's length cap (`build_point_tooltip_fields`).
 const MAX_TOOLTIP_FIELDS: usize = 6;
-/// The title Vega-Lite gives a count aggregate that names none, and production's own (`COUNT_TITLE`).
+/// The title Vega-Lite gives a count aggregate that names none, and the engine's own (`COUNT_TITLE`).
 const COUNT_TITLE: &str = "#";
 const COUNT_OF_RECORDS: &str = "Count of Records";
 /// Vega's default `labelOffset`: a symbol's cell to its label; a color bar's labels sit 2 off it.
@@ -62,14 +63,9 @@ fn unmodeled(what: &str) -> Diagnostic {
     Diagnostic::refused(refuse!("a point map with {what} is not supported"))
 }
 
-/// A point map's `conditional`, checked and its aggregates computed as production's resolve does. A collapsed circle
+/// A point map's `conditional`, checked and its aggregates computed as the engine's resolve does. A collapsed circle
 /// stands for many rows, so no row's rule can restyle it.
-fn check_conditional(id: &ChartId, chart: &PointMapChart, run: &RunResult, placed: &Placed, conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>) -> Result<IndexMap<String, Vec<PointMapChartStyleConditional>>, Diagnostic> {
-    // `conditional` is chart-local: production's validation refuses it at `style.charts.point_map`, where the cascade would
-    // otherwise merge it in.
-    if !placed.scope().charts.point_map.conditional.is_empty() {
-        return Err(unmodeled("a `conditional` at `style.charts.point_map`, which production rejects as chart-local"));
-    }
+fn check_conditional(id: &ChartId, chart: &PointMapChart, run: &RunResult, conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>) -> Result<IndexMap<String, Vec<PointMapChartStyleConditional>>, Diagnostic> {
     let properties = |rule: &PointMapChartStyleConditional| match rule.marks.point.as_ref().map(|ringed| &ringed.point) {
         Some(point) => vec![
             ("color", point.color.is_some()),
@@ -106,7 +102,7 @@ fn restyle(conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>, r
     }
     let ink = color.or(ink);
     let paint = if filled == Some(false) {
-        let Some(interior) = interior else { return Err(unmodeled("a conditional rule that unfills a point and sets no `fill`, which production errors on")) };
+        let Some(interior) = interior else { return Err(unmodeled("a conditional rule that unfills a point and sets no `fill`, which the engine refuses")) };
         look.stroke = ink;
         Some(interior)
     } else {
@@ -115,7 +111,7 @@ fn restyle(conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>, r
     Ok((paint, size.unwrap_or(area), look))
 }
 
-/// `ERR-GEO-PROJECTION-REQUIRED`: a map names no projection and has no source to take one from; production's compile raises it for the chart.
+/// `ERR-GEO-PROJECTION-REQUIRED`: a map names no projection and has no source to take one from; the engine's compile raises it for the chart.
 pub(crate) fn projection_required(id: &ChartId, chart_type: &str, placed: &Placed) -> Failure {
     let maps_docs_url = format!("{}/charts/maps/", crate::failed::DEFAULT_DOCS_SITE);
     let diagnostic = diag::err_geo_projection_required(placed.public_id, chart_type, format!("charts.{}.projection", placed.public_id), maps_docs_url).with_sink_param("chart_id", placed.public_id.into());
@@ -126,12 +122,12 @@ pub(crate) fn projection_required(id: &ChartId, chart_type: &str, placed: &Place
 pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &RunResult, placed: &Placed, scales: &[CategoryColorScale]) -> Result<Result<Family, Failure>, Diagnostic> {
     let style = &placed.style.charts.point_map;
     let geo = &chart.geo;
-    // A collapsed circle stands for many rows, so no single row's rule can restyle it: production's resolve raises.
+    // A collapsed circle stands for many rows, so no single row's rule can restyle it: the engine's resolve raises.
     if chart.collapse && !style.conditional.is_empty() {
         let diagnostic = Diagnostic::raised_by_resolve("ValueError: style.conditional cannot be combined with collapse: a collapsed mark stands for many rows, so no single row decides its style").with_sink_param("chart_id", placed.public_id.into());
         return Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }));
     }
-    let conditional = check_conditional(id, chart, run, placed, &style.conditional)?;
+    let conditional = check_conditional(id, chart, run, &style.conditional)?;
     if let Some(failure) = crate::geoshape::unknown_field_labels(id, geo, run, placed)? {
         return Ok(Err(failure));
     }
@@ -150,10 +146,11 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
         .transpose()?;
     let projection = match (&geo.projection, input) {
         (Some(projection), _) => projection.clone(),
-        (None, Some(input)) => input
-            .registry_projection()
-            .map_err(|e| diag::err_internal(format!("geo source {}: projection: {e}", input.source_name)))?
-            .ok_or_else(|| diag::err_internal(format!("a point map names no projection, and its geo source {} registers none", input.source_name)))?,
+        (None, Some(input)) => match input.registry_projection() {
+            Ok(Some(projection)) => projection,
+            // A registered projection the grammar rejects reads as none, as the engine's resolve read it.
+            Ok(None) | Err(_) => return Ok(Err(projection_required(id, "point_map", placed))),
+        },
         (None, None) => return Ok(Err(projection_required(id, "point_map", placed))),
     };
     let projection_type = match &projection {
@@ -212,12 +209,12 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     let fields = match (lat_field.as_deref(), lon_field.as_deref()) {
         (Some(lat), Some(lon)) => Some((lat, lon)),
         (None, None) => None,
-        // Production draws no mark: the card's width, known at layout, completes `ERR-CHART-PAINTED-NO-MARKS`.
+        // The engine draws no mark: the card's width, known at layout, completes `ERR-CHART-PAINTED-NO-MARKS`.
         _ if size_field.is_none() => {
             no_marks = Some(raw.len());
             None
         }
-        _ => return Err(Diagnostic::refused(refuse!("production errors too, Vega's scenegraph throws: a sized point map with one of latitude and longitude is not supported"))),
+        _ => return Err(Diagnostic::refused(refuse!("the engine refuses, Vega's scenegraph throws: a sized point map with one of latitude and longitude is not supported"))),
     };
 
     // `refuse_text_measures`: a `size` column declared as text is the chart's error at render.
@@ -225,6 +222,12 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
         if matches!(dataset.schema.get(field).map_err(Diagnostic::refused)?, column_types::ColumnType::String) {
             let diagnostic = diag::err_chart_measure_is_text(field).with_sink_param("source_path", json!(format!("charts.{}", placed.public_id))).with_sink_param("chart_id", json!(placed.public_id));
             return Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }));
+        }
+    }
+    if let (Some(field), SizeScaleType::Log) = (size_field, style.size.r#type) {
+        let sizes: Vec<f64> = raw.iter().filter_map(|row| row.get(field).and_then(py_float)).collect();
+        if let Err(diagnostic) = crate::plot::domain::require_positive_size(placed.public_id, field, &sizes) {
+            return Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", json!(placed.public_id)), table: None }));
         }
     }
     let mut diagnostics = Vec::new();
@@ -284,14 +287,14 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     diagnostics.extend(legend_warning);
     // `named` names points by their `size:`, and a map with none has nothing to rank; a `size_key` keys that field's scale.
     if named > 0 && points.iter().all(|point| point.name.is_none()) {
-        return Err(Diagnostic::refused("point_map: `named` names points by `size:`, and the map has none".to_string()));
+        return Err(diag::err_geo_option_conflict("point_map: `named` names points by `size:`, and the map has none"));
     }
     if baseline_key.is_some() && size_key.is_none() {
-        return Err(Diagnostic::refused("point_map: `size_key: baseline` keys a `size:` field".to_string()));
+        return Err(diag::err_geo_option_conflict("point_map: `size_key: baseline` keys a `size:` field, and the map has none"));
     }
 
     if tints.is_some() && basemap.is_none() {
-        return Err(Diagnostic::refused("point_map: `tints` color the basemap, and the map has none".to_string()));
+        return Err(diag::err_geo_option_conflict("point_map: `tints` color the basemap, and the map has none"));
     }
     let link_open = link.map_or(board_model::primitives::LinkOpen::Page, |(_, open)| open);
     Ok(Ok(Family::PointMap(Box::new(PointMap {
@@ -400,23 +403,23 @@ fn sort_domain(domain: &mut [Value]) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// `_with_color_tokens` on a basemap's two color slots (`source` is a registry key, never a color): a palette token is its hex,
+/// A basemap's two color slots (`source` is a registry key, never a color): a palette token is its hex,
 /// any other value stands, and a token no palette resolves is a refused chart.
 fn basemap_color(id: &ChartId, slot: &str, value: &str, placed: &Placed) -> Result<String, Diagnostic> {
     crate::derived::resolve_color_token(placed.style, value, &format!("charts.{id}.basemap.{slot}"), false)
 }
 
-/// The point mark's area and opacity (`_resolved_point_mark`): production draws a circle of the mark's `size` where no
+/// The point mark's area and opacity: the engine draws a circle of the mark's `size` where no
 /// `size:` channel scales it. An `auto` size is the theme leaving the point mark unsized.
 fn point_style(placed: &Placed) -> Result<(f64, f64), Diagnostic> {
     let point = &placed.style.charts.point_map.marks.point.point;
     match point.size {
         Engine::Value(size) => Ok((size, point.opacity)),
-        Engine::Rule(_) => Err(Diagnostic::refused(refuse!("production errors too, ERR-ENGINE-REFUSED: point_map payload: invalid type: null, expected f64: a point mark with an `auto` size is not supported"))),
+        Engine::Rule(_) => Err(Diagnostic::refused(refuse!("the engine refuses, ERR-ENGINE-REFUSED: point_map payload: invalid type: null, expected f64: a point mark with an `auto` size is not supported"))),
     }
 }
 
-/// `_effective_single_series_fill` for a geo chart: the point mark's own color, else the first stop of the board's
+/// The single-series fill for a geo chart: the point mark's own color, else the first stop of the board's
 /// single-series palette (a geo family takes no rhythm slot).
 fn single_series_fill(placed: &Placed) -> Result<String, Diagnostic> {
     if let Engine::Value(color) = &placed.style.charts.point_map.marks.point.point.color {
@@ -430,13 +433,13 @@ fn single_series_fill(placed: &Placed) -> Result<String, Diagnostic> {
 }
 
 /// The legend the point map's tiers leave: `charts.key.legend` with the family's and the chart's patch walked over it, each
-/// `extends` font expanded first, as production's `merge_legend` resolves it. Only its font family and title case reach
+/// `extends` font expanded first, as the engine's `merge_legend` resolves it. Only its font family and title case reach
 /// what the map draws.
 fn themed_legend(placed: &Placed) -> Result<LegendStyleBase, Diagnostic> {
     Ok(placed.legend()?.base)
 }
 
-/// Vega's own legend faces over the theme's font family: `charts.key.legend` with every leaf production's `vega_default_legend`
+/// Vega's own legend faces over the theme's font family: `charts.key.legend` with every leaf the engine's `vega_default_legend`
 /// replaces (10 px black labels, 11 px bold black title, no symbol limit, no authored values) and the label offset.
 fn vega_faces(placed: &Placed, label_offset: f64) -> Result<LegendStyleBase, Diagnostic> {
     let themed = themed_legend(placed)?;
@@ -630,12 +633,12 @@ struct Marks<'a> {
     /// How many of the largest circles name their size, and the format that prints it (`named_format`: none without a `size:`).
     named: (usize, Option<crate::formats::ResolvedFormat>),
     link: Option<(&'a str, board_model::primitives::LinkOpen)>,
-    /// Every row the query returned, as production's warning detectors read them.
+    /// Every row the query returned, as the engine's warning detectors read them.
     raw: &'a [Map<String, Value>],
 }
 
 impl Marks<'_> {
-    /// The circles of the rows production draws and the legends' content.
+    /// The circles of the rows the engine draws and the legends' content.
     fn bind(&self, all_rows: &[Map<String, Value>]) -> Result<Drawn, Diagnostic> {
         let (placed, fields, size_field, color_field) = (self.placed, self.fields, self.size_field, self.color_field);
         let themed = themed_legend(placed)?;
@@ -652,7 +655,7 @@ impl Marks<'_> {
                 }
             })
             .transpose()?;
-        // `_is_magnitude_colored`: the column's type decides, whatever the board's plan makes of its values.
+        // The column's type decides, whatever the board's plan makes of its values.
         let magnitude_colored = match color_field {
             Some(field) => infer_vega_type(self.schema, self.raw, field).map_err(diag::err_internal)? == VegaType::Quantitative,
             None => false,
@@ -736,7 +739,7 @@ impl Marks<'_> {
         let formats = Formats::new(Some(&aliases));
         let declared = size_field.map(|field| declared_column_format(self.board, Some(self.query), &[field], formats, false)).transpose()?.flatten();
         let board_tooltip = AuthoredFormat::named(placed.style.charts.tooltip.format.as_str());
-        // `_column_numeric_values(data, size)` over the query's own rows, kept at `v >= 0`: the vote sees the rows albersUsa drops.
+        // The numeric `size` cells of the query's own rows, kept at `v >= 0`: the vote sees the rows albersUsa drops.
         let measured: Vec<f64> = size_field
             .map(|field| {
                 self.raw
@@ -776,6 +779,7 @@ impl Marks<'_> {
         let href_of = |row: Option<&Map<String, Value>>| -> Result<Option<Href>, Diagnostic> {
             let Some((template, _)) = self.link else { return Ok(None) };
             let fields = crate::links::LinkFields { color: row.and(color_field).map(crate::links::LinkField::raw), ..Default::default() };
+            crate::links::require_encoded(template, fields.encoded(), placed.public_id)?;
             let raw = crate::links::row_link(template, &fields, row.unwrap_or(&Map::new()))?;
             crate::links::resolve(&raw, self.run).map(Some)
         };
@@ -929,7 +933,7 @@ impl Marks<'_> {
             }
             None => Vec::new(),
         };
-        // `too_many_color_categories.py`: a reader tells about eight hues apart, more when the palette is longer.
+        // `too_many_color_categories`: a reader tells about eight hues apart, more when the palette is longer.
         let excess_categories = match (&coloring, color_field) {
             (Some(Coloring::Categories { .. }), Some(field)) => {
                 let distinct = self.raw.iter().filter_map(|row| row.get(field)).map(Value::to_string).collect::<std::collections::BTreeSet<_>>().len();
@@ -983,7 +987,7 @@ impl Marks<'_> {
                 for row in rows {
                     let cell = row.get(field).ok_or_else(|| diag::err_internal(format!("a row lacks the color field {field:?}")))?;
                     if cell.is_array() {
-                        return Err(Diagnostic::refused(refuse!("production errors too, ERR-ENGINE-REFUSED: a point map color value that is a list is not supported")));
+                        return Err(Diagnostic::refused(refuse!("the engine refuses, ERR-ENGINE-REFUSED: a point map color value that is a list is not supported")));
                     }
                     let key = js_cell_string(cell)?;
                     if !keys.contains(&key) {

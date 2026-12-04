@@ -121,12 +121,13 @@ impl Spell for Columns {
     }
 }
 
+/// A channel column, as the schema types it.
+pub(super) const CHANNEL: ::model_core::TypeExpr =
+    ::model_core::TypeExpr::Facet("channel", ::model_core::Scalar::Str);
+
 union_leaf!(
     Columns,
-    ::model_core::TypeExpr::Either(
-        &::model_core::TypeExpr::Scalar(::model_core::Scalar::Str),
-        &::model_core::TypeExpr::List(&::model_core::TypeExpr::Scalar(::model_core::Scalar::Str)),
-    )
+    ::model_core::TypeExpr::Either(&CHANNEL, &::model_core::TypeExpr::List(&CHANNEL))
 );
 
 macro_rules! number_list {

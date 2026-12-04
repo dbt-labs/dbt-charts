@@ -5,10 +5,6 @@ import sys
 
 import pytest
 
-from dbt_charts.core.compile.models.source import (
-    CsvSourceConfig,
-    DbtTargetSourceConfig,
-)
 from dbt_charts.core.diagnostics.codes_execute import ERR_SQL_DIALECT_UNSUPPORTED
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.dialects import get_dialect
@@ -18,6 +14,10 @@ from dbt_charts.core.execute.sql_translate import (
     dialect_differs,
     engine_dialect,
     translate_sql,
+)
+from dbt_charts.core.sources.models import (
+    CsvSourceConfig,
+    DbtTargetSourceConfig,
 )
 
 PARAM = "\x00dct_param_1\x00"
@@ -168,6 +168,7 @@ def test_bound_params_follow_the_translated_argument_order(
         "bigquery",
         write,
         {"d": "2024-01-01", "n": 3},
+        {},
         None,
         True,
         DbtRefResolver(None),

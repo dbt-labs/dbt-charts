@@ -1,5 +1,5 @@
 //! A layer's mark slot: the layer's own `style.marks.<mark>` over the mark of its parent
-//! chart family (`_layers.py`: `merge_unset(parent.marks.line, layer.marks.line)`).
+//! chart family (`merge_unset(parent.marks.line, layer.marks.line)`).
 //! Normalize already folded the chart's and the family's marks into the parent's total,
 //! so the list has two rungs. The parent is the chart's own `style.marks` when the layer
 //! is of the chart's family, else the board's `charts.<family>.marks`.

@@ -1,5 +1,5 @@
 //! The wide-measures fold: a `y: [a, b]` chart unfolds into one row per (source row, measure),
-//! production's VL `fold` transform computed host-side so every family reads the same long rows.
+//! the engine's VL `fold` transform computed host-side so every family reads the same long rows.
 
 use column_types::{ColumnType, ColumnTypes, Dataset};
 use serde_json::Value;
@@ -12,7 +12,7 @@ use crate::rows::row_str;
 pub const WIDE_VALUE_FIELD: &str = "__dbt_charts_wide_value__";
 
 /// The key under which a row whose date x was floored to its time bucket keeps
-/// the date it carried, which production's tooltip and link read.
+/// the date it carried, which the engine's tooltip and link read.
 pub const RAW_X: &str = "\u{1d}raw_x";
 
 /// The raw measure name the fold keys each row by — mirrors `WIDE_KEY_FIELD`,
@@ -29,8 +29,8 @@ pub const WIDE_LABEL_FIELD: &str = "__dbt_charts_wide_label__";
 pub const WIDE_SERIES_SEPARATOR: &str = " - ";
 
 /// Display string for a wide chart's `color:` dimension value — the ONE
-/// place production builds a series label host-side with Python `str()`
-/// (`unfold_wide_rows`, `_wide.py::_label_expression`'s
+/// place the engine builds a series label host-side with Python `str()`
+/// (`unfold_wide_rows`,
 /// `json.dumps(str(value))`), rather than letting Vega draw the raw datum:
 /// a bool renders `"True"`/`"False"`, disagreeing with `row_str`'s
 /// JSON-native `"true"`/`"false"` deliberately — everywhere else in this
@@ -151,7 +151,7 @@ pub fn wide_dimension_values(
     out
 }
 
-/// Color-scale domain of a wide chart, RAW identity (production's
+/// Color-scale domain of a wide chart, RAW identity (the engine's
 /// `raw_wide_series_names`): the authored measures in `y:` order (from the resolved
 /// chart, not the rows — a measure null on every row still owns a domain/palette
 /// slot), or, crossed with every observed `dimension` value when one is authored,
@@ -194,7 +194,7 @@ pub fn wide_series_in_fold_order(
     }
 }
 
-/// `_wide_fields.py::humanize_wide_series_name`: a wide series' painted
+/// `humanize_wide_series_name`: a wide series' painted
 /// label. A bare measure name maps to its label; a `<value><sep><measure>`
 /// composite keeps the dimension value verbatim and labels the measure half;
 /// anything else (not a wide series) is its own display text.
@@ -260,7 +260,7 @@ mod wide_fields_tests {
     }
 
     /// A bool `color:` dimension composes Python's `str()` (`"True"`), not
-    /// JSON `toString` (`"true"`) — production builds this label host-side,
+    /// JSON `toString` (`"true"`) — the engine builds this label host-side,
     /// unlike every other bool cell in this crate, which Vega draws raw.
     #[test]
     fn unfold_composes_a_bool_dimension_value_as_pythons_str() {

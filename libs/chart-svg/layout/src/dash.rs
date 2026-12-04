@@ -1,5 +1,5 @@
-//! A stroke's authored `dasharray` as production reads and Vega's SVG renderer writes it: the list
-//! `_dasharray_to_vl` (`vl_field_maps.py:132`) parses (`bind::dash`, below bind so the line's bind reads
+//! A stroke's authored `dasharray` as Vega's SVG renderer writes it: the list
+//! `bind::dash` parses (below bind so the line's bind reads
 //! it too), the attribute value its lengths print as, and the one law that stretches a dashed stroke so it starts and ends on ink.
 
 pub use bind::dash::parse;
@@ -64,7 +64,7 @@ pub fn swatch(lengths: &[f64], pattern: &str, fill: &str, at: (f64, f64), scale:
 /// `closed` outline holds exactly `n` periods, so the pattern closes the loop with no seam.
 /// `n` is the period count nearest the authored pattern, at least one. The scale is
 /// `d*length/(n*period-tail)`, in JavaScript's arithmetic (`round` passes a NaN on),
-/// because a disconnected step-band plateau's fit is production's Vega expression.
+/// because a disconnected step-band plateau's fit is a Vega expression.
 pub fn fit(dashes: &[f64], length: f64, closed: bool) -> Vec<f64> {
     let repeated: Vec<f64> = if dashes.len() % 2 == 1 { [dashes, dashes].concat() } else { dashes.to_vec() };
     if repeated.iter().step_by(2).sum::<f64>() == 0.0 {
@@ -117,7 +117,7 @@ pub fn rect_perimeter(w: f64, h: f64, rx: f64) -> f64 {
     2.0 * (w + h) - (8.0 - std::f64::consts::TAU) * r
 }
 
-/// `svg_utils.border_dash_attrs` (`svg_utils.py:353-366`): the one builder of a dashed border's stroke attributes. Empty (solid, the
+/// `svg_utils.border_dash_attrs`: the one builder of a dashed border's stroke attributes. Empty (solid, the
 /// default) when `dash_array` is unset, gated on that field alone, never on the border's width. Otherwise `stroke-dasharray`, then
 /// `stroke-linecap` and `stroke-dashoffset` when set. Dashes and the offset print as `{:g}` (`format_g`). A closed outline's pattern
 /// is stretched to whole periods around its `perimeter`; `None` is a stroke that is not a closed box (a tab bar's rail), which keeps

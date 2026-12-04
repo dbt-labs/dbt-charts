@@ -27,8 +27,8 @@ from dbt_charts.agent_api.search import (
     search_files,
 )
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.engine import engine_compile_board
 from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.engine.compile import engine_compile_board
 from dbt_charts.core.execute.plan_names import document_keys
 from dbt_charts.core.project import Project
 

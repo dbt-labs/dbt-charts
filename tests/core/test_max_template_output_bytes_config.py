@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     get_execution_config,
     reset_config,
     resolve_max_template_output_bytes,

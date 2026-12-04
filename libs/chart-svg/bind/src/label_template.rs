@@ -1,8 +1,7 @@
 //! Pie/donut slice-label templates, evaluated per visible slice the way
-//! production's label Jinja environment evaluates them.
+//! the engine's label Jinja environment evaluates them.
 //!
-//! Production renders `labels.template` at resolve time
-//! (`compile/resolve/chart/label_data.py::prepare_label_data`) and again from
+//! The engine renders `labels.template` at resolve time and again from
 //! the same rows at render; the resolved payload carries only the template
 //! string and which slices survived the `where`/min-share gate
 //! (`slice_label_indices`), so the engine evaluates the text itself.
@@ -19,7 +18,7 @@
 //! A `labels.where` is the exception: [`Where`] evaluates it in the shared minijinja
 //! environment.
 //!
-//! Scope (`label_data.py::prepare_pie_label_data`): the row's columns, then
+//! Scope (`prepare_pie_label_data`): the row's columns, then
 //! `percent` (share of the total), `value` (the theta cell), `total` and
 //! `color` (the identity cell) overriding any same-named column.
 //! `label_jinja_env` is `StrictUndefined`, so an unknown name errs, and its
@@ -119,7 +118,7 @@ impl Scope<'_> {
     }
 }
 
-/// A row's cells as production's `where` context holds them: the values `result_codec` restores by
+/// A row's cells as the engine's `where` context holds them: the values `result_codec` restores by
 /// declared type ([`py_cell::cell_value`], from the wire and its `tags`). A cell the wire cannot
 /// carry faithfully is an [`Unreadable`] that [`Where::holds`] refuses when the expression reads it.
 pub fn typed_scope(row: &Map<String, Value>, schema: &ColumnTypes, tags: Option<&CellRow>, lost: Option<&std::collections::BTreeSet<String>>) -> IndexMap<String, JinjaValue> {
@@ -168,7 +167,7 @@ impl Lookup for Scope<'_> {
         match name {
             "percent" => Ok(Val::Float(self.percent)),
             "total" => Ok(Val::Float(self.total)),
-            // `_coerce_numeric` would turn a numeric string into its number, but
+            // Coercing would turn a numeric string into its number, but
             // the wheel itself reads only JSON numbers as slice sizes.
             "value" => match cell(self.theta_field)? {
                 Val::Str(s) => Err(format!("pie: slice-label template value is the string {s:?}, not a number")),
@@ -338,9 +337,9 @@ fn parse_expr(src: &str) -> Result<Expr, String> {
     }
 }
 
-/// A `labels.where` expression (`label_data.py::prepare_label_data`): a Jinja expression over
+/// A `labels.where` expression (`prepare_label_data`): a Jinja expression over
 /// the slice's scope ([`Scope::where_scope`]), in one outer `{{ }}` pair or bare, evaluated in
-/// the shared environment with Python's ordering ([`py_order`]). What production raises is
+/// the shared environment with Python's ordering ([`py_order`]). What the engine raises is
 /// [`WhereError::Raised`], worded as its `ERR-INTERNAL` words it.
 #[derive(Debug)]
 pub struct Where {
@@ -355,7 +354,7 @@ pub struct Where {
 
 #[derive(Debug, PartialEq)]
 pub enum WhereError {
-    /// Production's exception, as `<type>: <message>`.
+    /// The engine's exception, as `<type>: <message>`.
     Raised(String),
     /// A shape this engine does not evaluate, named.
     Unmodeled(String),
@@ -375,7 +374,7 @@ impl Where {
         })?;
         let raised = Arc::new(Mutex::new(None::<String>));
         let mut env = environment(Kind::Where).map_err(|e| e.to_string())?;
-        // Production's exception, as `<type>: <message>`; the first one stops the evaluation.
+        // The engine's exception, as `<type>: <message>`; the first one stops the evaluation.
         let raise = {
             let sink = raised.clone();
             move |message: String| {

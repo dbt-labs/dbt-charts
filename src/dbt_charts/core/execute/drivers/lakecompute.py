@@ -19,19 +19,19 @@ from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
 from dbt_charts._install_hint import install_hint
-from dbt_charts.core.compile.config import get_lakecompute_config
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.config import get_lakecompute_config
+from dbt_charts.core.diagnostics.codes_execute import ERR_ADAPTER_NOT_INSTALLED
+from dbt_charts.core.execute.backends.dbt_adapter_factory import (
+    AdapterNotInstalledError,
+)
+from dbt_charts.core.execute.drivers._cdn import open_cdn_driver
+from dbt_charts.core.sources.models import (
     LakeComputeApiKeySource,
     LakeComputeFivetranSource,
     LakeComputeOktaSource,
     LakeComputeSourceBase,
     LakeComputeTokenSource,
 )
-from dbt_charts.core.diagnostics.codes_execute import ERR_ADAPTER_NOT_INSTALLED
-from dbt_charts.core.execute.backends.dbt_adapter_factory import (
-    AdapterNotInstalledError,
-)
-from dbt_charts.core.execute.drivers._cdn import open_cdn_driver
 
 if TYPE_CHECKING:
     from dbt_charts.core.execute.drivers.base import DriverConnection

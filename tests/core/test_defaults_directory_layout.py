@@ -7,7 +7,7 @@ that ``config.py`` resolves paths from the new location.
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     _default_config_path,
     _defaults_dir,
 )
@@ -37,7 +37,7 @@ def test_default_config_lives_in_defaults():
 
 def test_unified_themes_dir_lives_in_defaults():
     """themes/ (unified) must be inside defaults/."""
-    from dbt_charts.core.compile.config import _built_in_unified_theme_dir
+    from dbt_charts.core.config import _built_in_unified_theme_dir
 
     assert _built_in_unified_theme_dir.parent == _defaults_dir
     assert _built_in_unified_theme_dir.exists()

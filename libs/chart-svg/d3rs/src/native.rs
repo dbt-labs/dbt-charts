@@ -71,7 +71,7 @@ fn duration(value: f64) -> Result<(String, String), String> {
 /// significant digits, the unit spaced from the number at every magnitude:
 /// `950 B`, `1.53 MB`. Under one byte d3's SI would reach for milli, so `r`
 /// prints it plainly. `format` is the digits' formatter: en-US for the Python
-/// slots (production's own `d3_format`), the board's locale for Vega's.
+/// slots (`d3_format`), the board's locale for Vega's.
 pub fn bytes(value: f64, format: impl Fn(&str, f64) -> Result<String, String>) -> Result<(String, String), String> {
     if !value.is_finite() {
         return Ok((NULL_DISPLAY.to_string(), String::new()));

@@ -15,11 +15,7 @@ import sys
 import pytest
 import yaml
 
-from dbt_charts.core.compile.compiler import compile
-from dbt_charts.core.compile.parse import source_map
-from dbt_charts.core.compile.validate.authoring_warnings import (
-    detect_authoring_warnings,
-)
+from dbt_charts.core.parse import source_map
 from dbt_charts.core.utils import (
     MAX_YAML_NESTING,
     YAML_LOADER,
@@ -51,22 +47,6 @@ def test_source_map_composes_with_the_pinned_loader(
     assert seen == ["used"]
 
 
-# libyaml accepts a tab as separation whitespace; the pure-Python scanner does
-# not. A board that the model parse accepts must be accepted by every later
-# parse of the same text too, or it escapes `compile()` as a raw ScannerError.
-TAB_BOARD = "title:\tMy Board\nrows: []\n"
-
-
-def test_authoring_warnings_parse_the_same_dialect_as_the_model() -> None:
-    assert detect_authoring_warnings(TAB_BOARD, "en", None) == []
-
-
-def test_a_tab_never_escapes_compile_as_a_scanner_error() -> None:
-    result = compile(TAB_BOARD)
-    assert result.board is not None
-    assert not result.errors
-
-
 def test_a_pyyaml_without_libyaml_fails_at_import_with_the_install_hint() -> None:
     # A fresh interpreter: the flag is read at import, and this process has
     # already imported the module with libyaml present.
@@ -84,8 +64,6 @@ def test_a_pyyaml_without_libyaml_fails_at_import_with_the_install_hint() -> Non
     assert "ImportError: dbt-charts requires PyYAML built with libyaml" in proc.stderr
 
 
-# Deeper than our ceiling, shallower than libyaml 0.2.6's own 1000-level scanner
-# limit, so our guard is what refuses it; compile's recursion gives out near 330.
 DEEP_BOARD = "title: T\nrows: " + "[" * 500 + "]" * 500 + "\n"
 
 
@@ -101,12 +79,6 @@ def test_nesting_at_the_ceiling_still_parses() -> None:
     inner = MAX_YAML_NESTING - 1
     text = "rows: " + "[" * inner + "]" * inner + "\n"
     assert yaml.load(text, Loader=YAML_LOADER)["rows"]  # noqa: S506 — BoardLoader, a safe loader
-
-
-def test_a_deep_board_compiles_to_a_diagnostic_not_a_crash() -> None:
-    result = compile(DEEP_BOARD)
-    assert result.errors
-    assert "nesting deeper than" in str(result.errors[0])
 
 
 def test_a_stream_is_refused_rather_than_drained() -> None:

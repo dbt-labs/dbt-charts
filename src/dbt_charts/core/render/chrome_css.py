@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.theme_chrome import ThemeChrome
+from dbt_charts.core.engine.theme_chrome import ThemeChrome
 
 
 def chrome_css_variables(theme: ThemeChrome) -> dict[str, str]:

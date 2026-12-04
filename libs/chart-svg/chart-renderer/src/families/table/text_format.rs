@@ -1,9 +1,8 @@
-//! The `email` / `url` text formats on a table column: the value prints
-//! unchanged, and the link the name implies is already baked into the column
-//! (`compile/resolve/chart/_table.py::_text_link_field`). A text name has no
-//! spec for the numeric or date lanes, so the column lowers to a plain text
-//! column before any lane is chosen, and a blank cell becomes null: it prints
-//! the null dash and never links (a blank string would link a bare `mailto:`).
+//! The `email` / `url` text formats on a table column: the value prints unchanged, and the link the
+//! name implies is already baked into the column. A text name has no spec for the numeric or date
+//! lanes, so the column lowers to a plain text column before any lane is chosen, and a blank cell
+//! becomes null: it prints the null dash and never links (a blank string would link a bare
+//! `mailto:`).
 
 use serde_json::{Map, Value};
 

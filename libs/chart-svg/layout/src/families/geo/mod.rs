@@ -20,8 +20,7 @@ use crate::title::ChartTitle;
 /// the map at the height the constraints resolve to, inside `pad`, with its title raised `lift` from the padded top,
 /// giving its plot, its `<svg>` and its warnings. The `band` is the `cols` row's title shift ([`TitleShift::padded`]):
 /// the card is `body_dy` taller and its plot as tall as unshifted; a shift with no title to move is an internal error.
-/// The least height is the card's vertical padding and the title band: a legend taller than the plot still draws, as
-/// production draws it, and the projection fits any plot. A map decides nothing a later pass must keep (its legend's
+/// The least height is the card's vertical padding and the title band: a legend taller than the plot still draws, and the projection fits any plot. A map decides nothing a later pass must keep (its legend's
 /// side is bound).
 pub(super) fn lay_out_map(
     c: &Constraints<()>,
@@ -44,7 +43,7 @@ pub(super) fn lay_out_map(
     Ok(Layout { nodes: vec![node], data_box: plot, insets, min_height, title: title.map(|title| title.metrics), decisions: (), diagnostics })
 }
 
-/// A legend's label face as production's measurer weighs it: what a strip key, a baseline size key and a named point set their
+/// A legend's label face as the engine's measurer weighs it: what a strip key, a baseline size key and a named point set their
 /// text in.
 pub(super) struct LabelFace {
     family: String,

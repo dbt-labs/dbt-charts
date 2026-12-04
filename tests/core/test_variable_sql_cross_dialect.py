@@ -49,6 +49,7 @@ import os
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,7 @@ import duckdb
 import psycopg
 import pytest
 import sqlglot
+import yaml
 from pytest_postgresql.executors import PostgreSQLExecutor
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel
@@ -63,23 +65,18 @@ from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.schema import MappingSchema
 
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import SQLiteSourceConfig
-from dbt_charts.core.compile.models.variable.authored import (
-    Variable,
-    VariableOptions,
-)
-from dbt_charts.core.compile.template.parameterized import render_parameterized
-from dbt_charts.core.compile.template.variables import (
-    coerce_variable_values,
-    parse_variable_json_strings,
-)
 from dbt_charts.core.dialects import DIALECTS, SQLDialect, get_dialect
+from dbt_charts.core.engine.compile import engine_compile_standalone
+from dbt_charts.core.execute.plan_reader import plan_variables
+from dbt_charts.core.execute.planned import plan_board
 from dbt_charts.core.execute.sql_literals import (
     INLINE_PLACEHOLDERS,
     inline_params_for_dialect,
     sql_string_literal,
 )
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import SQLiteSourceConfig
+from dbt_charts.core.template.parameterized import render_parameterized
 
 from .._backend_runner import SqliteRunner
 
@@ -91,6 +88,7 @@ CANONICAL_DIALECTS = sorted({d.name for d in DIALECTS.values()})
 SQLGLOT_NAMES = {"sqlserver": "tsql", "lakecompute": "duckdb"}
 
 DATE_KINDS = frozenset({"date", "datepicker", "daterange"})
+CHOICE_KINDS = frozenset({"select", "radio", "multiselect"})
 
 
 def _compares_as_date(case: Case) -> bool:
@@ -136,21 +134,42 @@ class Case:
     static_options: tuple[str | int, ...] | None = None
     data_type: str | None = None
 
-    def variable(self) -> Variable:
-        options = (
-            VariableOptions(static=list(self.static_options))
-            if self.static_options
-            else VariableOptions(query="opts")
-        )
-        return Variable.model_validate(
-            {"input": self.kind, "options": options, "data_type": self.data_type}
+    def board(self) -> str:
+        """A board declaring only this case's variable, so the engine plans its value."""
+        variable: dict[str, object] = {"input": self.kind}
+        if self.kind in CHOICE_KINDS:
+            variable["options"] = (
+                {"static": list(self.static_options)}
+                if self.static_options
+                else {"query": "opts"}
+            )
+        if self.data_type:
+            variable["data_type"] = self.data_type
+        return yaml.safe_dump(
+            {
+                "title": "t",
+                "queries": {
+                    "opts": {"type": "values", "columns": ["o"], "values": [["a"]]}
+                },
+                "variables": {"v": variable},
+                "rows": [],
+            }
         )
 
     def bound_value(self) -> object:
-        """The value as the executor hands it to the SQL layer."""
-        registry = {"v": self.variable()}
-        parsed = parse_variable_json_strings({"v": self.raw})
-        return coerce_variable_values(parsed, registry)["v"]
+        """The value as the executor hands it to the SQL layer: what the engine's plan
+        binds for the value in its runtime shape."""
+        plan = plan_board(
+            engine_compile_standalone(self.board()),
+            {"v": self.raw},
+            builtins=None,
+            now=datetime(2024, 1, 15, 12, tzinfo=UTC),
+            strict=True,
+            active_tab_only=False,
+            only_charts=None,
+            all_queries=True,
+        )
+        return plan_variables(plan)["v"]
 
     def template(self, column: str) -> str:
         return "SELECT id FROM t WHERE " + self.shape.format(col=column)
@@ -306,6 +325,7 @@ def _render_inlined(case: Case, column: str, warehouse: SQLDialect) -> str:
         {"v": case.bound_value()},
         dialect=INLINE_PLACEHOLDERS,
         warehouse=warehouse,
+        identifier_options={},
     )
     return inline_params_for_dialect(
         rendered.sql, rendered.params, INLINE_PLACEHOLDERS, escaping=warehouse
@@ -414,12 +434,15 @@ class TestDateExprSpelling:
         template = "SELECT 1 WHERE {{ filter_date_range('ts', v) }}"
         value = {"v": ["2024-01-01", "2024-01-31"]}
         with pytest.raises(NotImplementedError, match="warehouse"):
-            render_parameterized(template, value, dialect=INLINE_PLACEHOLDERS)
+            render_parameterized(
+                template, value, dialect=INLINE_PLACEHOLDERS, identifier_options={}
+            )
         rendered = render_parameterized(
             template,
             value,
             dialect=INLINE_PLACEHOLDERS,
             warehouse=get_dialect("sqlite"),
+            identifier_options={},
         )
         assert "DATE(ts) BETWEEN" in rendered.sql
 
@@ -463,6 +486,7 @@ class TestDuckDB:
             case.template(column),
             {"v": case.bound_value()},
             dialect=get_dialect("duckdb"),
+            identifier_options={},
         )
         rows = duck.execute(rendered.sql, rendered.params).fetchall()
         assert {r[0] for r in rows} == case.expect

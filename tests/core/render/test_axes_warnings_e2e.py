@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -122,10 +121,9 @@ width: 300
 
 def _codes(case: str) -> set[str]:
     yaml, rows = _BOARDS[case]
-    result = compile(_QUERY + yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    board_text = _QUERY + yaml
+    run = Run(board_text, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     return {w.code for w in rendered.warnings}
 
 
@@ -186,10 +184,9 @@ width: 600
 
 def _title_warnings(case: str) -> set[str]:
     yaml, rows = _FACETED[case]
-    result = compile(_QUERY + yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    board_text = _QUERY + yaml
+    run = Run(board_text, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     return {
         w.message for w in rendered.warnings if w.code == "WARN-AXIS-TITLE-TRUNCATED"
     }

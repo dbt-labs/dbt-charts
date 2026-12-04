@@ -1,6 +1,6 @@
 //! The style facts a drawn cartesian chart needs beyond its data: its frame, single-series fill
-//! and walked legend, derived from the placement's styles as production's style finalization does
-//! (`merge_chart_style`, `_canvases`, `_effective_single_series_fill`, `get_chart_content_height`).
+//! and walked legend, derived from the placement's styles as the engine's style finalization does
+//! (`merge_chart_style`, `get_chart_content_height`).
 //! What a tier sets that no walk reads yet is refused by name.
 //!
 //! Derived per placement for a bar, line or scatter:
@@ -12,12 +12,11 @@
 //! - The title and legend are the board's total with the leaves `style/title.rs` and
 //!   `style/legend.rs` walk (`walked_title`, `walked_legend`), every leaf of each slot.
 //! - The single-series fill and the canvas read the chart's own tier alone (`own`), never the
-//!   family's, as production does: `_effective_single_series_fill` takes the primary mark's paint, then
+//!   family's: the single-series fill takes the primary mark's paint, then
 //!   the chart's own palette, then the board palette's first stop for a chart with layers, else
 //!   the own or board single-series ink at the rhythm slot.
 //!
-//! `engine`'s `tests/it/derived.rs` replays `derived_production.json`, recorded from
-//! production's style finalization.
+//! `engine`'s `tests/it/derived.rs` replays `derived_recording.json`, the derivation's answers per chart.
 
 use board_model::board::BoardBody;
 use board_model::chart::Chart;
@@ -77,7 +76,7 @@ fn holds(node: &serde_json::Value, ink: &str) -> bool {
     }
 }
 
-/// `_with_color_tokens`: a palette token (`chrome[3]`, `single_series[0]`) is its hex against the scope's total style; any other
+/// A palette token (`chrome[3]`, `single_series[0]`) is its hex against the scope's total style; any other
 /// value stands. `bare_role` also resolves a bare theme role (`ink`), which an axis `color` reads and a basemap slot does not.
 /// A token no palette resolves is `ERR-COLOR-TOKEN` at `scope`.
 pub fn resolve_color_token(style: &Style, value: &str, scope: &str, bare_role: bool) -> Result<String, Diagnostic> {
@@ -90,7 +89,7 @@ pub fn resolve_color_token(style: &Style, value: &str, scope: &str, bare_role: b
 }
 
 /// One placement of a cartesian chart: the chart, the bodies from the root to the one that places
-/// it (the last), its folded family style, its own tier alone (the only one production reads for
+/// it (the last), its folded family style, its own tier alone (the only one the engine reads for
 /// the fill and the canvas) and its place in the single-series rhythm.
 pub struct Placed<'a> {
     pub chart: &'a Chart,
@@ -99,7 +98,7 @@ pub struct Placed<'a> {
     pub own: &'a StylePatch,
     pub scope: &'a Resolved<Style>,
     pub rhythm_slot: Option<u32>,
-    /// The chart's `Chart.id`: the name production writes in its errors, which for an inline
+    /// The chart's `Chart.id`: the name the engine writes in its errors, which for an inline
     /// chart is not its position.
     pub public_id: &'a str,
     /// The board's chart styles: the queries a chart's text reads.
@@ -133,7 +132,7 @@ pub struct DerivedChart {
     pub legend: LegendStyle,
     /// `key.visible`: false hides the legend however it is styled.
     pub key_visible: bool,
-    /// Whether production paints a box behind the legend: it has a border, or a background other than the chart's canvas.
+    /// Whether the engine paints a box behind the legend: it has a border, or a background other than the chart's canvas.
     pub legend_boxed: bool,
     /// The author's `key.type` is `direct` on a family that can draw it, hidden key or not (`Placed::typed_asks`).
     pub asked_endpoints: bool,
@@ -178,7 +177,7 @@ impl<'a> Placed<'a> {
         self.chain.last().copied().ok_or_else(|| diag::err_internal("a placement has a placing body"))
     }
 
-    /// A layer's family marks (`_resolve_one_layer`): the chart's own, with the layer's own `style.marks` laid over
+    /// A layer's family marks: the chart's own, with the layer's own `style.marks` laid over
     /// them in the chart's scope (its color tokens resolve there, and its `theme.background` is the chart's canvas, as
     /// `with_canvas_tokens` substitutes a layer's style) where it authors one. `lay` puts the layer's marks at its
     /// family's slot of a style patch, `read` takes them back out of the resolved style.
@@ -356,7 +355,7 @@ impl<'a> Placed<'a> {
         names
     }
 
-    /// Where the chart's own tier and its family's author `slot`, as production names them when a named font in it is unknown.
+    /// Where the chart's own tier and its family's author `slot` names them when a named font in it is unknown.
     fn slot_paths(&self, slot: &str) -> (String, String) {
         (format!("charts.{}.style.{slot}", self.public_id), format!("style.charts.{}.{slot}", crate::board::family(self.chart)))
     }
@@ -365,7 +364,7 @@ impl<'a> Placed<'a> {
         &self.scope.total
     }
 
-    /// The board ink production's `board.py` keeps: a hex `roles.ink` only where a leaf outside `roles` and
+    /// The board ink the engine's `board.py` keeps: a hex `roles.ink` only where a leaf outside `roles` and
     /// `palettes` (the `charts` leaves included) holds it, so a hex that only a palette carries is derived
     /// like any other color. Every `ensure_readable_ink`, `label_ink` and `mark_ink` exemption reads this.
     pub fn ink(&self) -> Option<&'a str> {
@@ -450,12 +449,12 @@ impl<'a> Placed<'a> {
         board_model::palette::canvas_over(own, self.card_authored().then_some(scope.charts.background.as_str()), &chain, &self.styles.theme_background).map_err(diag::err_internal)
     }
 
-    /// `card_authored` (`board.py:_build_chart_style_context`): some layer of this lineage wrote `charts.background`.
+    /// `card_authored`: some layer of this lineage wrote `charts.background`.
     fn card_authored(&self) -> bool {
         self.scope.authored(|patch| &patch.charts.background)
     }
 
-    /// The card fill the chart's marks root paints (`chart_context.py`'s `card_fill`): the chart's own
+    /// The card fill the chart's marks root paints (`card_fill`): the chart's own
     /// background, else the card fill `charts.background`, which is clear where the chart sits in a
     /// scope that paints none (a `cols` row). A translucent fill nobody authored is the board
     /// background's echo, which the board already paints: `transparent`.
@@ -469,7 +468,7 @@ impl<'a> Placed<'a> {
         Ok(if echo { CardFill { rgba: (0.0, 0.0, 0.0, 0.0), text: "transparent".to_string() } } else { CardFill { rgba, text: card.to_string() } })
     }
 
-    /// `_effective_single_series_fill`. It reads the chart's own tier alone: its primary mark's paint,
+    /// The single-series fill. It reads the chart's own tier alone: its primary mark's paint,
     /// else its own categorical palette's first stop; then a chart with layers takes the board
     /// categorical palette's first stop, and one without takes its own `single_series_palette`
     /// or the board's at the chart's rhythm slot. A family's or the board's `color` is not
@@ -478,7 +477,7 @@ impl<'a> Placed<'a> {
         color::parse_css_color(&self.single_series_ink()?).map_err(diag::err_internal)
     }
 
-    /// [`Self::single_series_fill`] as authored: the text production's `series_fill` carries.
+    /// [`Self::single_series_fill`] as authored: the text the engine's `series_fill` carries.
     pub fn single_series_ink(&self) -> Result<String, Diagnostic> {
         self.single_ink(|| self.rhythm_slot.ok_or_else(|| diag::err_internal("normalize gives every single-ink chart a rhythm slot")))
     }
@@ -543,7 +542,7 @@ impl<'a> Placed<'a> {
             Chart::Scatter(c) => !c.layers.is_empty(),
             _ => false,
         };
-        // `auto` reads as unset (`_primary_mark_paint`).
+        // `auto` reads as unset.
         let paint = match paint {
             Some(Engine::Value(color)) => Some(color),
             Some(Engine::Rule(_)) | None => None,
@@ -579,7 +578,7 @@ impl<'a> Placed<'a> {
         };
         if let Tri::Value(own) = categorical {
             if let Some(palette) = &own.palette {
-                // An empty authored palette names no stop, as in production's `if chart_palette:`.
+                // An empty authored palette names no stop, as in the engine's `if chart_palette:`.
                 if let Some(first) = colors(palette)?.first() {
                     return parse(first);
                 }

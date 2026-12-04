@@ -1,4 +1,4 @@
-//! `chart/authored/_annotation.py` and `_annotations.py`: rules, bands, notes and trends drawn over
+//! Rules, bands, notes and trends drawn over
 //! the plot, the chart `sort:` and the donut `total:`.
 //!
 //! An anchor is a literal in the axis column's type, a range, or a call from a closed function set

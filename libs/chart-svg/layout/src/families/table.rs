@@ -4,12 +4,11 @@
 //! [`TableDecisions`] a final pass freezes), `draw` places the nodes and the pagers.
 //!
 //! The rules are `chart-renderer/src/families/table/layout.rs`'s (`lay_out`,
-//! `calculate_column_layout_port`, `column_inputs`, `wrapped_headers`), themselves the port of
-//! production's `calculate_column_layout` and `_render_table_svg_core`, cited at each law. The
+//! `calculate_column_layout_port`, `column_inputs`, `wrapped_headers`), cited at each law. The
 //! table's root `<svg>` is part of the DOM contract and is emitted here. A table that needs a law
 //! this slice does not port is refused by name.
 //!
-//! `plan` is the columns' widths at a width (production's `calculate_column_layout`: p95 demand and word
+//! `plan` is the columns' widths at a width (p95 demand and word
 //! floor per column, compact columns at their natural width, text columns sharing the rest,
 //! cluster-equalized and floored), the one-step fit cascade (padding to half, at least 6), every row's
 //! place and the table's height; the widths are the raw advances of
@@ -67,7 +66,7 @@ const SUFFIX_GAP: f64 = 3.0;
 /// width its demand reckons with when the column authors none and its mark is no bar.
 const SPARK_LANE_MIN_WIDTH: f64 = 16.0;
 const SPARK_LANE_AUTO_WIDTH: f64 = 64.0;
-/// The face the decimal pad's units compose from (`font_measure.py:_measurer_for_composition`): the numeral family's own
+/// The face the decimal pad's units compose from: the numeral family's own
 /// vendored cut, which is Source Serif 4 for a serif numeral and dbt Sans Tabular otherwise.
 fn pad_family(numeral: &str) -> &'static str {
     if numeral.contains("Source Serif") {
@@ -78,7 +77,7 @@ fn pad_family(numeral: &str) -> &'static str {
 
 /// common.rs:`TAB_STYLE`: the numeral face's tabular, lining figures.
 const TAB_STYLE: &str = "font-variant-numeric: tabular-nums lining-nums; font-feature-settings: 'tnum' 1, 'lnum' 1;";
-/// table.rs:`PAGINATION_GROW_CAP` (`_PAGINATION_GROW_CAP`): rows past `page_rows` that still draw on one page.
+/// table.rs:`PAGINATION_GROW_CAP` : rows past `page_rows` that still draw on one page.
 const PAGINATION_GROW_CAP: usize = 2;
 /// The most rows a table draws into the page: a live one pre-draws every row (about 4 KB each at a dozen columns) for the
 /// page to sort and filter in place, and a scrolling one scrolls them. A longer table pages through its variable.
@@ -200,9 +199,9 @@ impl TableFaces {
     /// the table's font color, or the column defaults' (bind.rs:`bind_drawn`); the header's weight is the header font's.
     ///
     /// `title` and `subtitle` are the authored texts and `width` the chart's outer width, which picks the title's
-    /// tier (table.py:`title_band`'s `style.title_font`, typography.py:`chart_title_spec`).
+    /// tier (`title_band`'s `style.title_font`, `chart_title_spec`).
     pub fn of(style: &TableChartStyle, placed: &Style, title: Option<&str>, subtitle: Option<&str>, width: f64, pins: &FacePins) -> Result<Self, Diagnostic> {
-        // bind.rs:`bind_drawn`: the font's own color passes as written, and production paints an
+        // bind.rs:`bind_drawn`: the font's own color passes as written, and an
         // empty ink as `fill=""`, which is no color.
         // bind.rs:`bind_drawn`: `column_defaults.font.color` replaces the font's, and a header with no color of its own
         // takes it (bind refuses every color that names a query column, which is per-row paint rather than an ink).
@@ -394,7 +393,7 @@ struct Plan {
     pool: Option<Pool>,
     /// The page runtime is on: the table embeds no script, and the host binds its controls.
     runtime: bool,
-    /// The rows `page_rows` asked a page or viewport to show when the slot holds fewer (`drawn`, `requested`), which production warns about.
+    /// The rows `page_rows` asked a page or viewport to show when the slot holds fewer (`drawn`, `requested`), which the table warns about.
     squeezed: Option<(usize, usize)>,
     /// Where the scroll panes end: a scrolling body's viewport, else the canvas's rows and the gap its
     /// pages hold (layout.rs:`lay_out`'s `body_bottom`).
@@ -517,7 +516,7 @@ fn measure_lane(column: &TableColumn, measure: &Measurer, font_size: f64, date_c
         let glyph_width = |cell: &TableCell| paint.glyph.as_deref().map_or(Ok(0.0), |text| advance(cell, text));
         match cell {
             TableCell::Number(number) => {
-                // Production strips an ASCII hyphen, which no formatter emits: the minus sign stays measured.
+                // An ASCII hyphen is stripped, though no formatter emits one: the minus sign stays measured.
                 let text = measure.digits(number);
                 let unsigned = text.trim_start_matches('-');
                 let measured = advance(cell, unsigned)?;
@@ -597,7 +596,7 @@ fn lane_positions(x: f64, width: f64, pad: f64, (digits, prefix, suffix): (f64, 
 impl Plan {
     /// A titled table's (ascent, tail) in its `cols` row's title band (layout.rs:`title_geometry`): the
     /// baseline below the table's top, and the body's top below the baseline. A table with only a subtitle has
-    /// none: it takes no shift and adds nothing to the row (`title_band.py:106`, title_shift.rs:`chart_title_metrics`).
+    /// none: it takes no shift and adds nothing to the row (title_shift.rs:`chart_title_metrics`).
     fn title_metrics(&self) -> Option<(f64, f64)> {
         self.titled.then_some((self.outer + self.title_baseline, self.title_height - self.title_baseline))
     }
@@ -666,8 +665,8 @@ impl Family for TableCard<'_> {
     /// The table at the constraints' width. The natural pass sizes its page or viewport at `page_rows`; with no frozen
     /// decisions a `Fill` height sizes them to the slot it leaves the rows (`visible_rows`), and with them the final pass
     /// keeps the natural pass's page and rows, whatever the slot: a pinned table is then its `Fill` height, any other its
-    /// content (no padding). With pagination on, a `Fill` below `min_height` is drawn pinned to the slot, as production
-    /// draws an authored `height:`. The `band` is the `cols` row's title shift; the `align` is honored in none of its
+    /// content (no padding). With pagination on, a `Fill` below `min_height` is drawn pinned to the slot, as an authored
+    /// `height:` is. The `band` is the `cols` row's title shift; the `align` is honored in none of its
     /// fields. The pagers are built here, once, and not in the measuring plan.
     fn layout(&self, c: &Constraints<TableDecisions>, book: &FontBook) -> Result<Layout<TableDecisions>, Diagnostic> {
         c.align.refuse_unhonored("a table")?;
@@ -677,8 +676,8 @@ impl Family for TableCard<'_> {
         };
         let (planned, decisions) = plan(self, book, c.width, slot, c.band.unwrap_or_default(), c.frozen.as_ref())?;
         // A table over no rows draws its "No results" body at its own height, whatever the slot: the board refuses a slot
-        // shorter than it. A slot below `min_height` is not refused either: production pins the table to an authored
-        // `height:` and clips its one-row page, which the board's cell holds the table to. Decisions frozen at a taller
+        // shorter than it. A slot below `min_height` is not refused either: an authored
+        // `height:` pins the table and clips its one-row page, which the board's cell holds the table to. Decisions frozen at a taller
         // natural pass cannot squeeze into a slot below the height they draw at.
         if let (Some(slot), Some(_), None) = (slot, &c.frozen, &planned.empty) {
             if planned.height > slot + TOLERANCE {
@@ -719,10 +718,10 @@ fn paint_family(family: &str) -> String {
 
 struct Measurer<'a> {
     book: &'a FontBook,
-    /// The family production measures a face in (`measure::stand_in_family`).
+    /// The family a face is measured in (`measure::stand_in_family`).
     body: String,
     header: String,
-    /// The numeral stack as production measures it: its first entry's own face (layout.rs:`tab_measure_family`), not Inter's stand-in.
+    /// The numeral stack as it is measured: its first entry's own face (layout.rs:`tab_measure_family`), not Inter's stand-in.
     numeral: String,
     /// The decimal reservation's digit and mark units, composed from the numeral face when a number cell is padded.
     pad_units: Option<(String, String)>,
@@ -734,7 +733,7 @@ impl<'a> Measurer<'a> {
         let padded = card.table.columns.iter().flat_map(|column| &column.cells).any(|cell| matches!(cell, TableCell::Number(number) if number.pad.missing > 0));
         let pad_units = if padded {
             let family = pad_family(&faces.numeral.family);
-            Some(measure::reservation::compose_decimal_units(&book.production_measurer(family),
+            Some(measure::reservation::compose_decimal_units(&book.stack_measurer(family),
                     family).map_err(diag::err_internal)?)
         } else {
             None
@@ -780,7 +779,7 @@ impl Measurer<'_> {
     }
 }
 
-/// layout.rs:`count_cut`: one cut cell counted against column `name`, keeping columns in first-cut order: production's warning
+/// layout.rs:`count_cut`: one cut cell counted against column `name`, keeping columns in first-cut order: the warning
 /// lists them in the order its sink recorded them.
 pub fn count_cut(truncations: &std::cell::RefCell<Vec<(String, usize)>>, name: &str) {
     let mut counted = truncations.borrow_mut();
@@ -791,7 +790,7 @@ pub fn count_cut(truncations: &std::cell::RefCell<Vec<(String, usize)>>, name: &
 }
 
 /// layout.rs:`cut_cell`: `text` cut with an ellipsis to `content` (the column's content area less the glyph run), whitespace normalization
-/// alone counting as a cut as in production's `display_value != pre_trunc`; a cut counts against `counted`'s column, when there is one.
+/// alone counting as a cut (`display_value != pre_trunc`); a cut counts against `counted`'s column, when there is one.
 pub fn cut_cell(text: &str, content: f64, font_size: f64, measurer: &measure::fonts::FontMeasurer, counted: Option<(&std::cell::RefCell<Vec<(String, usize)>>, &str)>) -> String {
     let cut = measure::fonts::truncate_text_precise(text, content, font_size, measurer, true, true);
     if let (true, Some((truncations, name))) = (cut != text, counted) {
@@ -806,7 +805,8 @@ pub fn truncation_warning(chart_id: &str, truncations: &[(String, usize)]) -> Op
         return None;
     }
     let fields: Vec<&str> = truncations.iter().map(|(name, _)| name.as_str()).collect();
-    Some(diag::warn_table_text_truncated(chart_id, fields.join(", "), truncations.iter().map(|(_, count)| count).sum::<usize>()))
+    let columns: Vec<serde_json::Value> = truncations.iter().map(|(name, count)| serde_json::json!([name, count])).collect();
+    Some(diag::warn_table_text_truncated(chart_id, fields.join(", "), truncations.iter().map(|(_, count)| count).sum::<usize>()).with_sink_param("columns", serde_json::Value::Array(columns)))
 }
 
 /// A number's digits followed by its decimal reservation (`decimal_pad_for`'s pad).
@@ -820,7 +820,7 @@ fn padded_digits(number: &NumberCell, units: Option<&(String, String)>) -> Strin
 /// One column's inputs to the allocator.
 #[derive(Clone)]
 struct Column {
-    /// The source column's name, which orders what production sums by.
+    /// The source column's name, which orders what is summed.
     name: String,
     /// The p95 of the cells' widths plus both paddings (`measure::column_demand_of`).
     demand: f64,
@@ -922,7 +922,7 @@ fn natural_widths(columns: &[Column], headroom: f64, pad: f64) -> Vec<Natural> {
     natural_auto_widths(&inputs, headroom, pad)
 }
 
-/// What a board with no authored width hugs the table to (`_make_chart_width_measurer`): the width its columns need
+/// What a board with no authored width hugs the table to: the width its columns need
 /// and the narrowest that breaks no word, both with the scrollbar's band, the preferred one no narrower than the pager
 /// of a table that pages. A table past its page size that scrolls draws no pager band. `width::hug` is the law; this
 /// reads the bound table and its style for it, in the measure `plan` allocates with.
@@ -1230,9 +1230,8 @@ fn scroll_plan(card: &TableCard, measure: &Measurer, inputs: &[Column], pins: &[
 }
 
 /// layout.rs:`calculate_column_layout_port`'s `has_room`: what the pins leave of the budget, never negative, covers
-/// every auto column's natural width. It is compared as production compares it, not as a sum against the width,
-/// which differs by one float rounding step at the boundary. The sums run in authored order where production's
-/// run in column-name order, so they can still differ in the last bit between the two orders.
+/// every auto column's natural width. It is compared as the remainder the pins leave, not as a sum against the width,
+/// which differs by one float rounding step at the boundary.
 fn has_room(table_width: f64, pinned: f64, natural_total: f64) -> bool {
     (table_width - pinned).max(0.0) >= natural_total
 }
@@ -1282,11 +1281,11 @@ pub struct BandGeometry {
     pub height: f64,
 }
 
-/// table.py:`compute_table_title_block_layout` (layout.rs:`title_band`): the title's first baseline is `title_ascent` of its size
+/// `compute_table_title_block_layout` (layout.rs:`title_band`): the title's first baseline is `title_ascent` of its size
 /// (`title_size`, which a table with no title still has) and each further line is `int(size) + 2` below, its area runs a half
 /// em under the last baseline plus 8, floored. A subtitle leads when there is no title (its baseline is `title_ascent` of its own
-/// size); under a title it sits `title_subtitle_gap` plus its own ascent below the title's descent
-/// (`_subtitle_baseline_below_title`), each further line `size + 2` below. Its area runs a half em under its last baseline
+/// size); under a title it sits `title_subtitle_gap` plus its own ascent below the title's descent,
+/// each further line `size + 2` below. Its area runs a half em under its last baseline
 /// plus 8; the band is that area, floored, when it leads, else the tallest of the title's area, `title_row.height` and the
 /// subtitle's, each floored. A `cols` row's shift moves the title and its subtitle down `title_dy`, the subtitle's rounded afresh
 /// from the moved title baseline, and grows the band by `body_dy`.
@@ -1306,7 +1305,7 @@ pub fn band_geometry(title_size: f64, title: Option<usize>, subtitle: Option<Ban
 }
 
 /// layout.rs:`title_band`: each text wrapped by its overflow mode to `int(width - 2 * outer_padding)` (`compute_title_limit`)
-/// in the face production measures it in, then laid out by [`band_geometry`]. Zero without either.
+/// in the face it is measured in, then laid out by [`band_geometry`]. Zero without either.
 fn title_band(card: &TableCard, book: &FontBook, width: f64, shift: TitleShift) -> Result<TitleBand, Diagnostic> {
     band_of(card.faces, card.style, book, width, shift)
 }
@@ -1316,7 +1315,7 @@ fn band_of(faces: &TableFaces, style: &TableChartStyle, book: &FontBook, width: 
     if faces.title.is_none() && faces.subtitle.is_none() {
         return Ok(TitleBand { baseline: 0.0, subtitle_baseline: 0.0, height: 0.0, title: Lines::default(), subtitle: Lines::default() });
     }
-    // layout.rs:`wrap_title`: the lines production's pre-pass (`prepare_title_text`) draws: the text cut in raw advances, the shaped ones Vega
+    // layout.rs:`wrap_title`: the lines drawn: the text cut in raw advances, the shaped ones Vega
     // measures with being a different width, and the title at its whole-pixel size; falling back to the text when it has no words
     // (`splitlines() or [text]`).
     let limit = (width - 2.0 * style.outer_padding.trunc()).trunc();
@@ -1393,7 +1392,7 @@ fn cut_filters(
     })
 }
 
-/// The title band of a table that failed to bind, as production bands its error card (`table_title_geometry`): the first baseline's
+/// The title band of a table that failed to bind: the first baseline's
 /// distance below the table's top and the height from that baseline down to the header, subtitle included. `None` without a title.
 pub fn failed_title_metrics(faces: &TableFaces, style: &TableChartStyle, book: &FontBook, width: f64) -> Result<Option<TitleMetrics>, Diagnostic> {
     if faces.title.is_none() {
@@ -1711,7 +1710,7 @@ pub struct ScrollView {
     pub max_y: f64,
 }
 
-/// layout.rs:`lay_out`'s `scroll_half`, `viewport_h` and `max_y`, in production's operation order (a fractional row height
+/// layout.rs:`lay_out`'s `scroll_half`, `viewport_h` and `max_y`, in this operation order (a fractional row height
 /// prints through `num_full`, so a reordered sum can change the last bit). `roles` and `data_heights` are the data rows' only;
 /// `pinned_h` is the pinned summary rows' height and `rows_top` where the rows start, which the viewport's bottom is read off.
 pub fn scroll_view(roles: &[RowRole], data_heights: &[f64], unit: f64, shown: usize, (pinned_h, rows_top): (f64, f64)) -> ScrollView {
@@ -1741,7 +1740,7 @@ pub fn scroll_row_ends(roles: &[RowRole], row_heights: &[f64], unit: f64) -> Vec
 /// alone has no page to count, which fails the chart.
 pub fn viewport_page_rows(ranks: &[usize], shown: usize) -> Result<usize, Diagnostic> {
     match ranks[shown] - ranks[0] {
-        0 => Err(Diagnostic::refused("table: the scrolling viewport shows no data row, only summary rows; give the table a taller slot")),
+        0 => Err(diag::err_chart_slot_too_small("the table's scrolling viewport shows no data row, only summary rows")),
         rows => Ok(rows),
     }
 }
@@ -1795,8 +1794,8 @@ fn fit_overflow(card: &TableCard, measure: &Measurer, (pad, size): (f64, Type), 
 }
 
 /// The table at `width`: its columns sized, its rows and header placed, and every leaf this slice
-/// does not draw refused. `book` measures as production does (`measure::stand_in_family`, raw
-/// advances). `slot` is the height the table's cell leaves it, which sizes a table whose rows outnumber a page.
+/// does not draw refused. `book` measures in `measure::stand_in_family`, raw
+/// advances. `slot` is the height the table's cell leaves it, which sizes a table whose rows outnumber a page.
 /// `decided` is a natural pass's decisions: the columns' widths and the page and row decisions are taken from it, never
 /// decided again over `slot`.
 fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift: TitleShift, decided: Option<&TableDecisions>) -> Result<(Plan, TableDecisions), Diagnostic> {
@@ -1825,9 +1824,9 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     if let Some(reason) = reason {
         return Err(diag::err_table_freeze_invalid(card.cell.map_or("", |cell| cell.id), reason));
     }
-    // layout.rs:`lay_out`: production's own refusal of a slot with no width to share.
+    // layout.rs:`lay_out`: a slot with no width to share is refused.
     if table_width <= 0.0 {
-        return Err(Diagnostic::refused(format!("table: available width ({table_width:.1}px) too small to allocate columns")));
+        return Err(diag::err_chart_slot_too_small(format!("the table's available width ({table_width:.1}px) is too small to allocate columns")));
     }
     let faces = card.faces;
     let measure = Measurer::of(card, book)?;
@@ -1898,8 +1897,8 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     };
     // layout.rs:`wrapped_headers` and the wrap pass: a header or cell wider than the column's content
     // area takes another line, and the row grows.
-    let header_measurer = book.production_measurer(&measure.header);
-    let body_measurer = book.production_measurer(&measure.body);
+    let header_measurer = book.stack_measurer(&measure.header);
+    let body_measurer = book.stack_measurer(&measure.body);
     let wrap = |measurer: &measure::fonts::FontMeasurer, text: &str, width: f64, size: f64| measure::fit::fit_with(text, width, size, measurer, None).lines;
     let chart_id = card.cell.map(|cell| cell.id);
     let mut header_lines: Vec<Lines> = Vec::new();
@@ -2013,7 +2012,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
                 Some((spark, lane)) => {
                     let free = w - 2.0 * pad - measured.value_width() - lane.gap;
                     if free < SPARK_LANE_MIN_WIDTH || spark.width.is_some_and(|width| width > free) {
-                        return Err(Diagnostic::refused(format!("table: column '{}' leaves {free:.0}px for its spark lane beside the value; the lane needs {:.0}px. Widen the column or drop spark.value.", column.key, spark.width.unwrap_or(SPARK_LANE_MIN_WIDTH))));
+                        return Err(diag::err_chart_slot_too_small(format!("table column '{}' leaves {free:.0}px for its spark lane beside the value; the lane needs {:.0}px (widen the column or drop spark.value)", column.key, spark.width.unwrap_or(SPARK_LANE_MIN_WIDTH))));
                     }
                     let lane_w = measured.value_width() + 2.0 * pad;
                     let mark_x = if lane.right { x + pad } else { x + lane_w - pad + lane.gap };
@@ -2090,7 +2089,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
         None => visible_rows(&style.pagination, &row_heights, available, runtime, band, if style.max_lines.wraps() || lists.grows_rows() { PageLaw::Heights } else { PageLaw::Uniform(row_height) }),
     };
     if let Some(squeezed) = visible.row_height {
-        // The rows and everything placed from them are rebuilt at the squeezed height, as production rebinds `row_height`.
+        // The rows and everything placed from them are rebuilt at the squeezed height.
         row_height = squeezed;
         row_heights = vec![squeezed; n_rows];
         header_gap = if style.header.visible { (squeezed * 0.25).floor() } else { 0.0 };
@@ -2195,7 +2194,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
         }
         _ => None,
     };
-    // layout.rs:`lay_out`, after the freeze check: the per-column header rule loop walks the synthetic row-number column too, which production's renderer refuses.
+    // layout.rs:`lay_out`, after the freeze check: the per-column header rule loop walks the synthetic row-number column too, which is refused.
     if style.header.divider.divider.visible && !style.header.divider.continuous && style.row_numbers.visible {
         return Err(Diagnostic::refused("table: style.header.divider.continuous: false with style.row_numbers.visible: true is not supported".to_string()));
     }
@@ -2303,7 +2302,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
 
 /// layout.rs:`emit_divider_segment`. A solid line is a `<rect>` of whole-pixel coverage.
 fn divider(x1: f64, x2: f64, y: f64, thickness: f64, rule: &DividerStyle, class: Option<&str>) -> Result<Node, Diagnostic> {
-    // Production paints a divider's color as written; only the ones it would reject are refused.
+    // A divider's color paints as written; only the ones it would reject are refused.
     let color = rule.color.as_str();
     sanitize_color(Some(color))?;
     // layout.rs:`emit_divider_segment`: a solid divider is a rect, whose whole-pixel y and height cover exact pixels at any scale;
@@ -2329,7 +2328,7 @@ pub struct BandFace<'a> {
 /// level, outermost first from `top` (level k at `top + row_height * k`), each `width` wide from `x` and filled as the leaf
 /// header is. For each `(label, first, count)` span a label is centered over columns `first..first + count` (`columns` are
 /// `(x, width)`) at `label_offset` below the row's middle, with a one-pixel rule along its bottom edge inset by `pad`. The rule
-/// is `_render_header_group_rows`' own fixed line: it follows neither the header divider's `visible` nor its width, and is
+/// is a fixed line: it follows neither the header divider's `visible` nor its width, and is
 /// the header's ink. A span no wider than `pad` draws no rule.
 pub fn header_bands<'a, L: IntoIterator<Item = (&'a str, usize, usize)>>(face: &BandFace, (x, top, width, row_height): (f64, f64, f64, f64), pad: f64, label_offset: f64, columns: &[(f64, f64)], levels: impl IntoIterator<Item = L>) -> Vec<Node> {
     let mut nodes = Vec::new();
@@ -2514,8 +2513,8 @@ fn lane_cell(cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>
     Ok(Node::new(Role::Label, attrs, scene::Shape::Text { at: (x, y), bounds: None, runs }))
 }
 
-/// The board's font color as a linked cell and a row band paint it: production requires one and refuses a color that
-/// is no hex.
+/// The board's font color as a linked cell and a row band paint it: one is required and a color that
+/// is no hex is refused.
 fn link_ink(color: &str) -> Result<String, Diagnostic> {
     sanitize_color(Some(color))?.ok_or_else(|| diag::err_internal("the board's root font color is empty after the theme cascade"))
 }
@@ -2566,9 +2565,9 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
     let (body_family, header_family) = (paint_family(&faces.body.family), paint_family(&faces.header.family));
     // layout.rs:`cut_cell`: a numeral-face cell is cut to its column's content area by the body face's advance, and each cut counts
     // against its column for WARN-TABLE-TEXT-TRUNCATED, in first-cut order.
-    let cutter = book.production_measurer(measure::stand_in_family(&body_family));
+    let cutter = book.stack_measurer(measure::stand_in_family(&body_family));
     let cuts: std::cell::RefCell<Vec<(String, usize)>> = std::cell::RefCell::new(Vec::new());
-    // `width` is the content area less the glyph run, as production's `cut_cell` passes it.
+    // `width` is the content area less the glyph run, as `cut_cell` takes it.
     let cut_to = |key: &str, width: f64, text: &str| cut_cell(text, width, plan.font_size, &cutter, Some((&cuts, key)));
     // layout.rs:`TableBody::overruns`: a list's value is cut only when it is wider than the column's content area.
     let stand_in = measure::stand_in_family(&body_family);
@@ -2579,7 +2578,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
     let header_weight = faces.header.weight.attr();
     let mut header = Vec::new();
     if plan.band_rows > 0 {
-        let header_measurer = book.production_measurer(measure::stand_in_family(&header_family));
+        let header_measurer = book.stack_measurer(measure::stand_in_family(&header_family));
         let label_offset = measure::centered_baseline_offset(&header_measurer, plan.header_size.trunc());
         let band_face = BandFace { fill: header_fill.as_deref(), ink: header_ink, family: &header_family, weight: &header_weight, size: plan.header_size };
         let levels = card.table.header_spans.iter().map(|level| level.iter().map(|span| (span.label.as_str(), span.first, span.columns)));
@@ -2652,7 +2651,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
     let corner: Vec<Node> = header.iter().cloned().chain(labels.drain(..pinned)).collect();
     header.extend(labels);
     let stripe = style.row.stripe.as_ref().and_then(|s| s.color.as_ref()).map(|c| c.as_str());
-    // Production validates the stripe's color and paints it as written (bind.rs:`bind_drawn`).
+    // The stripe's color is validated and paints as written (bind.rs:`bind_drawn`).
     stripe.map(|color| sanitize_color(Some(color))).transpose()?;
     let row_rule = &style.row.divider.divider;
     let n_rows = card.table.rows();
@@ -3356,7 +3355,7 @@ fn page_pagers(card: &TableCard, book: &FontBook, id: &str, per_page: usize, (ro
 
 /// layout.rs:`embed_table_scroll_script` and `embed_table_pagination_script`. The runtime a static export carries, which
 /// no host binds: the scroll runtime last, so every node it binds as it mounts is already parsed. Both scripts are pinned
-/// byte-equal to production's copies by `tests/test_table_pagination_asset.py`; a host that ships the page runtime has none embedded.
+/// byte-equal to dbt-charts's copies by `tests/test_table_pagination_asset.py`; a host that ships the page runtime has none embedded.
 fn script(source: String) -> Node {
     Node::new(Role::Chrome, Attrs::new().quick("type", "text/javascript"), scene::Shape::Script(source))
 }
@@ -3375,7 +3374,7 @@ pub fn table_pagination_script() -> String {
 
 /// Remove every `/*{# ... #}*/`-fenced comment from JavaScript source, port of `comment_stripping.strip_js_comments`.
 /// Replaces each fenced span with a single space so adjacent tokens never merge. A plain scan (find the literal
-/// `/*{#` marker, then its matching `#}*/` close) is exactly as correct as production's own non-greedy regex here:
+/// `/*{#` marker, then its matching `#}*/` close) is exactly as correct as a non-greedy regex here:
 /// the 4-character marker is not something real code contains by coincidence, so no string or regex-literal
 /// awareness is needed either way.
 pub fn strip_js_comments(source: &str) -> String {
@@ -3390,7 +3389,7 @@ pub fn strip_js_comments(source: &str) -> String {
                 rest = &after_marker[end + 4..];
             }
             None => {
-                // An unterminated fence: production's DOTALL regex would never match without a close either, so the
+                // An unterminated fence: a DOTALL regex would never match without a close either, so the
                 // marker (and everything after) passes through untouched.
                 out.push_str(&rest[start..]);
                 rest = "";
@@ -3462,7 +3461,7 @@ fn title_text(attrs: Attrs, at: (f64, f64), step: f64, lines: &[String], tooltip
     }
 }
 
-/// svg.rs:`num_full`: an integer bare, else Rust's shortest float, as production writes a scroll pane's numbers
+/// svg.rs:`num_full`: an integer bare, else Rust's shortest float, as a scroll pane's numbers are written
 /// (never Python's repr, which turns small values to exponents).
 fn num_full(v: f64) -> String {
     if v == v.trunc() && v.abs() < 1e12 {
@@ -3478,7 +3477,7 @@ mod tests {
     use board_model::primitives::LineLimit;
 
     #[test]
-    fn scroll_numbers_print_as_production_svg_writes_them() {
+    fn scroll_numbers_print_in_shortest_form() {
         assert_eq!(num_full(372.0), "372");
         assert_eq!(num_full(0.00005), "0.00005");
         assert_eq!(num_full(0.06657894736842104), "0.06657894736842104");
@@ -3521,7 +3520,7 @@ mod tests {
     /// `has_room` compares what the pins leave with the natural widths. The width, one pin and a natural total one
     /// float step above what is left: summed, they land back on the width and would pass; compared, they do not fit.
     #[test]
-    fn room_is_compared_as_production_compares_it() {
+    fn room_is_compared_as_a_remainder() {
         let (width, pinned, natural) = (91.3618075613993_f64, 29.0_f64, 62.36180756139931_f64);
         assert!(width >= pinned + natural, "the summed form agrees with the width here");
         assert!(!has_room(width, pinned, natural));

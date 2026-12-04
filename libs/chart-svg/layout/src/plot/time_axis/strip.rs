@@ -1,4 +1,4 @@
-//! Where a support table's columns stand under a time axis: production's `strip_column` and `strip_labels`
+//! Where a support table's columns stand under a time axis: `strip_column` and `strip_labels`
 //! (`line/layout.rs`). A bucket's column stands at the x of the label whose period holds it, aligned as that label is;
 //! the buckets that keep a column are the first of each label's period.
 
@@ -16,7 +16,8 @@ impl TimeAxis<'_> {
         if !by_labels && (self.grained.is_none() || self.dropped.is_some()) {
             return Ok((days.iter().map(|&day| Column::centered(self.x_of(day, width))).collect(), None));
         }
-        // A bar's bucket takes the fit-added end-point label standing on it as its period's name (production draws its last cell under it).
+        // A bar's bucket takes the fit-added end-point label standing on it as its period's name
+        // (its last cell is drawn under it).
         let named: Vec<_> = placement.labels.iter().filter(|label| !label.text.starts_with('\n') && !label.text.is_empty() && (by_labels || label.span.0 < label.span.1)).collect();
         let spans: Vec<(f64, f64)> = named.iter().map(|label| if by_labels && label.span.0 == label.span.1 { (label.span.0, f64::INFINITY) } else { label.span }).collect();
         let owners = strip_owners(&spans, &days.iter().map(|&day| Some(day)).collect::<Vec<_>>());
@@ -48,7 +49,8 @@ fn column_align(align: Align) -> ColumnAlign {
 
 impl TimeAxis<'_> {
     /// How far the shown labels' ink reaches past the left and right edges of a plot `width` wide as a padded plot's fit
-    /// counts it: each label's widest row, as production's measurer reads it and capped at the limit, aligned on its x.
+    /// counts it: each label's widest row, as the measurer reads it and capped at the limit,
+    /// aligned on its x.
     pub fn strip_overhang(&self, placement: &Placement, width: f64) -> Result<(f64, f64), Diagnostic> {
         let (mut left, mut right) = (0.0_f64, 0.0_f64);
         for label in placement.labels.iter().filter(|label| label.visible) {

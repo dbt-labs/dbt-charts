@@ -146,3 +146,15 @@ pub fn parse(name: &str) -> Option<Preset> {
     let rest = name.strip_suffix("_to_date")?;
     calendar_unit(rest).map(|u| calendar(Kind::ToDate, u))
 }
+
+/// What Python's `parse_daterange_preset` says of a name outside the grammar.
+pub fn not_a_preset(name: &str) -> String {
+    format!(
+        "daterange value must be [start, end] or a preset ({GRAMMAR}), got {}",
+        diagnostic::py_str_repr(name)
+    )
+}
+
+pub fn refusal(name: &str) -> Option<String> {
+    parse(name).is_none().then(|| not_a_preset(name))
+}

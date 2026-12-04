@@ -28,7 +28,7 @@
 //! `get_system_mono_font`, `download_google_font`, `list_cached_fonts`,
 //! `get_font_cache_dir`, `create_precise_wrapper`, `get_default_measurer` —
 //! OS-font-detection, network download, and process-cache helpers no
-//! production call path reaches (production always builds an explicit
+//! call path reaches (the Python host always builds an explicit
 //! `FontSlots` from bundled TTF paths via `dbt_charts.core.fonts`). The
 //! no-HVAR variable-font fallback (`instantiateVariableFont`, a full
 //! glyf/gvar instancer) is also not ported — `FontMeasurer::new` panics
@@ -320,7 +320,7 @@ impl FontSlot {
         FontSlot { file, weight: None, font_number: 0 }
     }
 
-    // legacy: the path-based slot of the production chart-renderer and the mdsvg CLI; the file is
+    // legacy: the path-based slot of the chart-renderer crate and the mdsvg CLI; the file is
     // read through the process-global `font_file_at` cache, and an unreadable path is an
     // unavailable measurer.
     pub fn new(path: impl Into<String>) -> Self {
@@ -692,16 +692,16 @@ pub fn weighted_advance_deltas(
     Ok(hvar_deltas_exact(hvar_data, glyphs, axis_index, location_value))
 }
 
-/// The `wght` value production instances a variable font at for a painted CSS
-/// weight (`font_measure.py:308-315` `css_weight_to_axis`, then the `int()`
-/// truncation at `:158`).
+/// The `wght` value a variable font is instanced at for a painted CSS
+/// weight (`font_measure.py` `css_weight_to_axis`, then the `int()`
+/// truncation).
 ///
-/// `Ok(None)` is production's documented fallback (`font_measure.py:157-160`):
+/// `Ok(None)` is the documented fallback (`font_measure.py`):
 /// a string that is neither a keyword nor a number (`"semibold"`) is painted by
 /// the browser at its default weight, so it is measured unweighted. Python's
 /// `float()` parses things `f64::from_str` does not (digit separators, Unicode
 /// digits and spaces); a weight using one is refused rather than guessed at the
-/// fallback. `inf` makes production's `int()` raise (`OverflowError`, not the
+/// fallback. `inf` makes Python's `int()` raise (`OverflowError`, not the
 /// `ValueError` the fallback catches), so it is an error here too.
 pub fn css_weight_axis(css_weight: &str) -> Result<Option<f32>, String> {
     let trimmed = css_weight.trim_matches(is_py_space);
@@ -727,14 +727,13 @@ pub fn css_weight_axis(css_weight: &str) -> Result<Option<f32>, String> {
     }
     if axis.is_infinite() {
         return Err(format!(
-            "font weight {css_weight:?} is infinite: production's int() raises on it \
-             (font_measure.py:158)"
+            "font weight {css_weight:?} is infinite: Python's int() raises on it"
         ));
     }
     Ok(Some(axis.trunc() as f32))
 }
 
-// legacy: the process-global cache of files read by path, for the production chart-renderer and
+// legacy: the process-global cache of files read by path, for the chart-renderer crate and
 // the path-based `FontSlot::new`. The engine and layout take a `FontBook`'s files and never reach it.
 // An unreadable path caches an empty file, whose measurers are unavailable.
 type FileCache = std::sync::Mutex<HashMap<String, std::sync::Arc<FontFile>>>;
@@ -1241,7 +1240,7 @@ mod css_weight_axis_tests {
     use super::css_weight_axis;
 
     #[test]
-    fn keywords_resolve_to_the_axis_value_production_measures_at() {
+    fn keywords_resolve_to_the_axis_value_python_measures_at() {
         for (keyword, axis) in [("normal", 400.0), ("bold", 700.0), ("bolder", 700.0), ("lighter", 300.0)] {
             assert_eq!(css_weight_axis(keyword).unwrap(), Some(axis), "{keyword}");
         }

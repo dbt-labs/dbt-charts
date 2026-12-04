@@ -1,31 +1,58 @@
 //! A layout item that names a board file (`rows: [b.yml]`) becomes the nested board that file
-//! holds, as Python's `_resolve_board_file_import` places it: the file is read anchored at the
+//! holds: the file is read anchored at the
 //! placing board's directory, its own refs anchor at its own directory, and what it declares
 //! (charts, queries, source, variables) is then an ordinary nested board's, so hoisting, ownership
 //! and tree-position ids apply to it unchanged. A board file that is a cycle, is missing, or
 //! declares charts or queries and is placed a second time, is refused by Python's code. A nested
 //! board's `extends:` is inert, as in Python: it is not folded here.
 //!
-//! A placement this pass does not read (a templated path, a markdown board, a file that does not
-//! parse or holds no content) is left a file name, and the layout facts refuse it by name.
+//! A templated path (`parts/{{ brand }}.yml`) is rendered from the declared defaults of the
+//! variables in scope, as Python's `resolve_jinja_template(strict=False)` does: the board's own and
+//! those of every enclosing board, so a path is fixed at compile time. A markdown page is read as
+//! the board its text makes, under the document style.
+//!
+//! A placement this pass does not read (a file that does not parse or holds no content) is left a
+//! file name, and the layout facts refuse it by name.
 
 use crate::external::{dir_of, External, Imports};
 use crate::hoist::HoistError;
 use crate::index::is_board_file;
+use crate::variables::Var;
 use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored, NestedBoardAuthored};
-use board_model::board::{Board, BoardBodyAuthored};
-use board_model::ids::ItemId;
+use board_model::board::{Board, BoardBodyAuthored, HtmlPolicy};
+use board_model::ids::{ChartId, ItemId};
 use diagnostic::diag;
-use model_core::{parse, Tri};
+use model_core::{parse, Spell, Tri};
 use project::ProjectPath;
+use std::collections::BTreeMap;
+
+/// The default of every variable in scope, by name: what a templated import path reads.
+pub(crate) type Defaults = BTreeMap<String, serde_json::Value>;
+
+/// `scope` with the variables a board declares added, the nearer declaration winning, as Python's
+/// `parent_variables` (a variable with no default adds nothing).
+pub(crate) fn declare<'a>(
+    scope: &Defaults,
+    variables: impl IntoIterator<Item = (&'a String, Var<'a>)>,
+) -> Defaults {
+    let mut declared = scope.clone();
+    declared.extend(
+        variables
+            .into_iter()
+            .filter_map(|(name, var)| Some((name.clone(), var.default?.spell()))),
+    );
+    declared
+}
 
 /// Replaces every board-file placement of `layout`, at any depth, with the board it names. `at` is
 /// the tree position of the board that holds `layout`, `path` its authored path, and `chain` the
-/// files being inlined, the root first.
+/// files being inlined, the root first. `scope` is the defaults of the variables the board that
+/// holds `layout` can see.
 pub(crate) fn inline(
     layout: &mut LayoutAuthored,
     at: &ItemId,
     path: &str,
+    scope: &Defaults,
     chain: &mut Vec<ProjectPath>,
     external: &External,
     imports: &mut Imports,
@@ -36,19 +63,35 @@ pub(crate) fn inline(
     };
     let mut each = |pos: ItemId, item_path: String, item: &mut LayoutItemAuthored| match item {
         LayoutItemAuthored::Chart(name) if is_board_file(name.as_str()) => {
-            if let Some(nested) = read(name.as_str(), &pos, &item_path, chain, external, imports)? {
-                if crate::board_warnings::fragmenting_body(&nested.body) {
-                    imports.prose.insert(pos.clone());
+            let written = name.as_str();
+            let rendered = template::render_import_path(written, scope).map_err(|e| {
+                HoistError::refused(diag::err_board_import_unresolved(written, e.message))
+            })?;
+            match read(&rendered, &pos, &item_path, scope, chain, external, imports)? {
+                Some(nested) => {
+                    if crate::board_warnings::fragmenting_body(&nested.body) {
+                        imports.prose.insert(pos.clone());
+                    }
+                    imports.boards.insert(pos);
+                    *item = LayoutItemAuthored::Board(nested);
                 }
-                imports.boards.insert(pos);
-                *item = LayoutItemAuthored::Board(nested);
+                // The layout facts refuse the file by the name it rendered to.
+                None if rendered != written => {
+                    *name = ChartId::try_from(rendered.as_str()).map_err(|e| {
+                        HoistError::refused(diag::err_board_import_unresolved(written, e.to_string()))
+                    })?;
+                }
+                None => {}
             }
             Ok(())
         }
-        LayoutItemAuthored::Board(nested) => match &mut nested.body.layout {
-            Some(l) => inline(l, &pos, &item_path, chain, external, imports),
-            None => Ok(()),
-        },
+        LayoutItemAuthored::Board(nested) => {
+            let here = declare(scope, nested.body.variables.iter().map(|(n, v)| (n, v.into())));
+            match &mut nested.body.layout {
+                Some(l) => inline(l, &pos, &item_path, &here, chain, external, imports),
+                None => Ok(()),
+            }
+        }
         _ => Ok(()),
     };
     match layout {
@@ -72,10 +115,11 @@ pub(crate) fn inline(
         LayoutAuthored::Tabs(t) => t
             .iter_mut()
             .enumerate()
-            .filter_map(|(i, (label, tab))| Some((i, label, tab.body.layout.as_mut()?)))
-            .try_for_each(|(i, label, l)| {
+            .try_for_each(|(i, (label, tab))| {
                 let pane = at.key("tabs").index(i);
-                inline(l, &pane, &under(format!("tabs.{label}")), chain, external, imports)
+                let here = declare(scope, tab.body.variables.iter().map(|(n, v)| (n, v.into())));
+                let Some(l) = tab.body.layout.as_mut() else { return Ok(()) };
+                inline(l, &pane, &under(format!("tabs.{label}")), &here, chain, external, imports)
             }),
     }
 }
@@ -86,13 +130,11 @@ fn read(
     name: &str,
     at: &ItemId,
     path_here: &str,
+    scope: &Defaults,
     chain: &mut Vec<ProjectPath>,
     external: &External,
     imports: &mut Imports,
 ) -> Result<Option<NestedBoardAuthored>, HoistError> {
-    if name.contains("{{") || name.contains("{%") || name.ends_with(".md") {
-        return Ok(None);
-    }
     let Some(placer) = chain.last() else {
         return Ok(None);
     };
@@ -112,16 +154,22 @@ fn read(
             cycle.join(" -> "),
         ))));
     }
-    let (path, mut node) = external.open(name, &dir, name)?;
+    let (path, mut node) = external.open_board(name, &dir, name)?;
     if crate::shape::refuse(&node).is_err() || crate::names::refuse(&node, false).is_err() {
         return Ok(None);
     }
     external.resolve_refs(&mut node, &path, imports, "")?;
     let parsed = parse::<Board>(&node, None);
+    let regional = parsed.twin.regional;
     let mut body = parsed.twin.body;
     if !parsed.errors.is_empty() || !crate::hoist::has_content!(body) {
         return Ok(None);
     }
+    if crate::markdown::is_markdown(&path) {
+        crate::markdown::with_placed_document_style(&mut body.style);
+    }
+    // A placed file is its own board: it never takes the placing board's `html_policy`.
+    body.html_policy.get_or_insert(HtmlPolicy::Escaped);
     if !matches!(body.details, Tri::Unset) {
         return Err(HoistError::NotYet(format!(
             "{path}: an imported board that sets details: is not ported yet"
@@ -148,14 +196,18 @@ fn read(
         }
         imports.placed.insert(path.clone(), by);
     }
+    imports.board_dirs.insert(at.clone(), dir_of(&path).to_string());
+    imports.board_files.insert(at.clone(), path.clone());
     chain.push(path);
+    let here = declare(scope, body.variables.iter().map(|(n, v)| (n, v.into())));
     let inlined = match &mut body.layout {
-        Some(l) => inline(l, at, path_here, chain, external, imports),
+        Some(l) => inline(l, at, path_here, &here, chain, external, imports),
         None => Ok(()),
     };
     chain.pop();
     inlined?;
     Ok(Some(NestedBoardAuthored {
+        regional,
         body,
         ..NestedBoardAuthored::default()
     }))

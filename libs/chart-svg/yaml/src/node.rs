@@ -89,3 +89,10 @@ impl Node {
         }
     }
 }
+
+/// One step of a document path: a mapping key, or a position in a sequence.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Seg {
+    Key(String),
+    Index(usize),
+}

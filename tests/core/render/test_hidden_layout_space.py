@@ -8,9 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.conditions import is_drawn
-from dbt_charts.core.compile.sizing import prose_slot_widths
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import render
@@ -37,14 +34,11 @@ def _board(body: str) -> str:
 
 def _geometry(yaml: str, local_project: Callable[..., Project]) -> tuple[float, float]:
     """The board's SVG width and height."""
-    result = compile(yaml)
-    assert result.success, result.errors
-    assert result.board is not None
     executor = Run(
-        result.board,
+        yaml,
         env=build_exec_env(local_project(Path.cwd())),
     )
-    out = render(result.board, executor.ctx, executor.ledger, format="svg")
+    out = render(executor.ctx, executor.ledger, format="svg")
     assert out.board_error is None, out.board_error
     assert isinstance(out.output, str)
     box = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', out.output)
@@ -96,17 +90,3 @@ def test_a_hidden_item_adds_no_height(
     assert _geometry(_board(hidden), local_project) == _geometry(
         _board(without), local_project
     )
-
-
-def _slots(yaml: str) -> list[float]:
-    result = compile(yaml)
-    assert result.success, result.errors
-    assert result.board is not None
-    slots = prose_slot_widths(result.board, 800.0, {}, is_drawn)
-    return sorted(slots.values())
-
-
-def test_prose_is_planned_at_the_width_a_visible_cell_is_drawn() -> None:
-    hidden = "rows:\n  - cols:\n      - text: one\n      - visible: false\n        text: two\n"
-    without = "rows:\n  - cols:\n      - text: one\n"
-    assert _slots(_board(hidden)) == _slots(_board(without))

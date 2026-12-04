@@ -1,4 +1,4 @@
-//! `validate/table_glyphs.py`: a row rule's `columns.<col>` that sets `tone` or `glyph_color` needs a glyph to
+//! A row rule's `columns.<col>` that sets `tone` or `glyph_color` needs a glyph to
 //! color, from the same cell or from the chart's `style.columns.<col>`.
 
 use board_model::chart::ChartAuthored as C;

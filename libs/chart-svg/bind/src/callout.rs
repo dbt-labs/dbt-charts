@@ -1,8 +1,8 @@
-//! A callout's text: its message and title as drawn. `compile/resolve/chart/simple.py::_resolve_callout` decides the same facts. A callout reads no
-//! query of its own, so production validates none of its data; its text is filled from the run's
-//! variables and the results of the queries it reads (`_resolve_text`), and what this slice does
+//! A callout's text: its message and title as drawn. A callout reads no
+//! query of its own, so the engine validates none of its data; its text is filled from the run's
+//! variables and the results of the queries it reads, and what this slice does
 //! not model is refused by name (a query read from a nested board's text). An image binds as
-//! its text writes it: layout draws it from its authored size, as production's fetch-off renderer
+//! its text writes it: layout draws it from its authored size, as the engine's fetch-off renderer
 //! does.
 
 use board_model::chart::CalloutChart;
@@ -26,8 +26,8 @@ pub fn bind_callout(id: &ChartId, chart: &CalloutChart, placed: &Placed, styles:
     Ok(Ok(Family::Callout(Callout { title, message, authored })))
 }
 
-/// `text` as `_resolve_text` leaves it: template syntax filled from the run's variables and the
-/// queries it reads (`text_datasets`). Its images bind as filled: production's resolve refuses a
+/// `text` as resolve leaves it: template syntax filled from the run's variables and the
+/// queries it reads (`text_datasets`). Its images bind as filled: the engine's resolve refuses a
 /// project image path a template builds (`check_images_written_out`), which layout decides over the authored text the callout
 /// carries, and draws every other image from the host's images, refusing by name one it was not given.
 fn filled_text(id: &ChartId, text: &str, styles: &ChartStyles, run: &RunResult, aliases: &IndexMap<String, crate::formats::Alias>) -> Result<String, Diagnostic> {

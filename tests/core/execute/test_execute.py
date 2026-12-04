@@ -10,16 +10,14 @@ from unittest.mock import Mock
 
 import pytest
 
+from dbt_charts._engine import CompileError
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.execute import ExecutionError, QueryError
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.execute.plan import get_query, make_context
-from dbt_charts.core.text.time_zones import UTC
+from dbt_charts.core.execute.plan import get_query, make_context, plan
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
-from ..._compile import plan_of
-from ..._run import Run
+from ..._run import Run, plan_of
 from ..._scripted_env import ScriptedBackend, scripted_env
 
 
@@ -50,15 +48,12 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend([{"id": 1}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -81,16 +76,13 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         # Create mock exec env
         mock_registry_backend = ScriptedBackend([{"id": 1}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -120,9 +112,6 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         # Create mock exec env
         mock_registry_backend = ScriptedBackend(
@@ -131,7 +120,7 @@ rows:
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -140,41 +129,6 @@ rows:
         assert len(data) == 2
         assert data[0]["name"] == "Alice"
         mock_registry_backend.execute.assert_called_once()
-
-    def test_execute_chart_with_mock(self):
-        """Test executing a chart's query with mocked adapter."""
-        yaml_content = """
-title: Test
-queries:
-  sales:
-    sql: SELECT * FROM sales
-    source: test_profile
-charts:
-  revenue:
-    query: sales
-    type: line
-    x: date
-    y: amount
-rows:
-  - revenue
-"""
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
-
-        mock_registry_backend = ScriptedBackend([{"date": "2024-01", "amount": 100}])
-        mock_registry = scripted_env(mock_registry_backend)
-
-        executor = Run(
-            result.board,
-            env=mock_registry,
-        )
-
-        chart = result.board.charts["revenue"]
-        data = executor.execute_chart(chart)
-
-        assert len(data) == 1
-        assert data[0]["amount"] == 100
 
 
 class TestExecutorCaching:
@@ -195,15 +149,12 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend([{"value": 1}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -233,15 +184,12 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend([{"value": 1}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -271,11 +219,8 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
@@ -297,15 +242,12 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend(error=QueryError("Table not found"))
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -335,15 +277,12 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend([])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -368,7 +307,6 @@ class TestCacheKeyGeneration:
     def test_in_memory_cache_key_matches_compute_cache_key(self):
         """The in-memory _cache must be keyed by compute_cache_key's own output
         scoped to the query's policy — not a separately derived key."""
-        from dbt_charts.core.execute.duckdb_cache import compute_cache_key
         from dbt_charts.core.execute.lookup import memo_key
 
         yaml_content = """
@@ -384,26 +322,19 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend([{"id": 1}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
         executor.execute_query("my_query")
 
         query = get_query(executor.ctx, "my_query")
-        content_key = compute_cache_key(
-            result.board.queries["my_query"],
-            {},
-            executor.ctx.plan["sources"]["project"],
-            time_zone=UTC,
-        )
+        [planned] = plan(executor.ctx, ["my_query"])
+        content_key = planned.cache_key
         # The memo key is the content key plus the asking query's resolved
         # policy: freshness is per-reader, and the slot is warmed from the
         # shared persistent entry, so keying it on content alone would let one
@@ -439,9 +370,6 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         rows_by_source = {
             "source_a": [{"v": "from_a"}],
@@ -460,7 +388,7 @@ rows:
         mock_registry = scripted_env(mock_registry_backend, named_sources=sources)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -494,15 +422,12 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend([{"id": 1}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -541,15 +466,12 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend([{"id": 1}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -557,8 +479,7 @@ rows:
         executor.execute_query("sales", variables={"region": "North"})
 
         # Hot reload: the same render now plans the edited text.
-        edited = compile(yaml_content.replace("FROM sales ", "FROM sales_v2 ")).board
-        assert edited is not None
+        edited = yaml_content.replace("FROM sales ", "FROM sales_v2 ")
         planned = plan_of(
             edited,
             executor.ctx.env,
@@ -566,7 +487,7 @@ rows:
             {"region": "North"},
             all_queries=True,
         )
-        executor.board = edited
+        executor.text = edited
         executor.ctx = replace(
             executor.ctx, plan=planned.plan, compiled=planned.compiled
         )
@@ -607,15 +528,12 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend([{"name": "Alice", "flag": 1}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -645,15 +563,12 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.query_registry is not None
 
         mock_registry_backend = ScriptedBackend([{"sum": 1000}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            yaml_content,
             env=mock_registry,
         )
 
@@ -665,8 +580,11 @@ rows:
 
     def test_circular_dependency_is_refused_before_any_query_runs(self):
         """A circular reference never reaches execute: the engine refuses the board."""
-        result = compile(
-            """
+        with pytest.raises(
+            CompileError, match="Circular query dependency detected: a -> b -> a"
+        ):
+            Run(
+                """
 title: Test Circular
 queries:
   a:
@@ -675,11 +593,9 @@ queries:
   b:
     sql: SELECT * FROM {{ queries.a }}
     source: test
-"""
-        )
-
-        assert result.board is None
-        assert "Circular query dependency detected: a -> b -> a" in str(result.errors)
+""",
+                env=scripted_env(ScriptedBackend()),
+            )
 
 
 class TestExecutionIdentityMemo:
@@ -708,8 +624,6 @@ rows:
         legally return a different row order each time — flaking pie renders
         with ERR-RESOLVED-PIE-DATA-MISMATCH.
         """
-        result = compile(self._YAML)
-        assert result.success, result.errors
 
         order_a = [{"industry": "Tech", "n": 2}, {"industry": "Media", "n": 2}]
         order_b = [{"industry": "Media", "n": 2}, {"industry": "Tech", "n": 2}]
@@ -721,7 +635,7 @@ rows:
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            self._YAML,
             env=mock_registry,
             use_cache=False,
         )
@@ -734,8 +648,6 @@ rows:
 
     def test_force_refresh_still_re_executes_with_cache_off(self):
         """`force_refresh` remains the sanctioned way to get fresh rows."""
-        result = compile(self._YAML)
-        assert result.success, result.errors
 
         rows_by_call = iter([[{"n": 1}], [{"n": 2}]])
 
@@ -745,7 +657,7 @@ rows:
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            self._YAML,
             env=mock_registry,
             use_cache=False,
         )

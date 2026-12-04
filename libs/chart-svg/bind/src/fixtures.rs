@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 
 use crate::run::{RenderEnv, RunResult};
 
-/// The instant the recorded production twins render at.
+/// The instant the recorded twins render at.
 pub const RENDERED_AT: &str = "2026-11-06T12:00:00Z";
 
 /// A run of `datasets` and nothing else: no variables, chart errors, empty filters or geo sources, and no link

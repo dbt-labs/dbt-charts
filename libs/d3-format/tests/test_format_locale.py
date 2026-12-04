@@ -1,4 +1,4 @@
-"""formatLocale parity against real d3 (Vega's bundled d3-format, via vl-convert)."""
+"""formatLocale parity against real d3 (Vega's bundled d3-format), pinned in a frozen fixture."""
 
 import json
 import math

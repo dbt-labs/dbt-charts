@@ -8,8 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import ProjectSourcesConfig, load_project_sources
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
+from dbt_charts.core.config import ProjectSourcesConfig, load_project_sources
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.env import (
@@ -19,8 +18,9 @@ from dbt_charts.core.execute.env import (
     warehouse_routes,
 )
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
-from ..._compile import plan_of
+from ..._run import plan_of
 
 AT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -38,9 +38,9 @@ class TestSourceAwareRouting:
         DuckDBBackend's `:memory:` default just because a dbt project happens
         to be present.
         """
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
         from dbt_charts.core.execute.env import build_exec_env
+        from dbt_charts.core.query.normalized import SqlQuery
 
         (tmp_path / "dbt_project.yml").write_text(
             "name: repro_project\nversion: '1.0.0'\nprofile: repro_project\n"
@@ -71,8 +71,8 @@ class TestSourceAwareRouting:
         error naming the kind rather than falling back to a warehouse backend."""
         from unittest.mock import patch
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-        from dbt_charts.core.compile.models.source import (
+        from dbt_charts.core.query.normalized import SqlQuery
+        from dbt_charts.core.sources.models import (
             SQLiteSourceConfig,
         )
 
@@ -101,8 +101,8 @@ class TestSourceAwareRouting:
         local_project: Callable[..., FilesystemProject],
     ) -> None:
         """DuckDB is owned exclusively by its backend."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.backends.base import BackendRegistry
+        from dbt_charts.core.query.normalized import SqlQuery
 
         registry = make_exec_env(
             project=local_project(tmp_path),
@@ -123,7 +123,7 @@ class TestSourceAwareRouting:
     ) -> None:
         """DuckDB and SQLite run in-process on their own adapters, never on a
         warehouse backend."""
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         source = (
             DuckDBSourceConfig(type="duckdb", path=":memory:")
@@ -193,10 +193,10 @@ class TestClose:
     ) -> None:
         """A materializer the registry built lazily via
         file_materializer_factory is the one materializer close() owns."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
         from dbt_charts.core.execute.file_source_materializer import (
             FileSourceMaterializer,
         )
+        from dbt_charts.core.query.normalized import SqlQuery
 
         data_dir = tmp_path / "data"
         data_dir.mkdir()
@@ -265,7 +265,7 @@ class TestSourcelessRejectScopedToSql:
     def test_sourceless_values_query_renders_on_hosted_surface(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from dbt_charts.core.compile.models.query.normalized import ValuesQuery
+        from dbt_charts.core.query.normalized import ValuesQuery
 
         registry = self._hosted_registry(tmp_path, local_project)
         result = run_query(registry, ValuesQuery(rows=[{"metric": "revenue", "n": 42}]))
@@ -275,7 +275,7 @@ class TestSourcelessRejectScopedToSql:
     def test_sourceless_sql_query_still_rejected_on_hosted_surface(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         registry = self._hosted_registry(tmp_path, local_project)
         result = run_query(registry, SqlQuery(sql="SELECT 1 AS one", source=None))
@@ -292,7 +292,7 @@ class TestSourcelessRejectScopedToSql:
         is rejected on the closed allowlist. A bare `not is_sql_query(query)` skip
         would wrongly bypass this.
         """
-        from dbt_charts.core.compile.models.query.normalized import SchemaQuery
+        from dbt_charts.core.query.normalized import SchemaQuery
 
         registry = self._hosted_registry(tmp_path, local_project)
         result = run_query(registry, SchemaQuery(source="unregistered"))
@@ -306,7 +306,7 @@ class TestSourcelessRejectScopedToSql:
         `execute()`'s `query_name` kwarg must reach the resolver and appear
         in the rendered error, not just avoid a KeyError.
         """
-        from dbt_charts.core.compile.models.query.normalized import SchemaQuery
+        from dbt_charts.core.query.normalized import SchemaQuery
 
         registry = self._hosted_registry(tmp_path, local_project)
         result = run_query(
@@ -335,7 +335,7 @@ class TestSourcelessSqlRejectedOnDefaultResolver:
     def test_sourceless_sql_query_raises_source_not_named(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         registry = self._registry_with_a_configured_source(tmp_path, local_project)
         result = run_query(registry, SqlQuery(sql="SELECT 1 AS one", source=None))
@@ -345,7 +345,7 @@ class TestSourcelessSqlRejectedOnDefaultResolver:
     def test_sourceless_values_query_still_succeeds(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from dbt_charts.core.compile.models.query.normalized import ValuesQuery
+        from dbt_charts.core.query.normalized import ValuesQuery
 
         registry = self._registry_with_a_configured_source(tmp_path, local_project)
         result = run_query(registry, ValuesQuery(rows=[{"metric": "revenue", "n": 42}]))
@@ -361,7 +361,7 @@ def test_file_source_without_a_materializer_still_refuses(
     ad-hoc file-source queries must pass file_materializer/file_materializer_factory
     to ExecEnv (or ProjectSession), never get one invented for free.
     """
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
+    from dbt_charts.core.query.normalized import SqlQuery
 
     (tmp_path / "dbt_charts.yml").write_text(
         "sources:\n  marts:\n    type: csv\n    files:\n      orders: data/orders.csv\n"
@@ -387,10 +387,10 @@ def test_schema_query_on_a_file_source_refuses_even_with_a_materializer(
     here and deferred to a follow-up task, regardless of whether a
     materializer is wired for SqlQuery execution.
     """
-    from dbt_charts.core.compile.models.query.normalized import SchemaQuery
     from dbt_charts.core.execute.file_source_materializer import (
         FileSourceMaterializer,
     )
+    from dbt_charts.core.query.normalized import SchemaQuery
 
     (tmp_path / "dbt_charts.yml").write_text(
         "sources:\n  marts:\n    type: csv\n    files:\n      orders: data/orders.csv\n"
@@ -449,7 +449,7 @@ class TestFileSourceDispatch:
     def test_sql_query_returns_rows_from_a_real_csv(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         project = self._csv_project(
             tmp_path, local_project, [("North", 100), ("South", 200)]
@@ -467,7 +467,7 @@ class TestFileSourceDispatch:
     def test_registry_applies_the_select_only_and_setup_guards(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         project = self._csv_project(tmp_path, local_project, [("North", 100)])
         registry = self._registry_with_materializer(project)
@@ -493,7 +493,7 @@ class TestFileSourceDispatch:
         OSError, not a DbtChartsError/RuntimeError. Must surface as a
         QueryResult error, not escape execute() as an unhandled exception.
         """
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         (tmp_path / "dbt_charts.yml").write_text(
             "sources:\n  marts:\n    type: csv\n    files:\n      orders: data/missing.csv\n"
@@ -518,7 +518,7 @@ class TestFileSourceDispatch:
         It is an ordinary authoring mistake, so it must surface as a
         QueryResult error rather than escaping execute() unhandled.
         """
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         project = self._csv_project(tmp_path, local_project, [])
         registry = self._registry_with_materializer(project)
@@ -542,7 +542,7 @@ class TestFileSourceDispatch:
         phrase "File-source execution failed" stuttering before the actual
         Binder Error.
         """
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         project = self._csv_project(tmp_path, local_project, [("North", 100)])
         registry = self._registry_with_materializer(project)
@@ -564,7 +564,7 @@ class TestFileSourceDispatch:
         adapter honors — for a query with no board.queries, where params
         stays None and the materializer does its own render.
         """
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         project = self._csv_project(tmp_path, local_project, [("North", 100)])
         registry = self._registry_with_materializer(project)
@@ -586,7 +586,7 @@ class TestFileSourceDispatch:
         `{{ queries.X }}` reached the materializer unexpanded. Dispatch must
         sit below composition so the ref is resolved first.
         """
-        from dbt_charts.core.compile import compile as compile_board
+        from dbt_charts.core.query.normalized import SqlQuery
 
         project = self._csv_project(
             tmp_path, local_project, [("North", 100), ("South", 200)]
@@ -604,15 +604,14 @@ class TestFileSourceDispatch:
             "    sql: \"SELECT * FROM {{ queries.base }} WHERE region = 'North'\"\n"
             "    source: marts\n"
         )
-        compile_result = compile_board(board_yaml)
-        assert compile_result.success, compile_result.errors
-        board = compile_result.board
-        assert board is not None
 
         result = run_query(
             registry,
-            board.queries["wrapper"],
-            plan=plan_of(board, registry, AT, all_queries=True).plan,
+            SqlQuery(
+                sql="SELECT * FROM {{ queries.base }} WHERE region = 'North'",
+                source="marts",
+            ),
+            plan=plan_of(board_yaml, registry, AT, all_queries=True).plan,
             query_name="wrapper",
         )
 
@@ -625,7 +624,7 @@ class TestFileSourceDispatch:
         local_project: Callable[..., FilesystemProject],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         rows = [("North", i) for i in range(10)]
         project = self._csv_project(tmp_path, local_project, rows)
@@ -657,7 +656,7 @@ class TestFileSourceDispatch:
     ) -> None:
         import json
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         project = self._csv_project(
             tmp_path, local_project, [("North", i) for i in range(10)]

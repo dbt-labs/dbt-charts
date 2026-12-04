@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.compile import compile as df_compile
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.cache_backend import CacheHit, ResultRows
 from dbt_charts.core.execute.query_result import QueryResult
@@ -116,7 +115,6 @@ def test_local_cache_put_rejects_a_mismatched_cell() -> None:
 def test_a_cache_hit_returns_the_schema_the_miss_wrote() -> None:
     cache = TrivialDuckDBCache()
     try:
-        compiled = df_compile(_board_yaml(""))
         adapter = _ok_adapter()
         backend_of(adapter).rows = QueryResult(
             data=[{"value": [Decimal("1.50")]}],
@@ -125,7 +123,7 @@ def test_a_cache_hit_returns_the_schema_the_miss_wrote() -> None:
 
         def run() -> ResultRows:
             return Run(
-                compiled.board,
+                _board_yaml(""),
                 env=adapter,
                 result_cache=cache,
             ).execute_query_result("q")

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -46,10 +45,8 @@ _ROWS = [{"month": "Jan", "revenue": 10}, {"month": "Feb", "revenue": 20}]
 
 
 def _warnings(yaml: str) -> list[tuple[str, str | None]]:
-    result = compile(yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(yaml, env=scripted_env(ScriptedBackend(_ROWS)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     return [(w.code, w.path) for w in rendered.warnings]
 
 

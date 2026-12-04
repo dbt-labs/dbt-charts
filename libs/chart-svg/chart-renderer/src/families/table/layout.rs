@@ -475,7 +475,7 @@ pub(super) fn calculate_column_layout_port(
         return col_widths;
     }
     if auto_columns.len() == 1 {
-        // Production's fallback branch: single auto-column takes the budget.
+        // The engine's fallback branch: single auto-column takes the budget.
         col_widths.insert(auto_columns[0].clone(), available_for_auto);
         return col_widths;
     }
@@ -601,7 +601,7 @@ fn left_run_digit_offset(prefix_w: Option<f64>) -> f64 {
     prefix_w.map_or(0.0, |w| w + SUFFIX_GAP)
 }
 
-/// Production's `_compute_lane_positions` band arithmetic
+/// The lane-position band arithmetic.
 /// Shared with `pie.rs`'s attached table: the
 /// number tspan is end-anchored so its CENTER sits on the cell's content
 /// midpoint (`number_x = midpoint + max_num_w / 2`), the prefix sits
@@ -670,7 +670,7 @@ fn spark_bar_demand(col: &ColMeta, theme_width: f64) -> f64 {
 }
 
 /// One column's cell demand: p95 of the fully-formatted cell strings +
-/// 2*cell_padding (production measure_column_demands), each cell measured
+/// 2*cell_padding (the engine measure_column_demands), each cell measured
 /// as `measured_cell_text` with its glyph run composed in front, when the
 /// column can paint one.
 pub(super) fn column_demand(
@@ -787,10 +787,10 @@ pub(super) fn header_rule_span(
 /// any other string parses as a literal px number.
 ///
 /// A `"NNpx"` string is a CSS width the authored type admits
-/// (`TableColumnConfig.width: int | str`) but production's `float()` cannot
+/// (`TableColumnConfig.width: int | str`) but the engine's `float()` cannot
 /// read: its `except ValueError: return None` leaves the column UNPINNED, and
 /// so does this port — same result, so the same painted table. Any other
-/// unparseable string (a bad `"NN%"`, a bad literal) is a bug production
+/// unparseable string (a bad `"NN%"`, a bad literal) is a bug the engine
 /// silently drops; this renderer raises instead of quietly auto-sizing a
 /// width the author actually wrote (no-magic, validate-and-error-fast).
 pub(super) fn parse_column_width(
@@ -899,7 +899,7 @@ pub(super) fn paginator_window(page: i64, total: i64) -> Vec<PageItem> {
 }
 
 /// The static-export pagination toggle script, wrapped for inline SVG execution. `table_pagination.js` is
-/// `layout`'s one vendored copy, pinned byte-equal to production's own by `tests/test_table_pagination_asset.py`
+/// `layout`'s one vendored copy, pinned byte-equal by `tests/test_table_pagination_asset.py`
 /// (a chart-svg pytest, not a runtime import: this crate stays self-contained per `libs/README.md`).
 pub(super) fn embed_table_pagination_script(tree: &mut Tree) {
     tree.script(Attrs::new().quick("type", "text/javascript"), &layout::families::table::table_pagination_script());
@@ -1236,7 +1236,7 @@ pub(super) fn emit_scroll_panes(tree: &mut Tree, p: ScrollPanes) {
 }
 
 /// The scroll runtime for a static export, which no host binds. `table_scroll.js`
-/// lives once, in `layout`, pinned byte-equal to production's copy.
+/// lives once, in `layout`, pinned byte-equal to the engine's copy.
 pub(super) fn embed_table_scroll_script(tree: &mut Tree) {
     tree.script(Attrs::new().quick("type", "text/javascript"), &layout::families::table::table_scroll_script());
 }
@@ -1455,7 +1455,7 @@ pub(super) fn render_pagination_controls(
     sequence.push((Slot::Next, PAGINATOR_NEXT_CHEVRON.to_string(), next_target));
 
     let font_size = theme.font.size_or(11.0) as i64;
-    // Production passes the table body family; paginator.font contributes
+    // The engine passes the table body family; paginator.font contributes
     // only its size.
     let font_family = body_family;
     let text_y = y + 18.0;
@@ -1494,7 +1494,7 @@ pub(super) fn render_pagination_controls(
     // `padding`, left of the page sequence —: an
     // unlabeled "‹ 1 2 … 37 ›" reads as "37 pages of dashboards", not "this
     // table has 37 pages of rows". Dropped entirely (never shrunk) if it
-    // would collide with the right-anchored sequence — production gates on
+    // would collide with the right-anchored sequence — the engine gates on
     // the sequence's own left edge.
     // A page holding only total rows reads as its last data row.
     let (first, last, total) = (row_start.min(row_end).to_string(), row_end.to_string(), total_rows.to_string());
@@ -1648,7 +1648,7 @@ fn visible_length(fraction: f64, extent: f64) -> f64 {
 }
 
 /// A signed column grows each bar from
-/// its midline (`has_negative`); `width`/`height` are whole pixels, truncated like production's
+/// its midline (`has_negative`); `width`/`height` are whole pixels, truncated like
 /// `int(...)` (`spark_width`/`spark_height` use `f64::trunc()`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_spark_bar(
@@ -1849,7 +1849,7 @@ pub(super) fn render_spark_area(
     tree.finish()
 }
 
-/// `_normalize_points` for a
+/// normalize points for a
 /// series of two or more values: x is `padding.left + i/(n-1) * plot_width`,
 /// y maps `[min, max]` onto the plot height (a flat series sits on
 /// `padding.top + plot_height/2`), both snapped to a tenth.
@@ -1979,14 +1979,14 @@ pub(super) const SPARK_CELL_PADDING: f64 = 8.0;
 
 /// A spark cell's sizing: `padding = 8`;
 /// `spark_width`/`spark_height` default to `int(cell_width - 2*padding)` /
-/// `int(row_height - padding)` (production's `int()` truncates, matching
+/// `int(row_height - padding)` (`int()` truncates, matching
 /// `f64::trunc()` for the positive extents every corpus cell carries), then
 /// capped at `int(cell_width - padding)` / `int(row_height - 4)`. Returns
 /// `None` (draw nothing — the caller falls through to the ordinary cell
 /// paint) when a `bar`/`bar-normalize` cell has no numeric value to show, or
 /// `Err` naming a cell the mark cannot draw: a `columns` cell that is not an
 /// array or holds a non-number, or a multi-point `line` series holding a
-/// non-number (production raises there). `line` reads its series the way
+/// non-number (the engine raises there). `line` reads its series the way
 /// `render_spark` does (`spark_series`).
 pub(super) fn render_spark_cell<'a>(
     column: &str,
@@ -2292,7 +2292,7 @@ fn cut_from<'a>(painted: &str, whole: &'a str) -> Option<&'a str> {
 impl TableBody<'_> {
     /// Cut `text` to column `ci`'s content area less the glyph run, counting
     /// a cut into WARN-TABLE-TEXT-TRUNCATED. Whitespace normalization alone
-    /// counts as a cut, as in production's `display_value != pre_trunc`.
+    /// counts as a cut, as in `display_value != pre_trunc`.
     fn cut_cell(&self, ci: usize, text: &str, glyph: Option<&str>) -> Result<String, Diagnostic> {
         let glyph_w = self
             .fonts
@@ -2324,7 +2324,7 @@ impl TableBody<'_> {
     /// prefix/suffix anchors at ITS OWN row 0, not the whole table's (see
     /// `build_cell_data`'s own doc). `scale_rows`, the stripe alternation,
     /// and the summary-gap accumulator are likewise recomputed FRESH from
-    /// this page's own slice every call, mirroring production's
+    /// this page's own slice every call, mirroring the
     /// `enumerate(rows)`-local semantics — never sliced
     /// out of a precomputed global array.
     fn render_data_rows(
@@ -2431,11 +2431,11 @@ impl TableBody<'_> {
                 .map(|c| c.name.as_str())
         });
         // Cumulative row-top offset and summary-gap accumulator, computed
-        // LOCALLY from this page's own row slice — mirrors production's own
+        // LOCALLY from this page's own row slice — mirrors the
         // per-call `enumerate(rows)` accumulation exactly:
         // a page that starts mid-run of summary rows carries NO gap for its own
         // first row, since there is no previous row in ITS OWN slice to compare
-        // against (`local_ri > 0` guards it below, same as production's
+        // against (`local_ri > 0` guards it below, same as the
         // `row_idx > 0`).
         let mut page_row_y_offset = vec![0.0_f64; page_n_shown];
         let page_summary_gap_at = ::layout::families::table::gaps_over(
@@ -2457,8 +2457,8 @@ impl TableBody<'_> {
         }
 
         // Scale domain input — the VISIBLE (page-1) detail rows only
-        // (production's `scale_rows`, built inside
-        // `_render_data_rows` from whichever slice its two callers pass —
+        // (the scale rows, built inside
+        // the data-row render from whichever slice its two callers pass —
         // `page_visible_data`/`visible_data`, never the full dataset): a
         // grand-total cell is often 10-100x any single detail value, which
         // would crush the detail-row gradient toward one end of the palette,
@@ -2558,7 +2558,7 @@ impl TableBody<'_> {
                     .and_then(|s| s.color.as_ref())
                     .filter(|c| !c.eq_ignore_ascii_case("transparent"))
                 {
-                    // Content span (`_compute_content_span(..., cell_pad=0)`,
+                    // Content span (zero cell padding),
                     // Not `svg_w` — an all-pinned table
                     // summing under `table_w` must not paint its stripe past
                     // its own last column, same defect the header rule fix
@@ -2668,10 +2668,10 @@ impl TableBody<'_> {
             // text; a cell's OWN `link:`, painted below, is a separate
             // anchor on top). Summary/total rows never get one. Emitted
             // BEFORE the per-column loop so document order matches
-            // production's own paint order. Geometry mirrors the row
+            // the engine's paint order. Geometry mirrors the row
             // stripe/role rects just above (`outer_s`/`content_w_s`): this
             // renderer has no row-number gutter to exclude, so
-            // `_compute_content_span`'s own gutter-excluding span collapses
+            // compute content span's own gutter-excluding span collapses
             // to that same one already computed for every other horizontal
             // row element.
             let mut row_has_band = false;
@@ -2846,7 +2846,7 @@ impl TableBody<'_> {
                 }
 
                 // Overlay scale + when conditional formatting: computed once per cell, ahead of every render branch
-                // below, since production paints the background rect before
+                // below, since the engine paints the background rect before
                 // deciding which text shape to draw.
                 let raw_value = rows[ri].get(col.name.as_str()).filter(|v| !v.is_null());
                 let day = pool_page_rows.filter(|_| col.is_day).and_then(|_| iso_day(raw_value));
@@ -2867,9 +2867,9 @@ impl TableBody<'_> {
                 }
                 // Per-cell link: a column `link:` is
                 // resolved per row, ahead of the color/weight cascade below —
-                // production's own `cell_link` local plays the same role.
+                // the `cell_link` local plays the same role.
                 // `if link_raw:` — an empty `link:` string is falsy in
-                // production and never reaches the resolver.
+                // the engine and never reaches the resolver.
                 let cell_link: Option<String> = match &col.cfg.link {
                     Some(link_tpl) if !link_tpl.is_empty() => {
                         resolve_cell_link(link_tpl, &rows[ri], &all_data_columns)?.map(|href| {
@@ -2932,11 +2932,11 @@ impl TableBody<'_> {
                 // dash is centered; one under an explicit `format:` is centered on its lane.
                 // This branch does not honor a rule's color or glyph.
                 // Anchor wrapper (2712): opens before every
-                // shape branch below since production paints the background
+                // shape branch below since the engine paints the background
                 // rect outside the anchor but the cell's own text inside it,
                 // and closes after all of them share one `</g></a>` — a linked
                 // cell's `<text>` also carries the `dbt-table-link-text` class
-                // production stamps on it.
+                // the engine stamps on it.
                 let link_href = cell_link
                     .as_deref()
                     .map(bind::links::checked_href)
@@ -3316,14 +3316,12 @@ pub(super) fn title_band(
     shift: TitleShift,
     fonts: &FontBook,
 ) -> Result<TitleBand, String> {
-    // Size/weight/family come from the width-tiered `style.title_font`
-    // (production's `table_style.title_font`), not `title_style.font` (the
-    // untiered base) — a narrow table renders a smaller title tier, which
-    // also feeds the subtitle-band math below. Color still comes from
-    // `title_style.font.color` (table.py's `colors["title_color"]`), which
-    // the width tier does not touch. Production reads the font and asserts
-    // both inks for every table, titled or not (`table.py:4384-4393`,
-    // `:4443-4447`), so an absent slot refuses by name.
+    // Size/weight/family come from the width-tiered `style.title_font` (
+    // `table_style.title_font`), not `title_style.font` (the untiered base) — a narrow table
+    // renders a smaller title tier, which also feeds the subtitle-band math below. Color still
+    // comes from `title_style.font.color`, which the width tier does not touch. The engine reads
+    // the font and asserts both inks for every table, titled or not, so an absent slot refuses by
+    // name.
     let title_font = title_font.ok_or("table: style.title_font absent (theme required)")?;
     let title_font_size = title_font
         .size
@@ -3353,7 +3351,7 @@ pub(super) fn title_band(
         .ok_or("table: title_style.subtitle.font.color absent (theme required)")?;
 
     let has_title = title.is_some_and(|t| !t.is_empty());
-    // Production cases the title before measuring/painting
+    // The engine cases the title before measuring/painting
     // (compute_table_title_block_layout); the subtitle is
     // NOT cased there — prepare_title_text runs on the authored subtitle.
     let cased_title: Option<String> = match title {
@@ -3365,7 +3363,7 @@ pub(super) fn title_band(
     };
     // `compute_table_title_block_layout`: the baselines and the band's height are `layout`'s `band_geometry`, which the
     // engine's table draws by too. The title baseline is `title_ascent` of the width-tiered size, fitted against
-    // Vega-Lite's own title baseline at all three sizes (11/14/18px) production can pick.
+    // Vega-Lite's own title baseline at all three sizes (11/14/18px) the engine can pick.
     // `compute_title_limit(table_width, outer_padding)`: `int(width - 2*pad)`.
     let limit = {
         let l = (table_width - 2.0 * th.outer_padding.trunc()).trunc();
@@ -3383,8 +3381,7 @@ pub(super) fn title_band(
         None => (Vec::new(), false),
     };
     let has_subtitle = subtitle.is_some();
-    // `table.py:340-355`: the size is asserted only when a subtitle paints;
-    // production's own unpainted value is 0.0.
+    // The size is asserted only when a subtitle paints; the engine's own unpainted value is 0.0.
     let subtitle_font_size = if has_subtitle {
         subtitle_style
             .font
@@ -3455,11 +3452,10 @@ pub(super) fn title_band(
     })
 }
 
-/// A titled table's `(ascent, tail)` in the row's title band, measured from the
-/// table's own top edge (`title_band.py:116-132`): the baseline sits
-/// `int(outer_padding)` plus `title_ascent` below it, and the body starts where
-/// `compute_table_title_block_layout`'s block ends. `width` is the table's slot
-/// width, which wraps the title.
+/// A titled table's `(ascent, tail)` in the row's title band, measured from the table's own top
+/// edge: the baseline sits `int(outer_padding)` plus `title_ascent` below it, and the body starts
+/// where `compute_table_title_block_layout`'s block ends. `width` is the table's slot width, which
+/// wraps the title.
 pub fn title_geometry(
     resolved: &Value,
     width: f64,
@@ -3605,7 +3601,7 @@ impl EmptyLine {
 
 /// A table over no rows: an em dash centered in a canvas that holds
 /// the title band and the header band. The canvas
-/// height is `_resolve_visible_rows`' content height with `rows_height == 0` —
+/// height is resolve visible rows' content height with `rows_height == 0` —
 /// the no-slot path and the slot path's grow-by-2
 /// shortcut agree on it — plus nothing for the pager (one
 /// page, `pagination_active` false) or a summary gap (no
@@ -3847,15 +3843,15 @@ fn measure_numeric_lane(
     col_w: f64,
     pad: f64,
 ) -> Result<NumericLane, Diagnostic> {
-    // Production measures the number lane with `num_str.removeprefix
+    // The engine measures the number lane with `num_str.removeprefix
     // ("-")` — ASCII hyphen-minus only. Every numeric
     // formatter in this repo (`_with_minus`, d3-format, d3rs's own
     // MINUS) emits U+2212 MINUS SIGN for negatives, never ASCII "-", so
     // that removeprefix never actually matches real cell text: it's a
-    // no-op, and production's "unsigned" measurement still counts the
-    // minus glyph's width. Stripping U+2212 here (production's own bug,
+    // no-op, and the engine's "unsigned" measurement still counts the
+    // minus glyph's width. Stripping U+2212 here (the engine's own bug,
     // faithfully NOT fixed) would narrow the lane and shift the number
-    // left of production's position — port the no-op, not the intent.
+    // left of the recorded position — keep the no-op, not the intent.
     let mut max_num_w = 0.0_f64;
     let mut max_prefix_w = 0.0_f64;
     let mut max_glyph_w = 0.0_f64;
@@ -3867,7 +3863,7 @@ fn measure_numeric_lane(
     // digit width), as the left run paints them.
     let mut left_run_rows: Vec<(f64, f64)> = Vec::new();
     for (ri, c) in cells.iter().enumerate() {
-        // Production's lane pass skips a null: its placeholder is painted
+        // The engine's lane pass skips a null: its placeholder is painted
         // outside the lane and must not widen it.
         if c.is_null {
             continue;
@@ -3956,7 +3952,7 @@ fn measure_numeric_lane(
     })
 }
 
-/// `_column_demands` over `measure_column_demands` and
+/// column demands over `measure_column_demands` and
 /// `measure_column_word_floors`: every string is
 /// the FORMATTED painted cell text (prefix+number+suffix for numeric lanes),
 /// measured with the Inter stand-in (get_font_path's non-numeric branch
@@ -4007,12 +4003,9 @@ pub(super) fn column_inputs(
             },
         );
 
-        // Widest unbreakable token: header label's tokens at header size,
-        // cell tokens at body size (`_measure_min_word_width`,
-        //), with the URL/40-char candidate exclusions.
-        // Cells are tokenized by what they paint (`_rendered_cell_text`,
-        //): a currency column's floor carries its
-        // painted "$24.7M", never the raw "24730000.0".
+        // Widest unbreakable token: header label's tokens at header size, cell tokens at body size,
+        // with the URL/40-char candidate exclusions. Cells are tokenized by what they paint: a
+        // currency column's floor carries its painted "$24.7M", never the raw "24730000.0".
         let texts: Vec<String> = cells
             .iter()
             .take(measure::SAMPLE_ROWS)
@@ -4168,11 +4161,11 @@ pub(crate) fn lay_out(
     let pagination_control_height = drawn.pagination_control_height;
 
     // Pagination is resolved AFTER the fit cascade, wrap layout, and title/
-    // header geometry — production's own order (column widths → fit cascade →
-    // `_compute_wrap_layout` → `_resolve_visible_rows`). See the
+    // header geometry — the engine's own order (column widths → fit cascade →
+    // compute wrap layout → resolve visible rows). See the
     // "Visible-rows resolution" block below; only the row-height binding the
     // cascade mutates lives up here.
-    // ── Demands / floors / header demands — production's inputs ──
+    // ── Demands / floors / header demands — the engine's inputs ──
     // Every string is the FORMATTED painted cell text
     // (prefix+number+suffix for numeric lanes), measured with the Inter
     // stand-in (get_font_path's non-numeric branch measures every
@@ -4472,7 +4465,7 @@ pub(crate) fn lay_out(
     } = inputs;
 
     // Content edge for horizontal elements that span every column (row
-    // stripes/rules, summary/total rules) — production's
+    // stripes/rules, summary/total rules) — the engine's
     // The cell-content edge from
     // the first column's content start to the last column's content end,
     // NOT the table's outer slot. Identical to `table_w` whenever
@@ -4736,7 +4729,7 @@ pub(crate) fn lay_out(
     let mut number_xs: Vec<f64> = vec![0.0; cols.len()];
     let mut number_ws: Vec<f64> = vec![0.0; cols.len()];
     let mut suffix_xs: Vec<f64> = vec![0.0; cols.len()];
-    // `_compute_lane_positions`' `(content_left, content_right)`: the lane's full extent, prefix left edge to suffix right edge. A
+    // compute lane positions' `(content_left, content_right)`: the lane's full extent, prefix left edge to suffix right edge. A
     // column earns a lane entry only when it measured content
     // (`max_content_w > 0`).
     let mut lane_extents: Vec<Option<(f64, f64)>> = vec![None; cols.len()];
@@ -4921,7 +4914,7 @@ pub(crate) fn lay_out(
     let n_group_levels = pivot_levels.len();
     let group_row_height = header_h;
     let leaf_header_y = header_y + group_row_height * n_group_levels as f64;
-    // Production's header placement: text baseline at
+    // The engine's header placement: text baseline at
     // header_h - text_baseline_offset, rule at header_h - rule width, and
     // the header/body gap added once before the first data row.
     let header_text_y = leaf_header_y + header_h - th.text_baseline_offset;
@@ -4944,7 +4937,7 @@ pub(crate) fn lay_out(
     //
     // Static export: every host that can act on live pagination controls
     // (dct serve, Cloud) ships variables.js; a rasterized SVG never does, so
-    // production always takes the `static_multi_page` branch — every page
+    // the engine always takes the `static_multi_page` branch — every page
     // pre-renders into its own toggle group, only the variable's page visible.
     // With a slot height and pagination enabled, the SLOT
     // decides: the grow-by-2 short-circuit renders every row at content
@@ -4953,7 +4946,7 @@ pub(crate) fn lay_out(
     // to the slot itself (`table_height = height` — the sizer already
     // budgeted the control band, so it is never added on top).
     // Without a slot height, the canvas derives from the
-    // page-clamped rows plus the control band. Production passes
+    // page-clamped rows plus the control band. The engine passes
     // `row_heights` only when wrap is on (`wrap_cells and data`).
     // `page_rows: null` is unlimited: the slot alone bounds the page.
     let page_rows = th.pagination.page_rows.unwrap_or(n_rows.max(1));
@@ -5004,11 +4997,11 @@ pub(crate) fn lay_out(
     );
 
     if let (true, Some(slot_h)) = (th.pagination.enabled, slot_h) {
-        // header_height in production's budget is the post-pivot-bump total.
+        // header_height in the engine's budget is the post-pivot-bump total.
         let header_total_h = group_row_height * n_group_levels as f64 + header_h;
-        // `outer` is in the budget (production subtracts `padding`,
+        // `outer` is in the budget (the engine subtracts `padding`,
         // But this renderer's canvas formula never spends it
-        // vertically — production offsets all content by `padding`
+        // vertically — the engine offsets all content by `padding`
         // where this renderer starts at y=0. Latent: every
         // shipped theme sets `table.outer_padding: 0.0`, so the budget and
         // the paint agree on the corpus; don't "fix" one side alone.
@@ -5029,7 +5022,7 @@ pub(crate) fn lay_out(
             if have_heights {
                 largest_safe_page_rows(&row_heights, avail - pool_gap, page_rows, scroll_y_mode && !pre_renders_every_page)
             } else {
-                // production: min(max(1, int(avail / row_height)), page_rows)
+                // the engine: min(max(1, int(avail / row_height)), page_rows)
                 (((avail - pool_gap) / row_h) as i64)
                     .max(1)
                     .min(page_rows as i64) as usize
@@ -5141,7 +5134,7 @@ pub(crate) fn lay_out(
     }
 
     if let Some(sq) = squeezed {
-        // Production returns the squeezed height as `effective_row_height`
+        // The engine returns the squeezed height as `effective_row_height`
         // and the caller rebinds `row_height` to it before painting, so the
         // header/body gap and every row band derive from the squeezed value
         // Wrap is off whenever this fires, so the uniform
@@ -5184,11 +5177,9 @@ pub(crate) fn lay_out(
     });
     let scroll_half = scroll_view.map_or(0.0, |view| view.half);
 
-    // The y the pagination control bar anchors below. A static export's
-    // pre-rendered pages share one canvas sized for the tallest page; each
-    // page's bar sits under its own rows.
-    // Outside a static export a paginated table draws the one page its
-    // variable names (`_extract_page_from_variables`), clamped to the last.
+    // The y the pagination control bar anchors below. A static export's pre-rendered pages share
+    // one canvas sized for the tallest page; each page's bar sits under its own rows. Outside a
+    // static export a paginated table draws the one page its variable names, clamped to the last.
     let current_page = if paginated && !static_multi_page {
         page_variable(&drawn.variables, &format!("{chart_id}_page")).min(true_total_pages)
     } else {
@@ -5235,8 +5226,7 @@ pub(crate) fn lay_out(
     } else {
         body_rows_h
     };
-    // Every page paints into one canvas, so it holds the gap of whichever
-    // page needs the most (`_max_page_summary_gap`).
+    // Every page paints into one canvas, so it holds the gap of whichever page needs the most.
     let canvas_pages = if pool_page_rows.is_some() && paginated {
         ::layout::families::table::CanvasPages::Pooled
     } else if static_multi_page {
@@ -5260,7 +5250,7 @@ pub(crate) fn lay_out(
     };
     let canvas_y = rows_start_y + canvas_rows_h + canvas_gap + th.bottom_padding + hbar_band;
     // Slot-pinned (bounded pagination): the canvas is exactly the slot —
-    // production echoes `height` back as table_height and never re-adds the
+    // the engine echoes `height` back as table_height and never re-adds the
     // control band. Otherwise the canvas derives from
     // content, plus the control band when the paginator renders (an explicit
     // slot height already reserves it via the sizer, so this
@@ -5333,17 +5323,15 @@ pub(crate) fn lay_out(
     // Omit the rect when the table's OWN background is
     // unset or the literal string "transparent" — never `payload.background`
     // (the card/page canvas), which paints regardless of what the table
-    // itself authored and would opaque over card chrome production leaves
+    // itself authored and would opaque over card chrome the engine leaves
     // showing through.
     if let Some(bg) = th
         .background
         .as_deref()
         .filter(|b| !b.eq_ignore_ascii_case("transparent"))
     {
-        // `card_box` (`common.rs`, `svg_utils.card_box` — `render/
-        // svg_utils.py:173`) reaches the rect back out over `payload.
-        // padding`, the same law kpi.rs's own card-fill rect ports —
-        // production calls it with `inset=drawn.padding`.
+        // `card_box` reaches the rect back out over `payload. padding`, the same law kpi.rs's own
+        // card-fill rect ports — it is called with `inset=drawn.padding`.
         let (bx, by, bw, bh) = card_box(svg_w, svg_h, drawn.padding.as_ref());
         tree.rounded(
             Role::Chrome,
@@ -5411,7 +5399,7 @@ pub(crate) fn lay_out(
         tree.extend(::layout::families::table::header_bands(&band_face, rows, pad, label_offset, &columns, levels));
     }
 
-    // `_render_header_section`'s fill: the header band across
+    // render header section's fill: the header band across
     // the cell-content span (`cell_pad=0`), under the rule.
     if let (true, Some(fill)) = (header_visible, header_fill) {
         tree.rect(Role::Chrome, (outer, leaf_header_y, content_w, header_h), Attrs::new().quick("fill", fill));
@@ -5681,8 +5669,8 @@ pub(crate) fn lay_out(
 
             // Recomputed per page, over THIS page's own row slice — never
             // sliced out of the global `cell_data` above, which anchors
-            // `symbol_mode: anchors` at the WHOLE table's row 0. Production
-            // does the same: `_paint_data_rows`/`_render_data_rows` runs
+            // `symbol_mode: anchors` at the WHOLE table's row 0. The engine
+            // does the same: the data-row paint runs
             // its `row_idx == 0`/`shared_scale_anchor_row` logic on
             // `page_visible_data`, one page at a time (// `build_cell_data`'s own doc above).
             let page_cell_data = build_cell_data(

@@ -11,11 +11,6 @@ import pyarrow as pa
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.models.source import (
-    DuckDBSourceConfig,
-    ResolvedSourceConfig,
-)
 from dbt_charts.core.diagnostics import ERR_SOURCE_NOT_NAMED
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
@@ -27,6 +22,10 @@ from dbt_charts.core.execute.plan import plan
 from dbt_charts.core.execute.source_resolver import SourceResolver
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.sources.models import (
+    DuckDBSourceConfig,
+    ResolvedSourceConfig,
+)
 
 from ..._run import Run
 
@@ -82,9 +81,8 @@ def test_each_query_resolves_its_source_once(
     local_project: Callable[..., FilesystemProject], tmp_path: Path
 ) -> None:
     registry, resolver = _registry(local_project)
-    compiled = compile_board(_BOARD)
     executor = Run(
-        compiled.board,
+        _BOARD,
         env=registry,
         result_cache=TrivialDuckDBCache(db_path=tmp_path / "c.duckdb"),
     )
@@ -98,13 +96,13 @@ def test_each_query_resolves_its_source_once(
 def test_incremental_tail_reuses_the_resolved_source(
     local_project: Callable[..., FilesystemProject], tmp_path: Path
 ) -> None:
-    compiled = compile_board(_BOARD.replace("title: T", "title: T\nincremental: ts"))
+    board = _BOARD.replace("title: T", "title: T\nincremental: ts")
     cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
 
     def run() -> MagicMock:
         registry, resolver = _registry(local_project)
         Run(
-            compiled.board,
+            board,
             env=registry,
             result_cache=cache,
         ).execute_query("plain")
@@ -122,9 +120,8 @@ def test_unresolvable_source_keeps_the_resolver_error_fields(
     resolver.resolve.side_effect = DbtChartsError.from_code(
         ERR_SOURCE_NOT_NAMED, available=["db"]
     )
-    compiled = compile_board(_BOARD)
     executor = Run(
-        compiled.board,
+        _BOARD,
         env=registry,
         result_cache=TrivialDuckDBCache(db_path=tmp_path / "c.duckdb"),
     )
@@ -145,10 +142,9 @@ def test_a_resolver_failure_is_that_querys_error_and_is_recorded_but_not_cached(
 ) -> None:
     registry, resolver = _registry(local_project)
     resolver.resolve.side_effect = failure
-    compiled = compile_board(_BOARD)
     cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
     executor = Run(
-        compiled.board,
+        _BOARD,
         env=registry,
         result_cache=cache,
     )
@@ -164,12 +160,11 @@ def test_a_resolver_failure_is_that_querys_error_and_is_recorded_but_not_cached(
 def test_a_cached_query_is_served_without_resolving(
     local_project: Callable[..., FilesystemProject], tmp_path: Path
 ) -> None:
-    compiled = compile_board(_BOARD)
     cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
 
     def executor_for(registry: ExecEnv) -> Run:
         return Run(
-            compiled.board,
+            _BOARD,
             env=registry,
             result_cache=cache,
         )
@@ -197,10 +192,9 @@ def test_a_dbt_jinja_query_with_an_unresolvable_source_fails_as_that_query(
 ) -> None:
     registry, resolver = _registry(local_project)
     resolver.resolve.side_effect = failure
-    compiled = compile_board(_JINJA_BOARD)
     cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
     executor = Run(
-        compiled.board,
+        _JINJA_BOARD,
         env=registry,
         result_cache=cache,
     )
@@ -221,9 +215,8 @@ def test_an_unreadable_manifest_does_not_escape_the_cache_key(
     registry.dbt_refs.manifest_version = MagicMock(  # type: ignore[method-assign] — stub the manifest read
         side_effect=ExecutionError("manifest unreadable")
     )
-    compiled = compile_board(_JINJA_BOARD)
     executor = Run(
-        compiled.board,
+        _JINJA_BOARD,
         env=registry,
         result_cache=TrivialDuckDBCache(db_path=tmp_path / "c.duckdb"),
     )

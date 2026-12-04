@@ -1,0 +1,3 @@
+kind: Fixes
+body: A column of axis labels that starts at its tick, such as a mirror axis on the right or a right axis printed by `labels.expr`, now lines its numbers up on the decimal point, or on the last digit when there is none.
+time: 2026-12-03T00:39:03.708558-08:00

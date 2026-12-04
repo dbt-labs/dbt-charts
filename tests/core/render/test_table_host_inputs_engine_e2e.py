@@ -8,8 +8,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.cache import CachePolicy
+from dbt_charts.core.models.cache import CachePolicy
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -55,13 +54,13 @@ def _render(
     table_style: str = "",
 ) -> str:
     """The rendered output."""
-    result = compile(_BOARD.replace("{table_style}", table_style))
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
+    run = Run(
+        _BOARD.replace("{table_style}", table_style),
+        env=scripted_env(ScriptedBackend(rows)),
+    )
     if aged is not None:
         run.ledger.ages = [("_seeded", aged, CachePolicy(enabled=True, ttl=None), True)]
     rendered = render(
-        result.board,
         run.ctx,
         run.ledger,
         format=fmt,

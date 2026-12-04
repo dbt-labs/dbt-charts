@@ -234,7 +234,7 @@ fn time_text(utc: bool, aware: bool, spec: Option<&str>, value: &f64) -> Result<
 
 /// The `format` Vega's axis carries for `axis.labels.format`
 /// (`compose_axis_format`, `axis_to_vl`): a d3 or strftime spec, or `None`
-/// where production paints through a `labelExpr` and leaves the axis
+/// where the axis paints through a `labelExpr` and leaves the axis
 /// `format` unset. `quantitative` is the axis's channel type.
 pub fn vega_axis_format(axis: &AxisStyle, quantitative: bool) -> Result<Option<String>, String> {
     let composed = axis.ruler.is_some() || axis.tick_label.is_some() || axis.labels.expr.is_some();

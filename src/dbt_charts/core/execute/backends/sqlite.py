@@ -39,8 +39,8 @@ from dbt_charts.core.execute.sqlite_utils import sqlite_ro_uri
 from dbt_charts.core.project import is_absolute_any_os
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 
 class SqliteBackend:

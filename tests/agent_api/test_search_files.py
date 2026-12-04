@@ -190,7 +190,7 @@ def test_every_result_names_the_sources_sql_may_run_on(
 
 def test_source_entries_mark_the_implicit_dbt_source_as_the_default() -> None:
     from dbt_charts.agent_api.search import source_entries
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.config import ProjectSourcesConfig
 
     config = ProjectSourcesConfig(
         sources={"shop": {"type": "dbt_profile"}}, implicit_source="shop"

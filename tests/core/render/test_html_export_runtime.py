@@ -10,7 +10,6 @@ or serve another board.
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 from dbt_charts.core.render.converters.html import to_html
@@ -41,17 +40,6 @@ rows:
 """
 
 
-def _render(fmt: RenderFormat) -> str:
-    result = compile(_PAGED_TABLE)
-    assert result.success
-    executor = Run(
-        result.board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-        clock=pinned_clock,
-    )
-    return render(result.board, executor.ctx, executor.ledger, format=fmt).output
-
-
 def test_a_static_export_ships_every_runtime_that_needs_no_host() -> None:
     page = to_html(render_board_to_svg(), controls=False)
 
@@ -69,6 +57,16 @@ def test_a_live_page_carries_the_controls_runtime() -> None:
 
     assert ".dbt-chart text.dbt-table-cell-inert" in page
     assert "window.dbtControls = {" in page
+
+
+def _render(fmt: RenderFormat) -> str:
+    text = _PAGED_TABLE
+    executor = Run(
+        text,
+        env=build_exec_env(FilesystemProject(Path.cwd())),
+        clock=pinned_clock,
+    )
+    return render(executor.ctx, executor.ledger, format=fmt).output
 
 
 def test_an_html_export_pools_its_tables_for_the_table_runtime() -> None:

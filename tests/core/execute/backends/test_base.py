@@ -11,11 +11,6 @@ import pyarrow as pa
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    LakeComputeTokenSource,
-    TrinoSourceConfig,
-)
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_ADAPTER_UNAVAILABLE,
     ERR_BINDER_UNKNOWN_RELATION,
@@ -34,6 +29,11 @@ from dbt_charts.core.execute.query_result import (
 )
 from dbt_charts.core.execute.run import execute_on_backend, run_query
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    LakeComputeTokenSource,
+    TrinoSourceConfig,
+)
 from dbt_charts.core.text.time_zones import UTC
 
 from ...._fake_driver import FakeDriverConnection, fake_lakecompute_driver

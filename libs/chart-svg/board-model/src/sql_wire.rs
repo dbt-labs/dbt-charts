@@ -143,3 +143,25 @@ pub fn outcome(v: &Value) -> Result<SqlOutcome, String> {
         scope: Vec::new(),
     }))
 }
+
+/// The analyses a host recorded for one compile, `[{request, outcome}]` in the wire forms of [`request`] and [`outcome`], replayed
+/// to a host that cannot analyze SQL itself (the browser). A request is answered when it equals a recorded one exactly; any other is
+/// [`SqlOutcome::NotRecorded`]: a request changes only when its SQL does, and that edit needs the host that analyzes SQL.
+pub struct Replay(Vec<(Value, SqlOutcome)>);
+
+impl Replay {
+    pub fn from_wire(exchanges: &[(Value, Value)]) -> Result<Self, String> {
+        exchanges
+            .iter()
+            .map(|(asked, answered)| Ok((asked.clone(), outcome(answered).map_err(|e| format!("the recorded outcome of {asked}: {e}"))?)))
+            .collect::<Result<_, String>>()
+            .map(Self)
+    }
+}
+
+impl SqlAnalysis for Replay {
+    fn analyze(&self, asked: &SqlRequest) -> SqlOutcome {
+        let asked = request(asked);
+        self.0.iter().find(|(recorded, _)| *recorded == asked).map_or(SqlOutcome::NotRecorded, |(_, answered)| answered.clone())
+    }
+}

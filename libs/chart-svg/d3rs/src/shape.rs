@@ -23,7 +23,7 @@ pub fn link_horizontal((sx, sy): (f64, f64), (tx, ty): (f64, f64)) -> Vec<Comman
     path.into_commands()
 }
 
-/// The curve a line/area mark interpolates with — production compiles
+/// The curve a line/area mark interpolates with — the board compiles
 /// `line_mark.curve` / `area_mark.curve` to VL's `interpolate`, which Vega
 /// hands straight to the d3-shape curve of the same name. `Step`/`StepBefore`/
 /// `StepAfter` are d3's one `Step(context, t)` generator at `t = 0.5 / 0 / 1`

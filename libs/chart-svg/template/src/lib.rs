@@ -1,13 +1,14 @@
 //! The shared template crate: one minijinja environment definition for all
 //! user text (`environment`) and parse-only analysis. Compile parses Jinja and
-//! never renders it; rendering stays where the values are.
+//! renders only a board import path (`render_import_path`); every other render stays where the
+//! values are.
 
 mod deps;
 pub use deps::{AttrSite, OperatorSite, SeqSite};
 pub mod environment;
 pub mod mask;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use minijinja::machinery::{parse as parse_stmts, parse_expr};
@@ -33,6 +34,15 @@ pub struct FilterCall {
     pub positional: usize,
 }
 
+/// What an `identifier(...)` call was given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum IdentifierArg {
+    /// The bare name of a free reference: a variable if the board declares it.
+    Variable(String),
+    /// Anything else, described for the diagnostic (`a literal`, `an expression`, ...).
+    Refused(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Listing {
     pub function: String,
@@ -52,9 +62,14 @@ pub struct TemplateInfo {
     /// A filter helper is used other than by calling it by name (aliased,
     /// passed, or bound), so `filter_calls` may be incomplete.
     pub filter_nonliteral: bool,
+    /// What each free `identifier(...)` call was given, in walk order.
+    pub identifier_calls: Vec<IdentifierArg>,
+    /// `identifier` is called and never used bare: a query's SQL reads it as the helper, so the
+    /// caller drops it from `variables` there. Every other template keeps it a variable.
+    pub identifier_helper: bool,
     pub listings: BTreeSet<Listing>,
     /// A listing function is used other than as a call with one string literal.
-    pub listings_nonliteral: bool,
+    pub listings_nonliteral: Option<String>,
     /// The custom chart header's YAML text (`Kind::Svg` only).
     pub header: Option<String>,
     /// A construct the dependency walk does not model; the dependency fields
@@ -180,6 +195,18 @@ fn plain(message: &str) -> Vec<Diagnostic> {
     }]
 }
 
+/// A board import path with each `{{ name }}` filled from `defaults`, the declared defaults of the
+/// variables in scope (`resolve_jinja_template(strict=False)`): a name no variable declares renders empty.
+pub fn render_import_path(
+    source: &str,
+    defaults: &BTreeMap<String, serde_json::Value>,
+) -> Result<String, Diagnostic> {
+    let mut env = environment::environment(Kind::Text).map_err(|e| diagnostic(&e, 0, source))?;
+    env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
+    env.render_str(source, minijinja::Value::from_serialize(defaults))
+        .map_err(|e| diagnostic(&e, 0, source))
+}
+
 /// Parses `source` as `kind` and reports its dependencies, or every syntax
 /// diagnostic. Never renders.
 pub fn parse(source: &str, kind: Kind) -> Result<TemplateInfo, Vec<Diagnostic>> {
@@ -214,6 +241,8 @@ pub fn parse(source: &str, kind: Kind) -> Result<TemplateInfo, Vec<Diagnostic>> 
         queries_nonliteral: d.queries_nonliteral,
         filter_calls: d.filter_calls,
         filter_nonliteral: d.filter_nonliteral,
+        identifier_calls: d.identifier_calls,
+        identifier_helper: d.identifier_helper,
         listings: d.listings,
         listings_nonliteral: d.listings_nonliteral,
         header,
@@ -233,7 +262,7 @@ pub fn parse(source: &str, kind: Kind) -> Result<TemplateInfo, Vec<Diagnostic>> 
 }
 
 /// The first `format` spec using the `(` sign flag in a label template that prints more than one value, or `None`
-/// (`labels_env.py::accounting_spec_beside_secondary`): a secondary value is written in parens, so an accounting value beside
+/// (`accounting_spec_beside_secondary`): a secondary value is written in parens, so an accounting value beside
 /// it would read `((8,774))`.
 pub fn accounting_spec_beside_secondary(source: &str) -> Result<Option<String>, Vec<Diagnostic>> {
     let info = parse(source, Kind::Label)?;
@@ -248,18 +277,18 @@ pub fn accounting_spec_beside_secondary(source: &str) -> Result<Option<String>, 
 }
 
 /// Whether display text reads query results, lists boards, or uses the render-only `format`
-/// (`jinja.py::text_needs_render_data`), outside fenced code. Text that does not parse counts.
+/// (`text_needs_render_data`), outside fenced code. Text that does not parse counts.
 pub fn reads_render_data(text: &str) -> bool {
     let masked = mask::mask_fenced_code(text);
     if !["queries", "format", "glob_"].iter().any(|word| masked.contains(word)) {
         return false;
     }
     parse(&masked, Kind::Text).map_or(true, |info| {
-        info.queries_nonliteral || info.listings_nonliteral || info.format || !info.queries.is_empty() || !info.listings.is_empty()
+        info.queries_nonliteral || info.listings_nonliteral.is_some() || info.format || !info.queries.is_empty() || !info.listings.is_empty()
     })
 }
 
-/// The words a template draws whatever its data (`jinja.py::template_literal_text`): every raw
+/// The words a template draws whatever its data (`template_literal_text`): every raw
 /// text node, both branches of an `if` kept. A template that does not parse is returned as written.
 pub fn literal_text(source: &str) -> String {
     use minijinja::machinery::ast::Stmt;

@@ -83,8 +83,8 @@ fn draw(bound: &Bound, payload: &Payload, fonts: &FontBook) -> Result<Drawn, Dia
             Ok(render_horizontal(payload, fonts, r, &bound.wide_series, &bound.layers, bound.support_table.as_ref())?)
         }
         "vertical" => {
-            // Quantitative-x bars compile to a LINEAR x scale (type_inference: an all-numeric x
-            // field), not a band scale — production sizes the bars with
+            // Quantitative-x bars compile to a LINEAR x scale (an all-numeric x
+            // field), not a band scale — the engine sizes the bars with
             // `continuous_bar_size_prop`'s clamp expression and pads the scale by the half-bar
             // reservation. That shape has its own closed-form arm; `None` means a sub-shape
             // outside its gate (see `render_vertical_continuous_x`) and falls through to the band
@@ -123,7 +123,7 @@ pub(super) enum XScale {
     Band,
     /// A linear scale over numeric x: no bands to subdivide or count.
     Numeric,
-    /// A time axis that kept its calendar grain: production emits a `timeUnit`, so its
+    /// A time axis that kept its calendar grain: the engine emits a `timeUnit`, so its
     /// offset channel still has bands to divide, though no band is counted.
     GrainedTemporal,
     /// A time axis with no grain: a continuous scale.
@@ -147,7 +147,7 @@ impl XScale {
 }
 
 /// The density warnings of a vertical bar chart's x axis over `width` px:
-/// production's detectors read the spec's own `width`, which is the card
+/// the engine's detectors read the spec's own `width`, which is the card
 /// width (or a facet's naive panel width), never the fitted plot.
 pub(super) fn warn_vertical_density(
     chart_id: &str,

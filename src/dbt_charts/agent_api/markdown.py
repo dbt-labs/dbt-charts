@@ -18,19 +18,14 @@ from pydantic import BaseModel, ConfigDict
 from dbt_charts import _engine
 from dbt_charts.agent_api.boards import BoardRenderResult
 from dbt_charts.agent_api.project_session import ProjectSession
-from dbt_charts.core.compile.document import (
+from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.engine.compile import engine_compile_board, refusal_diagnostics
+from dbt_charts.core.engine.document import (
     Document,
     DocumentItem,
     parse_document,
 )
-from dbt_charts.core.compile.engine import engine_compile_board, refusal_diagnostics
-from dbt_charts.core.compile.parse.markdown import (
-    ChartFence,
-    chart_fences,
-    has_chart_fence,
-)
-from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
+from dbt_charts.core.parse.markdown_board import ChartFence, read_markdown_board
 from dbt_charts.core.project import CHARTS_SUBDIR, BoardFile, InMemoryBoard, Project
 
 if TYPE_CHECKING:
@@ -127,7 +122,7 @@ def render_chart_fences(
     *allow_chart_errors*, which draws its error card and reports it as a warning.
     """
     text = page.content
-    if not has_chart_fence(text):
+    if not _engine.has_chart_fence(text):
         return ChartFencesRender(fences=[], errors=[], warnings=[])
     try:
         whole = parse_document(
@@ -139,7 +134,7 @@ def render_chart_fences(
             errors=_by_fence(refusal_diagnostics(refusal), text),
             warnings=[],
         )
-    fences = chart_fences(text)
+    fences = read_markdown_board(text).fences
     # The host draws the prose, so a warning about a prose row is not for it.
     fence_rows = {fence.row for fence in fences}
 
@@ -156,11 +151,8 @@ def render_chart_fences(
             )
             item = focused["layout"]["items"][0]
         except _engine.CompileError as refusal:
-            if any(d["code"] != ERR_ENGINE_REFUSED.code for d in refusal.diagnostics):
-                errors.extend(_at_fence(e, fence) for e in refusal_diagnostics(refusal))
-                continue
-            # A fence the engine cannot narrow to draws from the whole page.
-            focused, item = whole, whole["layout"]["items"][fence.row]
+            errors.extend(_at_fence(e, fence) for e in refusal_diagnostics(refusal))
+            continue
         chart_ids = _chart_ids(item)
         result = session.render_board(
             board=page,
@@ -317,7 +309,7 @@ def _by_fence(errors: list[Diagnostic], text: str) -> list[Diagnostic]:
     rows = [_row_of(e) for e in errors]
     if rows == [None] * len(rows):
         return errors
-    fence_at = {fence.row: fence for fence in chart_fences(text)}
+    fence_at = {fence.row: fence for fence in read_markdown_board(text).fences}
     return [
         _at_fence(e, fence_at[row]) if row in fence_at else e
         for e, row in zip(errors, rows, strict=True)

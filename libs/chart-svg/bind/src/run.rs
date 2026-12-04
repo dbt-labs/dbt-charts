@@ -78,19 +78,20 @@ pub struct RunResult {
     /// For each chart, by its public id, that can draw empty, the filters that reach it and hold a value: the variable bar's label and the
     /// text it displays, as the host resolved them. A chart with no entry names none.
     pub empty_filters: IndexMap<String, Vec<(String, String)>>,
-    /// For each chart, by its public id, the link production resolved for it at run time (an
+    /// For each chart, by its public id, the link the host resolved for it at run time (an
     /// authored `link:`, or the one the project's data source synthesizes when the chart authors none,
     /// `automatic_link.py`), as its template. A chart with no entry has none. The engine reads it only
     /// for a chart that authors no `link:` (`links::chart_link`). Run input: the compiled board cannot
     /// know the synthesized one.
     pub automatic_links: IndexMap<String, String>,
-    /// For each bar, by its public id, the first and last day (ISO dates) its x column is proven filtered to
+    /// For each query, the first and last day (ISO dates) each of its columns is proven filtered to
     /// (`execute.date_range_axis.x_date_ranges`: sqlglot's proof over the SQL its `filter_date_range()` rendered into, which the host
-    /// runs). It pins the bar's continuous time scale (`bar/time_x.rs::range_domain`); production draws no other chart from it. A
-    /// chart with no entry has no proof. Run input: the compiled board cannot know the dates a variable held.
-    pub x_date_ranges: IndexMap<String, [String; 2]>,
+    /// runs). It pins the continuous time scale of a bar drawing that column as its x over that query alone
+    /// (`bar/time_x.rs::range_domain`); no other chart draws from it. A column with no entry has no proof. Run input: the
+    /// compiled board cannot know the dates a variable held, and keyed by query, it holds whatever a chart draws.
+    pub x_date_ranges: IndexMap<QueryId, IndexMap<String, [String; 2]>>,
     /// For each table, by its public id, the drill link of each column that declares a foreign key (`automatic_link.fk_column_links`,
-    /// less the identity key `_materialize_table_columns` protects), as its template. The host resolves them from the
+    /// less the identity key the column materialization protects), as its template. The host resolves them from the
     /// query's base table at run time on a `links.auto` board, so the compiled board cannot know them; a column that
     /// authors its own `link:` keeps it. A table with no entry has none.
     pub fk_column_links: IndexMap<String, IndexMap<String, String>>,
@@ -102,7 +103,7 @@ pub struct RunResult {
     /// callouts from these. Empty for a board that writes none.
     pub images: Images,
     /// Why the host could not read each project image the board's own text writes that is not in [`images`](Self::images), by
-    /// reference (`ERR-IMAGE-REF-UNRESOLVED`'s `reason`): production draws such an image as an error marker where it stood and
+    /// reference (`ERR-IMAGE-REF-UNRESOLVED`'s `reason`): the engine draws such an image as an error marker where it stood and
     /// reports the error. A reference in neither map is the host's bug.
     pub image_failures: BTreeMap<String, String>,
     /// Why each query that failed did (`str(error)`), by query: a variable whose options come from one is `ERR-VARIABLE-OPTIONS-FAILED`
@@ -113,7 +114,7 @@ pub struct RunResult {
     /// text calls none has no entry; a call with no row here is the host's bug.
     pub listings: IndexMap<BoardId, TextListings>,
     /// The directory variables the host adds to every template's `variables` beyond the board's own
-    /// (`dir_context.py`: `this_dir`, `parent_dir`, `siblings`, `tree`), as production's template
+    /// (`dir_context.py`: `this_dir`, `parent_dir`, `siblings`, `tree`), as the engine's template
     /// payload holds them (`json_default`: a lazy listing is its Python text). A board variable of the
     /// same name shadows one. Empty for a host that adds none.
     pub builtins: serde_json::Map<String, serde_json::Value>,
@@ -141,7 +142,7 @@ impl RunResult {
             .ok_or_else(|| diag::err_engine_needs_data(query.to_string()).with_sink_param("chart_id", json!(id.as_str())))
     }
 
-    /// The rows a chart reading `query` binds: none for a chart that names no query, as production
+    /// The rows a chart reading `query` binds: none for a chart that names no query
     /// hands such a chart empty data (`vega_lite.py` renders it over no rows).
     pub fn rows_of(&self, query: Option<&QueryId>, id: &ChartId) -> Result<&Dataset, Diagnostic> {
         static NO_ROWS: std::sync::LazyLock<Dataset> = std::sync::LazyLock::new(Dataset::default);
@@ -152,7 +153,7 @@ impl RunResult {
     }
 
     /// `rows_of`, or under `env.is_placeholder` the rows `placeholder` generates for a chart that has
-    /// none (`vega_lite.py::render_chart`: `is_placeholder and not data.rows`).
+    /// none (`render_chart`: `is_placeholder and not data.rows`).
     pub fn rows_or_placeholder(&self, query: Option<&QueryId>, id: &ChartId, placeholder: &crate::placeholder::Spec) -> Result<std::borrow::Cow<'_, Dataset>, Diagnostic> {
         let dataset = self.rows_of(query, id)?;
         if self.env.is_placeholder && dataset.rows.is_empty() {
@@ -167,15 +168,16 @@ impl RunResult {
 /// (`rows::decode_cells`) are decoded, so every family reads plain numbers, `cell_text` keeps
 /// the text the markers carried and `lost` says where one was read as `null`.
 pub fn dataset_of(wire: serde_json::Value) -> Result<Dataset, String> {
-    decoded(serde_json::from_value(wire).map_err(|e| e.to_string())?)
+    decoded_dataset(serde_json::from_value(wire).map_err(|e| e.to_string())?)
 }
 
 /// [`dataset_of`] over the wire's text.
 pub fn dataset_from_str(wire: &str) -> Result<Dataset, String> {
-    decoded(serde_json::from_str(wire).map_err(|e| e.to_string())?)
+    decoded_dataset(serde_json::from_str(wire).map_err(|e| e.to_string())?)
 }
 
-fn decoded(mut dataset: Dataset) -> Result<Dataset, String> {
+/// A dataset read off the wire, its cell markers decoded ([`dataset_of`]).
+pub fn decoded_dataset(mut dataset: Dataset) -> Result<Dataset, String> {
     let decoded = crate::rows::decode_cells(&mut dataset.rows, &dataset.schema)?;
     dataset.cell_text = decoded.text;
     dataset.lost = decoded.lost;
@@ -199,9 +201,9 @@ pub struct RenderEnv {
     /// The host acts on the controls it draws (`controls.controls_are_interactive()`): a select's option list rides on
     /// its group for the runtime that opens it. An export has no runtime to open one, so it carries none.
     pub interactive_controls: bool,
-    /// The board's template output ceiling (`resolve_max_template_output_bytes`). Production draws it down once per
-    /// templated text per Python pass. The passes that run before the engine (compile, execute, sizing) are
-    /// `template_consumed`; the engine charges only what production's render pass draws: each drawn board's title
+    /// The board's template output ceiling (`resolve_max_template_output_bytes`). Each Python pass draws it down once per
+    /// templated text. The passes that run before the engine (compile, execute, sizing) are
+    /// `template_consumed`; the engine charges only what its render pass draws: each drawn board's title
     /// (three times, a root's page title a fourth) and text, `visible:` conditions, a failed chart's title, then each
     /// custom chart's SVG ([`charge`](Self::charge)). A host's cell has no budget to cross: it passes `u64::MAX`,
     /// and its charges accumulate unchecked.
@@ -211,14 +213,14 @@ pub struct RenderEnv {
     /// The bytes charged so far, the host's earlier passes included. Clones share it.
     pub template_spent: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The chunks each templated text of the render pass renders, recorded where it is rendered and drawn down by
-    /// [`charge_chunks`](Self::charge_chunks) in production's drawing order. Clones share it.
+    /// [`charge_chunks`](Self::charge_chunks) in the engine's drawing order. Clones share it.
     pub template_ledger: std::sync::Arc<std::sync::Mutex<BTreeMap<Ledger, Vec<usize>>>>,
     /// The host asks for placeholders (`render_chart(is_placeholder=True)`): a chart whose rows are
     /// empty binds `placeholder`'s rows, and a pie or spark_bar draws faded under the overlay.
     pub is_placeholder: bool,
 }
 
-/// Where a templated text of the render pass sits in production's drawing order.
+/// Where a templated text of the render pass sits in the engine's drawing order.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ledger {
     /// A layout item's `visible:` condition.
@@ -248,7 +250,7 @@ impl RenderEnv {
     }
 
     /// Charges `bytes` of rendered output that is charged whatever its source: a `visible:` condition, a failed
-    /// chart's title. Past the ceiling is production's `ERR-TEMPLATE-OUTPUT-TOO-LARGE`, with the total drawn so far.
+    /// chart's title. Past the ceiling is the engine's `ERR-TEMPLATE-OUTPUT-TOO-LARGE`, with the total drawn so far.
     pub fn charge_rendered(&self, bytes: usize) -> Result<(), Diagnostic> {
         if !self.charge(bytes) {
             let emitted = self.template_spent.load(std::sync::atomic::Ordering::Relaxed);
@@ -263,7 +265,7 @@ impl RenderEnv {
         self.template_ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, chunks);
     }
 
-    /// Draws down the chunks recorded under `key`, one by one, as production's generator does: the first to cross the
+    /// Draws down the chunks recorded under `key`, one by one, as the engine's generator does: the first to cross the
     /// ceiling raises, with the total drawn at that chunk. Nothing recorded draws nothing.
     pub fn charge_chunks(&self, key: &Ledger) -> Result<(), Diagnostic> {
         let chunks = self.template_ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key).cloned().unwrap_or_default();

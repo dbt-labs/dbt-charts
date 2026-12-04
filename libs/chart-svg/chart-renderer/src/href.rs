@@ -1,8 +1,7 @@
-//! Chart-mark `link` templates (`ResolvedChart.link`): the per-mark href law
-//! production's `features/click_interactivity.py` compiles into a Vega
-//! calculate expression, shared by every family that paints `<a href>` around
-//! its marks. Vega evaluates that expression per datum, so each substitution
-//! below is JS `'' + datum[field]` followed by `_vega_encode_field`'s chain.
+//! Chart-mark `link` templates (`ResolvedChart.link`): the per-mark href law, compiled into a Vega
+//! calculate expression, shared by every family that paints `<a href>` around its marks. Vega
+//! evaluates that expression per datum, so each substitution below is JS `'' + datum[field]`
+//! followed by vega encode field's chain.
 
 use bind::links::{checked_href, row_link, LinkContext, LinkFields};
 use serde_json::Value;

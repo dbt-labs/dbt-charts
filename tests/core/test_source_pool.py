@@ -30,8 +30,7 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType, TypedRows
-from dbt_charts.core.compile.config import get_execution_config
-from dbt_charts.core.compile.models.source import DbtTargetSourceConfig
+from dbt_charts.core.config import get_execution_config
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute.backends.base import BackendRegistry, source_config_hash
 from dbt_charts.core.execute.backends.dbt_core import DbtBackend
@@ -43,6 +42,7 @@ from dbt_charts.core.execute.query_result import (
     RowFetchLimit,
 )
 from dbt_charts.core.execute.run import execute_on_backend
+from dbt_charts.core.sources.models import DbtTargetSourceConfig
 from dbt_charts.core.text.time_zones import UTC
 
 pytestmark = pytest.mark.usefixtures("typed_via_execute")
@@ -304,12 +304,12 @@ def test_the_configured_byte_budget_reaches_the_fetch(
 ) -> None:
     """The budget a query plans with, clamped by the deployment ceiling, is the
     one the driver fetch is handed."""
-    from dbt_charts.core.compile.config import (
+    from dbt_charts.core.config import (
         ProjectSourcesConfig,
         resolve_max_result_bytes,
     )
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
     from dbt_charts.core.execute.run import run_query
+    from dbt_charts.core.query.normalized import SqlQuery
 
     monkeypatch.setenv("DCT_MAX_RESULT_BYTES_CEILING", "12345")
     sent: list[int] = []
@@ -510,7 +510,7 @@ class TestSourcePoolConcurrency:
         Regression: _SourcePool used to size from config only, capping warehouse
         concurrency below an env-raised max_workers.
         """
-        from dbt_charts.core.compile.config import reset_config
+        from dbt_charts.core.config import reset_config
 
         monkeypatch.setenv("DCT_MAX_WORKERS", "11")
         reset_config()

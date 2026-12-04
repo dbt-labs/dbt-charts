@@ -16,16 +16,7 @@ from unittest import mock
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.compiler import compile
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
+from dbt_charts.core.diagnostics import Diagnostic
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render.errors import (
     FormatError,
@@ -33,9 +24,7 @@ from dbt_charts.core.render.errors import (
 )
 
 from ..._run import Run
-from .._engine_render import render_chart_svg
-
-_BOARD_STYLE = resolve_chart_style_context(get_theme_style())
+from .._engine_render import render_chart_result
 
 
 class TestRenderNoLayoutCarriesCode:
@@ -55,14 +44,13 @@ charts:
     value: n
 rows: []
 """
-        result = compile(board_yaml)
         executor = Run(
-            result.board,
+            board_yaml,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
         with pytest.raises(RenderError) as exc_info:
-            render(result.board, executor.ctx, executor.ledger)
+            render(executor.ctx, executor.ledger)
 
         assert exc_info.value.code is ERR_NO_LAYOUT
 
@@ -80,16 +68,13 @@ class TestRenderFormatUnsupportedCarriesCode:
         board_yaml = """\
 text: "static text only"
 """
-        result = compile(board_yaml)
         executor = Run(
-            result.board,
+            board_yaml,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
         with pytest.raises(FormatError) as exc_info:
-            render(
-                result.board, executor.ctx, executor.ledger, format="not-a-real-format"
-            )
+            render(executor.ctx, executor.ledger, format="not-a-real-format")
 
         assert exc_info.value.code is ERR_FORMAT_UNSUPPORTED
 
@@ -156,27 +141,6 @@ class TestFormatConversionFailureCarriesCode:
         assert raw_detail in str(exc_info.value)
 
 
-class TestRenderMapLookupKeyMismatchCarriesCode:
-    def test_world_map_alpha_lookup_carries_code(self, make_chart) -> None:
-        from dbt_charts.core.diagnostics.codes_render import (
-            ERR_MAP_LOOKUP_KEY_MISMATCH,
-        )
-
-        chart = make_chart(
-            "map",
-            geo={"source": "world-countries"},
-            lookup="code",
-            value="launches",
-        )
-        data = [{"code": "USA", "launches": 100}]
-        resolve(chart, data, chart_style_context=_BOARD_STYLE)
-
-        with pytest.raises(ChartDataError) as exc_info:
-            render_chart_svg(chart, data)
-
-        assert exc_info.value.code is ERR_MAP_LOOKUP_KEY_MISMATCH
-
-
 class TestRenderPublicEntryPointPreservesPerSiteCodes:
     """The broad except in renderer.render() must let DbtChartsError through
     unwrapped, so per-site ERR-* codes raised inside the board draw
@@ -202,9 +166,8 @@ class TestRenderPublicEntryPointPreservesPerSiteCodes:
         board_yaml = """\
 text: "static"
 """
-        result = compile(board_yaml)
         executor = Run(
-            result.board,
+            board_yaml,
             env=build_exec_env(local_project(Path.cwd())),
         )
         injected = ChartDataError.from_code(
@@ -219,9 +182,7 @@ text: "static"
         from dbt_charts.core.render import renderer as renderer_module
 
         with patch.object(renderer_module, "engine_board_svg", side_effect=injected):
-            render_result = render(
-                result.board, executor.ctx, executor.ledger, format="svg"
-            )
+            render_result = render(executor.ctx, executor.ledger, format="svg")
 
         # The DbtChartsError reaches the caller as board_error with its original code;
         # the broad-except wrapper must NOT re-stamp it to ERR_INTERNAL.
@@ -253,9 +214,8 @@ charts:
 rows:
   - rev
 """
-        result = compile(board_yaml)
         executor = Run(
-            result.board,
+            board_yaml,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
@@ -266,9 +226,7 @@ rows:
             "engine_board_svg",
             side_effect=RuntimeError("simulated bug"),
         ):
-            render_result = render(
-                result.board, executor.ctx, executor.ledger, format="svg"
-            )
+            render_result = render(executor.ctx, executor.ledger, format="svg")
 
         assert render_result.board_error is not None
         assert render_result.board_error.code == ERR_INTERNAL.code
@@ -278,23 +236,12 @@ _TABLE_ROWS = [{"a": 1, "b": 2, "c": 3}]
 
 
 def _table_error(
-    data: list[dict[str, Any]] = _TABLE_ROWS, **chart_fields: Any
-) -> ChartDataError:
-    from dbt_charts.core.compile.models.chart.normalized import TableChart
-    from dbt_charts.core.compile.models.chart.resolved.table import (
-        ResolvedTableChart,
-    )
-
-    from .._engine_render import render_table_svg
-
-    chart = TableChart(id="t", type="table", **chart_fields)
-    resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-    assert isinstance(resolved, ResolvedTableChart)
-    with pytest.raises(ChartDataError) as exc_info:
-        render_table_svg(
-            resolved, data, width=700, board_style=resolve_style(get_theme_style())
-        )
-    return exc_info.value
+    data: list[dict[str, Any]] = _TABLE_ROWS,  # type-state: explicit_any — test rows
+    **chart_fields: Any,  # type-state: explicit_any — authored table keys
+) -> Diagnostic:
+    result = render_chart_result({"type": "table", **chart_fields}, data, width=700)
+    (error,) = result.chart_errors
+    return error
 
 
 class TestRenderTableDataErrorsCarryCode:
@@ -305,9 +252,10 @@ class TestRenderTableDataErrorsCarryCode:
             [{"s": "#3164a3"}, {"s": "Mid"}],
             style={"columns": {"s": {"swatch": True}}},
         )
-        assert error.code is ERR_TABLE_SWATCH_NOT_COLOR
+        assert error.code == ERR_TABLE_SWATCH_NOT_COLOR.code
         assert error.fields == {
-            "chart_id": "t",
+            "chart_id": "c",
+            "source_path": "charts.c",
             "swatch_column": "s",
             "row_index": 1,
             "value": "Mid",
@@ -319,9 +267,10 @@ class TestRenderTableDataErrorsCarryCode:
         )
 
         error = _table_error(spanners=[{"label": "X", "columns": ["a", "nope"]}])
-        assert error.code is ERR_TABLE_SPANNER_UNKNOWN_COLUMN
+        assert error.code == ERR_TABLE_SPANNER_UNKNOWN_COLUMN.code
         assert error.fields == {
-            "chart_id": "t",
+            "chart_id": "c",
+            "source_path": "charts.c",
             "label": "X",
             "unknown": ["nope"],
             "columns": ["a", "b", "c"],
@@ -333,9 +282,10 @@ class TestRenderTableDataErrorsCarryCode:
         )
 
         error = _table_error(spanners=[{"label": "X", "columns": ["a", "c"]}])
-        assert error.code is ERR_TABLE_SPANNER_NOT_ADJACENT
+        assert error.code == ERR_TABLE_SPANNER_NOT_ADJACENT.code
         assert error.fields == {
-            "chart_id": "t",
+            "chart_id": "c",
+            "source_path": "charts.c",
             "label": "X",
             "spanner_columns": ["a", "c"],
             "visible_columns": ["a", "b", "c"],
@@ -347,8 +297,12 @@ class TestRenderTableDataErrorsCarryCode:
         )
 
         error = _table_error(_TABLE_ROWS * 2, style={"transpose": True})
-        assert error.code is ERR_TABLE_TRANSPOSE_ROW_COUNT
-        assert error.fields == {"row_count": 2}
+        assert error.code == ERR_TABLE_TRANSPOSE_ROW_COUNT.code
+        assert error.fields == {
+            "chart_id": "c",
+            "source_path": "charts.c",
+            "row_count": 2,
+        }
 
     def test_transpose_visible_unknown_column(self) -> None:
         from dbt_charts.core.diagnostics.codes_render import (
@@ -358,23 +312,12 @@ class TestRenderTableDataErrorsCarryCode:
         error = _table_error(
             style={"transpose": True, "columns": {"ghost": {"visible": False}}}
         )
-        assert error.code is ERR_TABLE_TRANSPOSE_VISIBLE_UNKNOWN_COLUMN
+        assert error.code == ERR_TABLE_TRANSPOSE_VISIBLE_UNKNOWN_COLUMN.code
         assert error.fields == {
+            "chart_id": "c",
+            "source_path": "charts.c",
             "unaddressed": ["ghost"],
             "available": ["a", "b", "c"],
-        }
-
-    def test_visible_unknown_column(self) -> None:
-        from dbt_charts.core.diagnostics.codes_render import (
-            ERR_TABLE_VISIBLE_UNKNOWN_COLUMN,
-        )
-
-        error = _table_error(style={"columns": {"ghost": {"visible": False}}})
-        assert error.code is ERR_TABLE_VISIBLE_UNKNOWN_COLUMN
-        assert error.fields == {
-            "chart_id": "t",
-            "unaddressed": ["ghost"],
-            "addressable": ["a", "b", "c"],
         }
 
 

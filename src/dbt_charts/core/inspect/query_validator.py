@@ -44,16 +44,16 @@ from dbt_charts.core.column_refs import (
     name_dbt_nodes,
     parse_sql_statements,
 )
-from dbt_charts.core.compile.sql_guard import (
-    SKELETON_PLACEHOLDER_PREFIX,
-    require_sqlglot_dialect,
-)
 from dbt_charts.core.diagnostics.codes_query import (
     WARN_DATE_AS_TEXT,
     WARN_MISSING_JOIN_PREDICATE,
     WARN_PARSE_ERROR,
     WARN_REAGGREGATION,
     WARN_SEMANTIC_COMPILE_FAILED,
+)
+from dbt_charts.core.query.sql_guard import (
+    SKELETON_PLACEHOLDER_PREFIX,
+    require_sqlglot_dialect,
 )
 
 # Pattern for -- dct:ignore [code1 code2 ...]

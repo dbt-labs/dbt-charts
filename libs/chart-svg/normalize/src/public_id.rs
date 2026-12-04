@@ -1,4 +1,4 @@
-//! The id a user sees for a chart, Python's `generate_inline_chart_id` (`normalize/charts.py`):
+//! The id a user sees for a chart, Python's `generate_inline_chart_id`:
 //! an inline chart's authored display text (a KPI's `label`, every other family's `title`),
 //! slugged and made unique among the charts of the board it sits in, else the item id of its
 //! place (`row0`, `col1`, `grid2`). A chart authored under a name keeps it.
@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-/// Python's `_title_to_slug`: lowercase, spaces and underscores to hyphens, anything but
+/// Lowercase, spaces and underscores to hyphens, anything but
 /// `[a-z0-9-]` dropped, hyphen runs collapsed and trimmed; `chart` when nothing is left.
 pub fn title_slug(title: &str) -> String {
     let mut slug = String::new();

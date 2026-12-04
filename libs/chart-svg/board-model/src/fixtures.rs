@@ -266,14 +266,13 @@ pub fn resolved_style_over(
 ///
 /// - a chart family's `color.categorical.single_series_palette` (pie included): every Python
 ///   consumer reads the family's own when set and `charts.color.categorical.single_series_palette`
-///   otherwise (shared.py's `effective_single_series_palette`).
+///   otherwise.
 /// - a map family's chart-level `font` (`geoshape`, `point_map`): no Python consumer reads the
 ///   family-root font's own leaves, and the chart draws in `charts.font`, so an unset leaf is that
 ///   font's.
 /// - the bar value labels' `font` (global, then each bar family): a label with no font of its own
 ///   paints in the text mark's (`charts.marks.text.font`). `family`, `color`, `size` and `weight`
-///   are what Vega-Lite's text config reads from it (vega_lite/mapping.py:128-145,
-///   resolve/chart/bar.py:1409); `style`, `decoration`, `case` and `line_height` are unread by
+///   are what Vega-Lite's text config reads from it; `style`, `decoration`, `case` and `line_height` are unread by
 ///   Python's bar-label consumers, and follow the same font for consistency.
 pub fn project_effective_tiers(want: &mut <Style as Leaf>::Patch) {
     project_single_series_ink(want);

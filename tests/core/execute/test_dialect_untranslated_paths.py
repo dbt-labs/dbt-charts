@@ -12,14 +12,13 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.compiler import compile
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.codes_execute import ERR_SQL_DIALECT_UNSUPPORTED
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute import plan as plan_module
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.query.normalized import SqlQuery
 
 from ..._run import Run
 
@@ -43,13 +42,11 @@ rows:
 
 
 def _executor(local_project: Callable[..., FilesystemProject]) -> Run:
-    result = compile(_BOARD)
-    assert result.board is not None, result.errors
     project = local_project(Path.cwd())
-    vars(project)["sources"] = ProjectSourcesConfig(
+    vars(project)["declared_sources"] = ProjectSourcesConfig(
         sources={"db": {"type": "duckdb", "path": ":memory:"}}
     )
-    return Run(result.board, build_exec_env(project), use_cache=False)
+    return Run(_BOARD, build_exec_env(project), use_cache=False)
 
 
 def test_incremental_query_refuses_a_differing_dialect(

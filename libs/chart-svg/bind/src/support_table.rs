@@ -54,9 +54,9 @@ struct RawSupportTableEntry {
 pub struct SupportTableEntry {
     pub source: Option<String>,
     pub aggregate: Option<String>,
-    /// `None` when production's resolve-time bake left the format unset
-    /// (`compile/support_table.py` only bakes a format when `entry.source ==
-    /// y_field`) — render unformatted in that case, matching production.
+    /// `None` when the engine's resolve-time bake left the format unset (it
+    /// bakes one only when `entry.source == y_field`) — render unformatted in
+    /// that case.
     pub format: Option<ResolvedFormat>,
     pub label: Option<String>,
     /// Presence signals a `per_series:` entry — the source column each
@@ -141,7 +141,7 @@ impl SupportTableConfig {
         SupportTableConfig { entries, fold: None }
     }
 
-    /// Whether a `per_series` entry of either kind is present: production
+    /// Whether a `per_series` entry of either kind is present: the engine
     /// retires the series legend then, as the strip's rows or column headers
     /// stand for it.
     pub fn retires_series_legend(&self) -> bool {
@@ -182,8 +182,8 @@ pub fn parse_config(value: &Value, family: &str) -> Result<SupportTableConfig, S
 }
 
 
-/// Total visual rows a config expands to — port of the row-accounting loop
-/// in `support_table_strip_height` (support_table_attachment.py:195-220): a
+/// Total visual rows a config expands to (the row-accounting loop of
+/// `support_table_strip_height`): a
 /// `per_series:` entry expands to `series_count` rows (one per series);
 /// every other entry (a `by_measure` one included) is one row.
 /// `series_count` is the parent chart's color-domain size, required (>0) whenever a per_series entry is present; defaulting it to 1 would
@@ -211,8 +211,8 @@ pub fn visual_row_count(config: &SupportTableConfig, series_count: usize) -> Res
 
 
 /// A resolved cell value before formatting — a bare source column can hold
-/// text (production paints it verbatim, `_numeric_column`'s "Vega renders
-/// them as labels"), while an aggregate always reduces to a number.
+/// text (the engine paints it verbatim: Vega renders
+/// them as labels), while an aggregate always reduces to a number.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CellValue {
     Num(f64),
@@ -235,8 +235,7 @@ fn coerce_numeric(v: &Value) -> Option<f64> {
 /// `source` entries read the field directly (one row per x — `build_rows`
 /// checks the ambiguous-aggregation guard once for the whole config before
 /// calling this). A JSON number renders numeric; anything else (a string,
-/// bool, etc.) paints verbatim via `row_str` — matching production's
-/// `_vl_format_calc` with `format_spec is None`
+/// bool, etc.) paints verbatim via `row_str` — with `format_spec is None`
 /// (`isValid(v) && (!isNumber(v) || isFinite(v)) ? datum.<col> : '-'` —
 /// Vega-Lite's `isNumber` is a `typeof` test, so a numeric-looking *string*
 /// like `"007"` or `"1e3"` is never parsed, only a real JSON number is).
@@ -246,7 +245,7 @@ fn coerce_numeric(v: &Value) -> Option<f64> {
 /// (any type, including non-numeric and null) — mirroring Vega-Lite's
 /// `count`/`distinct` aggregate ops, which never filter on value type. Every
 /// other op requires every matching non-null value to coerce to a number —
-/// production's `_aggregate_by_x` deliberately lets `float()` raise for a
+/// the engine deliberately lets `float()` raise for a
 /// non-numeric source under a numeric aggregate ("a query authoring error…
 /// should surface as ValueError, not silently produce wrong dx"); this
 /// mirrors that with a named `Err` rather than silently reducing over the
@@ -313,8 +312,8 @@ fn entry_values(
         // source entry: exactly one row per x (cardinality checked once by
         // `build_rows` before any entry is resolved).
         let mut by_x: std::collections::HashMap<String, CellValue> = std::collections::HashMap::new();
-        // `_require_numeric_source`: a baked number format over a source holding
-        // anything but a number (a boolean included) paints `NaN`, so production raises.
+        // A baked number format over a source holding
+        // anything but a number (a boolean included) paints `NaN`, so the engine raises.
         if let Some(format) = &entry.format {
             let non_numeric = rows.iter().filter_map(|row| row.get(field)).find(|raw| !raw.is_null() && !raw.is_number());
             if let Some(value) = non_numeric {
@@ -333,15 +332,14 @@ fn entry_values(
             let cell = match raw {
                 // A real JSON number renders numeric — never a numeric-looking
                 // *string* (`"007"`, `"1e3"`): Vega-Lite's `isNumber` is a
-                // `typeof` test, so production never parses one either.
+                // `typeof` test, so the engine never parses one either.
                 // `as_f64` is total here (`arbitrary_precision` is off, so
                 // every `Value::Number` converts); a non-finite value is
                 // already handled at `format_cell`.
                 Value::Number(n) => CellValue::Num(
                     n.as_f64().expect("Value::Number::as_f64 is total without arbitrary_precision"),
                 ),
-                // No baked format: paint verbatim, matching production's
-                // `_vl_format_calc` with `format_spec is None` — a string is
+                // No baked format: paint verbatim (`format_spec is None`) — a string is
                 // *valid* and painted as-is, never coerced or dashed. A baked
                 // format over a non-number raised above.
                 _ => CellValue::Text(row_str(row, field)),
@@ -411,11 +409,11 @@ fn value_to_key(v: &Value) -> String {
 }
 
 /// One series' per-x SUM of a `per_series:` entry's source column — mirrors
-/// the VL transform `_per_series_row_layers` emits for a normal-mode entry
+/// the VL transform emitted for a normal-mode entry
 /// (`aggregate: [{op: sum, field, as}], groupby: [x_field, color_field]`
-/// plus a per-series filter, support_table_attachment.py:1394-1426) and the
-/// width-measurement pool `_aggregate_by_x_and_color` draws from
-/// (:2121-2145): skips a row whose x, color, or raw value is null, and
+/// plus a per-series filter) and the
+/// width-measurement pool drawn from:
+/// skips a row whose x, color, or raw value is null, and
 /// requires every remaining matching value to coerce numeric (a
 /// `per_series:` column is expected to always be numeric — mirrors
 /// `entry_values`'s aggregate-path refusal on a non-numeric source).
@@ -623,7 +621,7 @@ impl StripNumerals {
     }
 }
 
-/// SI tiers a shared scale may land on, highest first (`_TIERS`).
+/// SI tiers a shared scale may land on, highest first.
 const SI_TIERS: [i32; 4] = [12, 9, 6, 3];
 
 fn natural_tier(v: f64) -> Option<i32> {
@@ -631,8 +629,7 @@ fn natural_tier(v: f64) -> Option<i32> {
     SI_TIERS.iter().copied().find(|&t| magnitude >= 10f64.powi(t))
 }
 
-/// Digits before the decimal point, negative-capable below 1.0
-/// (`_decimal_exponent`).
+/// Digits before the decimal point, negative-capable below 1.0.
 fn decimal_exponent(v: f64) -> i32 {
     if v == 0.0 {
         return 1;
@@ -655,14 +652,14 @@ pub fn format_cell(v: Option<&CellValue>, spec: Option<&str>) -> Result<String, 
     match (v, spec) {
         (None, _) => Ok("-".to_string()),
         (Some(CellValue::Num(v)), _) if !v.is_finite() => Ok("-".to_string()),
-        // No baked format (production only bakes one when entry.source ==
-        // y_field) — render the plain number, matching production.
+        // No baked format (the engine only bakes one when entry.source ==
+        // y_field) — render the plain number.
         (Some(CellValue::Num(v)), None) => Ok(d3rs::js_math::js_number_string(*v)),
         (Some(CellValue::Num(v)), Some(spec)) => {
             crate::formats::locale::d3_format(spec, *v).map_err(|e| format!("support_table: format {spec:?}: {e}"))
         }
-        // Bare source column holding a string: painted verbatim, matching
-        // production's `_vl_format_calc` with `format_spec is None`.
+        // Bare source column holding a string: painted verbatim
+        // (`format_spec is None`).
         (Some(CellValue::Text(s)), _) => Ok(s.clone()),
     }
 }
@@ -671,9 +668,8 @@ pub fn format_cell(v: Option<&CellValue>, spec: Option<&str>) -> Result<String, 
 /// One entry's cells per visual line — a strip row or a column block column —
 /// and the bare numerals its whole block shares. `lines` holds one
 /// value list per series for a normal `per_series:` entry and exactly one
-/// otherwise; `nums` pools every line's numbers, the input production's
-/// per-ENTRY `entry_values`/`_entry_numerals` see (`support_table_attachment.py`
-/// `_entry_values`/`_entry_numerals`), never one decision per line.
+/// otherwise; `nums` pools every line's numbers, the input the
+/// per-ENTRY `entry_values` and the entry numerals see, never one decision per line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntryLines {
     pub spec: Option<String>,
@@ -686,7 +682,7 @@ pub struct EntryLines {
 }
 
 /// Resolve one entry against the query rows. A `per_series:` entry needs the
-/// chart's color field and series list, refused by name otherwise (production's
+/// chart's color field and series list, refused by name otherwise (the engine's
 /// own guard, `attach_support_table`, :1910-1921).
 #[allow(clippy::too_many_arguments)]
 pub fn entry_lines(
@@ -715,8 +711,7 @@ pub fn entry_lines(
             );
         }
         // One SUM(per_series) grouped by (x, color) per series, filtered
-        // to that series (`_per_series_row_layers`,
-        // support_table_attachment.py:1394-1426).
+        // to that series.
         series_order
             .iter()
             .map(|s| per_series_values(per_series_field, rows, x_field, domain, cfield, s))
@@ -759,8 +754,8 @@ pub fn entry_lines(
 
 
 /// Data-aware guards this config must pass before any entry is resolved —
-/// port of the checks `validate_support_table_against_data` runs at production
-/// render time (`support_table_attachment.py:213-322`). Past the tick cap an
+/// the checks `validate_support_table_against_data` runs at render
+/// time. Past the tick cap an
 /// unordered x fails closed; an ordered (temporal or quantitative) x paints
 /// every cell and leaves density to `skip_strip`.
 pub fn validate_against_data(
@@ -809,8 +804,7 @@ pub fn validate_against_data(
             // Aggregate entries collapse multiple rows themselves; a normal
             // per_series entry is exempt too — its own VL transform groups by
             // [x, color] and expects multiple rows per x (the ambiguity
-            // guard's per_series carve-out, support_table_attachment.py's
-            // `is_normal_per_series` at :319-322).
+            // guard's per_series carve-out, `is_normal_per_series`).
             if entry.aggregate.is_some() || entry.per_series.is_some() || entry.by_measure {
                 continue;
             }
@@ -909,7 +903,7 @@ fn label_text(label: Option<&board_model::facet::DisplayText>) -> Result<Option<
     Ok(Some(text.to_string()))
 }
 
-/// Every number `column` holds, for a format vote (`_column_numeric_values`).
+/// Every number `column` holds, for a format vote.
 fn column_numbers(rows: &[serde_json::Map<String, Value>], column: &str) -> Vec<f64> {
     rows.iter().filter_map(|row| row.get(column)).filter_map(Value::as_f64).collect()
 }
@@ -1082,7 +1076,7 @@ pub fn is_ordered(x: &Scale) -> bool {
     }
 }
 
-/// `bake_neutral_ink` (`compile/support_table.py`): a table's `auto` cell ink is its `neutral`, and its label's `auto`
+/// `bake_neutral_ink`: a table's `auto` cell ink is its `neutral`, and its label's `auto`
 /// ink the cells'. The one law of the style tree's dump and of the strip's bound style.
 pub(crate) fn bake_neutral_ink<'a>(font: &'a str, label: &'a str, neutral: &'a str) -> (&'a str, &'a str) {
     let cells = if font == "auto" { neutral } else { font };
@@ -1096,8 +1090,7 @@ pub enum SeriesOrder<'a> {
     AsPlotted,
     /// A pile's: baseline first (`sorted_by_series_order`), the order its segments stack in.
     Baseline(&'a [String]),
-    /// A line's: ascending by each series' value at the last x, so the strip reads top to bottom as the lines do
-    /// (`_series_order_strip`).
+    /// A line's: ascending by each series' value at the last x, so the strip reads top to bottom as the lines do.
     LastYAscending,
 }
 
@@ -1109,7 +1102,7 @@ pub enum CategoryAxis {
     Vertical(SupportTablePosition),
 }
 
-/// What a strip's compile-time checks read of its chart (`_support_table_geometry`).
+/// What a strip's compile-time checks read of its chart.
 #[derive(Clone, Copy, Debug)]
 pub struct Site<'a> {
     pub chart_id: &'a str,
@@ -1122,7 +1115,7 @@ pub struct Site<'a> {
     pub fonts: &'a IndexMap<String, NamedFont>,
     /// A funnel's table adds a row between each pair of stages: the change from the one above (`ribbon_rows`).
     pub ribbon_rows: bool,
-    /// A funnel's measure-axis label ink (`axis_y.labels.font.color`, as production reads it): an `auto` cell ink takes it
+    /// A funnel's measure-axis label ink (`axis_y.labels.font.color`): an `auto` cell ink takes it
     /// over the table's `neutral_color` (`bake_neutral_ink`'s `stage_ink`). `None` on any other chart.
     pub stage_ink: Option<&'a str>,
     /// A list `y:`'s rows as queried, before they fold a row per measure: the strip reads them and paints each cell once per measure.
@@ -1130,7 +1123,7 @@ pub struct Site<'a> {
 }
 
 /// `resolve_support_table_position`: an unset `position:` is `top` over a horizontal category axis and the side the
-/// category labels are on beside a vertical one; an authored one that does not fit the axis is production's error.
+/// category labels are on beside a vertical one; an authored one that does not fit the axis is the engine's error.
 fn resolve_position(position: &Engine<SupportTablePosition, Auto>, site: Site<'_>) -> Result<SupportTablePosition, Diagnostic> {
     let invalid = |message: String| Err(diag::err_support_table_position_invalid(message));
     let authored = match position {
@@ -1153,7 +1146,7 @@ fn resolve_position(position: &Engine<SupportTablePosition, Auto>, site: Site<'_
     }
 }
 
-/// `reject_ignored_per_series_label` (`_support_table_geometry`): a `per_series` `label:` names nothing unless it heads a
+/// `reject_ignored_per_series_label`: a `per_series` `label:` names nothing unless it heads a
 /// horizontal grouped bar's single column.
 fn check_site(table: &SupportTableSpec, site: Site<'_>) -> Result<(), Diagnostic> {
     if matches!(site.category_axis, CategoryAxis::Vertical(_)) && !site.stacked {
@@ -1212,7 +1205,7 @@ pub fn bind(
         None => rows,
     };
     let (domain, plotted) = axis_keys(x, series, rows, p.x_field)?;
-    // Production inherits the chart's own `axis_y` format alone, and only for a single y column.
+    // The engine inherits the chart's own `axis_y` format alone, and only for a single y column.
     let measure_format = AxisLadder::own_axis_format(AxisName::Y, &p.tiers);
     let declared = |column: &str| declared_column_format(board, Some(query), &[column], p.formats(), false);
     let config = bake(table, rows, y, measure_format.as_ref(), &declared, header_inks, p.formats())?;
@@ -1220,7 +1213,7 @@ pub fn bind(
         Some((queried, measures)) => config.folded_from(queried, measures),
         None => config,
     };
-    // Production reads the order only for a `per_series:` entry, which names its chart's one `y` column.
+    // The engine reads the order only for a `per_series:` entry, which names its chart's one `y` column.
     let series_order = match (order, color_field, y) {
         (SeriesOrder::LastYAscending, Some(color_field), [y]) if config.entries.iter().any(|entry| entry.per_series.is_some()) => last_y_ascending_order(&x_ranked_rows(rows, p.x_field, &domain)?, p.x_field, y, color_field, &plotted)?,
         (SeriesOrder::Baseline(order), ..) => order.to_vec(),
@@ -1267,7 +1260,7 @@ pub struct StripBody {
     pub series: Vec<String>,
     /// How many times a cell paints: once per measure on a wide chart ([`SupportTableConfig::cell_copies`]).
     pub cell_copies: usize,
-    /// Whether the strip's rows name the series, so production draws no series legend ([`SupportTableConfig::retires_series_legend`]).
+    /// Whether the strip's rows name the series, so the engine draws no series legend ([`SupportTableConfig::retires_series_legend`]).
     pub retires_series_legend: bool,
 }
 

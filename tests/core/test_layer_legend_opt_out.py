@@ -6,16 +6,8 @@ from __future__ import annotations
 import re
 
 import pytest
-from pydantic import TypeAdapter
-
-from dbt_charts.core.compile.models.chart.authored._layer import (
-    CartesianLayer,
-    LineLayer,
-)
 
 from ._svg_render import legend_label_order, render_board_to_svg
-
-_layer_ta: TypeAdapter[CartesianLayer] = TypeAdapter(CartesianLayer)
 
 _REGIONS = {
     "North": [69, 74, 72, 68, 67, 72],
@@ -84,12 +76,6 @@ def _target_dots(svg: str) -> int:
             svg,
         )
     )
-
-
-def test_layer_legend_defaults_to_true() -> None:
-    layer = _layer_ta.validate_python({"type": "line", "y": "goal"})
-    assert isinstance(layer, LineLayer)
-    assert layer.key is True
 
 
 def test_a_layer_takes_a_legend_entry_by_default() -> None:

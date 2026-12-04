@@ -8,6 +8,8 @@ from pathlib import PurePosixPath
 from pydantic import BaseModel, ConfigDict, Field
 
 from dbt_charts.agent_api._paths import resolve_board_relpath
+from dbt_charts.core.errors import ParseError
+from dbt_charts.core.parse.parser import load_yaml_mapping
 from dbt_charts.core.project import CHARTS_SUBDIR, Project, ProjectPath
 
 
@@ -68,7 +70,8 @@ class MigrateSummary(BaseModel):
     )
     errors: list[MigrateError] = Field(
         default_factory=list,
-        description="Files that require manual migration.",
+        description="Files that could not be read or migrated. A migrated file is checked "
+        "to be a YAML mapping, not against the board schema: `dct validate` does that.",
     )
     notes: list[MigrateNote] = Field(
         default_factory=list,
@@ -92,13 +95,11 @@ def migrate_paths(
     current: list[PurePosixPath] = []
     errors: list[MigrateError] = []
     notes: list[MigrateNote] = []
-    from dbt_charts.core.compile.errors import ParseError
-    from dbt_charts.core.compile.migrations import (
+    from dbt_charts.core.migrations import (
         collect_migration_notices,
         migrate_board_yaml_text,
         migration_notice_file,
     )
-    from dbt_charts.core.compile.parse.parser import parse_yaml
 
     for board_path in _migration_paths(paths, project):
         path = PurePosixPath(board_path.relpath)
@@ -116,18 +117,9 @@ def migrate_paths(
             if migrated == original:
                 current.append(path)
                 continue
-            # Verification only: confirms the migrated text still parses
-            # before it's written. The frozen-capped result can still carry a
-            # construct only the pending (unreleased) boundary would fix, so
-            # this re-parse legitimately re-triggers the in-memory migration
-            # path -- caught in a *separate* block and discarded, never
-            # merged into notes above. Those describe fields the writer
-            # actually removed from this file; this re-parse's warnings
-            # describe fields it deliberately left untouched, and reporting
-            # them as removed would be a straight lie about the file just
-            # written.
-            with collect_migration_notices():
-                parse_yaml(migrated)
+            # Verification only: the migrated text must still be a YAML mapping before it is
+            # written; the engine owns the schema check, at validate and compile.
+            load_yaml_mapping(migrated)
             if not dry_run:
                 project.write_text(board_path.relpath, migrated)
             updated.append(

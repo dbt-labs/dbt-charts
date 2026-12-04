@@ -3,8 +3,8 @@
 //! the cells it names). `chart-renderer/src/families/table/bind.rs` (`resolve_conditional_styles`,
 //! `resolve_row_cell_style`, `resolve_cell_style`) decides the same facts: every matching rule applies, the later
 //! winning per key, and a `default: true` rule applies only when no other rule matched. A cell's own rules sit
-//! over the row's, which sit over the column's static paint. A rule the table cannot paint as production does
-//! (a glyph, a named font, a color or weight production drops, or a row rule production
+//! over the row's, which sit over the column's static paint. A rule the table cannot paint
+//! (a glyph, a named font, a color or weight the engine drops, or a row rule the engine
 //! rejects) is refused by name.
 
 use std::collections::HashMap;
@@ -91,9 +91,9 @@ fn py_names(mut names: Vec<&str>) -> String {
     format!("[{}]", names.iter().map(|name| py_repr(&Value::String((*name).to_string()))).collect::<Vec<_>>().join(", "))
 }
 
-/// Everything about the rules that does not depend on a row. A row rule production rejects
-/// (`resolve_mark_conditional`, `_resolve_row_conditional`) is its `ERR-INTERNAL` `ValueError`, raised in its order;
-/// a rule the table cannot paint as production does is refused by name. `shown` is the query's visible columns,
+/// Everything about the rules that does not depend on a row. A row rule the engine rejects
+/// (`resolve_mark_conditional`, the row-conditional resolve) is its `ERR-INTERNAL` `ValueError`, raised in its order;
+/// a rule the table cannot paint is refused by name. `shown` is the query's visible columns,
 /// which a row rule's `columns` may name.
 pub fn check(row_rules: &RowRules, first: Option<&Map<String, Value>>, shown: &[&str], transposed: bool) -> Result<(), Diagnostic> {
     if transposed && !row_rules.is_empty() {
@@ -101,7 +101,7 @@ pub fn check(row_rules: &RowRules, first: Option<&Map<String, Value>>, shown: &[
     }
     let mut owners: HashMap<String, &str> = HashMap::new();
     for (tested, rules) in row_rules {
-        // With no row there is no column to name: production skips the lookup.
+        // With no row there is no column to name: the engine skips the lookup.
         if let Some(first) = first.filter(|first| !first.contains_key(tested)) {
             let available = py_names(first.keys().map(String::as_str).collect());
             return Err(Diagnostic::raised_by_resolve(format!("ValueError: style.row.conditional targets column '{tested}' which is not in the query result. Available: {available}")));
@@ -123,7 +123,7 @@ pub fn check(row_rules: &RowRules, first: Option<&Map<String, Value>>, shown: &[
     Ok(())
 }
 
-/// A column's own rules (`_resolve_conditional`), which production checks before any row rule: its column must be in
+/// A column's own rules, which the engine checks before any row rule: its column must be in
 /// the query result, a rule's tone or glyph color needs a glyph, then an aggregate is refused.
 pub fn check_column_rules(authored: &IndexMap<String, TableColumnConfig>, first: Option<&Map<String, Value>>, pivot: bool) -> Result<(), Diagnostic> {
     for (name, config) in authored.iter().filter(|(_, config)| !config.conditional.is_empty()) {
@@ -167,7 +167,7 @@ pub fn has_aggregates(columns: &IndexMap<String, TableColumnConfig>, row_rules: 
             .any(|rule| has_aggregate(&rule.predicate))
 }
 
-/// `_resolve_conditional` and `_resolve_row_conditional`: `columns` and `row_rules` with each aggregate operand computed over its
+/// `columns` and `row_rules` with each aggregate operand computed over its
 /// column's non-null cells in `dataset`. A pivot's rules take no aggregate and a transposed table's row rules paint nothing, so
 /// neither is resolved (`check_column_rules` and `check` raise their errors).
 pub fn resolve_aggregates(
@@ -192,7 +192,7 @@ pub fn resolve_aggregates(
     Ok(())
 }
 
-/// `_patched_properties` over a row rule: the dotted path of every key the rule sets.
+/// The patched properties over a row rule: the dotted path of every key the rule sets.
 fn patched(rule: &TableRowStyleConditional) -> Vec<String> {
     let font = |prefix: &str, font: &ColumnFontStyleConditional| -> Vec<String> {
         [("extends", font.extends.is_some()), ("color", font.color.is_some()), ("weight", font.weight.is_some()), ("style", font.style.is_some()), ("decoration", font.decoration.is_some())]
@@ -222,8 +222,8 @@ pub fn can_glyph(config: Option<&TableColumnConfig>, column: &str, row_rules: &R
     )
 }
 
-/// `_apply_rule_outputs`: what one matched rule sets, a color through `color` (a color it reads as none clears what an earlier
-/// rule set, as production's merge then drops it). A rule's font takes the color and weight of the named font it extends under
+/// What one matched rule sets, a color through `color` (a color it reads as none clears what an earlier
+/// rule set, as the engine's merge then drops it). A rule's font takes the color and weight of the named font it extends under
 /// its own (`rule_font`, against `fonts`).
 fn apply(out: &mut Set, background: Option<&ColorOrColumn>, font: Option<&ColumnFontStyleConditional>, fonts: &IndexMap<String, NamedFont>) -> Result<(), Diagnostic> {
     if let Some(background) = background {
@@ -278,8 +278,8 @@ pub struct ColumnScale {
     cells: Vec<ScaleCell>,
 }
 
-/// Every named scale palette of `columns` carved, in `_bake_scale_stops`' order (a column's background, then its ink), so the first
-/// one production raises on is the error.
+/// Every named scale palette of `columns` carved, in the scale-stops bake' order (a column's background, then its ink), so the first
+/// one the engine raises on is the error.
 pub fn check_carves(columns: &IndexMap<String, TableColumnConfig>, carve: &Carve<'_>) -> Result<(), board_model::palette::Raised> {
     for scale in columns.values().filter_map(|column| column.scale.as_ref()) {
         for target in [&scale.background, &scale.color].into_iter().flatten() {
@@ -291,7 +291,7 @@ pub fn check_carves(columns: &IndexMap<String, TableColumnConfig>, carve: &Carve
     Ok(())
 }
 
-/// What a table's named scale palettes are carved against (`_bake_scale_stops`): the cell text's color and whether the canvas is dark.
+/// What a table's named scale palettes are carved against: the cell text's color and whether the canvas is dark.
 pub struct Carve<'a> {
     pub text_color: &'a str,
     pub dark_canvas: bool,
@@ -302,7 +302,7 @@ impl ScaleTarget {
         let (stops, palette) = match (&config.palette, carve) {
             (ColumnPalette::Colors(colors), _) => (colors.iter().map(|color| color.as_str().to_string()).collect(), ScalePalette::Colors(colors.clone())),
             (ColumnPalette::Name(name), Some(carve)) => {
-                // `check_carves` raised what production raises.
+                // `check_carves` raised what the engine raises.
                 let stops = board_model::palette::table_palette_list(name.as_str(), carve.text_color, carve.dark_canvas)
                     .map_err(|_| diag::err_internal("a named scale palette that passed check_carves is carved again"))?;
                 (stops, ScalePalette::Name(name.clone()))
@@ -331,7 +331,7 @@ impl ScaleTarget {
                 ScaleCell::Other => Ok(None),
                 // `resolve_palette_stops` and `interpolate_scale_color` raise as the first numeric cell paints, so a column with no
                 // number paints whatever palette it was given.
-                ScaleCell::Number(_) if self.stops.is_empty() => Err(Diagnostic::refused("table: scale palette must not be empty")),
+                ScaleCell::Number(_) if self.stops.is_empty() => Err(diag::err_scale_palette_unresolved("is empty")),
                 ScaleCell::Number(number) => interpolate_scale_color(*number, lo, hi, &self.stops, hinge, &target.arm_mode).map(Some).map_err(Diagnostic::refused),
             })
             .collect()
@@ -364,7 +364,7 @@ impl ColumnScale {
         let summary: Vec<bool> = roles[page.clone()].iter().map(|role| role.is_summary()).collect();
         let cells = &self.cells[page];
         let of = |target: &Option<ScaleTarget>| target.as_ref().map_or_else(|| vec![Ok(None); cells.len()], |target| target.colors(cells, &summary));
-        // Production raises a cell's palette error as it paints that cell, its background's before its ink's.
+        // The engine raises a cell's palette error as it paints that cell, its background's before its ink's.
         of(&self.background).into_iter().zip(of(&self.ink)).map(|(background, ink)| Ok((background?, ink?))).collect()
     }
 }
@@ -400,7 +400,7 @@ pub fn cell_paint(base: &CellPaint, tones: &KpiTonesStyle, fonts: &IndexMap<Stri
         own_background: by_cell.background.is_some(),
         own_ink: by_cell.ink.is_some(),
         ink_authored: base.ink_authored,
-        // A column rule's color is painted as written: production validates none of it.
+        // A column rule's color is painted as written: the engine validates none of it.
         background: by_cell.background.or_else(|| row_paint(named.background, whole_row.background)).or_else(|| base.background.clone()),
         ink: by_cell.ink.or_else(|| row_paint(named.ink, whole_row.ink)).or_else(|| base.ink.clone()),
         // layout.rs:`paint_data_rows`: a rule's weight over the row's, kept only when it is a CSS weight, else the column's.
@@ -462,11 +462,11 @@ mod tests {
         assert_eq!(paint(json!([]), whole_row, json!(1)).background.as_deref(), Some("transparent"));
     }
 
-    /// layout.rs:`paint_data_rows` and table/bind.rs:`resolve_row_cell_style`, as production's `dct render` draws them: a column rule's color
+    /// layout.rs:`paint_data_rows` and table/bind.rs:`resolve_row_cell_style`, as the engine's `dct render` draws them: a column rule's color
     /// is painted as written, whatever it holds; a row rule's is read column-ID first and `sanitized_color`'d, and one that reads as
     /// none leaves the column's paint; a weight outside `VALID_FONT_WEIGHTS` leaves the column's weight.
     #[test]
-    fn a_rule_paints_its_color_and_weight_as_production_does() {
+    fn a_rule_paints_its_color_and_weight_as_recorded() {
         let base = CellPaint { background: Some("#111111".into()), weight: Some("600".into()), ..CellPaint::default() };
         let cell = |own: Value, row_rules: Value, row: Value| {
             let row_rules: RowRules = board_model::fixtures::build(&row_rules).unwrap();

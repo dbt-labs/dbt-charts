@@ -28,14 +28,13 @@ import duckdb
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.models.source import ResolvedSourceConfig
 from dbt_charts.core.execute import cache_composition
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 from ..._run import Run
 
@@ -220,11 +219,8 @@ def test_execute_output_matrix(
     _build_data(tmp_path)
     (tmp_path / "dbt_charts.yml").write_text(f"sources:\n{case.sources}")
     project = FilesystemProject(tmp_path)
-    compiled = compile_board(case.board)
-    assert compiled.board is not None, compiled.errors
-
     executor = Run(
-        compiled.board,
+        case.board,
         build_exec_env(project),
         result_cache=TrivialDuckDBCache(),
     )

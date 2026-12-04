@@ -30,6 +30,7 @@ def _board(chart: dict[str, Any], width: int = 600, **more: Any) -> dict[str, An
 _MONTHS = [
     {"month": m, "revenue": r} for m, r in (("Jan", 3.0), ("Feb", 5.0), ("Mar", 4.0))
 ]
+
 _NUMERIC = [{"month": i, "revenue": r} for i, r in ((1, 5.0), (2, 6.0), (3, 5.5))]
 
 
@@ -164,7 +165,9 @@ def _text(body: str, **style: Any) -> dict[str, Any]:
 
 
 _NAVY = '    style:\n      background: "#0B1F3A"\n'
+
 _WHITE_INK = '      font:\n        color: "#FFFFFF"\n      title:\n        font:\n          color: "#FFFFFF"\n'
+
 _LOW: dict[str, Case] = {
     "a navy row with the default ink": (
         _text(
@@ -281,6 +284,7 @@ _TABLES = {
     "low_text_contrast": _LOW,
     "variable_buttons_overflow": _BUTTONS,
 }
+
 _CASES = [(stem, case) for stem, table in _TABLES.items() for case in sorted(table)]
 
 

@@ -1,4 +1,4 @@
-//! `chart/authored/bar.py`: bars, and the histogram that bins x. Both tags read one model
+//! Bars, and the histogram that bins x. Both tags read one model
 //! (Python's `BarChart`), so the struct cannot see which tag it was read under. A rule that
 //! depends on it names the tag (`read_under = "type"`): the histogram's tooltip, y_start,
 //! annotations, pattern, outliers, layers, support_table and key-type rules are declared constraints, in
@@ -80,12 +80,32 @@ use model_derive::Model;
     constraint(forbids(
         y_start,
         when(is_in("style.stack", "zero", "normalize", "center")),
-        message = "y_start sets each bar's start, so it can't be stacked; remove style.stack or y_start."
+        message = "`y_start` sets each bar's start, so it can't be stacked; remove `style.stack` or `y_start`."
     )),
     constraint(forbids(
         y_start,
         when(list(y)),
         message = "y_start sets one start per bar, so y must name a single column, not a list."
+    )),
+    constraint(forbids(
+        group,
+        when(is_in(type, "histogram", "funnel")),
+        message = "group is not supported on type: {type!r}: only a bar splits into side-by-side piles."
+    )),
+    constraint(requires(
+        color,
+        when(set(group)),
+        message = "group needs a color: each bar is a pile of color segments. Add color, or remove group."
+    )),
+    constraint(forbids(
+        group,
+        when(not_in("style.stack", "zero", "normalize", "center")),
+        message = "group needs an active style.stack (zero, normalize or center): each bar is a stack. For plain side-by-side bars, use color alone."
+    )),
+    constraint(forbids(
+        group,
+        when(list(y)),
+        message = "group needs a single y column, not a list."
     ))
 )]
 #[allow(clippy::duplicated_attributes)]
@@ -99,8 +119,11 @@ pub struct BarChart {
     /// Column each bar starts from instead of zero (waterfall, range, Gantt, lollipop). Same kind as y: both numeric, or both dates. Not with stacking.
     #[model(absent = "bars start at zero")]
     pub y_start: Option<NonBlankColumn>,
+    /// Column that places bars side by side within each x value, one bar per value; each bar is a stack of the color series. Needs color and an active style.stack. style.series_order orders the bars as it orders the segments.
+    #[model(absent = "each x value holds one bar per color series, or one pile")]
+    pub group: Option<NonBlankColumn>,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: BarChartStyle,
     /// Extra marks on one shared x, each with its own type. Not supported when type: histogram: a histogram bins x and aggregates to a count, so there is no shared y measure for an overlay to plot against.
     #[model(fill = fill_empty, nullable)]

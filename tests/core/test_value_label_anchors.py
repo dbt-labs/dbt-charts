@@ -1,6 +1,6 @@
 """`labels.visible: last` or an anchor list prints each series' chosen values.
 
-Goes through compile() -> render() -> SVG. Automatic dots (the engine's own on
+Goes through the engine's compile and plan -> render() -> SVG. Automatic dots (the engine's own on
 a sparse line) give way to a dot at each labeled point; authored points stay.
 """
 
@@ -10,10 +10,10 @@ import re
 
 import pytest
 
-from dbt_charts.core.compile import CompileResult, compile
-from dbt_charts.core.render import RenderResult, render
+from dbt_charts._engine import CompileError
+from dbt_charts.core.render import RenderResult
 
-from .._run import Run
+from .._run import Run, planned
 from .._scripted_env import ScriptedBackend, scripted_env
 
 _ROWS = [{"m": f"2026-0{i}-01", "v": v} for i, v in enumerate([5, 9, 4, 12, 8], 1)]
@@ -43,17 +43,12 @@ rows: [{{rows: [c]}}]
 """
 
 
-def _run(result: CompileResult, rows: list[dict[str, object]]) -> RenderResult:
-    assert result.board is not None
-    registry = scripted_env(ScriptedBackend(rows))
-    executor = Run(result.board, env=registry)
-    return render(result.board, executor.ctx, executor.ledger, format="svg")
+def _run(source: str, rows: list[dict[str, object]]) -> RenderResult:
+    return Run(source, env=scripted_env(ScriptedBackend(rows))).render(format="svg")
 
 
 def _render(chart_body: str, rows: list[dict[str, object]], kind: str = "line") -> str:
-    result = compile(_board(chart_body, kind))
-    assert result.success and result.board is not None, result.errors
-    out = _run(result, rows)
+    out = _run(_board(chart_body, kind), rows)
     assert not out.chart_errors, out.chart_errors
     assert isinstance(out.output, str)
     return out.output
@@ -156,7 +151,11 @@ queries:
     source: test_source
 rows: [{{rows: [c]}}]
 """
-    return [d.code for d in compile(source).errors]
+    try:
+        planned(source)
+    except CompileError as refusal:
+        return [d["code"] for d in refusal.diagnostics]
+    return []
 
 
 def test_compile_rejects_last_on_scatter() -> None:
@@ -276,10 +275,7 @@ _CATEGORY_ROWS = [{**r, "m": name} for r, name in zip(_ROWS, "ABCDE", strict=Tru
 @pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
 def test_categorical_bars_reject_last(orientation: str) -> None:
     body = _bar_labels("last", f"      orientation: {orientation}\n")
-    source = _board(body, "bar")
-    result = compile(source)
-    assert result.success and result.board is not None, result.errors
-    out = _run(result, _CATEGORY_ROWS)
+    out = _run(_board(body, "bar"), _CATEGORY_ROWS)
     assert [d.code for d in out.chart_errors] == ["ERR-LABELS-ANCHOR-UNSUPPORTED"]
     assert "time axis" in out.chart_errors[0].message
 
@@ -292,9 +288,7 @@ def test_bar_null_last_value_labels_the_last_non_null() -> None:
 
 
 def _anchor_refusal(body: str, rows: list[dict[str, object]]) -> str:
-    result = compile(_board(body, "bar"))
-    assert result.success and result.board is not None, result.errors
-    out = _run(result, rows)
+    out = _run(_board(body, "bar"), rows)
     assert [d.code for d in out.chart_errors] == ["ERR-LABELS-ANCHOR-UNSUPPORTED"]
     return out.chart_errors[0].message
 
@@ -349,9 +343,7 @@ def _render_codes(
     body: str, rows: list[dict[str, object]], extra: str = ""
 ) -> list[str]:
     source = _board(body, "bar").replace("    width: 600\n", f"    width: 600\n{extra}")
-    result = compile(source)
-    assert result.success and result.board is not None, result.errors
-    return [d.code for d in _run(result, rows).chart_errors]
+    return [d.code for d in _run(source, rows).chart_errors]
 
 
 def _middle_aligned(stack: str = "") -> str:
@@ -491,9 +483,7 @@ def test_bars_colored_by_their_own_category_take_anchors() -> None:
 
 @pytest.mark.parametrize("visible", ["last", "[first]", "[last, max]"])
 def test_categorical_bars_reject_position_anchors(visible: str) -> None:
-    result = compile(_board(_bar_labels(visible), "bar"))
-    assert result.success and result.board is not None, result.errors
-    out = _run(result, _CATEGORY_ROWS)
+    out = _run(_board(_bar_labels(visible), "bar"), _CATEGORY_ROWS)
     assert [d.code for d in out.chart_errors] == ["ERR-LABELS-ANCHOR-UNSUPPORTED"]
     assert "time axis" in out.chart_errors[0].message
 
@@ -505,7 +495,8 @@ def test_a_tie_labels_every_tied_bar() -> None:
 
 @pytest.mark.parametrize("visible", ["[]", "[max, max]", "[median]", "[true]"])
 def test_compile_rejects_a_bad_anchor_list(visible: str) -> None:
-    assert not compile(_board(_style("line", visible), "line")).success
+    with pytest.raises(CompileError):
+        planned(_board(_style("line", visible), "line"))
 
 
 def test_compile_rejects_value_anchors_on_scatter() -> None:

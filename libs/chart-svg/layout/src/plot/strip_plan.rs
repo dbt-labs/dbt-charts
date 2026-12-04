@@ -1,4 +1,5 @@
-//! A support strip over one categorical bar plot or one single-series line on a text x: production's composed arm
+//! A support strip over one categorical bar plot or one single-series line on a text x: the
+//! composed arm
 //! for the shapes the engine draws. The strip floats above the plot, or stands below its category labels, in its own `autosize: pad` margins
 //! ([`crate::plot::pad`]), one column per band at the band's center, or per point of a line. Every shape it does not
 //! model is refused by name.
@@ -48,11 +49,12 @@ pub(crate) struct StripPlan<'a> {
     /// A line's rail stands its row labels in the rail's column, past pane 0's ink (a left value axis's line only).
     in_rail_column: bool,
     /// For a strip below the plot, the gap between the plot's bottom edge and its first row before tilted labels grow
-    /// it (`support_table_axis_offset`, which production's compile bakes).
+    /// it (`support_table_axis_offset`, which compile bakes).
     below: Option<f64>,
     /// The size the x axis's labels draw at.
     label_size: f64,
-    /// Whether the cells crowded their columns: production drew the chart again as authored without a strip, in the
+    /// Whether the cells crowded their columns: the chart is drawn again as authored without a
+    /// strip, in the
     /// margins a padded plot keeps, so the plan holds no height, rows or ink.
     hidden: bool,
     /// The width an endpoint rail's pane and its spacing take right of the plot, which the strip's concat counts as pane ink (0 with no rail).
@@ -193,8 +195,9 @@ impl<'a> StripPlan<'a> {
     }
 
     /// The strip's rows at `columns`, the row labels cleared of the cells, and the narrowest gap between the cells of a
-    /// dated strip. A strip over a category axis whose cells crowd each other is hidden in production, which then draws
-    /// the chart without it: the error is `WARN-SUPPORT-TABLE-CELL-OVERFLOW`, which [`is_hidden`] names and
+    /// dated strip. A strip over a category axis whose cells crowd each other is hidden, and the
+    /// chart is then drawn
+    /// without it: the error is `WARN-SUPPORT-TABLE-CELL-OVERFLOW`, which [`is_hidden`] names and
     /// the card's layout answers by planning the chart again with no strip. A dated strip keeps the columns `keep` marks and leaves its crowding to the
     /// caller's warning.
     pub(crate) fn rows(&self, columns: &[Column], keep: Option<&[bool]>, width: f64, chart_id: &str, book: &FontBook) -> Result<(Vec<ComposedRow>, f64), Diagnostic> {
@@ -355,9 +358,11 @@ pub(crate) struct Padded {
 }
 
 /// `plan`'s plot padded to land on `cell` (see [`crate::plot::pad`]). `axes_at` is the ink the axes reach past a plot of the
-/// size it is given and the height of the x labels there, `title_at` the title block production draws over a plot of the width it is given. An untitled chart's
-/// top padding holds the strip's height; a titled one's top margin holds the title block, floated by production's
-/// closed-form correction (`support_table_title_offset_correction`). `held_width` is the view width an earlier render
+/// size it is given and the height of the x labels there, `title_at` the title block drawn over a
+/// plot of the width it is given. An untitled chart's
+/// top padding holds the strip's height; a titled one's top margin holds the title block, floated
+/// by the
+/// closed-form correction. `held_width` is the view width an earlier render
 /// settled on, which a height-corrected render keeps.
 pub(crate) fn pad_strip(
     plan: &StripPlan<'_>,
@@ -380,7 +385,8 @@ pub(crate) fn pad_strip(
         let correction = |title: &ChartTitle| if plan.below.is_some() || plan.hidden { 0.0 } else { support_table_title_offset_correction(title.size) };
         let title_rise = title.as_ref().map_or(0.0, |title| title.band.height() + correction(title));
         let AxisPass { axes, label_block, columns, keep, legend_top, legend_right, legend_bottom } = axes_at(view)?;
-        // Production judges whether the cells crowd at the width the card was laid out at; the pass at the corrected
+        // Whether the cells crowd is judged at the width the card was laid out at; the pass at the
+        // corrected
         // width only decides whether the strip hides, without a warning of its own.
         let corrected = passes.replace(passes.get() + 1) > 0;
         let (rows, gap) = if corrected {

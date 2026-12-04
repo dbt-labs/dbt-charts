@@ -35,7 +35,7 @@ pub struct AxisLabels {
     /// Authored label angle (VL `labelAngle`); wins over the tilt ladder.
     #[serde(default)]
     pub angle: Option<f64>,
-    /// The crowding remedies production's `resolve_axis_x_overlap` may
+    /// The crowding remedies that may
     /// apply; `None` disables both and keeps `angle`.
     #[serde(default)]
     pub overlap: Option<crate::time_labels::LabelOverlap>,
@@ -57,8 +57,8 @@ pub struct AxisLabels {
     /// A value axis' `labels.position` (`beside_gridline` or `above_gridline`); read through [`AxisStyle::labels_above`].
     #[serde(default)]
     pub position: Option<String>,
-    /// Authored VL `labelExpr` (B5) — production compiles it from
-    /// `axis_x.labels.expr` and rewrites every category label BEFORE it is
+    /// Authored VL `labelExpr` (B5) — compiled from
+    /// `axis_x.labels.expr`, it rewrites every category label BEFORE it is
     /// measured and drawn. Evaluated by [`layout::labels_expr`].
     #[serde(default)]
     pub expr: Option<String>,
@@ -92,7 +92,7 @@ impl AxisLabels {
         })
     }
 
-    /// The authored `labels.align` production still sends to Vega: an authored
+    /// The authored `labels.align` still sent to Vega: an authored
     /// `labels.expr` cannot be measured, so `measure_axis_to_vl` drops an own-side
     /// or centered align and the labels take Vega-Lite's away-from-plot default.
     pub fn align_kept(&self, own_side: &str) -> Option<&str> {
@@ -174,12 +174,12 @@ pub fn label_case(case: Option<&str>, text: &str) -> Result<String, String> {
 /// nothing else does.
 ///
 /// `shaped` picks the measurer per the "which measurer" law: `false`
-/// (raw advance sums) for a width PRODUCTION bakes into the spec as a
+/// (raw advance sums) for a width baked into the spec as a
 /// number (an axis's own `labelLimit`, computed and baked ahead of
 /// render — the two existing callers); `true` (rustybuzz/GPOS, what
 /// vl-convert's own layout measures) for a width VEGA measures itself at
 /// render time — a title/subtitle text mark, whose `limit` Vega enforces
-/// natively regardless of what any Python pre-pass decided.
+/// natively.
 pub fn truncate_label(
     text: &str,
     limit: f64,

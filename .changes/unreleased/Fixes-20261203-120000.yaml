@@ -1,0 +1,5 @@
+kind: Fixes
+body: '`dct serve` with an in-memory DuckDB source no longer leaks DuckDB threads on every page load until queries fail at the OS thread limit; every render now shares one in-memory database per source.'
+time: 2026-12-03T12:00:00.000000Z
+custom:
+  DbtChartsIssue: 186

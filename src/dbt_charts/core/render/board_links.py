@@ -8,7 +8,6 @@ that work in both ``dct serve`` and Cloud.
 from __future__ import annotations
 
 import re
-from contextvars import ContextVar
 from dataclasses import dataclass
 from posixpath import normpath
 
@@ -306,22 +305,3 @@ def absolutize_svg_links(svg: str, origin: str) -> str:
         )
 
     return _SVG_ROOT_LINK_RE.sub(_replace, svg)
-
-
-# ---------------------------------------------------------------------------
-# Render-scoped context variable
-# ---------------------------------------------------------------------------
-
-_current_link_context: ContextVar[LinkContext | None] = ContextVar(
-    "_current_link_context", default=None
-)
-
-
-def get_link_context() -> LinkContext | None:
-    """Return the active link context (set by the renderer)."""
-    return _current_link_context.get()
-
-
-def set_link_context(ctx: LinkContext | None) -> None:
-    """Set the active link context for the current render pass."""
-    _current_link_context.set(ctx)

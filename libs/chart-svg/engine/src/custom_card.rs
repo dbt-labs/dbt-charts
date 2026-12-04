@@ -1,7 +1,7 @@
-//! A custom chart's card inputs, read from the placement's style as production resolves them
-//! (`_resolve_custom`, `compile/resolve/chart/custom.py`): the width-tiered title font and the title
-//! style the Vega title block reads, the board's plain-digit format specs `format` falls back to, the
-//! `variables` a template reads, and the failure of a template that does not draw.
+//! A custom chart's card inputs, read from the placement's style as the engine resolves them: the
+//! width-tiered title font and the title style the Vega title block reads, the board's plain-digit
+//! format specs `format` falls back to, the `variables` a template reads, and the failure of a
+//! template that does not draw.
 
 use std::collections::BTreeMap;
 
@@ -56,7 +56,7 @@ impl Inputs {
     }
 }
 
-/// The `variables` a template reads: production's payload value of each (`build_chart_layout`, through
+/// The `variables` a template reads: the payload value of each (`build_chart_layout`, through
 /// `json_default`): the host's directory variables under the board's own, a variable with no value
 /// `null`, a multiselect a list, a daterange its two ends (each `null` where it holds none) or the `[]`
 /// a caller set, a date its ISO text.
@@ -68,7 +68,7 @@ pub(crate) fn context_variables(run: &RunResult) -> Result<Map<String, Json>, Di
     Ok(variables)
 }
 
-/// A template failure production draws as the chart's error card (`_render_callout_block`), a template past the
+/// A template failure that draws as the chart's error card, a template past the
 /// board's output budget included (`ERR-CUSTOM-RENDER`), becomes that chart's failure at `at`, whose card the slot's box holds.
 pub(crate) fn failed(at: &ItemId, error: Box<custom::family::DrawError>) -> Diagnostic {
     crate::slot::scoped(at, error.diagnostic)

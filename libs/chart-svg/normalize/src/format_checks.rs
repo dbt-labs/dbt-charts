@@ -1,4 +1,4 @@
-//! Python's compile-time format validation (`compile/validate/formats.py`): every authored
+//! Python's compile-time format validation: every authored
 //! format slot, the board's `style.formats` aliases and each query's `formats:`, with the same
 //! codes, params and first-error order. A slot is a field named `format`, found by walking the
 //! set leaves of the board style and of each chart.
@@ -238,7 +238,7 @@ struct Slot {
     reject_time_affix: bool,
 }
 
-/// `_validate_spec`: the first reason `value` resolves to an unusable spec.
+/// The first reason `value` resolves to an unusable spec.
 fn validate_spec(value: &Fmt, aliases: &Aliases, path: &str, slot: Slot) -> Result<(), Diagnostic> {
     let Slot {
         time_capable,
@@ -349,14 +349,15 @@ fn validate_spec(value: &Fmt, aliases: &Aliases, path: &str, slot: Slot) -> Resu
         return Ok(());
     }
     let pool = || {
-        let mut names = engine_names(|_| true);
+        let mut names = engine_names(|n| !is_grain(n));
         names.extend(aliases.keys().cloned());
         names
     };
+    let noun = if time_capable { "date/time or number" } else { "number" };
     let kind = match format_spec::parse(spec) {
         Err(error) => {
             let explanation = number_explanation(spec, &error);
-            return Err(invalid("number", spec, path, explanation, Some(&pool())));
+            return Err(invalid(noun, spec, path, explanation, Some(&pool())));
         }
         Ok(kind) => kind,
     };
@@ -377,7 +378,7 @@ fn validate_spec(value: &Fmt, aliases: &Aliases, path: &str, slot: Slot) -> Resu
     }
 }
 
-/// `_raise_if_unsupported_time_directives`.
+/// Refuses the time directives Vega does not support.
 fn time_directives(spec: &str, path: &str) -> Result<(), Diagnostic> {
     let bad = format_spec::vega_unsupported_directives(spec);
     if bad.is_empty() {
@@ -442,7 +443,7 @@ fn no_precision(value: &Fmt, aliases: &Aliases, path: &str) -> Option<Diagnostic
     )
 }
 
-/// `_check_redefinition_kind`: `style.formats.<engine name>` keeps the engine name's kind.
+/// `style.formats.<engine name>` keeps the engine name's kind.
 fn check_redefinition_kind(name: &str, target: &Fmt) -> Result<(), Diagnostic> {
     if !is_engine_name(name) {
         return Ok(());
@@ -489,7 +490,7 @@ fn check_redefinition_kind(name: &str, target: &Fmt) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// `_check_reserved_alias`: an alias named `auto` would be ignored on an axis.
+/// An alias named `auto` would be ignored on an axis.
 fn check_reserved_alias(name: &str) -> Result<(), Diagnostic> {
     match name == AUTO {
         true => Err(diag::err_format_invalid(
@@ -502,7 +503,7 @@ fn check_reserved_alias(name: &str) -> Result<(), Diagnostic> {
     }
 }
 
-/// `_check_alias_cycle`: `name` leads into a circle of aliases.
+/// `name` leads into a circle of aliases.
 fn check_alias_cycle(name: &str, aliases: &Aliases) -> Result<(), Diagnostic> {
     let mut chain = vec![name];
     let mut spec = name;
@@ -528,7 +529,7 @@ fn names_a_column(key: &str, returned: &BTreeSet<&str>) -> bool {
         .any(|column| column.to_lowercase() == folded)
 }
 
-/// One query's `formats:`, as `_validate_query_formats` reads it. `returned` is the column set of
+/// One query's `formats:`. `returned` is the column set of
 /// a values query whose columns are literal.
 fn check_query_formats(
     query: &str,
@@ -690,6 +691,7 @@ fn aliases_of(scope: &Resolved<Style>) -> Aliases {
         .total
         .formats
         .iter()
+        .flatten()
         .map(|(k, v)| (k.clone(), Fmt::from_config(v)))
         .collect()
 }
@@ -762,8 +764,7 @@ fn inline_query(chart: &ChartAuthored) -> Option<String> {
     }
 }
 
-/// A table column's own `format:` writes the kind its `type:` prints
-/// (`TableColumnConfig._format_matches_type`).
+/// A table column's own `format:` writes the kind its `type:` prints.
 fn column_formats_match_types(id: &str, chart: &ChartAuthored) -> Result<(), Diagnostic> {
     let ChartAuthored::Table(table) = chart else {
         return Ok(());

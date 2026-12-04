@@ -1,4 +1,4 @@
-//! `chart/authored/_base.py`'s `ChartQuery`: where a chart reads its data, as written.
+//! `ChartQuery`: where a chart reads its data, as written.
 //!
 //! A string is a query name or SQL text, never a cross-file ref (`'@str'` in Python: chart-level
 //! strings are resolved later, unlike a board's own `queries`). A mapping with a `ref` key is a

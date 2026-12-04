@@ -1,4 +1,4 @@
-"""Render-time capture + detectors for `align: left` on a numeric table column.
+"""The warnings for `align: left` on a numeric table column.
 
 The two warning codes are mutually exclusive; their conditions are documented
 on the codes themselves (core/diagnostics/codes_render.py).
@@ -10,14 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
-from dbt_charts.core.render.chart.table_align import (
-    collect_table_numeric_align_lefts,
-    record_table_numeric_align_left,
-    reset_table_align,
-)
 
 from ...._run import Run
 
@@ -43,13 +37,11 @@ def _board(columns_yaml: str, rows: list[dict[str, Any]]) -> str:
 
 
 def _warnings(yaml_text: str) -> list[str]:
-    result = compile_board(yaml_text)
-    assert result.success, result.errors
     executor = Run(
-        result.board,
+        yaml_text,
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    output = render(result.board, executor.ctx, executor.ledger, format="svg")
+    output = render(executor.ctx, executor.ledger, format="svg")
     return [w.code for w in output.warnings]
 
 
@@ -126,12 +118,3 @@ def test_one_ragged_column_yields_exactly_one_warning() -> None:
     columns_yaml = "        month: {}\n        docs:\n          align: left\n"
     codes = _warnings(_board(columns_yaml, _RAGGED_ROWS))
     assert codes.count(_NUMERIC_ALIGN_LEFT) == 1
-
-
-def test_a_later_render_replaces_an_earlier_verdict_for_the_same_chart() -> None:
-    with collect_table_numeric_align_lefts() as sink:
-        record_table_numeric_align_left("t", "docs")
-        reset_table_align("t")
-        record_table_numeric_align_left("t", "docs")
-        record_table_numeric_align_left("t", "other")
-    assert sink == {"t": ["docs", "other"]}

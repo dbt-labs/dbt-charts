@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 use minijinja::machinery::ast;
 
 use crate::environment::{LISTING_FUNCTIONS, RESERVED_VARIABLE_NAMES};
-use crate::{FilterCall, Listing};
+use crate::{FilterCall, IdentifierArg, Listing};
 
 /// Called in dbt model SQL; stripped from variables only when never bare.
 const DBT_BUILTIN_CALLS: &[&str] = &[
@@ -26,6 +26,20 @@ const DBT_BUILTIN_CALLS: &[&str] = &[
 const JINJA2_DEFAULT_GLOBALS: &[&str] =
     &["range", "dict", "lipsum", "cycler", "joiner", "namespace"];
 
+/// The first of `uses` no entry of `literal` accounts for, each entry accounting for one use.
+fn first_unmatched(uses: &[&str], literal: &[&str]) -> Option<String> {
+    let mut literal = literal.to_vec();
+    uses.iter()
+        .find(|used| match literal.iter().position(|l| l == *used) {
+            Some(at) => {
+                literal.swap_remove(at);
+                false
+            }
+            None => true,
+        })
+        .map(|used| used.to_string())
+}
+
 #[derive(Default)]
 pub struct Deps {
     pub variables: BTreeSet<String>,
@@ -33,8 +47,13 @@ pub struct Deps {
     pub queries_nonliteral: bool,
     pub filter_calls: Vec<FilterCall>,
     pub filter_nonliteral: bool,
+    /// What each free `identifier(...)` call was given, in walk order.
+    pub identifier_calls: Vec<IdentifierArg>,
+    /// `identifier` is called and never used bare: a query's SQL reads it as the helper, not a variable.
+    pub identifier_helper: bool,
     pub listings: BTreeSet<Listing>,
-    pub listings_nonliteral: bool,
+    /// The first listing function used other than as a call with one string literal.
+    pub listings_nonliteral: Option<String>,
     /// A construct the walk does not model; the dependency fields are not
     /// to be trusted when set.
     pub unanalyzed: Option<&'static str>,
@@ -107,9 +126,10 @@ struct Walk<'a> {
     queries_uses: usize,
     queries_literal: usize,
     filter_calls: Vec<FilterCall>,
+    identifier_calls: Vec<IdentifierArg>,
     listings: BTreeSet<Listing>,
-    listing_uses: usize,
-    listing_literal: usize,
+    listing_uses: Vec<&'a str>,
+    listing_literal: Vec<&'a str>,
     unanalyzed: Option<&'static str>,
     format: bool,
     arithmetics: Vec<OperatorSite>,
@@ -172,8 +192,10 @@ impl<'a> Walk<'a> {
             filter_nonliteral: self.bare.contains("filter")
                 || self.bare.contains("filter_date_range"),
             filter_calls: self.filter_calls,
+            identifier_helper: self.undeclared.contains("identifier") && !self.bare.contains("identifier"),
+            identifier_calls: self.identifier_calls,
             listings: self.listings,
-            listings_nonliteral: self.listing_uses != self.listing_literal,
+            listings_nonliteral: first_unmatched(&self.listing_uses, &self.listing_literal),
             unanalyzed: self.unanalyzed,
             format: self.format,
             arithmetics: self.arithmetics,
@@ -271,7 +293,7 @@ impl<'a> Walk<'a> {
     /// here on (jinja's tracker reports a name once, flow-insensitively).
     fn read(&mut self, name: &'a str, callee: bool) {
         self.queries_uses += usize::from(name == "queries");
-        self.listing_uses += usize::from(LISTING_FUNCTIONS.contains(&name));
+        self.listing_uses.extend(LISTING_FUNCTIONS.iter().copied().find(|f| *f == name));
         if !self.declared(name) {
             self.undeclared.insert(name);
             self.assign(name);
@@ -390,7 +412,7 @@ impl<'a> Walk<'a> {
         match target {
             ast::Expr::Var(v) => {
                 self.queries_uses += usize::from(v.id == "queries");
-                self.listing_uses += usize::from(LISTING_FUNCTIONS.contains(&v.id));
+                self.listing_uses.extend(LISTING_FUNCTIONS.iter().copied().find(|f| *f == v.id));
                 self.store(v.id);
                 self.bare.insert(v.id);
             }
@@ -443,7 +465,28 @@ impl<'a> Walk<'a> {
                         function: v.id.to_string(),
                         pattern: pattern.to_string(),
                     });
-                    self.listing_literal += 1;
+                    self.listing_literal.push(v.id);
+                }
+            }
+            if v.id == "identifier" && !self.is_local(v.id) {
+                let given = match call.args.as_slice() {
+                    [] => "no argument".to_string(),
+                    [ast::CallArg::Pos(ast::Expr::Var(arg))] if self.is_local(arg.id) => {
+                        format!("the local name '{}'", arg.id)
+                    }
+                    [ast::CallArg::Pos(ast::Expr::Var(arg))] if RESERVED_VARIABLE_NAMES.contains(&arg.id) => {
+                        format!("the reserved name '{}'", arg.id)
+                    }
+                    [ast::CallArg::Pos(ast::Expr::Var(arg))] => {
+                        self.identifier_calls.push(IdentifierArg::Variable(arg.id.to_string()));
+                        String::new()
+                    }
+                    [ast::CallArg::Pos(ast::Expr::Const(_))] => "a literal".to_string(),
+                    [_] => "an expression".to_string(),
+                    many => format!("{} arguments", many.len()),
+                };
+                if !given.is_empty() {
+                    self.identifier_calls.push(IdentifierArg::Refused(given));
                 }
             }
             if !self.is_local(v.id) && matches!(v.id, "filter" | "filter_date_range") {

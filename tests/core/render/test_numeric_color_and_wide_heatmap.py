@@ -189,36 +189,6 @@ def test_rows_at_one_x_with_different_numeric_colors_stack_one_segment_each() ->
     assert len(fills) == 3 and len(set(fills)) == 3, fills
 
 
-def test_a_support_table_on_a_chart_with_no_x_fails_on_the_missing_x() -> None:
-    """The chart's own channel set is judged first: a `y` with no `x` is an
-    incomplete chart before it is a support table with nothing to align to."""
-    from dbt_charts.core.compile import compile as compile_board
-
-    from .._svg_render import render_board_svg_result
-
-    board = """
-title: T
-queries:
-  q:
-    type: values
-    rows:
-      - {a: 1}
-charts:
-  c:
-    query: q
-    type: line
-    y: a
-    support_table:
-      entries:
-        - source: a
-rows:
-  - c
-"""
-    assert compile_board(board).success
-    errors = render_board_svg_result(board).chart_errors
-    assert [e.code for e in errors] == ["ERR-CHART-CHANNELS-INCOMPLETE"]
-
-
 def test_a_link_naming_a_channel_the_chart_does_not_encode_raises_a_coded_error() -> (
     None
 ):

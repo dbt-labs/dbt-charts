@@ -4,7 +4,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 from dbt_charts.core.render.chart_interactivity import hover_runtime_source
@@ -30,22 +29,16 @@ rows:
 """
 
 
-def _compile_board(local_project: Callable[..., FilesystemProject]):
-    result = compile(_TEST_YAML)
-    assert result.success
-    executor = Run(
-        result.board,
-        env=build_exec_env(local_project(Path.cwd())),
-    )
-    return result.board, executor
+def _executor(local_project: Callable[..., FilesystemProject]) -> Run:
+    return Run(_TEST_YAML, env=build_exec_env(local_project(Path.cwd())))
 
 
 def test_svg_output_carries_hover_facts_not_the_runtime(
     local_project: Callable[..., FilesystemProject],
 ):
-    board, executor = _compile_board(local_project)
+    executor = _executor(local_project)
 
-    svg_output = render(board, executor.ctx, executor.ledger, format="svg").output
+    svg_output = render(executor.ctx, executor.ledger, format="svg").output
 
     assert "<script" not in svg_output
     assert 'data-dbt-tooltip-style="' in svg_output
@@ -55,9 +48,9 @@ def test_svg_output_carries_hover_facts_not_the_runtime(
 def test_html_output_ships_the_hover_runtime(
     local_project: Callable[..., FilesystemProject],
 ):
-    board, executor = _compile_board(local_project)
+    executor = _executor(local_project)
 
-    html_output = render(board, executor.ctx, executor.ledger, format="html").output
+    html_output = render(executor.ctx, executor.ledger, format="html").output
 
     assert "<!DOCTYPE html>" in html_output
     assert "<svg" in html_output

@@ -10,7 +10,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.diagnostics.codes_render import ERR_PERCENT_RANGE
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
@@ -44,16 +43,8 @@ rows:
 
 
 def _render_errors(board: str) -> list[str]:
-    compiled = compile_board(board)
-    assert compiled.success, compiled.errors
-    assert compiled.board is not None
-    executor = Run(
-        compiled.board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-    )
-    result = render(
-        compiled.board, executor.ctx, executor.ledger, format="svg", controls=False
-    )
+    executor = Run(board, env=build_exec_env(FilesystemProject(Path.cwd())))
+    result = render(executor.ctx, executor.ledger, format="svg", controls=False)
     return [e.code for e in result.chart_errors]
 
 

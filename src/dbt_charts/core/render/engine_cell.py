@@ -22,27 +22,20 @@ from datetime import datetime
 from functools import cache, cached_property
 
 from dbt_charts import _engine
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.file_refs import is_local_image
-from dbt_charts.core.compile.image_assets import project_images, resolve_image_ref
-from dbt_charts.core.compile.markdown_blocks import image_urls
-from dbt_charts.core.compile.models.board.normalized import (
-    VariableValues,
-)
-from dbt_charts.core.compile.models.chart.normalized import CalloutChart, Chart
-from dbt_charts.core.compile.models.chart.resolved import (
-    ResolvedCalloutChart,
-    ResolvedChart,
-)
 from dbt_charts.core.diagnostics import ERR_INTERNAL
 from dbt_charts.core.diagnostics.base import DbtChartsError, displayed_fields
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute.cache_backend import ResultRows
 from dbt_charts.core.execute.link_schema import UnplannedLinkSchemaError
 from dbt_charts.core.execute.plan_names import document_keys
 from dbt_charts.core.execute.query_plan import ChartQueries, QueryPlan
 from dbt_charts.core.execute.query_results import QueryResults
 from dbt_charts.core.execute.rows_wire import JsonDict
+from dbt_charts.core.file_refs import is_local_image
 from dbt_charts.core.fonts import get_fonts_dir
+from dbt_charts.core.image_assets import image_anchor, resolve_image_ref
+from dbt_charts.core.link_keys import plan_link_keys
+from dbt_charts.core.parse.markdown_blocks import image_urls
 from dbt_charts.core.render.board_links import LinkContext
 from dbt_charts.core.render.board_variables import current_dropped_variables
 from dbt_charts.core.render.controls import ships_page_runtime
@@ -176,6 +169,8 @@ class EngineBoard:
     link_context: LinkContext | None
     only_charts: list[str] | None
     item_focus: int | None = None
+    # `Planned.routing_key`.
+    routing_key: Callable[[], str] | None = None
     # Each table's foreign-key drill link by column (`fk_table_links`); empty where the render plans none.
     fk_column_links: Mapping[str, Mapping[str, str]] = dataclasses.field(
         default_factory=dict
@@ -363,21 +358,6 @@ def current_board() -> EngineBoard:
     return board
 
 
-def chart_images(chart: ResolvedChart | Chart) -> dict[str, str]:
-    """Each project image ``chart``'s text writes, as `project_images` reads it from the
-    project in scope: a callout's title and message are its only markdown. Images are
-    written out in the authored text (`check_images_written_out`), so the compiled
-    callout names the same ones its resolved text does."""
-    if not isinstance(chart, (ResolvedCalloutChart, CalloutChart)):
-        return {}
-    texts = [chart.message] if chart.title is None else [chart.title, chart.message]
-    return {
-        ref: url
-        for text in texts
-        for ref, url in project_images(text, chart.base_dir).items()
-    }
-
-
 def board_text_images(
     texts: Iterable[tuple[str, str | None]],
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -394,7 +374,7 @@ def board_text_images(
             if not is_local_image(ref) or "{{" in ref or "{%" in ref:
                 continue
             try:
-                outcome = ("uri", resolve_image_ref(ref, base_dir))
+                outcome = ("uri", resolve_image_ref(ref, image_anchor(base_dir)))
             except CompilationError as exc:
                 outcome = ("reason", str(exc.fields["reason"]))
             read.setdefault(ref, set()).add(outcome)
@@ -409,15 +389,11 @@ def fk_table_links(
     plan: QueryPlan,
     compiled: _engine.CompiledBoard,
     results: QueryResults,
-    variables: VariableValues,
+    variables: dict[str, object],  # type-state: object_annotation — run values
 ) -> tuple[dict[str, dict[str, str]], dict[str, Exception]]:
-    """Each drawn table's foreign-key drill links the way the resolve applies them
-    (`_table.py`): none on the one column that identifies a row. The second is what
-    each failed lookup raised, which fails its chart in the resolve. Only the
-    charts the link pass plans are asked, as it asks them (`with_link_schema`)."""
-    from dbt_charts.core.link_keys import (  # noqa: PLC0415
-        plan_link_keys,
-    )
+    """Each drawn table's foreign-key drill links: none on the one column that
+    identifies a row. The second is what each failed lookup raised, which fails its
+    chart. Only the charts the link pass plans are asked (`with_link_schema`)."""
     from dbt_charts.core.render.chart.automatic_link import (  # noqa: PLC0415
         fetch_column_rows_for_link,
         fk_column_links,

@@ -9,8 +9,7 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import reset_config
+from dbt_charts.core.config import reset_config
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -78,13 +77,11 @@ def teardown_function() -> None:
 
 
 def _render_svg(yaml: str, local_project: Callable[..., FilesystemProject]) -> str:
-    result = compile(yaml)
-    assert result.success, result.errors
     executor = Run(
-        result.board,
+        yaml,
         env=build_exec_env(local_project(Path.cwd())),
     )
-    return render(result.board, executor.ctx, executor.ledger, format="svg").output
+    return render(executor.ctx, executor.ledger, format="svg").output
 
 
 def _text_tag(svg: str, text: str) -> str:

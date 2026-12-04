@@ -4,6 +4,7 @@
 
 use board_model::board::theme::is_built_in;
 use project::ProjectPath;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use yaml::{Kind, Value};
 
@@ -13,6 +14,8 @@ use yaml::{Kind, Value};
 pub struct ReadError {
     pub path: String,
     pub reason: String,
+    /// The operation a recorded project holds no answer to ([`RecordedFiles`]), when that is why the host failed.
+    not_recorded: Option<&'static str>,
 }
 
 impl ReadError {
@@ -20,11 +23,25 @@ impl ReadError {
         Self {
             path: path.into(),
             reason: reason.into(),
+            not_recorded: None,
+        }
+    }
+
+    /// A recorded project has no answer to `operation` (`read`, `list` or `exists`) on `path`.
+    pub fn not_recorded(path: impl Into<String>, operation: &'static str) -> Self {
+        let path = path.into();
+        Self {
+            reason: format!("the recorded project holds no answer to {operation}"),
+            path,
+            not_recorded: Some(operation),
         }
     }
 
     pub(crate) fn diagnostic(&self) -> diagnostic::Diagnostic {
-        diagnostic::diag::err_project_file_unreadable(self.path.as_str(), self.reason.as_str())
+        match self.not_recorded {
+            Some(operation) => diagnostic::diag::err_project_file_not_recorded(operation, self.path.as_str()),
+            None => diagnostic::diag::err_project_file_unreadable(self.path.as_str(), self.reason.as_str()),
+        }
     }
 }
 
@@ -97,6 +114,42 @@ impl ProjectFiles for MemoryFiles {
             })
             .cloned()
             .collect())
+    }
+}
+
+/// A project as a host recorded it, the answers a compile asks of [`ProjectFiles`]: a host without the project's files (the browser)
+/// compiles over what the server read for the same compile. An answer the record does not hold is the refusal
+/// `ERR-PROJECT-FILE-NOT-RECORDED`, never a guess: the board reaches a file it did not when the record was made.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RecordedFiles {
+    /// The text of each file the compile read, by project path.
+    pub files: BTreeMap<String, String>,
+    /// The paths it read that are not there.
+    pub absent: Vec<String>,
+    /// The paths directly under each directory it listed (`""` is the project root).
+    pub lists: BTreeMap<String, Vec<String>>,
+    /// Whether anything is at each path it asked about.
+    pub exists: BTreeMap<String, bool>,
+}
+
+impl ProjectFiles for RecordedFiles {
+    fn read(&self, path: &ProjectPath) -> Result<Option<String>, ReadError> {
+        if let Some(text) = self.files.get(path.as_str()) {
+            Ok(Some(text.clone()))
+        } else if self.absent.iter().any(|absent| absent == path.as_str()) {
+            Ok(None)
+        } else {
+            Err(ReadError::not_recorded(path.as_str(), "read"))
+        }
+    }
+    fn exists(&self, path: &ProjectPath) -> Result<bool, ReadError> {
+        self.exists.get(path.as_str()).copied().ok_or_else(|| ReadError::not_recorded(path.as_str(), "exists"))
+    }
+    fn list(&self, dir: &str) -> Result<Vec<ProjectPath>, ReadError> {
+        let names = self.lists.get(dir).ok_or_else(|| ReadError::not_recorded(dir, "list"))?;
+        names.iter().map(|name| ProjectPath::try_from(name.as_str()).map_err(|e| ReadError::new(dir, e.to_string()))).collect()
     }
 }
 

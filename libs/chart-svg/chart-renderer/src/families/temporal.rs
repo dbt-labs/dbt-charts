@@ -1,6 +1,6 @@
 //! Temporal x-axis cadence for date-valued x axes.
 //!
-//! Production detects the time-unit grain from the row data at render time,
+//! The engine detects the time-unit grain from the row data at render time,
 //! then coarsens the *visible* opener set (never the label text itself) until
 //! consecutive labels clear each other. This module ports that logic into
 //! Rust so line/area/bar charts can format date labels without Vega-Lite.
@@ -16,7 +16,7 @@
 //! leg is a structural promotion (unconditional once ≥2 months are spanned),
 //! not a measured one.
 //!
-//! ## Label vocabulary (matches production)
+//! ## Label vocabulary (the engine's vocabulary)
 //!
 //! | Grain           | row1        | row2                           |
 //! |-----------------|-------------|--------------------------------|
@@ -55,8 +55,8 @@ pub fn grain_format(formats: &BTreeMap<String, String>, tu: Option<TimeUnit>) ->
     formats.get(tu?.grain_unit()?).map(String::as_str)
 }
 
-/// `authored_time_format` (`_label_overlap.py`): `labels.format` when it is a
-/// time spec, else the board's redefinition of the axis's detected grain.
+/// `authored_time_format`: `labels.format` when it is a time spec, else the board's redefinition of
+/// the axis's detected grain.
 pub fn axis_time_format<'a>(
     labels_format: Option<&'a str>,
     formats: &'a BTreeMap<String, String>,
@@ -65,33 +65,32 @@ pub fn axis_time_format<'a>(
     labels_format.filter(|f| is_time_format(f)).or_else(|| grain_format(formats, tu))
 }
 
-// ── `_BUCKET_FAMILIES` (`time_unit_detect.py:96-108`) ──────────────────────
+// ── bucket families ──────────────────────
 //
-// Production's own CLOSED family list, distinct from `DATE_LIKE_PATTERNS`
+// The CLOSED family list, distinct from `DATE_LIKE_PATTERNS`
 // (`is_date_like_shape` above): `normalize_labeled_temporal` rewrites a
 // value matching one of THESE 11 regexes to an ISO anchor date before
 // `resolve_cartesian_x_type` ever classifies the column, so a match
-// resolves `temporal` in production (never `ordinal`) — `DATE_LIKE_
+// resolves `temporal` in the engine (never `ordinal`) — `DATE_LIKE_
 // PATTERNS` is a wider look-alike set VL type inference falls back to for
 // values NEITHER standard-date NOR bucket-family shaped (e.g. a half-year,
-// which matches `DATE_LIKE_PATTERNS` but no `_BUCKET_FAMILIES` entry, so it
+// which matches `DATE_LIKE_PATTERNS` but no bucket families entry, so it
 // is never rewritten and resolves `ordinal`, sorted). Ported here
 // byte-for-byte, not derived from `is_date_like_shape`: case sensitivity,
 // value ranges (a month must be `01`-`12`, an ISO week `01`-`53`), and
-// whitespace rules (`_WEEK_SPELLED_RE` requires `\s+` before the year,
+// whitespace rules (week spelled re requires `\s+` before the year,
 // where `DATE_LIKE_PATTERNS`' own look-alike accepts `\s*`) all differ by
 // design between the two lists, and approximating one from the other
 // silently drops or admits the wrong shapes.
 //
-// `mm_dd_yyyy` (`_BUCKET_FAMILIES`'s own MM/DD/YYYY entry) is not
-// re-checked here: production's OWN `is_standard_date` structural check
+// `mm_dd_yyyy` (bucket families's own MM/DD/YYYY entry) is not
+// re-checked here: the `is_standard_date` structural check
 // already matches that shape directly, so `x_is_standard_date` covers it
 // without a separate branch — a strict subset, so nothing is lost.
 
 // ── Label cadence resolution ──────────────────────────────────────────────────
 //
-// Production (`time_unit_detect.py` + `emitters/_label_overlap.py`) separates
-// two concepts this module used to conflate into one `label_tu`:
+// Two concepts are kept separate this module used to conflate into one `label_tu`:
 //
 // - `format_tu` — the text vocabulary a label is written in ("Jan", "Q1",
 //   "2024", a day number). Fixed once, early: either the data's own native
@@ -199,7 +198,7 @@ pub fn speak_bare(ticks: Vec<BareTick>, expr: &::layout::labels_expr::Expr) -> R
 /// L1-L4's full Vega-arm layout: format/visibility grain, whether Vega's
 /// parity thinning fires, and the tilt angle — everything
 /// [`resolve_label_visibility`] decides for the legacy arm, plus the
-/// overlap remedies production actually applies once the cadence choice is
+/// overlap remedies the engine actually applies once the cadence choice is
 /// made. Only line/area's fit and rail-concat arms call this.
 pub struct VegaLabelLayout {
     pub format_tu: TimeUnit,
@@ -218,35 +217,24 @@ pub struct VegaLabelLayout {
     pub collision: Option<usize>,
 }
 
-/// Port of `_temporal_layout`'s day/week-elif branch plus the bucketed
-/// branch that follows it (`emitters/_label_overlap.py`). `format_tu` is
-/// the caller's `authored_label_tu.unwrap_or(data_tu)`; `label_auto` is
-/// whether `labels.time_unit` was unauthored/`"auto"`. Production's OWN
-/// `BUCKETED_CALENDAR_UNITS` (`time_unit_detect.py:189-191`) is ALL FIVE
-/// calendar grains — `year`, `yearquarter`, `yearmonth`, `yearweek`,
-/// `yearmonthdate` — not just the three bucketed-axis grains bar's own
-/// scaffold gate cares about, so `yearweek`/`yearmonthdate` are ordinary
-/// starting rungs of the SAME bucketed ladder `resolve_vega_bucketed`
-/// already walks for `year`/`yearquarter`/`yearmonth` — never refused,
-/// never folded into the native branch. The native day/week SPECIAL branch
-/// below (`_fits_flat` + the month-opener count / native-fits early
-/// return) fires ONLY when `label_auto` — production's own gate is
-/// `axis.labels.time_unit in (None, "auto")` — an authored day/week format
-/// (whether or not it matches the detected grain) skips straight to the
-/// bucketed ladder, starting AT that grain (`native_week`'s authored
-/// `yearweek` steps week → month → quarter measuring the SAME two-row
-/// vocabulary at each rung, landing on `yearquarter` visibility with
-/// `yearweek` format — unit-test-pinned
-/// (`authored_native_grain_enters_the_bucketed_ladder_at_its_own_grain`),
-/// not a vl-convert probe).
-/// Line/area is never `bucket_aligned_temporal` (that is `curve == "step"`,
-/// which this port refuses). Its continuous utc-scale axis is
-/// `continuous_temporal` (`vl_type == "temporal"`, `_cartesian.py:505`): over
-/// daily data it tries the native cadence and then the Monday rung with
-/// [`submonth_candidate_fits`] before the month-opener ladder
-/// (`_label_overlap.py:570-598`), measured over every calendar bucket
-/// between the extremes (`_label_overlap.py:539-546`; see
-/// [`enumerate_continuous_span`]).
+/// Port of temporal layout's day/week-elif branch plus the bucketed branch that follows it.
+/// `format_tu` is the caller's `authored_label_tu.unwrap_or(data_tu)`; `label_auto` is whether
+/// `labels.time_unit` was unauthored/`"auto"`. The bucketed calendar units are ALL
+/// FIVE calendar grains — `year`, `yearquarter`, `yearmonth`, `yearweek`, `yearmonthdate` — not
+/// just the three bucketed-axis grains bar's own scaffold gate cares about, so
+/// `yearweek`/`yearmonthdate` are ordinary starting rungs of the SAME bucketed ladder
+/// `resolve_vega_bucketed` already walks for `year`/`yearquarter`/`yearmonth` — never refused,
+/// never folded into the native branch. The native day/week SPECIAL branch below (fits flat +
+/// the month-opener count / native-fits early return) fires ONLY when `label_auto` —
+/// the gate is `axis.labels.time_unit in (None, "auto")` — an authored day/week format (whether or
+/// not it matches the detected grain) skips straight to the bucketed ladder, starting AT that grain
+/// (`native_week`'s authored `yearweek` steps week → month → quarter measuring the SAME two-row
+/// vocabulary at each rung, landing on `yearquarter` visibility with `yearweek` format —
+/// unit-test-pinned (`authored_native_grain_enters_the_bucketed_ladder_at_its_own_grain`), not a
+/// vl-convert probe). Line/area is never `bucket_aligned_temporal` (that is `curve == "step"`,
+/// which this port refuses). Its continuous utc-scale axis is `continuous_temporal`: over daily
+/// data it tries the native cadence and then the Monday rung with [`submonth_candidate_fits`]
+/// before the month-opener ladder, measured over every calendar bucket between the extremes.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_vega_label_layout(
     dates: &[(i32, u8, u8)],
@@ -320,8 +308,8 @@ pub fn resolve_vega_label_layout(
                 measure,
             );
         }
-        // Fewer than two months to promote to: the Monday rung is the last
-        // cadence, tilted rather than thinned (`_label_overlap.py:603-628`).
+        // Fewer than two months to promote to: the Monday rung is the last cadence, tilted rather
+        // than thinned.
         let mondays = submonth_candidate_indices(dates, data_tu, TimeUnit::YearWeek);
         if mondays.is_empty() {
             return Err("line: a continuous daily axis spanning no Monday has no weekly rung".into());
@@ -346,13 +334,11 @@ pub fn resolve_vega_label_layout(
             collision: (!fits).then_some(widths.len()),
         });
     }
-    // Production's gate is `encoding_time_unit in {yearweek, yearmonthdate}
-    // and axis.labels.time_unit in (None, "auto")` (`_label_overlap.py:287-289`)
-    // — keyed on `data_tu` (encoding), not `format_tu`: an authored
-    // `yearmonthdate` on MONTHLY data must NOT enter this native branch
-    // (production wouldn't either), and an authored day/week format
-    // matching the native grain must NOT enter it either (`label_auto`
-    // false either way) — both fall through to the bucketed ladder below,
+    // The engine's gate is `encoding_time_unit in {yearweek, yearmonthdate} and
+    // axis.labels.time_unit in (None, "auto")` — keyed on `data_tu` (encoding), not `format_tu`: an
+    // authored `yearmonthdate` on MONTHLY data must NOT enter this native branch (the engine
+    // wouldn't either), and an authored day/week format matching the native grain must NOT enter it
+    // either (`label_auto` false either way) — both fall through to the bucketed ladder below,
     // starting at `format_tu` itself.
     if matches!(data_tu, TimeUnit::YearWeek | TimeUnit::YearMonthDate) && label_auto && authored.is_none()
     {
@@ -483,13 +469,11 @@ fn resolve_vega_bucketed(
             }
         }
     }
-    // L4's `visible_dates[::2]` (`_label_overlap.py:406-408`) feeds ONLY the
-    // tilt-angle measurement below — it is never returned as the label set;
-    // the emitted `values` stay every visibility-grain opener, unhalved,
-    // with Vega's own runtime `labelOverlap: parity` (this `parity` flag)
-    // doing the actual thinning against real ink.
-    // Every date that opens a period counts, not one per period: a year of daily rows opens on each of its
-    // first seven days (`is_label_opener`).
+    // L4's `visible_dates[::2]` feeds ONLY the tilt-angle measurement below — it is never returned
+    // as the label set; the emitted `values` stay every visibility-grain opener, unhalved, with
+    // Vega's own runtime `labelOverlap: parity` (this `parity` flag) doing the actual thinning
+    // against real ink. Every date that opens a period counts, not one per period: a year of daily
+    // rows opens on each of its first seven days (`is_label_opener`).
     let mut visible: Vec<usize> = (0..dates.len())
         .filter(|&i| {
             let (y, m, d) = dates[i];
@@ -529,8 +513,8 @@ fn resolve_vega_bucketed(
 }
 
 /// L5 in full: every native bucket keeps a label (no cadence coarsening),
-/// text from [`vl_default_format`], then the SAME `_generic_layout`
-/// parity/tilt remedy L1's native day/week branch runs — production
+/// text from [`vl_default_format`], then the SAME generic layout
+/// parity/tilt remedy L1's native day/week branch runs — the engine
 /// measures/tests the widths whatever the vocabulary, "none" included.
 #[allow(clippy::too_many_arguments)]
 fn resolve_none_layout(
@@ -549,13 +533,10 @@ fn resolve_none_layout(
     let dated = domain.dated();
     let dates: Vec<(i32, u8, u8)> = dated.iter().map(|&(_, d)| d).collect();
     let openers = openers_at(&dates, data_tu, data_tu, 1, fiscal_start);
-    // Production's fit decision measures the author's format, else the RAW domain
-    // values, plus `label_gap_spaces` (`_label_overlap.py:341-358`:
-    // `format_time_unit` is "" for "none", so `_generic_temporal_labels` returns
-    // `values` unchanged without a format) — a different, wider text than what Vega actually draws
-    // (`vl_default_format`, no gap). Both are computed here: `widths` feeds
-    // `generic_layout`'s flat/parity/tilt decision; `text` is what the
-    // caller renders.
+    // The fit decision measures the author's format, else the RAW domain values, plus
+    // `label_gap_spaces` — a different, wider text than what Vega actually draws
+    // (`vl_default_format`, no gap). Both are computed here: `widths` feeds `generic_layout`'s
+    // flat/parity/tilt decision; `text` is what the caller renders.
     let gap = measure(" ")?;
     let mut widths = Vec::with_capacity(openers.len());
     let mut labels = Vec::with_capacity(openers.len());
@@ -568,7 +549,7 @@ fn resolve_none_layout(
     Ok((labels, gl))
 }
 
-/// `_pinned_angle_block_height` over a bucketed temporal axis: the widest
+/// pinned angle block height over a bucketed temporal axis: the widest
 /// label across every band, measured bare, rotated by the author's `angle`.
 pub fn pinned_block_height(
     domain: &Dates,
@@ -740,19 +721,15 @@ pub use ::bind::temporal::{default_time_unit_text, time_unit_specifier};
 
 // ── A2: Vega's bare temporal axis ───────────────────────────────────────────
 //
-// When `detect_time_unit` finds no cadence (28-day steps, irregular series)
-// production's `_temporal_layout` returns an empty `AxisLabelLayout`
-// (`_label_overlap.py:215-222`): no `values`, no `labelExpr`, no `timeUnit`,
-// and `labelOverlap` OMITTED. Vega-Lite then compiles its bare continuous
-// default — probed on `area_review`'s own spec, the axis is
-// `{scale, orient: bottom, labelSeparation: 16, labelOverlap: true,
-// tickCount: {signal: ceil(concat_0_width/40)}}` — so the ticks are Vega's
-// own: d3-time's `timeTicks(domain, ceil(plot_w / 40))` on the local time
-// scale (no `timeUnit` is emitted, `_label_overlap.py:215-222`, so VL has no
-// `utc*` unit to put the scale on UTC; renders run `TZ=UTC`), each labeled by
-// d3's multi-scale UTC format, then the runtime parity pass. They are dates, not
-// data points: a 2024-01-07 → 2025-06-29 domain of 20 rows draws 17 MONTHLY
-// ticks.
+// When `detect_time_unit` finds no cadence (28-day steps, irregular series) the layout is an empty
+// `AxisLabelLayout`: no `values`, no `labelExpr`, no `timeUnit`, and `labelOverlap` OMITTED.
+// Vega-Lite then compiles its bare continuous default — probed on `area_review`'s own spec, the
+// axis is `{scale, orient: bottom, labelSeparation: 16, labelOverlap: true, tickCount: {signal:
+// ceil(concat_0_width/40)}}` — so the ticks are Vega's own: d3-time's `timeTicks(domain,
+// ceil(plot_w / 40))` on the local time scale (no `timeUnit` is emitted, so VL has no `utc*` unit
+// to put the scale on UTC; renders run `TZ=UTC`), each labeled by d3's multi-scale UTC format, then
+// the runtime parity pass. They are dates, not data points: a 2024-01-07 → 2025-06-29 domain of 20
+// rows draws 17 MONTHLY ticks.
 
 /// One tick of Vega's bare temporal axis.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -795,11 +772,11 @@ impl BareTick {
     }
 }
 
-/// The d3 interval production asks Vega for when `style.axis_x.ticks.time_unit`
-/// is authored on a temporal x axis: `type_inference.py:1026-1052` maps the
-/// unit through `_TEMPORAL_TICK_INTERVAL` (`:132-138`) to Vega-Lite's
+/// The d3 interval the engine asks Vega for when `style.axis_x.ticks.time_unit`
+/// is authored on a temporal x axis: the engine maps the
+/// unit through temporal tick interval to Vega-Lite's
 /// `axis.tickCount: {interval}` and adds `step` only when `ticks.step` is
-/// authored (`:1043-1047`) — so the table's own step (3 for `yearquarter`)
+/// authored — so the table's own step (3 for `yearquarter`)
 /// belongs to the unauthored default cadence ([`native_tick_interval`]),
 /// never to this one. Vega turns the pair into `timeInterval(interval)` and
 /// `.every(step)` when a step is set (vega-scale `tickCount`: `if (step)`, so a
@@ -825,24 +802,20 @@ pub fn interval_tick_days(extent: (i64, i64), interval: UtcTickInterval) -> Resu
     Ok(interval_instants(interval, extent.0 as f64, extent.1 as f64, None)?.into_iter().map(|day| day as i64).collect())
 }
 
-/// The labels production paints on Vega's interval ticks — authored
-/// (`ticks.time_unit`) or the default cadence ([`native_tick_interval`]): the
-/// `labelExpr` (`default_label_expr_for`, `time_unit_detect.py:2058-2060`)
-/// is `(anchor || opens_label_period) ? text : ''` per Vega tick, so a tick
-/// speaks because its own date opens a label period — never because a data
-/// row sits on it. `TemporalLabel.domain_idx` indexes `tick_days` here.
+/// The labels the engine paints on Vega's interval ticks — authored (`ticks.time_unit`) or the
+/// default cadence ([`native_tick_interval`]): the `labelExpr` is `(anchor || opens_label_period) ?
+/// text : ''` per Vega tick, so a tick speaks because its own date opens a label period — never
+/// because a data row sits on it. `TemporalLabel.domain_idx` indexes `tick_days` here.
 ///
 /// The anchor takes the year context: the tick whose `data_tu`-grain date
 /// is the first label-period opener of the enumerated span when the label
-/// grain is coarser than the data's (`type_inference.py:694-707`), else
+/// grain is coarser than the data's, else
 /// tick 0 (`datum.index === 0`).
 ///
-/// Neither cadence injects `values`, so `ticks_are_buckets` is false and a
-/// weekly axis in the week vocabulary reads each Sunday tick as its Monday
-/// bucket, `utcOffset('day', toDate(datum.value), 1)`
-/// (`time_unit_detect.py:2013-2017`): the text, the gate and the anchor all
-/// see the Monday. `year_step` keeps only the years divisible by it, the
-/// thinning the ladder resolved at `year` cadence (1 keeps every year).
+/// Neither cadence injects `values`, so `ticks_are_buckets` is false and a weekly axis in the week
+/// vocabulary reads each Sunday tick as its Monday bucket, `utcOffset('day', toDate(datum.value),
+/// 1)`: the text, the gate and the anchor all see the Monday. `year_step` keeps only the years
+/// divisible by it, the thinning the ladder resolved at `year` cadence (1 keeps every year).
 pub fn interval_tick_labels(
     tick_days: &[i64],
     domain: &Dates,
@@ -859,8 +832,7 @@ pub fn interval_tick_labels(
     } else {
         0
     };
-    // `anchor_formats` (`time_unit_detect.py:2025-2031`): the data grain's own
-    // `utcFormat` pattern, so a week compares as `%Y-%U`.
+    // `anchor_formats`: the data grain's own `utcFormat` pattern, so a week compares as `%Y-%U`.
     let anchor_key = |(y, m, d): (i32, u8, u8)| match data_tu {
         TimeUnit::Year => (y, 0, 0),
         TimeUnit::YearQuarter | TimeUnit::YearMonth => (y, m, 0),
@@ -1011,10 +983,9 @@ fn sunday_week_of_year(y: i32, m: u8, d: u8) -> u8 {
     ((yday + 7 - since_sunday) / 7) as u8
 }
 
-/// `label_opener_values(enumerated_axis_values(domain))[0]`
-/// (`time_unit_detect.py:1132`, `:1633`): the first calendar bucket of the
-/// domain's whole span, stepped at the data grain, that opens a
-/// `visibility_tu` period — or the first bucket when none does.
+/// `label_opener_values(enumerated_axis_values(domain))[0]`: the first calendar bucket of the
+/// domain's whole span, stepped at the data grain, that opens a `visibility_tu` period — or the
+/// first bucket when none does.
 fn first_span_opener(
     domain: &Dates,
     data_tu: TimeUnit,
@@ -1299,7 +1270,7 @@ mod tests {
         assert!(layout(None).parity);
     }
 
-    // ── `_BUCKET_FAMILIES` / `parse_bucket_string` ─────────────────────────
+    // ── bucket families / `parse_bucket_string` ─────────────────────────
 
     #[test]
     fn parse_bucket_string_resolves_every_family_to_its_anchor_date() {
@@ -1344,8 +1315,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_bucket_string_is_case_sensitive_exactly_where_production_is() {
-        // `_ISO_QUARTER_RE`/`_ISO_WEEK_RE` require an uppercase Q/W — the
+    fn parse_bucket_string_is_case_sensitive_exactly_where_the_vocabulary_is() {
+        // iso quarter re/iso week re require an uppercase Q/W — the
         // lowercase forms fall through to no family, so they stay raw
         // strings and resolve ordinal (sorted), unlike the uppercase forms.
         assert_eq!(parse_bucket_string("2024-q1"), None);
@@ -1354,7 +1325,7 @@ mod tests {
 
     #[test]
     fn parse_bucket_string_enforces_the_mandatory_whitespace_before_a_week_spelled_year() {
-        // `_WEEK_SPELLED_RE` needs `\s+` before the year — unlike the wider
+        // week spelled re needs `\s+` before the year — unlike the wider
         // `DATE_LIKE_PATTERNS` look-alike, which accepts `\s*` and matches
         // "W12024" with no separating space at all.
         assert_eq!(parse_bucket_string("W12024"), None);
@@ -1371,10 +1342,10 @@ mod tests {
 
 
 
-    /// Ports `tooltip_header_date_expr` (time_unit_detect.py:2159-2183):
-    /// full bucket text, never the coarsened bare form an axis label uses.
+    /// Ports `tooltip_header_date_expr`: full bucket text, never the coarsened bare form an axis
+    /// label uses.
     #[test]
-    fn tooltip_header_date_matches_production_vocabulary() {
+    fn tooltip_header_date_matches_the_recorded_vocabulary() {
         let _locale = ::bind::time_locale::en_us_scope();
         assert_eq!(::bind::temporal::tooltip_header_date((2024, 2, 3), Some(TimeUnit::Year)).unwrap(), "2024");
         assert_eq!(
@@ -1402,7 +1373,7 @@ mod tests {
             "27 Dec 2025 \u{2013} 2 Jan 2026"
         );
         // YearMonthDate and the continuous/sub-daily `None` case share one
-        // fallback format (production's own `else` branch).
+        // fallback format (the engine's own `else` branch).
         assert_eq!(
             ::bind::temporal::tooltip_header_date((2024, 2, 3), Some(TimeUnit::YearMonthDate)).unwrap(),
             "3 Feb 2024"
@@ -1505,8 +1476,8 @@ mod tests {
     }
 
     #[test]
-    fn quarter_shapes_are_case_insensitive_like_productions_date_like_regexes() {
-        // Production compiles DATE_LIKE_PATTERNS with re.IGNORECASE; the
+    fn quarter_shapes_are_case_insensitive_like_the_date_like_regexes() {
+        // The engine compiles DATE_LIKE_PATTERNS with re.IGNORECASE; the
         // port hardcoded uppercase `Q` in the `\d{4}-Q[1-4]` and
         // `\d{4}Q[1-4]` arms.
         assert!(x_values_are_temporal_candidates(&["2024-q1", "2024-q2"]));
@@ -1539,14 +1510,14 @@ mod tests {
     #[test]
     fn an_empty_or_mixed_sample_is_not_a_temporal_candidate() {
         assert!(!x_values_are_temporal_candidates(&[]));
-        // Mixed shapes: production requires ALL sampled values to pass.
+        // Mixed shapes: the engine requires ALL sampled values to pass.
         assert!(!x_values_are_temporal_candidates(&["2024-01-01", "1800"]));
     }
 
     #[test]
     fn only_the_first_ten_values_are_sampled() {
         // A bare-year value past the 10th sampled row does not poison the
-        // verdict — matches production's `data[:min(10, len(data))]`.
+        // verdict — the first ten values.
         let mut values: Vec<&str> = vec![
             "2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05",
             "2024-01-06", "2024-01-07", "2024-01-08", "2024-01-09", "2024-01-10",
@@ -1616,10 +1587,9 @@ mod tests {
         assert_eq!(detect_time_unit(&on_axis(&dates)), Some(TimeUnit::YearMonthDate));
     }
 
-    /// Every row of this table is `time_unit_detect.detect_time_unit`'s own
-    /// answer for the column, read out of production.
+    /// Every row of this table is the detected time unit for the column.
     #[test]
-    fn cadence_rung_matches_productions_detection() {
+    fn cadence_rung_matches_the_recorded_detection() {
         use TimeUnit::{Year, YearMonth, YearMonthDate, YearQuarter};
         let cases: [(&str, &[&str], Option<TimeUnit>); 14] = [
             (
@@ -1745,7 +1715,7 @@ mod tests {
     //
     // `measure` below is a synthetic char-width function (7px/char, no
     // font dependency) — the fit arithmetic only needs *some* realistic
-    // width, not exact font metrics; production's own font measurer is
+    // width, not exact font metrics; the engine's own font measurer is
     // wired in at the call sites (line.rs/bar.rs).
 
     fn char_measure(s: &str) -> Result<f64, String> {
@@ -1772,10 +1742,9 @@ mod tests {
 
     // ── continuous / line+area utc-scale axis ───────────────────────────────
     //
-    // Production's `_temporal_layout` tries the Monday-rung candidate when
-    // `bucket_aligned_temporal` is true (bar's discrete x-scale, or a
-    // `step`-curve line/area) or the axis is `continuous_temporal` over daily
-    // data (`_label_overlap.py:570-573`); with neither it skips straight from
+    // The temporal layout tries the Monday-rung candidate when
+    // `bucket_aligned_temporal` is true (bar's discrete x-scale, or a `step`-curve line/area) or
+    // the axis is `continuous_temporal` over daily data; with neither it skips straight from
     // native-flat to month openers when native doesn't fit.
 
 
@@ -1989,10 +1958,9 @@ mod tests {
 
     const TILT_LADDER: [f64; 5] = [0.0, -30.0, -45.0, -60.0, -90.0];
 
-    /// The Vega arm's continuous daily axis: 150 days from 2025-02-19 at 900px.
-    /// Native daily labels cannot clear, the Monday rung can
-    /// (`_submonth_candidate_fits`), so it wins before the month-opener ladder
-    /// (`_label_overlap.py:570-598`) — flat, no parity, no tilt.
+    /// The Vega arm's continuous daily axis: 150 days from 2025-02-19 at 900px. Native daily labels
+    /// cannot clear, the Monday rung can, so it wins before the month-opener ladder — flat, no
+    /// parity, no tilt.
     #[test]
     fn vega_continuous_daily_axis_takes_the_monday_rung_before_month_openers() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -2123,13 +2091,11 @@ mod tests {
         assert_eq!(layout.visibility_tu, TimeUnit::YearMonth);
     }
 
-    /// A month with a single opener has nothing to promote to, so an
-    /// overflowing Monday rung tilts (`_label_overlap.py:603-628`) with the
-    /// directive `allow`, unlike the native generic layout. Production also
-    /// records `collision_label_count` when the steepest tilt still misfits
-    /// and may then defer thinning; this arm, like the bucketed arm, does
-    /// not carry that flag, so `allow` here is the port's reading, not a
-    /// production pin.
+    /// A month with a single opener has nothing to promote to, so an overflowing Monday rung tilts
+    /// with the directive `allow`, unlike the native generic layout. The engine also records
+    /// `collision_label_count` when the steepest tilt still misfits and may then defer thinning;
+    /// this arm, like the bucketed arm, does not carry that flag, so `allow` here is the port's
+    /// reading, not a the engine pin.
     #[test]
     fn vega_continuous_daily_axis_inside_one_month_tilts_the_monday_rung() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -2248,7 +2214,7 @@ mod tests {
             true,
             208.0, // usable_width / 16 dates = 13px band — clears the
             // flushed first year label's FULL (not halved) width against
-            // its neighbor 4 indices away (`_pair_clears`'s flush rule).
+            // its neighbor 4 indices away (pair clears's flush rule).
             true,
             false,
             false,
@@ -2387,7 +2353,7 @@ mod tests {
     }
 
     /// L1: a daily domain whose native labels already fit flat draws every
-    /// day, untilted, unthinned — the plain end of `_generic_layout`.
+    /// day, untilted, unthinned — the plain end of generic layout.
     #[test]
     fn daily_native_labels_that_fit_flat_stay_flat() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -2415,15 +2381,12 @@ mod tests {
         assert_eq!(layout.angle, 0.0);
     }
 
-    /// CRITICAL-1 regression: an authored `labels.time_unit` equal to the
-    /// data's own detected grain (`yearweek` on `yearweek` data —
-    /// production's `native_week` case) is NOT auto, so it skips the
-    /// native day/week branch entirely (`_label_overlap.py:287-289` gates
-    /// on `axis.labels.time_unit in (None, "auto")`) and enters the SAME
-    /// bucketed ladder every other grain uses — `BUCKETED_CALENDAR_UNITS`
-    /// (`time_unit_detect.py:189-191`) is all FIVE calendar grains, not
-    /// just year/quarter/month. The ladder tests week's own openers first
-    /// (not a structural month promotion), then steps month -> quarter.
+    /// CRITICAL-1 regression: an authored `labels.time_unit` equal to the data's own detected grain
+    /// (`yearweek` on `yearweek` data — the `native_week` case) is NOT auto, so it skips the native
+    /// day/week branch entirely and enters the SAME bucketed ladder every other grain uses —
+    /// `BUCKETED_CALENDAR_UNITS` is all FIVE calendar grains, not just year/quarter/month. The
+    /// ladder tests week's own openers first (not a structural month promotion), then steps month
+    /// -> quarter.
     #[test]
     fn authored_native_grain_enters_the_bucketed_ladder_at_its_own_grain() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -2456,8 +2419,7 @@ mod tests {
     }
 
 
-    /// L5: Vega-Lite's own default single-row temporal format per grain
-    /// (probe-pinned: `test_vl_probe.py::vl_default_temporal_format_by_grain`).
+    /// L5: Vega-Lite's own default single-row temporal format per grain.
     #[test]
     fn vl_default_format_matches_vega_lite_defaults() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -2472,7 +2434,7 @@ mod tests {
 
 
     /// `axis_x.labels.time_unit` also accepts the five time-PART grains
-    /// (`style/theme/axis.py`'s `_TIME_UNIT_LITERAL`), which leave Vega its own
+    /// (Python's time unit literal), which leave Vega its own
     /// per-grain format like `none` and are measured in the part's vocabulary.
     #[test]
     fn a_time_part_labels_time_unit_paints_vegas_own_format_like_none() {
@@ -2494,13 +2456,11 @@ mod tests {
         }
     }
 
-    /// A2's whole ladder, pinned against `vl_convert.vega_to_scenegraph` on
-    /// `area_review`'s own compiled spec with the pane width and the data
-    /// domain swept (`scratchpad/a2sweep2.py`). Each row is
-    /// `(domain, plot width, the labels Vega draws)` — the rung d3 picks
-    /// AND the multi-scale specifier the tick's finest non-zero unit gives
-    /// it: `%Y` at a year start, `%B` at any other month start, `%b %d` on
-    /// a Sunday, `%a %d` on any other day.
+    /// A2's whole ladder, pinned against `vl_convert.vega_to_scenegraph` on `area_review`'s own
+    /// compiled spec with the pane width and the data domain swept. Each row is `(domain, plot
+    /// width, the labels Vega draws)` — the rung d3 picks AND the multi-scale specifier the tick's
+    /// finest non-zero unit gives it: `%Y` at a year start, `%B` at any other month start, `%b %d`
+    /// on a Sunday, `%a %d` on any other day.
     #[test]
     fn the_bare_axis_ticks_are_d3s_own_across_the_whole_interval_ladder() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -2596,8 +2556,7 @@ mod tests {
         }
     }
 
-    /// An authored `ticks.count` is Vega-Lite's `tickCount: N`
-    /// (`type_inference.py:417-418`), which the scale hands to d3
+    /// An authored `ticks.count` is Vega-Lite's `tickCount: N`, which the scale hands to d3
     /// the local time scale's `ticks(domain, N)` — the count replaces `ceil(plot_w / 40)` and the
     /// pane width stops mattering. Each row is the label list Vega draws for
     /// a bare temporal axis over the domain (`vl_convert` scenegraph, pinned
@@ -2660,7 +2619,7 @@ mod tests {
         ticks.into_iter().map(|t| t.text).collect()
     }
 
-    /// Production hands an authored `ticks.time_unit` + `step` to Vega as
+    /// The engine hands an authored `ticks.time_unit` + `step` to Vega as
     /// `tickCount: {interval, step}`, which Vega turns into
     /// `timeInterval(interval).every(step)` — the field-based d3 filters, not
     /// the count-driven ladder. Expected ticks probed against
@@ -2693,8 +2652,8 @@ mod tests {
         assert_eq!(got[23], "2026");
     }
 
-    /// `type_inference.py:1043-1047` reads only the interval from
-    /// `_TEMPORAL_TICK_INTERVAL` for an authored unit and adds a step only
+    /// The engine reads only the interval from
+    /// temporal tick interval for an authored unit and adds a step only
     /// when authored: `yearquarter` alone is a monthly interval, and its
     /// table step of 3 belongs to the unauthored default cadence.
     #[test]
@@ -2740,7 +2699,7 @@ mod tests {
     }
 
     #[test]
-    fn an_authored_tick_unit_production_has_no_interval_for_raises_its_code() {
+    fn an_authored_tick_unit_with_no_interval_raises_its_code() {
         for unit in ["month", "quarter", "week", "day", "none", "yearmonthdatehours"] {
             let err = authored_tick_interval(unit, None).expect_err(unit);
             assert_eq!(err.code, "ERR-TICKS-TIME-UNIT-NO-CADENCE");
@@ -2768,11 +2727,10 @@ mod tests {
         dates.iter().map(|d| d.to_string()).collect()
     }
 
-    /// Production labels each Vega interval TICK whose own date opens a label
-    /// period (`labelExpr`: `(anchor || opens_label_period) ? text : ''`,
-    /// `time_unit_detect.py:2058-2060`), whether or not a data row sits on it.
-    /// Weekly Monday rows under monthly ticks: all eleven month starts speak
-    /// (a data-row filter kept only the two whose 1st is a Monday).
+    /// The label expression labels each Vega interval TICK whose own date opens a label period
+    /// (`labelExpr`: `(anchor || opens_label_period) ? text : ''`), whether or not a data row sits
+    /// on it. Weekly Monday rows under monthly ticks: all eleven month starts speak (a data-row
+    /// filter kept only the two whose 1st is a Monday).
     #[test]
     fn interval_ticks_over_weekly_rows_label_every_month_start() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -2801,7 +2759,7 @@ mod tests {
         assert_eq!(rows[10], ("Nov", ""));
     }
 
-    /// A week labeled in the week vocabulary names the Monday of its tick on Sunday weeks (production's `utcOffset` of one
+    /// A week labeled in the week vocabulary names the Monday of its tick on Sunday weeks (the engine's `utcOffset` of one
     /// day), and its own date on Monday weeks, where the tick is the Monday already.
     #[test]
     fn a_week_tick_is_labeled_with_the_day_it_stands_on_under_monday_weeks() {
@@ -2823,10 +2781,9 @@ mod tests {
         assert_eq!(shown[1], (ticked[1] + 1).to_string(), "a Sunday tick names the Monday after it");
     }
 
-    /// The gate has no day clause for monthly data (`opens_label_period`,
-    /// `time_unit_detect.py:1884-1891`), so under weekly ticks every Sunday
-    /// of a quarter-opening month speaks, and each January one carries the
-    /// year. Probed: 32 labels over 24 monthly rows.
+    /// The gate has no day clause for monthly data, so under weekly ticks every Sunday of a
+    /// quarter-opening month speaks, and each January one carries the year. Probed: 32 labels over
+    /// 24 monthly rows.
     #[test]
     fn interval_ticks_finer_than_the_rows_repeat_the_opening_months_label() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -2924,13 +2881,11 @@ mod tests {
         labels.iter().map(|l| (l.row1.as_str(), l.row2.as_str())).collect()
     }
 
-    /// `default_label_expr_for` reads a week-on-week axis's Vega tick, a
-    /// Sunday, as its Monday bucket (`utcOffset('day', toDate(datum.value),
-    /// 1)`, `time_unit_detect.py:2013-2017`) before the day-number text, the
-    /// month-opener test (`utcdate <= 7`) and the anchor. Sunday Mar 31 is
-    /// therefore "1 / Apr", not a March day; probed against the reference
-    /// render of weekly Monday rows (labels 18, 25, 1, 8 under tick dates
-    /// Mar 17, 24, 31, Apr 7).
+    /// `default_label_expr_for` reads a week-on-week axis's Vega tick, a Sunday, as its Monday
+    /// bucket (`utcOffset('day', toDate(datum.value), 1)`) before the day-number text, the
+    /// month-opener test (`utcdate <= 7`) and the anchor. Sunday Mar 31 is therefore "1 / Apr", not
+    /// a March day; probed against the reference render of weekly Monday rows (labels 18, 25, 1, 8
+    /// under tick dates Mar 17, 24, 31, Apr 7).
     #[test]
     fn interval_ticks_in_the_week_vocabulary_read_the_monday_bucket() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -2976,10 +2931,8 @@ mod tests {
         );
     }
 
-    /// The default cadence is `_TEMPORAL_TICK_INTERVAL`'s own `(interval,
-    /// step)` per label grain (`type_inference.py:132-138`, `:1049-1052`);
-    /// `tests/test_temporal_tick_interval_table.py` holds the table to
-    /// production's.
+    /// The default cadence is temporal tick interval's own `(interval,
+    /// step)` per label grain.
     #[test]
     fn the_native_tick_interval_is_the_tables_interval_and_step() {
         assert_eq!(native_tick_interval(TimeUnit::Year), UtcTickInterval::Year(1));

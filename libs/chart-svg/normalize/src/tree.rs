@@ -2,7 +2,8 @@
 //! A tab's pane is a nested board like any other.
 
 use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::BoardBodyAuthored;
+use board_model::board::layout::NestedBoardAuthored;
+use board_model::regional::RegionalAuthored;
 use board_model::board::value::VisibleAuthored;
 use board_model::variable::VariableAuthored;
 use indexmap::IndexMap;
@@ -13,6 +14,7 @@ pub struct Nested<'a> {
     pub title: Option<&'a str>,
     pub text: Option<&'a str>,
     pub visible: Option<&'a VisibleAuthored>,
+    pub regional: Option<&'a RegionalAuthored>,
     pub variables: Option<&'a IndexMap<String, VariableAuthored>>,
 }
 
@@ -24,10 +26,11 @@ pub fn nested(layout: &LayoutAuthored) -> Vec<Nested<'_>> {
 }
 
 fn board<'a>(
-    body: &'a BoardBodyAuthored,
+    nested: &'a NestedBoardAuthored,
     visible: Option<&'a VisibleAuthored>,
     out: &mut Vec<Nested<'a>>,
 ) {
+    let body = &nested.body;
     out.push(Nested {
         title: match &body.title {
             Tri::Value(t) => Some(t.as_str()),
@@ -38,6 +41,10 @@ fn board<'a>(
             _ => None,
         },
         visible,
+        regional: match &nested.regional {
+            Tri::Value(r) => Some(r),
+            _ => None,
+        },
         variables: Some(&body.variables),
     });
     if let Some(inner) = &body.layout {
@@ -52,7 +59,7 @@ fn walk<'a>(layout: &'a LayoutAuthored, out: &mut Vec<Nested<'a>>) {
                 Tri::Value(v) => Some(v),
                 _ => None,
             };
-            board(&b.body, visible, out);
+            board(b, visible, out);
         }
     };
     match layout {
@@ -65,6 +72,6 @@ fn walk<'a>(layout: &'a LayoutAuthored, out: &mut Vec<Nested<'a>>) {
             .flatten()
             .filter_map(|cell| cell.item.as_ref())
             .for_each(|i| item(i, out)),
-        LayoutAuthored::Tabs(t) => t.values().for_each(|tab| board(&tab.body, None, out)),
+        LayoutAuthored::Tabs(t) => t.values().for_each(|tab| board(tab, None, out)),
     }
 }

@@ -27,12 +27,12 @@ import pyarrow.parquet as pq
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
+from dbt_charts.core.sources.models import (
     CsvSourceConfig,
     JsonSourceConfig,
     ParquetSourceConfig,
 )
-from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
 
 _UTC = UTC
 

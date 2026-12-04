@@ -1,5 +1,5 @@
-//! The board's prose plan, decided once ahead of sizing and drawing: `render/prose.py`'s `_run_grid`,
-//! `_Runs`, `_placing_gap`, `_gather_runs`, `_goes_multi_column`, `_drawn_text` and `plan_board_prose`.
+//! The board's prose plan, decided once ahead of sizing and drawing: `run_grid`,
+//! `Runs`, `placing_gap`, `gather_runs`, `goes_multi_column` and `plan_board_prose`.
 //! Runs of stacked prose share one grid, the thirds or halves of the root's content width; each text
 //! then takes as many of its spans as it earns. Sizing and drawing both read the plan instead of
 //! deciding anything themselves, so they cannot disagree.
@@ -65,7 +65,7 @@ struct Level<'a> {
     owner: Option<Owner<'a>>,
 }
 
-/// `_Runs`: the runs of stacked prose found so far, each with the card gap it sits on.
+/// The runs of stacked prose found so far, each with the card gap it sits on.
 struct Runs<'a, F> {
     facts: &'a F,
     drawn: &'a DrawnSet,
@@ -108,7 +108,7 @@ impl<'a, F: Facts> Runs<'a, F> {
         Ok(board_geometry(self.facts.pane_style(pane)?)?.gap.unwrap_or(0.0) + self.card_gap)
     }
 
-    /// `_placing_gap`: the card gap of the layout `body` holds its items in. Tab panels are full width and
+    /// The card gap of the layout `body` holds its items in. Tab panels are full width and
     /// pitch no cards themselves; prose above the tabs takes the active panel's.
     fn placing_gap(&self, body: &BoardBody, is_root: bool) -> Result<f64, Diagnostic> {
         match (&body.layout, self.drawn.active_tab(&body.id)) {
@@ -123,7 +123,7 @@ impl<'a, F: Facts> Runs<'a, F> {
         Ok(Level { text, layout: &body.layout, placements: items(body, at).collect(), gap: self.placing_gap(body, is_root)?, owner: Some(Owner { body, at: at.clone(), id: body.id.clone(), path: Vec::new(), layout_at: at.clone() }) })
     }
 
-    /// `_gather_runs`: collects a board's prose into runs of stacked blocks and returns the open run. A
+    /// Collects a board's prose into runs of stacked blocks and returns the open run. A
     /// run is prose stacked with nothing between it but more prose, so only a chart or a
     /// `cols`/`grid`/`tabs` layout ends one: those have card edges of their own, and their gap is the
     /// run's. A card's text is its own run, on the gap of the layout holding the card.
@@ -151,7 +151,7 @@ impl<'a, F: Facts> Runs<'a, F> {
                 self.last_gap = Some(gap);
                 let path = [owner.path.as_slice(), &[index]].concat();
                 let pane_at = owner.layout_at.key("tabs").index(index);
-                // A tabs layout in the pane holds its items at the open inner pane's gap (`_placing_gap`).
+                // A tabs layout in the pane holds its items at the open inner pane's gap (`placing_gap`).
                 let level_gap = match (&tab.body.layout, self.drawn.active_tab(&pane_id)) {
                     (Layout::Tabs(_), Some(open)) => self.pane_gap(&pane_id.pane(open))?,
                     _ => gap,
@@ -202,7 +202,7 @@ fn setup<F: Facts>(facts: &F, member: &Member) -> Result<Text, Diagnostic> {
     text_setup(style, text, book, pictures, trusted_raw)
 }
 
-/// `_run_grid`: the grid for a run, the narrowest any block needs, and halves if it is list-heavy. List
+/// The grid for a run, the narrowest any block needs, and halves if it is list-heavy. List
 /// heavy means more than half of the run's list items fit on one line at the halves measure but wrap at
 /// the thirds measure, at the board's width.
 fn run_grid<F: Facts>(run: &[Member], drawn: &BTreeMap<ItemId, f64>, board_width: f64, gap: f64, facts: &F) -> Result<usize, Diagnostic> {
@@ -227,7 +227,7 @@ fn run_grid<F: Facts>(run: &[Member], drawn: &BTreeMap<ItemId, f64>, board_width
     Ok(if one_line_at_halves * 2 > items { grid.min(2) } else { grid })
 }
 
-/// `_goes_multi_column`: whether a block, at its real `slot` width, lays out in two or more columns.
+/// Whether a block, at its real `slot` width, lays out in two or more columns.
 fn goes_multi_column<F: Facts>(member: &Member, content_width: f64, grid: Grid, facts: &F) -> Result<bool, Diagnostic> {
     let text = setup(facts, member)?;
     Ok(columns_of(&text, slot_width(content_width, text.pad), grid)?.stretches.iter().any(|stretch| stretch.n_cols() > 1))

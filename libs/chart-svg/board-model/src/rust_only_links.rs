@@ -1,15 +1,15 @@
-//! The inherit links the generated cascade (`cascade.rs`) carries and production's `inherit_graph.py`
-//! does not: where production reads a fallback at its consumer, the spine links it once. The inherit
+//! The inherit links the generated cascade (`cascade.rs`) carries and the retired Python inherit graph
+//! did not: where a fallback is read at its consumer, the spine links it once. The inherit
 //! ratchet (`tests/it/inherit/`) admits exactly these, and a host that reads the cascade as
-//! production shapes it (`bind::style_tree`) drops them.
+//! the Python graph shaped it (`bind::style_tree`) drops them.
 
 /// Whether the link `to <- from` (paths below `Style`) is the spine's alone:
 /// - the bar value labels' font from the text mark's, at the global mount (`project_effective_tiers`);
-/// - a map family's chart-level font from the enclosing `charts.font` (no production consumer reads
+/// - a map family's chart-level font from the enclosing `charts.font` (no consumer reads
 ///   the family-root font's own leaves);
 /// - a chart family's categorical color, whole when the family has none, else its single-series ink,
-///   from the enclosing `charts.color.categorical` (`chart_style.py`'s chart-local fold and
-///   `shared.py`'s `effective_single_series_palette` when the family's value is `None`).
+///   from the enclosing `charts.color.categorical` (Python's chart-local fold and
+///   `effective_single_series_palette` when the family's value was `None`).
 pub fn is_rust_only_link(to: &str, from: &str) -> bool {
     let under = |to_root: &str, from_root: &str| {
         to.strip_prefix(to_root)

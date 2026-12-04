@@ -1,45 +1,12 @@
-"""Table rendering tests — smoke and behavioral contract for render_table_svg.
-
-Originally written as V1==V2 parity tests; the V1 oracle (render_table_svg) is
-retired so each case now verifies the render path directly.
-"""
+"""Table rendering tests — smoke and behavioral contract for a one-chart board."""
 
 from __future__ import annotations
 
 import re
 from typing import Any
 
-from dbt_charts.core.compile.config import get_default_theme_name, get_theme_style
-from dbt_charts.core.compile.models.chart.normalized.table import TableChart
-from dbt_charts.core.compile.models.style.authored import (
-    TableChartStylePatch,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-
-from ..._engine_render import render_table_svg
+from ..._engine_render import render_chart_result
 from ..._pooled_table import visible_svg
-
-
-def _board_style() -> Any:
-    return resolve_style_and_context(get_theme_style(get_default_theme_name()))
-
-
-def _chart(
-    *,
-    style: dict[str, Any] | None = None,
-    rows: list[str] | None = None,
-    columns: list[str] | None = None,
-    values: list[str] | None = None,
-) -> TableChart:
-    return TableChart(
-        id="t1",
-        type="table",
-        style=TableChartStylePatch.model_validate(style) if style else None,
-        rows=rows,
-        columns=columns,
-        values=values,
-    )
 
 
 def _render(
@@ -50,19 +17,17 @@ def _render(
     columns: list[str] | None = None,
     values: list[str] | None = None,
     width: float = 400,
+    controls: bool = False,
 ) -> str:
-    board_rs, board_ctx = _board_style()
-    chart = _chart(
-        style=style,
-        rows=rows,
-        columns=columns,
-        values=values,
-    )
-    from dbt_charts.core.compile.models.chart.resolved.table import ResolvedTableChart
-
-    resolved = resolve(chart, data, board_ctx)
-    assert isinstance(resolved, ResolvedTableChart)
-    return render_table_svg(resolved, data, width=width, board_style=board_rs)
+    chart: dict[str, Any] = {"type": "table"}
+    if style:
+        chart["style"] = style
+    for key, channel in (("rows", rows), ("columns", columns), ("values", values)):
+        if channel is not None:
+            chart[key] = channel
+    output = render_chart_result(chart, data, width=width, controls=controls).output
+    assert isinstance(output, str)
+    return output
 
 
 def test_v2_table_svg_plain_columns() -> None:
@@ -132,12 +97,9 @@ def test_v2_table_svg_pagination_override() -> None:
     page into a toggled group and is covered separately in
     ``TestStaticMultiPagePagination`` (test_table_pagination_controls.py).
     """
-    from dbt_charts.core.render.controls import interactive_controls
-
     data = [{"v": v} for v in ("AAA", "BBB", "CCC", "DDD", "EEE")]
     style = {"pagination": {"enabled": True, "mode": "pages", "page_rows": 1}}
-    with interactive_controls(True):
-        svg = visible_svg(_render(style=style, data=data, width=200))
+    svg = visible_svg(_render(style=style, data=data, width=200, controls=True))
     assert "AAA" in svg
     assert "BBB" not in svg and "CCC" not in svg
 

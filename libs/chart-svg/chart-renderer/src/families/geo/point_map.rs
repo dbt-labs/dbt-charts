@@ -14,14 +14,14 @@
 //! - a color legend and a size legend, stacked at the right with Vega's own legend
 //!   defaults; an authored `legend.values` orders and narrows the color legend.
 //!
-//! Rows production drops before Vega-Lite sees them (a negative `size`; under
+//! Rows the engine drops before Vega-Lite sees them (a negative `size`; under
 //! `albersUsa`, a coordinate outside its three hand-written boxes) are counted
 //! against the rows as they arrived, as the warning detectors do. Vega-Lite itself
 //! then filters a row whose size or continuous color is not a finite number from the
 //! marks, but not from the projection fit; a null coordinate projects as zero and stays
 //! out of the fit, a text that is no number projects as `NaN` and stays out too; a point
 //! the projection drops is drawn at the view's origin. Cells are read as Vega reads them
-//! after production's `normalize_data_types` ([`super::js_cell`]).
+//! after the data-type normalization ([`super::js_cell`]).
 //!
 //! `bind` holds what the data decides; `layout` fits it to the cell and returns nodes.
 
@@ -58,8 +58,8 @@ use crate::vega_fit::Bounds;
 use crate::Payload;
 
 /// (min_lat, min_lon, max_lat, max_lon) of `albersUsa`'s three regions: the boxes
-/// production filters rows with (`_ALBERS_USA_REGIONS`), an approximation of the
-/// projection's own insets that this port keeps so output matches.
+/// the engine filters rows with, an approximation of the
+/// projection's own insets that the engine keeps.
 const ALBERS_USA_REGIONS: [(f64, f64, f64, f64); 3] = [
     (24.0, -125.0, 50.0, -66.0),
     (51.0, -180.0, 72.0, -130.0),
@@ -70,7 +70,7 @@ const ALBERS_USA_REGIONS: [(f64, f64, f64, f64); 3] = [
 const MAX_TOOLTIP_FIELDS: usize = 6;
 /// Vega's default `labelOffset`: a symbol's cell to its label.
 const SYMBOL_LABEL_OFFSET: f64 = 4.0;
-/// The title Vega-Lite gives a count aggregate that names none, and production's own (`COUNT_TITLE`).
+/// The title Vega-Lite gives a count aggregate that names none, and the engine's own (`COUNT_TITLE`).
 const COUNT_TITLE: &str = "#";
 const COUNT_OF_RECORDS: &str = "Count of Records";
 
@@ -203,7 +203,7 @@ struct Marks {
     coloring: Option<Coloring>,
     size_entries: Option<SizeEntries>,
     points: Vec<Point>,
-    /// Where the projection is fitted: every coordinate production hands Vega-Lite, drawn or not (its
+    /// Where the projection is fitted: every coordinate the engine hands Vega-Lite, drawn or not (its
     /// invalid filter drops a row from the marks, not from the fit).
     fit_points: Vec<(f64, f64)>,
 }
@@ -272,13 +272,13 @@ fn number_of(cell: Option<&Value>, what: &str) -> Result<f64, String> {
 /// The latitude and longitude fields; a point map with neither leaves its marks at the view's center.
 /// With one of them Vega's projection reads a field the rows lack. A sized map throws in the scenegraph
 /// during the SVG conversion (`ERR-INTERNAL`, whatever the size column holds); an unsized one draws no
-/// mark and is production's `ERR-CHART-PAINTED-NO-MARKS`.
+/// mark and is the engine's `ERR-CHART-PAINTED-NO-MARKS`.
 fn coordinate_fields<'a>(payload: &Payload, r: &'a Resolved) -> Result<Option<(&'a str, &'a str)>, Diagnostic> {
     match (r.latitude.as_deref(), r.longitude.as_deref()) {
         (Some(lat), Some(lon)) => Ok(Some((lat, lon))),
         (None, None) => Ok(None),
         _ if r.size.is_none() => Err(payload.painted_no_marks()),
-        _ => Err(diagnostic::refuse!("production errors too: a sized point map with one of latitude and longitude is not supported").into()),
+        _ => Err(diagnostic::refuse!("the engine refuses: a sized point map with one of latitude and longitude is not supported").into()),
     }
 }
 
@@ -368,7 +368,7 @@ fn size_ladder(scale: SizeScale, domain: (f64, f64), collapse: bool) -> Result<(
     crate::families::legend::size_legend_ticks(scale, domain, drop_zero)
 }
 
-/// Read the chart's rows into circles. Warns of the rows production drops.
+/// Read the chart's rows into circles. Warns of the rows the engine drops.
 pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
     let r: Resolved = Deserialize::deserialize(&payload.resolved).map_err(|e| format!("point_map payload: {e}"))?;
     let fields = coordinate_fields(payload, &r)?;
@@ -451,13 +451,13 @@ fn bind_basemap(payload: &Payload, r: &Resolved) -> Result<Option<Vec<GeoJson>>,
     Ok(Some(decoded.features.iter().cloned().map(GeoJson::Feature).collect()))
 }
 
-/// The circles of the rows production draws, and the legends' content.
+/// The circles of the rows the engine draws, and the legends' content.
 fn bind_marks(
     payload: &Payload,
     r: &Resolved,
     all_rows: &[Map<String, Value>],
 ) -> Result<Marks, Diagnostic> {
-    // Production attaches `link` to an unlayered map's circles and drops it under a basemap, never reading it.
+    // The engine attaches `link` to an unlayered map's circles and drops it under a basemap, never reading it.
     let layered = r.basemap_geo_url.is_some() && r.basemap_geo_format.is_some();
     let fields = coordinate_fields(payload, r)?;
     let color_field = match r.resolved_channels.get("color") {

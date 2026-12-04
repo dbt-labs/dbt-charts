@@ -1,7 +1,5 @@
-//! Sub-day continuous time axes: the clock vocabulary, the clock-aligned tick ladder and the tooltip
-//! header production gives a temporal x whose values carry a time of day
-//! (`time_unit_detect.py`'s `default_subday_label_expr_for`, `default_subday_tick_interval`,
-//! `subday_header_for`).
+//! Sub-day continuous time axes: the clock vocabulary, the clock-aligned tick ladder and the
+//! tooltip header of a temporal x whose values carry a time of day.
 
 use super::temporal::{end_labels_fit, BareMark, BareTick};
 use ::layout::time_labels::{interval_axis, LabelPeriods};
@@ -73,9 +71,9 @@ impl SubdaySource {
         ClockHeader::of(extent.first, extent.last, seconds, self.aware, clock == Some(24))
     }
 
-    /// `_subday_instants`: the sorted distinct instants the axis spans, and whether they read as absolute ones.
-    /// `domain` is an authored scale domain, which decides the extent once set. `None` without a time of day, with
-    /// a mix of clocks, or with fewer than two instants.
+    /// The sorted distinct instants the axis spans, and whether they read as absolute ones.
+    /// `domain` is an authored scale domain, which decides the extent once set. `None` without a
+    /// time of day, with a mix of clocks, or with fewer than two instants.
     fn extent(&self, domain: Option<[&str; 2]>) -> Option<ClockExtent> {
         if !self.timed {
             return None;
@@ -174,7 +172,7 @@ pub fn with_points(
 }
 
 /// The authored `scale.continuous.domain` endpoints as text: `None` when absent, `Some(None)` when an endpoint is
-/// not text (production reads no instants off a number).
+/// not text (the engine reads no instants off a number).
 pub fn authored_domain(ax_x: &AxisStyle) -> Option<Option<[String; 2]>> {
     let pair = ax_x.scale.get("continuous").and_then(|c| c.get("domain")).and_then(serde_json::Value::as_array)?;
     Some(match &pair[..] {
@@ -184,7 +182,7 @@ pub fn authored_domain(ax_x: &AxisStyle) -> Option<Option<[String; 2]>> {
 }
 
 /// The sub-day treatment of the x axis `ax_x` over `source`, `available` wide of a chart `outer` wide: `None` where
-/// production keeps Vega's own ticks and labels (an authored format or expression, an authored domain that names no
+/// the engine keeps Vega's own ticks and labels (an authored format or expression, an authored domain that names no
 /// instants, no time of day among the values, or an authored interval).
 pub fn plan_for(
     source: &SubdaySource,

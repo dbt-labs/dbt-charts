@@ -21,39 +21,21 @@ import dataclasses
 import functools
 import logging
 import time
-from collections.abc import Callable, Generator
-from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, Literal, ParamSpec, get_args
+from typing import Any, Literal, ParamSpec, get_args
 
 _logger = logging.getLogger(__name__)
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from dbt_charts import _engine
-from dbt_charts.core.compile import (
-    CompileResult,
-    compile,
-    compile_file,
-    focus_on_chart,
-)
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     ProjectSourcesConfig,
     resolve_max_template_output_bytes,
 )
-from dbt_charts.core.compile.engine import (
-    engine_compile_board,
-    locate_diagnostics,
-    refusal_diagnostics,
-    wire_diagnostic,
-)
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.models.board.normalized import VariableValues
-from dbt_charts.core.compile.models.cache import CachePolicy
-from dbt_charts.core.compile.normalize.chart_focus import focus_on_item
-from dbt_charts.core.compile.template.output_budget import template_output_budget
+from dbt_charts.core.dbt_ref_check import check_manifest_refs
 from dbt_charts.core.diagnostics import (
     ERR_FORMAT_UNSUPPORTED,
     ERR_INPUT_INVALID,
@@ -62,9 +44,16 @@ from dbt_charts.core.diagnostics import (
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
 from dbt_charts.core.diagnostics.registry import REGISTRY
 from dbt_charts.core.diagnostics.suppression import partition as _partition_warnings
+from dbt_charts.core.engine.compile import (
+    engine_compile_board,
+    locate_diagnostics,
+    refusal_diagnostics,
+    wire_diagnostic,
+)
+from dbt_charts.core.engine.host_facts import parse_host_facts
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute import ExecutionError
 from dbt_charts.core.execute.cache_backend import QueryResultCache
 from dbt_charts.core.execute.env import ExecEnv
@@ -78,34 +67,30 @@ from dbt_charts.core.execute.lookup import (
 from dbt_charts.core.execute.plan import ExecContext, make_context, utc_now
 from dbt_charts.core.execute.plan_names import document_keys, plan_key
 from dbt_charts.core.execute.plan_reader import env_sources
-from dbt_charts.core.execute.planned import Planned, plan_board
+from dbt_charts.core.execute.planned import Planned, plan_board_text
+from dbt_charts.core.execute.query_plan import parse_query_plan
 from dbt_charts.core.execute.query_results import execute
 from dbt_charts.core.execute.window import Window, WindowError, WindowRows, slice_rows
+from dbt_charts.core.image_assets import image_scope
+from dbt_charts.core.link_targets import check_link_targets
+from dbt_charts.core.models.cache import CachePolicy
 from dbt_charts.core.project import (
     CHARTS_SUBDIR,
     BoardFile,
     Project,
-    ProjectDirectory,
     ProjectPath,
     board_identity,
     board_slug,
     is_package_relpath,
 )
-
-if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.board.normalized import Board
-
-
-from dbt_charts.core.compile.host_facts import parse_host_facts
-from dbt_charts.core.compile.image_assets import image_scope
-from dbt_charts.core.dbt_ref_check import check_manifest_refs
-from dbt_charts.core.link_targets import check_link_targets
 from dbt_charts.core.render import RenderError, render
 from dbt_charts.core.render.board_links import LinkContext
 from dbt_charts.core.render.dir_context import eager_values, lazy_dir_context
 from dbt_charts.core.render.renderer import EVERY_TAB_FORMATS, prefetch_tab_queries
 from dbt_charts.core.render.rows_cap import NO_ROW_CAP
 from dbt_charts.core.render_format import RenderFormat
+from dbt_charts.core.template.output_budget import template_output_budget
+from dbt_charts.core.template.variables import VariableValues
 
 # "failed" — no output produced (board_error, or validation_errors from a failed
 #   compile).
@@ -204,31 +189,6 @@ def _view_url(
     return f"http://localhost:{port}/{url_path}{qs}"
 
 
-def _charts_meta_default_source(charts_dir: ProjectDirectory) -> str | None:
-    """Return the project-level default source declared in ``charts/meta.yml``.
-
-    A pathless in-memory board (``InMemoryBoard(content, path=None)``) compiles
-    in isolation, so the on-disk meta.yml cascade never runs. A board that
-    inherits its source from ``charts/meta.yml`` (``source: <name>``) would then
-    compile as sourceless and fail ``ERR-SOURCE-REQUIRED``. Read that
-    project-level default through the ``ProjectDirectory`` abstraction — so it
-    works for both the filesystem and a host-injected file plugin (Cloud's git
-    backend) — and feed it to the compiler as the host default source.
-    """
-    from dbt_charts.core.compile.parse.parser import load_yaml_mapping, load_yaml_text
-
-    for name in ("meta.yml", "meta.yaml"):
-        meta_path = charts_dir / name
-        if meta_path.exists():
-            text = meta_path.read_text()
-            # An empty meta.yml is an empty patch, as the cascade reads it.
-            if load_yaml_text(text, source=meta_path.relpath) is None:
-                return None
-            source = load_yaml_mapping(text).get("source")
-            return source if isinstance(source, str) else None
-    return None
-
-
 def _engine_compile_findings(
     compiled: _engine.CompiledBoard,
     project: Project,
@@ -263,6 +223,28 @@ def _engine_compile_findings(
             *suppressed,
         ],
         [d for d in checks if d.level == "error"],
+    )
+
+
+def _refused(
+    refusal: _engine.CompileError,
+    relpath: str | None,
+    ignore_codes: set[str] | None,
+    project_codes: frozenset[str],
+) -> BoardRenderResult:
+    """A board the engine refused: its errors, and the warnings it gathered before the
+    refusal (a migration notice) under the render-time ignore layers."""
+    active, suppressed = partition_compile_warnings(
+        [wire_diagnostic(wire) for wire in refusal.warnings],
+        {},
+        ignore_codes,
+        project_codes,
+    )
+    return BoardRenderResult(
+        status="failed",
+        validation_errors=refusal_diagnostics(refusal, relpath),
+        warnings=active,
+        suppressed_warnings=suppressed,
     )
 
 
@@ -325,17 +307,6 @@ def _with_template_output_budget(
     return wrapper
 
 
-def board_warning_codes(board: Board | None) -> dict[str, set[str]]:
-    """Each chart's own `warnings_ignore`, by chart id; a failed compile has no *board*."""
-    if board is None:
-        return {}
-    return {
-        chart_id: set(chart.warnings_ignore)
-        for chart_id, chart in board.charts.items()
-        if chart.warnings_ignore
-    }
-
-
 def partition_compile_warnings(
     warnings: list[Diagnostic],
     chart_codes: dict[str, set[str]],
@@ -349,23 +320,6 @@ def partition_compile_warnings(
         cli_codes=ignore_codes or set(),
         project_codes=set(project_codes),
         per_chart_codes=chart_codes,
-    )
-
-
-def _compile_failed(
-    result: CompileResult, ignore_codes: set[str] | None, project_codes: frozenset[str]
-) -> BoardRenderResult:
-    active, suppressed = partition_compile_warnings(
-        list(result.warnings),
-        board_warning_codes(result.board),
-        ignore_codes,
-        project_codes,
-    )
-    return BoardRenderResult(
-        status="failed",
-        validation_errors=list(result.errors),
-        warnings=active,
-        suppressed_warnings=[*result.suppressed_warnings, *suppressed],
     )
 
 
@@ -393,9 +347,7 @@ def plan_for_board(
     """The engine's compile of *board* and its plan under the caller's values.
 
     *focus* is the one chart or top-level layout item (a markdown fence) the caller draws alone: the engine
-    compiles the board narrowed to it (`focus_on_chart`, `focus_on_item`). One the engine cannot narrow to (a
-    chart reading a variable a nested board declares) is compiled with the whole board, and
-    the plan stays restricted to it, which the router refuses (`ERR-ENGINE-REFUSED`).
+    compiles the board narrowed to it.
 
     *sources* is the registry to compile against when the caller connects (``env_sources``); the
     plan carries it.
@@ -403,71 +355,31 @@ def plan_for_board(
     Raises ``_engine.CompileError`` when the engine refuses the board and
     ``ExecutionError`` when it refuses the values."""
 
-    def compile_board(narrowed_to: _engine.Focus | None) -> _engine.CompiledBoard:
-        return engine_compile_board(
-            board,
-            project,
-            sources=sources,
-            markdown_metadata_table=markdown_metadata_table,
-            focus=narrowed_to,
-        )
-
-    narrowed = focus is not None
-    try:
-        compiled = compile_board(focus)
-    except _engine.CompileError as refusal:
-        if not narrowed or any(
-            d["code"] != ERR_ENGINE_REFUSED.code for d in refusal.diagnostics
-        ):
-            raise
-        compiled, narrowed = compile_board(None), False
+    compiled = engine_compile_board(
+        board,
+        project,
+        sources=sources,
+        markdown_metadata_table=markdown_metadata_table,
+        focus=focus,
+    )
+    item = focus if isinstance(focus, _engine.Focus.Item) else None
+    text = plan_board_text(
+        compiled,
+        variables,
+        builtins=None if builtins is None else eager_values(builtins),
+        now=now,
+        strict=strict,
+        active_tab_only=active_tab_only,
+        only_charts=None if item is not None else only_charts,
+        all_queries=all_queries,
+    )
     return Planned(
         compiled,
-        plan_board(
-            compiled,
-            variables,
-            builtins=None if builtins is None else eager_values(builtins),
-            now=now,
-            strict=strict,
-            active_tab_only=active_tab_only,
-            only_charts=None
-            if isinstance(focus, _engine.Focus.Item) and narrowed
-            else only_charts,
-            all_queries=all_queries,
-        ),
-        None if narrowed else only_charts,
-        focus.index if narrowed and isinstance(focus, _engine.Focus.Item) else None,
+        parse_query_plan(text),
+        functools.partial(_engine.routing_key, compiled, text),
+        None if focus is not None else only_charts,
+        None if item is None else item.index,
     )
-
-
-@contextmanager
-def _compile_alongside(
-    python_compile: Callable[[], CompileResult],
-    engine_job: Callable[[], Planned],
-    release_thread: Callable[[], None],
-) -> Generator[tuple[CompileResult, Callable[[], Planned]]]:
-    """Python's compile of a board, with the engine's compile and plan running beside it.
-
-    They run concurrently, so a render's wall time is the slower of the two. The
-    second value gives the plan, or raises what the engine raised. The engine's
-    thread reads the project through the host, so it calls *release_thread* when
-    it is done, and leaving the block waits for it however the caller leaves:
-    a host must not see project reads after the render returns.
-    """
-
-    def job() -> Planned:
-        try:
-            return engine_job()
-        finally:
-            release_thread()
-
-    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dct-plan")
-    future = pool.submit(job)
-    pool.shutdown(wait=False)
-    try:
-        yield python_compile(), future.result
-    finally:
-        wait([future])
 
 
 def prefetch_dashboard(
@@ -663,10 +575,7 @@ def render_dashboard(
         try:
             compiled = engine_compile_board(board, project)
         except _engine.CompileError as refusal:
-            return BoardRenderResult(
-                status="failed",
-                validation_errors=refusal_diagnostics(refusal, board.path.relpath),
-            )
+            return _refused(refusal, board.path.relpath, ignore_codes, _warnings_ignore)
         active, suppressed, errors = _engine_compile_findings(
             compiled, project, board.path.relpath, ignore_codes, _warnings_ignore
         )
@@ -726,57 +635,6 @@ def render_dashboard(
             focus=_focus(chart, item),
         )
 
-    def python_compile() -> CompileResult:
-        if board.path is not None:
-            return compile_file(board, markdown_metadata_table=markdown_metadata_table)
-        # Pathless in-memory content: no meta.yml cascade to run, so
-        # compile the string directly.
-        return compile(
-            board.content,
-            base_dir=project.directory(CHARTS_SUBDIR),
-            project_sources=env.sources.runtime_config(),
-            project_cache=project.cache,
-            host_default_source=_charts_meta_default_source(
-                project.directory(CHARTS_SUBDIR)
-            ),
-        )
-
-    alongside = _compile_alongside(python_compile, plan_job, env.release_thread)
-    with alongside as (result, plan_of):
-        _t_compile = time.perf_counter()
-
-        if not result.success:
-            return _compile_failed(result, ignore_codes, _warnings_ignore)
-
-        compiled_board = result.board
-        if compiled_board is not None and item is not None:
-            try:
-                compiled_board = focus_on_item(compiled_board, item)
-            except DbtChartsError as exc:
-                return BoardRenderResult(
-                    status="failed", validation_errors=[exc.to_diagnostic()]
-                )
-        if compiled_board is not None and chart is not None:
-            # Reuse-by-reference: render one existing chart (with its dependent
-            # variables) instead of the whole board. Unknown ids fail loudly with
-            # the available chart ids — never fall back to the full dashboard.
-            try:
-                compiled_board = focus_on_chart(compiled_board, chart)
-            except DbtChartsError as exc:
-                return BoardRenderResult(
-                    status="failed", validation_errors=[exc.to_diagnostic()]
-                )
-        if compiled_board is None:
-            return BoardRenderResult(
-                status="failed",
-                board_error=DbtChartsError.from_code(
-                    ERR_INTERNAL,
-                    message="Compilation did not produce a board",
-                ).to_diagnostic(
-                    file=file_path.relpath if file_path is not None else None
-                ),
-            )
-
     # The engine's compile findings come with its plan, which is not in until the try below.
     compile_active: list[Diagnostic] = []
     compile_suppressed: list[Diagnostic] = []
@@ -787,14 +645,15 @@ def render_dashboard(
     ledger = Ledger()
     try:
         try:
-            planned = plan_of()
+            planned = plan_job()
         except _engine.CompileError as refusal:
-            return BoardRenderResult(
-                status="failed",
-                validation_errors=refusal_diagnostics(
-                    refusal, None if file_path is None else file_path.relpath
-                ),
+            return _refused(
+                refusal,
+                None if file_path is None else file_path.relpath,
+                ignore_codes,
+                _warnings_ignore,
             )
+        _t_compile = time.perf_counter()
         # Ref errors are re-derived per chart by DbtRefResolver during execution, which
         # contains them to the failing chart instead of failing the whole board.
         compile_active, compile_suppressed, _ = _engine_compile_findings(
@@ -837,7 +696,10 @@ def render_dashboard(
                 focus=_focus(chart, item),
             )
             default_view_ctx = dataclasses.replace(
-                ctx, plan=default_planned.plan, compiled=default_planned.compiled
+                ctx,
+                plan=default_planned.plan,
+                routing_key=default_planned.routing_key,
+                compiled=default_planned.compiled,
             )
         if scale is not None:
             render_options["scale"] = scale
@@ -848,7 +710,6 @@ def render_dashboard(
         while True:
             with image_scope(project):
                 render_result = render(
-                    compiled_board,
                     ctx,
                     ledger,
                     format=format,

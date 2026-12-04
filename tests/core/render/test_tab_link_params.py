@@ -6,7 +6,6 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -46,15 +45,12 @@ tabs:
 
 
 def test_tab_link_drops_injected_context_and_keeps_declared_variables() -> None:
-    result = compile(TABBED_BOARD)
-    assert result.success
     executor = Run(
-        result.board,
+        TABBED_BOARD,
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
 
     rendered = render(
-        result.board,
         executor.ctx,
         executor.ledger,
         format="svg",

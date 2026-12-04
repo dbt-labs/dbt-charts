@@ -1,12 +1,12 @@
 //! Python's per-chart checks from `compile_authored_board`, read off the hoisted patch: a cropped
-//! zero baseline (`validate/zero_baseline.py`) and a partial channel set
-//! (`resolve/chart/positional.py::channel_error`, with no columns to bind). The values, link and label-anchor
+//! zero baseline and a partial channel set
+//! (Python's `channel_error`, with no columns to bind). The values, link and label-anchor
 //! checks live in their own modules and are sequenced here in Python's order.
 
 use crate::compile::CompileError;
 use crate::label_anchors::label_anchor_error;
 use board_model::chart::support_table::SupportTableEntry;
-use board_model::chart::ChartAuthored;
+use board_model::chart::{CartesianChartFields, ChartAuthored};
 use diagnostic::{diag, Diagnostic};
 use model_core::Tri;
 
@@ -24,7 +24,7 @@ pub struct ChartFindings {
     pub validate_only: Vec<Diagnostic>,
 }
 
-/// One family's row of `positional.py`'s tables, over the chart's authored fields.
+/// One family's row of Python's positional tables, over the chart's authored fields.
 struct Row {
     kind: &'static str,
     required: &'static [&'static str],
@@ -66,6 +66,7 @@ fn row(chart: &ChartAuthored) -> Option<Row> {
             ),
             pinned: vec![
                 ("y_start", named(&c.y_start, |v| v.as_str())),
+                ("group", named(&c.group, |v| v.as_str())),
                 ("layers", listed(&c.layers)),
                 multiples(&c.cartesian),
                 ("tooltip", listed(&c.tooltip.tooltip)),
@@ -204,7 +205,7 @@ fn zero_baseline(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
     }
 }
 
-/// `normalize/charts.py`: a `percent:` support-table entry shows a stage as a share of the first, so it belongs to a funnel.
+/// A `percent:` support-table entry shows a stage as a share of the first, so it belongs to a funnel.
 /// Normalize raises at the first chart that has one, before any board-level check runs.
 fn percent_entry_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
     let table = match chart {
@@ -220,7 +221,51 @@ fn percent_entry_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
     })
 }
 
-/// `normalize/charts.py`: a funnel draws one measure, and a funnel with no `color:` places its labels on their marks:
+/// `support_table_rules` over the chart's authored `y:` and `color:`, named at the chart's own path.
+fn support_table_errors(id: &str, chart: &ChartAuthored) -> Vec<Diagnostic> {
+    let cartesian = match chart {
+        ChartAuthored::Bar(c) | ChartAuthored::Funnel(c) => &c.cartesian,
+        ChartAuthored::Line(c) => &c.cartesian,
+        ChartAuthored::Area(c) => &c.cartesian,
+        _ => return Vec::new(),
+    };
+    let Tri::Value(table) = &cartesian.support_table else { return Vec::new() };
+    fn value<T>(slot: &Tri<T>) -> Option<&T> {
+        match slot {
+            Tri::Value(v) => Some(v),
+            _ => None,
+        }
+    }
+    CartesianChartFields::support_table_rules(
+        &format!("charts.{id}.support_table"),
+        table,
+        value(&cartesian.y),
+        value(&cartesian.color),
+    )
+}
+
+/// `normalize_chart_channels`: a chart's own `style.color.gradient` ramps its `color:` channel, so it needs one.
+/// The chart fails at its render, where the rest of the board draws.
+pub fn gradient_needs_color(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
+    use ChartAuthored as C;
+    let (gradient, color) = match chart {
+        C::Bar(c) | C::Histogram(c) | C::Funnel(c) => (&c.style.cartesian.painted.color.base.gradient, &c.cartesian.color),
+        C::Line(c) => (&c.style.cartesian.painted.color.base.gradient, &c.cartesian.color),
+        C::Area(c) => (&c.style.cartesian.painted.color.base.gradient, &c.cartesian.color),
+        C::Scatter(c) => (&c.style.cartesian.painted.color.base.gradient, &c.cartesian.color),
+        C::Heatmap(c) => (&c.style.cartesian.painted.color.base.gradient, &c.cartesian.color),
+        C::Pie(c) | C::Donut(c) => (&c.style.color.base.gradient, &c.radial.color),
+        _ => return None,
+    };
+    (matches!(gradient, Tri::Value(_)) && !named(color, |v| v.as_str())).then(|| {
+        diag::err_validation_field(
+            format!("charts.{id}.style.color.gradient"),
+            "Value error, style.color: {gradient: ...} requires chart.color to name a data field.\nAdd a data column binding, e.g.:\n  color: revenue\n  style:\n    color:\n      gradient:\n        palette: ['#fff', '#00f']",
+        )
+    })
+}
+
+/// A funnel draws one measure, and a funnel with no `color:` places its labels on their marks:
 /// its own authored label position must be `middle`.
 fn funnel_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
     let ChartAuthored::Funnel(c) = chart else { return None };
@@ -244,6 +289,11 @@ pub fn chart_checks(
         let id = public(key)?;
         if let Some(error) = funnel_error(&id, chart).or_else(|| percent_entry_error(&id, chart)) {
             out.errors.push(error);
+            return Ok(out);
+        }
+        let rules = support_table_errors(&id, chart);
+        if !rules.is_empty() {
+            out.errors = rules;
             return Ok(out);
         }
     }

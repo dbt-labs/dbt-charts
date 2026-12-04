@@ -1,0 +1,3 @@
+kind: Fixes
+body: A subtitle that wraps to two lines no longer leaves a single word alone on its second line.
+time: 2026-12-02T18:26:35.200855-08:00

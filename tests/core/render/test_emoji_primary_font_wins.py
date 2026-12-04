@@ -13,14 +13,7 @@ Guards:
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
 from dbt_charts.core.fonts import NOTO_EMOJI_FONT_FAMILY, get_face
-
-_QUOTED = f"'{NOTO_EMOJI_FONT_FAMILY}'"
 
 # Codepoints that must NOT be in the Noto Emoji cmap so the primary font wins
 # for them on the vl-convert / SVG render path (OQ #2 and #6).
@@ -30,54 +23,6 @@ _DISPUTED_CODEPOINTS = {
     0x2713: "✓ (U+2713 CHECK MARK)",
     0x2605: "★ (U+2605 BLACK STAR)",
 }
-
-
-class TestPrimaryFontPositionPreserved:
-    def test_inter_is_first_in_default_root_stack(self) -> None:
-        compiled = get_theme_style()
-        resolved = resolve_style(compiled)
-        family = resolved.font.family
-        inter_pos = family.find("Inter")
-        emoji_pos = family.find(NOTO_EMOJI_FONT_FAMILY)
-        assert inter_pos >= 0, "Inter not in root font stack"
-        assert emoji_pos > inter_pos, (
-            f"Noto Emoji should appear after Inter: {family!r}"
-        )
-
-    def test_dbt_sans_tabular_is_first_in_kpi_stack(self) -> None:
-        compiled = get_theme_style()
-        ctx = resolve_chart_style_context(compiled)
-        family = ctx.kpi.font.family
-        assert family is not None
-        assert family.startswith("'dbt Sans Tabular'"), (
-            f"dbt Sans Tabular should be first: {family!r}"
-        )
-        assert _QUOTED in family
-
-    def test_source_serif_4_is_first_in_editorial_cream_title(self) -> None:
-        compiled = get_theme_style("paper")
-        resolved = resolve_style(compiled)
-        family = resolved.title.font.family
-        assert family is not None
-        assert family.startswith("'Source Serif 4'"), (
-            f"Source Serif 4 should be first: {family!r}"
-        )
-        assert _QUOTED in family
-
-    def test_noto_emoji_appended_not_prepended(self) -> None:
-        """Noto Emoji must never be the first entry in any font stack."""
-        compiled = get_theme_style()
-        resolved = resolve_style(compiled)
-        ctx = resolve_chart_style_context(compiled)
-        for family in [
-            resolved.font.family,
-            resolved.title.font.family,
-            ctx.font_family,
-        ]:
-            if family:
-                assert not family.startswith(_QUOTED), (
-                    f"Noto Emoji should not be first in stack: {family!r}"
-                )
 
 
 class TestDisputedCodepointsAbsentFromNotoEmojiCmap:

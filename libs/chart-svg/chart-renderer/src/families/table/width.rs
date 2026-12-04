@@ -1,6 +1,6 @@
 //! A table's natural width: what a board with no authored width hugs.
 //!
-//! Board sizing asks for it (`layout_sizing.py::_make_chart_width_measurer`), so
+//! Board sizing asks for it, so
 //! the board hugs the width the table's columns need instead of the 800px theme
 //! estimate. The laws under it are the engine's (`layout::families::table::width`);
 //! what stays here reads this renderer's payload into them.

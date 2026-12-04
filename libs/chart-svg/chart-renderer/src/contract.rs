@@ -1,10 +1,6 @@
-//! Front-end SVG contract: role-mark groups, structured-tooltip aria-labels,
-//! authored-kind stamps, namespaced ids -- the hooks `chart_interactivity.js`
-//! / `converters/chart.py` read off a rendered chart that the pixel sweep
-//! cannot see. Ports `dbt_charts.core.render.chart.emitters._tooltip` (role
-//! markers, `build_structured_tooltip_expr`'s row order) and
-//! `render/converters/chart.py` (`safe_svg_id`, `svg_utils.authored_kind_attr`).
-//! See `docs/laws-shared.md#front-end-contract`.
+//! Front-end SVG contract: role-mark groups, structured-tooltip aria-labels, authored-kind stamps,
+//! namespaced ids -- the hooks `chart_interactivity.js` reads off a rendered chart that the pixel
+//! sweep cannot see. See `docs/laws-shared.md#front-end-contract`.
 
 use ::bind::formats::locale::active_number_locale;
 use crate::common::ResolvedFormat;
@@ -23,11 +19,10 @@ pub use ::bind::bound::ROLE_IMPUTED;
 /// Stands for a `;` inside an authored value, which the runtime splits rows on;
 /// `parseAriaLabel` turns it back.
 pub const SEMICOLON_ESCAPE: char = '\u{E000}'; // PRIVATE USE AREA
-/// Emphasis modifier, orthogonal to the role markers above -- prefixes a
-/// value/total row that renders at the low-contrast label color rather
-/// than the loud value color (`_tooltip.py`'s `MUTED`). Pie's own `%`
-/// row leads (loud, unprefixed); its raw value and grand-total rows are
-/// context, so both carry this prefix.
+/// Emphasis modifier, orthogonal to the role markers above -- prefixes a value/total row that
+/// renders at the low-contrast label color rather than the loud value color. Pie's own `%` row
+/// leads (loud, unprefixed); its raw value and grand-total rows are context, so both carry this
+/// prefix.
 pub const MUTED: char = '\u{2060}'; // WORD JOINER
 /// Follows `ROLE_EXTRA` on an authored row whose value is a link's href (a `url` or
 /// `email` column): the runtime draws it as a link a pinned card can follow.
@@ -110,7 +105,7 @@ pub fn hidden_mark_group(kind: &str, name: &str, children: Vec<Node>) -> Node {
 
 /// What a screen reader is told about one mark.
 pub enum Reads<'a> {
-    /// No description wired (an unlabeled mark is bare in production too).
+    /// No description wired (an unlabeled mark is bare in the engine too).
     Bare,
     /// `aria: false`: the mark's group is hidden from the accessibility tree.
     Hidden,
@@ -157,16 +152,12 @@ pub fn stamp_view_root(svg: String) -> Result<String, String> {
     Ok(format!("{ROOT} class=\"marks\"{rest}"))
 }
 
-/// One cartesian datum's structured-tooltip content -- shared by bar,
-/// line, and area (`features/structured_tooltip.py::_cartesian_roles`/
-/// `_stack_group_total` assembled through `emitters/_tooltip.py::
-/// build_structured_tooltip_expr`'s fixed row order: header, series, order,
-/// values, total). A bare (unlabeled) row carries no title -- confirmed
-/// against the corpus (`⁡Jan; ⁢EMEA; Revenue: 90,000`: the header/series
-/// rows show only their value, never `x: Jan`) -- so `header`/`series` here
-/// are plain display strings, not `TooltipField`s. The struct name predates
-/// line/area landing here too; kept rather than rippling a rename through
-/// `bar.rs`'s many call sites for a purely cosmetic gain.
+/// One cartesian datum's structured-tooltip content -- shared by bar, line, and area (fixed row
+/// order: header, series, order, values, total). A bare (unlabeled) row carries no title --
+/// confirmed against the corpus (`⁡Jan; ⁢EMEA; Revenue: 90,000`: the header/series rows show only
+/// their value, never `x: Jan`) -- so `header`/`series` here are plain display strings, not
+/// `TooltipField`s. The struct name predates line/area landing here too; kept rather than rippling
+/// a rename through `bar.rs`'s many call sites for a purely cosmetic gain.
 pub struct BarTooltip<'a> {
     /// Chart.x's own display value -- nominal category text, or a
     /// `temporal::tooltip_header_date` formatted string.
@@ -174,21 +165,17 @@ pub struct BarTooltip<'a> {
     /// The bound color field's raw value, when a series row is promoted
     /// (`series_row_promoted`: `color_domain.len() > 1`).
     pub series: Option<&'a str>,
-    /// 0-based rank into the color scale's own display domain
-    /// (`_series_order_role`) -- `Some` only alongside `series`. For a
-    /// grouped (non-stacked) bar, only when a board-planned category-color
-    /// scale binds this field (`emitters/bar.py:1066-1102`); a stacked bar
-    /// always ranks (`emitters/bar.py:1103-1119`); line/area rank whenever
-    /// the series row promotes (`emitters/line.py`'s `spatial_color_scale`
-    /// bakes an explicit `scale.domain` -- `legend_domain`'s last-value
-    /// order, the dash palette's insertion order, or, on a stacked area, the
-    /// reversed baseline order -- unconditionally once a nominal color
-    /// channel with a palette binds).
+    /// 0-based rank into the color scale's own display domain -- `Some` only alongside `series`.
+    /// For a grouped (non-stacked) bar, only when a board-planned category-color scale binds this
+    /// field; a stacked bar always ranks; line/area rank whenever the series row promotes (an
+    /// explicit `scale.domain` -- `legend_domain`'s last-value order, the dash palette's insertion
+    /// order, or, on a stacked area, the reversed baseline order -- unconditionally once a nominal
+    /// color channel with a palette binds).
     pub order: Option<i64>,
     pub value_title: &'a str,
     pub value_format: &'a ResolvedFormat,
     /// Share-of-total (`%`) row (`normalize` stacks only) -- a fraction, rendered
-    /// at the fixed `.0%` tooltip convention (`_PERCENT_TOOLTIP_FORMAT`).
+    /// at the fixed `.0%` tooltip convention (percent tooltip format).
     pub percent: Option<f64>,
     /// Stacked group-total footer (`("Σ", sum)`), `zero` and
     /// `normalize` stacks alike.
@@ -272,9 +259,8 @@ pub fn native_label(rows: &[(&str, String)]) -> String {
     rows.iter().map(|(title, value)| format!("{title}: {value}")).collect::<Vec<_>>().join("; ")
 }
 
-/// One value row of a ranged bar's (`y_start`) tooltip. `muted` rows render
-/// at the low-contrast label color (`MUTED`), and a row with an empty title
-/// prints as a bare `: value` (`_tooltip.py::_row_expr`).
+/// One value row of a ranged bar's (`y_start`) tooltip. `muted` rows render at the low-contrast
+/// label color (`MUTED`), and a row with an empty title prints as a bare `: value`.
 pub struct SpanRow {
     pub title: String,
     pub value: String,
@@ -283,11 +269,8 @@ pub struct SpanRow {
     pub swatch: Option<String>,
 }
 
-/// A ranged bar's structured-tooltip content: header, its series and order
-/// rows when the bar is color-split, then its value rows — the start, the end
-/// and their difference (`structured_tooltip.py::_span_values`,
-/// `_tooltip.py::span_tooltip_rows`; the row order is
-/// `build_structured_tooltip_expr`'s).
+/// A ranged bar's structured-tooltip content: header, its series and order rows when the bar is
+/// color-split, then its value rows — the start, the end and their difference.
 pub fn span_aria_label(header: &str, series: Option<&str>, order: Option<i64>, rows: &[SpanRow]) -> String {
     let mut parts = vec![format!("{ROLE_HEADER}{header}")];
     parts.extend(series.map(|series| format!("{ROLE_SERIES}{series}")));
@@ -300,18 +283,14 @@ pub fn span_aria_label(header: &str, series: Option<&str>, order: Option<i64>, r
     parts.join("; ")
 }
 
-/// Pie's own structured-tooltip content for one slice --
-/// `features/structured_tooltip.py::_pie_roles`, ported. Unlike bar's
-/// cartesian roles the header IS the color dimension (`ROLE_HEADER_
-/// SWATCHED`, never plain `ROLE_HEADER`) and the `Σ` footer is
-/// UNCONDITIONAL -- present regardless of whether the chart's own
-/// center-total display (`chart.total.visible`) is configured, confirmed
-/// against the corpus: `charts/sector-charts_0/revenue_share_hero` bakes
-/// `total: {visible: true, ...}` and `charts/sector-charts_1/revenue_
-/// share_minimal` has no `total` config at all, yet both emit the
-/// identical `Σ: 443,023` tooltip row -- the tooltip's own total is a
-/// separate, always-on computation (`_augment_pie_data`'s `PIE_TOTAL_
-/// FIELD`), not gated by the center-text display.
+/// Pie's own structured-tooltip content for one slice. Unlike bar's cartesian roles the header IS
+/// the color dimension (`ROLE_HEADER_SWATCHED`, never plain `ROLE_HEADER`) and the `Σ` footer is
+/// UNCONDITIONAL -- present regardless of whether the chart's own center-total display
+/// (`chart.total.visible`) is configured, confirmed against the corpus:
+/// `charts/sector-charts_0/revenue_share_hero` bakes `total: {visible: true, ...}` and
+/// `charts/sector-charts_1/revenue_share_minimal` has no `total` config at all, yet both emit the
+/// identical `Σ: 443,023` tooltip row -- the tooltip's own total is a separate, always-on
+/// computation, not gated by the center-text display.
 pub struct PieTooltip<'a> {
     /// Raw identity value, `None` when the chart authors no identity
     /// field -- a bare row like bar's header/series (the swatched marker
@@ -331,7 +310,7 @@ pub struct PieTooltip<'a> {
 }
 
 /// Build one slice's aria-label. The `%` row always renders at the fixed
-/// `.0%` tooltip convention (`_PERCENT_TOOLTIP_FORMAT`), never the
+/// `.0%` tooltip convention (percent tooltip format), never the
 /// chart's own `tooltip_format` -- same fixed convention as bar's
 /// normalized-stack `%` row.
 pub fn pie_aria_label(t: &PieTooltip) -> Result<String, String> {
@@ -349,7 +328,7 @@ pub fn pie_aria_label(t: &PieTooltip) -> Result<String, String> {
     Ok(parts.join("; "))
 }
 
-/// One of scatter's two peer value rows -- `_value_tooltip_field`'s
+/// One of scatter's two peer value rows -- value tooltip field's
 /// per-field type inference lets y or x independently be a measure or a
 /// category (a dot plot's nominal y), unlike bar/pie's fixed measure-only
 /// rows.
@@ -358,11 +337,9 @@ pub enum ScatterValue<'a> {
     Nominal(&'a str),
 }
 
-/// Scatter's own structured-tooltip content -- `features/structured_
-/// tooltip.py::_scatter_roles`, ported. y (dependent) leads, x
-/// (independent) follows -- neither axis alone identifies a point. A bound
-/// color channel promotes its raw value to a swatched header (mirrors
-/// pie's `header_is_swatched`); a plain (uncolored) scatter carries no
+/// Scatter's own structured-tooltip content. y (dependent) leads, x (independent) follows --
+/// neither axis alone identifies a point. A bound color channel promotes its raw value to a
+/// swatched header (mirrors pie's `header_is_swatched`); a plain (uncolored) scatter carries no
 /// header row at all.
 pub struct ScatterTooltip<'a> {
     pub header: Option<&'a str>,
@@ -382,11 +359,9 @@ fn scatter_value_row(title: &str, value: &ScatterValue) -> Result<String, String
     Ok(format!("{title}: {rendered}"))
 }
 
-/// A dot plot's structured-tooltip content -- `features/structured_
-/// tooltip.py::_dot_plot_roles`, ported. A scatter with one category axis,
-/// one measure axis and a color split reads like a grouped bar: the category
-/// heads the bubble as a bare `ROLE_HEADER` row, the series follows as a bare
-/// `ROLE_SERIES` row, and the measure is the one titled value row
+/// A dot plot's structured-tooltip content. A scatter with one category axis, one measure axis and
+/// a color split reads like a grouped bar: the category heads the bubble as a bare `ROLE_HEADER`
+/// row, the series follows as a bare `ROLE_SERIES` row, and the measure is the one titled value row
 /// (`CHART_AXES_LUT["dot_plot"]`).
 pub struct DotPlotTooltip<'a> {
     pub category: &'a str,
@@ -419,12 +394,10 @@ pub fn scatter_aria_label(t: &ScatterTooltip) -> Result<String, String> {
     Ok(parts.join("; "))
 }
 
-/// Heatmap's own structured-tooltip content -- `features/structured_
-/// tooltip.py::_heatmap_roles`, ported. Heatmap's two independents (x, y)
-/// TOGETHER identify the cell, so both header as bare `ROLE_HEADER` rows
-/// (never swatched -- color IS the dependent here, not an identity
-/// dimension); the color-encoded value is the sole dependent row, and
-/// there is no series/order/total role at all.
+/// Heatmap's own structured-tooltip content. Heatmap's two independents (x, y) TOGETHER identify
+/// the cell, so both header as bare `ROLE_HEADER` rows (never swatched -- color IS the dependent
+/// here, not an identity dimension); the color-encoded value is the sole dependent row, and there
+/// is no series/order/total role at all.
 pub struct HeatmapTooltip<'a> {
     pub x: &'a str,
     pub y: &'a str,
@@ -455,21 +428,16 @@ pub fn heatmap_aria_label(t: &HeatmapTooltip) -> Result<String, String> {
     Ok(format!("{ROLE_HEADER}{}; {ROLE_HEADER}{}; {}: {value_s}", t.x, t.y, t.value_title))
 }
 
-/// Structured-tooltip header text for one x/category value --
-/// `emitters/_tooltip.py::header_tooltip_field`'s temporal branch, ported.
-/// The raw category string when the field types nominal; otherwise, at `date` (the
-/// date the caller's axis read for `cat`, `TimeAxis::date`),
-/// `temporal::tooltip_header_date`'s formatted text -- the FULL bucket when
-/// `detected_tu` names one, else its own continuous-date fallback
-/// (`time_unit == ""`, `"%-d %b %Y"`). `is_standard_date` is production's
-/// STRICT `all_temporal` gate (`x_values_are_standard_dates`): a field
-/// matching it types "temporal" UNCONDITIONALLY, even with no detected
-/// grain, distinct from a looser date-like ("ordinal") field, which only
-/// formats when `detected_tu` is `Some`. A board's redefinition of the detected
-/// grain's name (`grain_format`, `ResolvedAxisStyle.grain_formats`) replaces
-/// that vocabulary with its own spec. Shared by every cartesian family whose
-/// header is chart.x regardless of orientation (bar) or series count
-/// (line/area).
+/// Structured-tooltip header text for one x/category value. The raw category string when the field
+/// types nominal; otherwise, at `date` (the date the caller's axis read for `cat`,
+/// `TimeAxis::date`), `temporal::tooltip_header_date`'s formatted text -- the FULL bucket when
+/// `detected_tu` names one, else its own continuous-date fallback (`time_unit == ""`, `"%-d %b
+/// %Y"`). `is_standard_date` is the STRICT `all_temporal` gate: a field matching it types
+/// "temporal" UNCONDITIONALLY, even with no detected grain, distinct from a looser date-like
+/// ("ordinal") field, which only formats when `detected_tu` is `Some`. A board's redefinition of
+/// the detected grain's name (`grain_format`, `ResolvedAxisStyle.grain_formats`) replaces that
+/// vocabulary with its own spec. Shared by every cartesian family whose header is chart.x
+/// regardless of orientation (bar) or series count (line/area).
 pub fn tooltip_header_text(
     cat: &str,
     date: Option<(i32, u8, u8)>,
@@ -487,7 +455,7 @@ pub fn tooltip_header_text(
     }
 }
 
-/// 0-based rank of `series` in `order_domain` -- `_series_order_role`'s
+/// 0-based rank of `series` in `order_domain` -- series order role's
 /// Rust mirror of `series_order_expression`'s own
 /// `toString(...) === v ? i : ... : -1` fallback. Shared by every cartesian
 /// family's ORDER role (bar, line, area).
@@ -536,14 +504,10 @@ pub fn scoped_id(chart_id: &str) -> String {
     format!("{base}{}", placement_suffix())
 }
 
-/// The chart-id tail of the id-namespace suffix every vl-convert-minted id
-/// carries in production -- `converters/chart.py::safe_svg_id`, ported.
-/// Production puts a content token ahead of it; this classification only
-/// reads the tail, so it holds for both renderers. FuncIRI-unsafe
-/// characters replaced with `_`, plus a short digest suffix when sanitizing
-/// was lossy (many-to-one, so two chart ids colliding only after sanitizing
-/// must not share a suffix). A chart id already FuncIRI-safe is untouched
-/// (every id in the golden corpus).
+/// The chart-id tail of the id-namespace suffix every minted id carries; this classification only
+/// reads the tail. FuncIRI-unsafe characters replaced with `_`, plus a short digest suffix when
+/// sanitizing was lossy (many-to-one, so two chart ids colliding only after sanitizing must not
+/// share a suffix). A chart id already FuncIRI-safe is untouched (every id in the golden corpus).
 pub fn safe_svg_id(chart_id: &str) -> String {
     let safe: String = chart_id
         .chars()
@@ -847,7 +811,7 @@ mod tests {
         );
     }
 
-    /// Oracle: production's tooltip aria-label for a bar, line and area over
+    /// Oracle: the recorded tooltip aria-label for a bar, line and area over
     /// `2024-02-01` under `style.formats.date_month: "%b '%y"` is
     /// `Feb '24; revenue: 150`: the board's spec replaces the grain vocabulary,
     /// at the detected grain only.
@@ -866,7 +830,7 @@ mod tests {
 
     /// `playground/chart-lab-import-review/area_review`: a 28-day cadence
     /// -- every value is a STANDARD date shape (`YYYY-MM-DD`), but
-    /// `detect_time_unit` finds no bucketed grain from it. Production's
+    /// `detect_time_unit` finds no bucketed grain from it. The
     /// `infer_vega_type_from_data` still types this field "temporal"
     /// (`all_temporal`, unconditional on a detected bucket), so the header
     /// formats through the continuous-date fallback ("27 Apr 2025"),
@@ -1015,7 +979,7 @@ mod tests {
     /// `charts/point-charts_2/team_response_dots`: a dot plot -- y ("Team")
     /// is nominal, not quantitative; its own row still carries a title
     /// (unlike bar/pie's bare header/series rows) since scatter's value
-    /// rows always go through `_row_expr`, never `_bare_row_expr`.
+    /// rows always go through row expr, never bare row expr.
     #[test]
     fn scatter_dot_plot_nominal_y_matches_the_corpus() {
         let t = ScatterTooltip {
@@ -1263,7 +1227,7 @@ mod tests {
 
     /// Mirrors `test_namespace_svg_ids_disambiguates_chart_ids_that_
     /// sanitize_to_the_same_token` / `test_namespace_svg_ids_sanitizes_
-    /// chart_id_for_funciri_safety` (test_chart_converter.py).
+    /// chart_id_for_funciri_safety`.
     #[test]
     fn scoped_ids_never_collide_across_charts_and_placements() {
         let second = with_placement(1, || scoped_id("a"));
@@ -1273,7 +1237,7 @@ mod tests {
     }
 
     #[test]
-    fn safe_svg_id_matches_production() {
+    fn safe_svg_id_matches_the_recording() {
         assert_eq!(safe_svg_id("a_b"), "a_b", "an already-safe chart id is untouched");
         assert_eq!(safe_svg_id("a b"), "a_b-0cc9cd4d");
         assert_ne!(

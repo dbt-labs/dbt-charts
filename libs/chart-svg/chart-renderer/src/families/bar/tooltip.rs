@@ -1,9 +1,9 @@
 //! The structured tooltip text of a bar datum.
 //!
-//! Ports `features/structured_tooltip.py::_cartesian_roles`/`_stack_group_total` for bar's own
-//! modeled shapes: single-series, grouped, and stacked (zero/normalize), vertical or horizontal. Wide
-//! (`chart.wide_measures`) and `chart.layers` combo charts are out of scope for this pass -- their
-//! base marks paint with `aria_label: None`, never an approximate label.
+//! Structured-tooltip content for bar's own modeled shapes: single-series, grouped, and stacked
+//! (zero/normalize), vertical or horizontal. Wide (`chart.wide_measures`) and `chart.layers` combo
+//! charts are out of scope for this pass -- their base marks paint with `aria_label: None`, never
+//! an approximate label.
 
 use ::bind::formats::locale::active_number_locale;
 use crate::common::ResolvedFormat;
@@ -15,23 +15,17 @@ use std::collections::HashMap;
 
 use super::legend::grouped_legend_domain;
 
-/// The color scale's own display-order domain for the ORDER role, or
-/// `None` when this shape doesn't rank (`emitters/bar.py`'s two branches):
-/// a grouped bar ranks on `grouped_legend_domain` ONLY when a board-planned
-/// category-color scale binds the field (`emitters/bar.py:1066-1102`'s
-/// `category_scale_for` gate) -- `category_scale` is the SAME lookup the
-/// fill color already uses, never a second derivation.
+/// The color scale's own display-order domain for the ORDER role, or `None` when this shape doesn't
+/// rank: a grouped bar ranks on `grouped_legend_domain` ONLY when a board-planned category-color
+/// scale binds the field -- `category_scale` is the SAME lookup the fill color already uses, never
+/// a second derivation.
 ///
-/// A stacked bar always ranks, but on WHICH domain is orientation-specific
-/// and not a blanket reversal: `_emit_vertical` (bar.py:1125) sets
-/// `display_order = list(reversed(order))` and bakes THAT into
-/// `scale["domain"]` (`spatial_color_scale`'s third argument) --
-/// `_series_order_role` (structured_tooltip.py:126-136) ranks over
-/// `scale["domain"]`, so a vertical stacked bar ranks over the REVERSED
-/// baseline-first `series_order`. `_emit_horizontal` (bar.py:1522-1524)
-/// bakes `order` itself with no reversal ("the 'left-first' convention IS
-/// baseline-first, no reversal needed") -- `reverse_for_vertical` is that
-/// one orientation switch, set by each render fn's own caller.
+/// A stacked bar always ranks, but on WHICH domain is orientation-specific and not a blanket
+/// reversal: a vertical stacked bar bakes the reversed order (`display_order =
+/// list(reversed(order))`) into `scale["domain"]`, and the ORDER role ranks over `scale["domain"]`,
+/// so it ranks over the REVERSED baseline-first `series_order`. A horizontal one bakes `order`
+/// itself with no reversal (the 'left-first' convention IS baseline-first) --
+/// `reverse_for_vertical` is that one orientation switch, set by each render fn's own caller.
 pub(super) fn tooltip_order_domain(
     is_stacked: bool,
     is_grouped: bool,
@@ -50,13 +44,11 @@ pub(super) fn tooltip_order_domain(
     }
 }
 
-/// The stacked group-total footer (`("Σ", sum)`) for one category --
-/// `_stack_group_total`'s footer always attaches once the stack/negative
-/// gate passes (`emitters/bar.py`), so a category present in `cat_domain`
-/// with no entry in `category_totals` is this port's own invariant broken,
-/// never a silent partial: every painted segment came from a row that also
-/// contributed to `category_totals`, so a miss here means the two disagree
-/// on which rows exist.
+/// The stacked group-total footer (`("Σ", sum)`) for one category -- stack group total's footer
+/// always attaches once the stack/negative gate passes, so a category present in `cat_domain` with
+/// no entry in `category_totals` is this port's own invariant broken, never a silent partial: every
+/// painted segment came from a row that also contributed to `category_totals`, so a miss here means
+/// the two disagree on which rows exist.
 pub(super) fn stack_group_total(
     category_totals: &HashMap<String, f64>,
     cat: &str,

@@ -1,0 +1,3 @@
+kind: Fixes
+body: A line point that sits on the x axis's baseline no longer cuts a notch in it; the baseline and the tick marks draw over the line's halo.
+time: 2026-12-03T08:00:00.000000000Z

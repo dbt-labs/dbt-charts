@@ -312,6 +312,23 @@ facet!(
     unchecked
 );
 
+fn absolute_alias(v: &str) -> Result<String, String> {
+    match v.starts_with('/') {
+        true => Ok(v.to_string()),
+        false => Err(format!(
+            "Alias {} is not absolute: aliases must start with a leading /. Example: /old-reports/",
+            diagnostic::py_str_repr(v)
+        )),
+    }
+}
+
+facet!(
+    /// A URL path a board answers to besides its own: it starts with `/`.
+    AbsoluteAlias = "absolute_alias",
+    absolute_alias,
+    model_core::Keywords::pattern("^/")
+);
+
 facet!(
     /// A Jinja `where:` filter: a string with a character other than whitespace
     /// or a brace. Whether it compiles is the template pass's check.

@@ -369,7 +369,7 @@ impl BaselineKey {
     /// Refuses a key wider than the `avail` px its card gives it.
     fn fits(self, avail: f64) -> Result<Self, Diagnostic> {
         if self.width > avail {
-            return Err(Diagnostic::refused(diagnostic::refuse!("a baseline size key wider than its card ({:.0} px of {avail:.0}) is not supported", self.width)));
+            return Err(diag::err_chart_slot_too_small(format!("the baseline size key is wider than its card ({:.0} px of {avail:.0})", self.width)));
         }
         Ok(self)
     }
@@ -413,7 +413,7 @@ fn named_labels(card: &PointMapCard, sizes: &SizeKey, places: &[[f64; 2]], plot:
         });
         let in_card = |b: &Bounds| b.x1 >= 0.0 && b.x2 <= card_width;
         if !spots.iter().any(|(_, _, b)| in_card(b)) {
-            return Err(Diagnostic::refused(diagnostic::refuse!("a named point's label past its card ({width:.0} px of {card_width:.0}) is not supported")));
+            return Err(diag::err_chart_slot_too_small(format!("a named point's label reaches past its card ({width:.0} px of {card_width:.0})")));
         }
         let on_a_dot = |b: &Bounds| {
             drawn.iter().filter(|&&j| j != i).any(|&j| {

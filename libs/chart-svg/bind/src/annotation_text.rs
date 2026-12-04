@@ -1,4 +1,4 @@
-//! An annotation's `text:` rendered the way production does (`compile/template/annotation_text.py`):
+//! An annotation's `text:` rendered the way the engine does:
 //! `{{ value }}`, `{{ series }}` and a `format` filter whose spec is optional, in a strict environment.
 //!
 //! `value` is the one anchor value a mark prints (y's, else x's) and `format` prints it in the y axis' own
@@ -17,7 +17,7 @@ use crate::display_text::temporal_text;
 use crate::formats::locale::active_number_locale;
 use crate::formats::{column_format, format_value, paint_parts, is_predefined_name, resolve_format, AuthoredFormat, Formats, Kind as FormatKind, ResolvedFormat, Tiers};
 
-/// Why a text does not render: production's `AnnotationTextError` reason, or a diagnostic of its own (a format raising
+/// Why a text does not render: the engine's `AnnotationTextError` reason, or a diagnostic of its own (a format raising
 /// its code from inside the filter).
 pub enum Failure {
     Reason(String),

@@ -1,6 +1,5 @@
-//! A drawn chart's slot: the board lays out around each chart as production sizes it, with the
-//! static estimate of its family. A chart that resolved takes its own padding in it
-//! (`layout_sizing.py::_vertical_inset`), a failed one the board's (`_unresolved_height`).
+//! A drawn chart's slot: the board lays out around each chart as it is sized, with the
+//! static estimate of its family. A chart that resolved takes its own padding in it, a failed one the board's.
 //!
 //! Slot heights by family:
 //! - A failed chart is a card slotted at its family's static estimate.
@@ -82,7 +81,7 @@ pub(crate) struct Slot<'a> {
     /// The style of this placement: the chart's own `style:` folded over the scope it sits in,
     /// whose family slot is the chart's whole total family style.
     pub placed: &'a Style,
-    /// The chart's own `style:` tier, read only for a failed plot: production's `_unresolved_height`
+    /// The chart's own `style:` tier, read only for a failed plot: the failed-chart height
     /// takes its `aspect_ratio`, `min_height` and `max_height` off the normalized chart.
     own: Option<&'a StylePatch>,
     /// What it bound to, which a callout's natural height wraps.
@@ -107,21 +106,21 @@ pub(crate) struct Slot<'a> {
     /// Under the board's drop shadow, the canvas its chart cards stand on (`chart_defaults.ink_canvas`),
     /// which fills the shadow of a KPI, callout or failed chart's card.
     pub ink: Option<String>,
-    /// The board ink and the canvas it draws on, when this card draws in the ink (`rendering.py` `check_ink_contrast`).
+    /// The board ink and the canvas it draws on, when this card draws in the ink.
     pub ink_check: Option<(String, String)>,
     /// The nested board that declares the chart, which its authored path starts from; a chart of
     /// the root has none.
     pub authored_in: Option<ItemId>,
     /// A chart whose own `width:` or `style:` `preferred_width` the author wrote: a statement
-    /// about this one chart, which the hug never grows (`_chart_width_is_pinned`).
+    /// about this one chart, which the hug never grows.
     pub width_pinned: bool,
     /// The card width whose tier picks the chart's title face, set when layout first asks the chart's height: the
-    /// width of the chart's first placement under an equal style, as production reuses that placement's resolve
-    /// (`_require_resolved`).
+    /// width of the chart's first placement under an equal style, whose resolve a later placement
+    /// reuses.
     title_width: Cell<Option<f64>>,
 }
 
-/// A mark chart in a closed tab, whose hug width grows to hold its plain title on one line (`_one_line_title_width`).
+/// A mark chart in a closed tab, whose hug width grows to hold its plain title on one line.
 pub(crate) struct ClosedTitled<'a> {
     chart: &'a ModelChart,
     placed: &'a Style,
@@ -129,7 +128,7 @@ pub(crate) struct ClosedTitled<'a> {
     title: &'a str,
 }
 
-/// A tab's pane: the nested board production builds from the tab, which holds the tab's own `text`
+/// A tab's pane: the nested board built from the tab, which holds the tab's own `text`
 /// over its layout in the tab's total style.
 pub(crate) struct Pane<'a> {
     /// The body whose items the pane holds, where it sits, and the tabs down from the body's own layout to this pane.
@@ -163,7 +162,7 @@ pub(crate) struct Slots<'a> {
     closed: BTreeMap<ItemId, Chart>,
     /// The unpinned pies in closed tabs whose plain title the hug widens them to hold: their style, title and board.
     closed_titled: BTreeMap<ItemId, ClosedTitled<'a>>,
-    /// Each board's semantic heading level (`dispatch.py`'s `this_level`): the root's authored
+    /// Each board's semantic heading level: the root's authored
     /// integer `style.title.level`, else the count of titled boards from the root down to it, itself
     /// included.
     pub levels: BTreeMap<ItemId, u32>,
@@ -243,14 +242,24 @@ struct Owner<'a, 'o> {
     at: &'o ItemId,
 }
 
+/// `normalize_board`'s `this_level`: an integer `style.title.level` is the board's level, and
+/// its descendants count on from it. It is read from the board's theme and own style
+/// alone, so a level a nested board only inherits from an ancestor is counted, not re-authored
+/// (a root `level: 2` over titled nested boards draws 18/14/14/14). A tab pane counts the same way.
+fn counted_level(body: &BoardBody, at: &ItemId, parent_level: u32, styles: &ChartStyles) -> Result<u32, Diagnostic> {
+    let own_level = *at == ItemId::root() || styles.authored.get(at.as_str()).is_some_and(|own| own.title.base.level.is_authored());
+    let authored = layout::markdown_style::authored_title_level(total_style(body)?).filter(|_| own_level);
+    Ok(authored.unwrap_or(parent_level + u32::from(title_text(body).is_some())))
+}
+
 /// Every tab pane of `layout`, and of the tabs layouts written in them, registered at the pane's position.
 fn register_panes<'a>(layout: &'a board_model::board::Layout, owner: &Owner<'a, '_>, level: u32, out: &mut Slots<'a>) -> Result<(), Diagnostic> {
     let board_model::board::Layout::Tabs(tabs) = layout else { return Ok(()) };
     for (index, tab) in tabs.values().enumerate() {
-        let total = tab.body.style.as_deref().ok_or_else(|| diag::err_internal("a normalized tab carries its total style"))?;
+        let total = total_style(&tab.body)?;
         let pane_at = owner.at.key("tabs").index(index);
         let (id, path) = (owner.id.pane(index), [owner.path, &[index]].concat());
-        // A pane has no title, so it counts no heading of its own.
+        let level = counted_level(&tab.body, &pane_at, level, out.styles)?;
         out.levels.insert(pane_at.clone(), level);
         out.panes.insert(pane_at.clone(), Pane { body: owner.body, body_at: owner.body_at.clone(), path: path.clone(), id: id.clone(), tab, total });
         register_panes(&tab.body.layout, &Owner { id: &id, path: &path, at: &pane_at, ..*owner }, level, out)?;
@@ -270,14 +279,7 @@ fn walk<'a>(
     facts: &impl EngineFacts,
     out: &mut Slots<'a>,
 ) -> Result<(), Diagnostic> {
-    // `normalize_board`'s `this_level`: an integer `style.title.level` is the board's level, and
-    // its descendants count on from it. Production reads it from the board's theme and own style
-    // alone, so a level a nested board only inherits from an ancestor is counted, not re-authored
-    // (a root `level: 2` over titled nested boards draws 18/14/14/14).
-    let total_level = layout::markdown_style::authored_title_level(total_style(body)?);
-    let own_level = *at == ItemId::root() || styles.authored.get(at.as_str()).is_some_and(|own| own.title.base.level.is_authored());
-    let authored = total_level.filter(|_| own_level);
-    let level = authored.unwrap_or(parent_level + u32::from(title_text(body).is_some()));
+    let level = counted_level(body, at, parent_level, styles)?;
     out.levels.insert(at.clone(), level);
     // A collapsed details board draws its summary bar alone, and a tabs board its open tab. A closed
     // tab's boards record neither, and the hug counts every section and tab.
@@ -302,7 +304,9 @@ fn walk<'a>(
                         out.controls.insert(placement.id.clone(), controls);
                     }
                 }
-                walk(&nested.body, &placement.id, level, closed, board, styles, bound, run, facts, out)?
+                // A titled tab pane is a heading level deeper than its board, and so are the boards it holds.
+                let held_level = if placement.pane.is_empty() { level } else { *out.levels.get(&layout::board::assemble::pane_at(at, &placement.pane)).ok_or_else(|| diag::err_internal("a tab pane is registered before its items are walked"))? };
+                walk(&nested.body, &placement.id, held_level, closed, board, styles, bound, run, facts, out)?
             }
             LayoutItem::Chart { id, .. } if closed => {
                 let chart = board.body.charts.get(id.as_str()).ok_or_else(|| diag::err_internal(format!("chart {id} is not in the board")))?;
@@ -321,7 +325,8 @@ fn walk<'a>(
                 let mut slot = slot(body, chart, placed, own, &placement.id, id, drawn, facts.style(body)?, matches!(chart, ModelChart::Kpi(_)) && row_labeled(board, &placement.id)?)?;
                 slot.authored_in = styles.chart_boards.get(id).cloned();
                 slot.resolve_failed = run.chart_errors.contains_key(id);
-                // Production skips a shifted plot's re-render only where resolving it failed; one that resolves and then fails to draw keeps the row's shift inside its card.
+                // A shifted plot's re-render is skipped only where resolving it failed; one that
+                // resolves and then fails to draw keeps the row's shift inside its card.
                 slot.facts.absorbs &= !slot.resolve_failed;
                 slot.width_pinned = own_width_pinned(chart, styles.own_at(&placement.id)?, styles.own_width_pinned.contains(&placement.id));
                 if let (ModelChart::Table(_), Ok(Family::Table(_))) = (chart, &drawn.family) {
@@ -426,7 +431,7 @@ fn authored_height(chart: &ModelChart) -> Option<f64> {
     .map(|h| h.get())
 }
 
-/// `_takes_spare_height` for a direct chart, decided by the chart's type alone, so a chart that
+/// Whether a direct chart takes spare height, decided by the chart's type alone, so a chart that
 /// failed takes the spare its family would: a pie never, a custom chart always, a plot or map
 /// unless its chart-root `height` is authored, anything else only alone.
 fn spare_of(chart: &ModelChart) -> Spare {
@@ -438,7 +443,7 @@ fn spare_of(chart: &ModelChart) -> Spare {
     }
 }
 
-/// `is_content_sized_chart`: production decides by the chart's type (`NON_ASPECT_RATIO_TYPES` and
+/// `is_content_sized_chart` decides by the chart's type (`NON_ASPECT_RATIO_TYPES` and
 /// `custom`), so a plot that failed to bind, or one in a closed tab, is no card that draws to its content.
 fn content_sized_type(chart: &ModelChart) -> bool {
     matches!(chart, ModelChart::Table(_) | ModelChart::Kpi(_) | ModelChart::SparkBar(_) | ModelChart::Callout(_) | ModelChart::Custom(_))
@@ -471,8 +476,9 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         // A heatmap over no rows binds the cartesian "No results" card.
         ModelChart::Heatmap(_) if matches!(drawn, Ok(Family::Heatmap(_) | Family::Cartesian(_))) => (Some(placed.charts.heatmap.cartesian.painted.base.preferred_width), 0.0, false),
         // A failed plot is the error card in a slot sized like any plot's, and the width hug counts it at its family's preferred
-        // width as production's measurer does (`config_chart_width` answers for every chart, a failed one included).
-        // A template that fails to draw is the error card in the slot its aspect-ratio box sized.
+        // width as the measurer does (`config_chart_width` answers for every chart, a failed one
+        // included). A template that fails to draw is the error card in the slot its aspect-ratio
+        // box sized.
         ModelChart::Custom(_) if failed => (Some(placed.charts.preferred_width), 0.0, false),
         ModelChart::Scatter(_) if failed => (Some(placed.charts.scatter.cartesian.painted.base.preferred_width), 0.0, false),
         ModelChart::Line(_) if failed => (Some(placed.charts.line.cartesian.painted.base.preferred_width), 0.0, false),
@@ -482,7 +488,7 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         ModelChart::Heatmap(_) if failed => (Some(placed.charts.heatmap.cartesian.painted.base.preferred_width), 0.0, false),
         // A failed spark_bar is the error card in its family's width, which every spark_bar placement
         // hugs, and its estimated height, read off the board's style: the resolved chart that would
-        // carry the chart's own is what failed (`_unresolved_height`).
+        // carry the chart's own is what failed.
         ModelChart::SparkBar(c) if failed => {
             let titled = c.shared.title.as_ref().is_some_and(|title| !title.as_str().is_empty());
             (Some(placed.charts.spark_bar.preferred_width), spark_bar::estimated_height(&total_style(body)?.charts.spark_bar, titled), false)
@@ -542,7 +548,7 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         title: bound.title.as_deref(),
         subtitle: bound.subtitle.as_deref(),
         // kpi, table and callout draw to their content and take spare height only alone
-        // (`NON_ASPECT_RATIO_TYPES`, `_takes_spare_height`).
+        // (`NON_ASPECT_RATIO_TYPES`).
         facts: Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized, kpi: matches!(chart, ModelChart::Kpi(_)), estimate: Some(estimate), absorbs: matches!(chart, ModelChart::Bar(_) | ModelChart::Line(_) | ModelChart::Area(_) | ModelChart::Scatter(_) | ModelChart::Histogram(_) | ModelChart::Funnel(_) | ModelChart::Heatmap(_)), pinned: faceted, table, grows: matches!(chart, ModelChart::Table(_) | ModelChart::SparkBar(_)), spare, floor, in_cols: false, in_pane: false },
         row_labeled,
         estimate,
@@ -605,7 +611,7 @@ impl<'a> Slot<'a> {
 }
 
 /// `pie_content_height` plus the padding around it (`pie_box`) for a drawn pie: the placement's pie
-/// aspect ratio. The family's `min_height` and `max_height` are not read: production's sizing reads
+/// aspect ratio. The family's `min_height` and `max_height` are not read: the sizing reads
 /// `chart_defaults` alone. This is the slot the wheel alone is drawn in; its mode is decided in
 /// [`pie_mode_height`]'s box.
 pub(crate) fn pie_natural_height(site: &ChartSite, heights: &Heights, width: f64) -> Result<f64, Diagnostic> {
@@ -659,7 +665,7 @@ pub(crate) fn geoshape_natural_height(site: &ChartSite, heights: &Heights, width
     content_slot(site.body, authored.map(|h| h.get()), own.aspect_ratio, None, heights, width, (own.base.padding.top, own.base.padding.bottom))
 }
 
-/// A custom chart's slot height (`custom_chart_height` and `_vertical_inset`): its aspect ratio at the width the
+/// A custom chart's slot height (`custom_chart_height` and the vertical inset): its aspect ratio at the width the
 /// card and chart padding leave, clamped to its own `style.min_height`/`max_height`, else the board's, inside
 /// that padding. It has no authored height, and no family aspect ratio of its own.
 pub(crate) fn custom_natural_height(site: &ChartSite, heights: &Heights, width: f64) -> Result<f64, Diagnostic> {
@@ -709,8 +715,8 @@ pub(crate) fn point_map_card<'a>(site: &ChartSite<'a>, heights: &Heights, map: &
 }
 
 /// A chart whose query failed is slotted at its content height inside the card and the board's
-/// chart padding (`_unresolved_height`). A plot reads its own `aspect_ratio`, `min_height` and
-/// `max_height` first, as production's normalized chart carries them; a pie's own `style:` is not
+/// chart padding. A plot reads its own `aspect_ratio`, `min_height` and
+/// `max_height` first, as the normalized chart carries them; a pie's own `style:` is not
 /// read, since the resolved chart that carries it is what is missing.
 fn failed_height(slot: &Slot, style: &StylePatch, width: f64) -> Result<f64, Diagnostic> {
     let board = total_style(slot.body)?;
@@ -781,7 +787,7 @@ impl<'a> Slots<'a> {
     pub fn own_words(&self, at: &ItemId) -> Result<Option<Words<'a>>, Diagnostic> {
         match (self.boards.get(at), self.panes.get(at)) {
             (Some(body), _) => Ok(Some(Words { title: title_text(body), text: prose::board_text(body), total: total_style(body)?, trusted_raw: prose::trusts_raw_html(body) })),
-            (None, Some(pane)) => Ok(Some(Words { title: None, text: prose::board_text(&pane.tab.body), total: pane.total, trusted_raw: prose::trusts_raw_html(pane.body) })),
+            (None, Some(pane)) => Ok(Some(Words { title: title_text(&pane.tab.body), text: prose::board_text(&pane.tab.body), total: pane.total, trusted_raw: prose::trusts_raw_html(pane.body) })),
             (None, None) => Ok(None),
         }
     }
@@ -879,7 +885,7 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
 
     fn pane_own(&mut self, at: &ItemId, text: Option<&str>) -> Result<Own, Diagnostic> {
         let pane = self.slots.panes.get(at).ok_or_else(|| diag::err_internal(format!("no pane at {at}")))?;
-        self.own_of(at, pane.total, None, text.map(Reading::Words), false)
+        self.own_of(at, pane.total, title_text(&pane.tab.body).map(Reading::Words), text.map(Reading::Words), false)
     }
 
     fn prose<'a>(&'a self, at: &ItemId, text: &'a str) -> Result<Source<'a>, Diagnostic> {
@@ -895,11 +901,14 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
 
     fn nested_band(&mut self, at: &ItemId, content_width: f64, has_items: bool, prose: &ProsePlans) -> Result<NestedBand, Diagnostic> {
         if let Some(pane) = self.slots.panes.get(at) {
-            let Some(text) = prose::board_text(&pane.tab.body) else { return Ok(NestedBand::NONE) };
+            let (title, text) = (title_text(&pane.tab.body), prose::board_text(&pane.tab.body));
+            if title.is_none() && text.is_none() {
+                return Ok(NestedBand::NONE);
+            }
             let geometry = board_geometry(self.facts.pane_style(&pane.id)?)?;
             let frame = HeaderFrame::nested(&geometry, self.slots.card_gap()?, has_items, self.slots.opens_with_text(at), self.slots.title_kind(at, false)?, TitleShift::default(), HeaderPath::Root);
             let none = Controls { list: Vec::new(), reset_enabled: false, language: None, dropped: None };
-            let header = Header::of(&Words { title: None, text: Some(text), total: pane.total, trusted_raw: prose::trusts_raw_html(pane.body) }, &frame, self.book, &none, content_width, prose.get(at), self.pictures, &mut mdsvg::StyleScope::default())?;
+            let header = Header::of(&Words { title, text, total: pane.total, trusted_raw: prose::trusts_raw_html(pane.body) }, &frame, self.book, &none, content_width, prose.get(at), self.pictures, &mut mdsvg::StyleScope::default())?;
             return Ok(NestedBand { band: header.band(), title: Title::None });
         }
         let Some(body) = self.slots.boards.get(at) else { return Ok(NestedBand::NONE) };
@@ -907,7 +916,7 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
         let has_items = authored_items(body);
         let controls = self.slots.controls.get(at);
         if prose::board_text(body).is_none() && title_text(body).is_none() && controls.is_none() {
-            // `_title_band_targets`: an untitled board that only wraps a stack draws its first item's
+            // An untitled board that only wraps a stack draws its first item's
             // title (`rows`) or every item's (`cols`), so those join the row's band.
             let wraps = matches!(body.layout, board_model::board::Layout::Rows(_) | board_model::board::Layout::Cols(_));
             return Ok(NestedBand { band: 0.0, title: if wraps { Title::Wraps } else { Title::None } });
@@ -937,7 +946,7 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
                 };
                 Title::Own(TitleMetrics { ascent: geometry.chrome().2 + card_padding + block.baseline, tail: height - block.baseline + gap_below })
             }
-            // `_title_band_targets`: a board with text alone and no controls, items or title takes its
+            // A board with text alone and no controls, items or title takes its
             // heading's first baseline as its title when its text opens with one; a text that reads
             // query data joins no band.
             None if controls.is_none() && !authored_items(body) && prose::board_text(body).is_some() && self.slots.reads_data.get(at).is_none_or(|reads| reads.text.is_none()) => {
@@ -1036,7 +1045,7 @@ fn grown_title(chart: &ModelChart) -> Option<&str> {
 }
 
 /// Whether the author wrote this chart's own `width:` or the family's `preferred_width` on its own `style:`: a
-/// statement about this one chart, which the hug never grows (`_chart_width_is_pinned`).
+/// statement about this one chart, which the hug never grows.
 fn own_width_pinned(chart: &ModelChart, own: &StylePatch, authored_funnel_pin: bool) -> bool {
     let charts = &own.charts;
     let styled = match chart {
@@ -1102,19 +1111,20 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
         Ok(if grown > preferred { grown.max(need(grown)?) } else { grown })
     }
 
-    /// The width a board with no authored `width:` hugs an unpinned table to (`_make_chart_width_measurer`): its natural
+    /// The width a board with no authored `width:` hugs an unpinned table to: its natural
     /// column width inside the card and chart padding. A table pinned by a `preferred_width` of its own, or one the run
     /// recorded an error for (a resolve failure), keeps the configured width a slot already holds. A table whose check only the draw raises
-    /// hugs to its bound table's width, as production's measure does before the error. The title's tier
-    /// reads the estimate, as the production resolve does.
+    /// hugs to its bound table's width, as the measure does before the error. The title's tier
+    /// reads the estimate.
     fn table_hug(&self, at: &ItemId, slot: &Slot) -> Result<Option<f64>, Diagnostic> {
         if !matches!(slot.chart, ModelChart::Table(_)) || self.slots.width_authored || self.slots.styles.own_at(at)?.charts.table.preferred_width.is_some() {
             return Ok(None);
         }
         let table = match slot.drawn {
             Ok(Family::Table(table)) => table,
-            // Production hugs a table to the width its measure returns, and the measure only binds: a failure it raises (or a resolve
-            // failure) leaves the configured width. A check only the draw raises keeps the table it bound, which the hug measures.
+            // A table hugs to the width its measure returns, and the measure only binds: a failure
+            // it raises (or a resolve failure) leaves the configured width. A check only the draw
+            // raises keeps the table it bound, which the hug measures.
             Err(failure) if slot.resolve_failed || bind::checks::raised_at_table_measure(&failure.diagnostic) || bind::checks::raised_at_table_resolve(&failure.diagnostic) => return Ok(None),
             Err(Failure { table: Some(table), .. }) => table,
             Err(failure) => return Err(diag::err_internal(format!("a table failed with {} before its bind, which no measure raises", failure.diagnostic.code))),
@@ -1154,7 +1164,7 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
         };
         slot.title_width.set(Some(tier));
         let height = match (slot.drawn, slot.chart) {
-            // A callout's slot is its card: `_build_height_provider` renders it at the slot's width and
+            // A callout's slot is its card: it is rendered at the slot's width and
             // takes its natural height, with no card padding.
             (Ok(Family::Callout(callout)), ModelChart::Callout(_)) => {
                 let style = CalloutStyle::of(&slot.placed.charts.callout, total_style(slot.body)?)?;
@@ -1162,19 +1172,20 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
                 return Ok(NaturalPlan { height, title: None });
             }
             // A table's slot is the height the engine draws it at, unbounded, in the width its
-            // padding leaves (`_get_table_height_from_data`), plus that padding (`_vertical_inset`).
+            // padding leaves, plus that padding.
             (Ok(Family::Table(bound_table)), ModelChart::Table(_)) => {
                 let style = self.facts.style(slot.body)?;
                 let chart_style = &slot.placed.charts.table;
                 let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
                 let (left, right, top, bottom) = additive_padding(card_padding, &chart_style.padding);
                 let faces = TableFaces::of(chart_style, slot.placed, slot.title, slot.subtitle, slot.tier()?, &bound_table.pins)?;
-                // The slot is sized for the tallest page, whichever page the table opens on (production's sizing pass reads no page variable).
+                // The slot is sized for the tallest page, whichever page the table opens on (the
+                // sizing pass reads no page variable).
                 let sized = bound::Table { page: 1, ..bound_table.clone() };
                 let card = TableCard { table: &sized, style: chart_style, faces: &faces, cell: Some(TableCell { id: chart.id.as_str(), placement: 0, padding: (left, right, top, bottom) }) };
                 let planned = card.layout(&Constraints::natural((width - left - right).max(0.0)), self.book)?;
                 let title = planned.title.map(|TitleMetrics { ascent, tail }| TitleMetrics { ascent: top + ascent, tail });
-                // `_vertical_inset` adds the padding unrounded, though the card draws inside whole-pixel padding (`compose::px`).
+                // The vertical inset adds the padding unrounded, though the card draws inside whole-pixel padding (`compose::px`).
                 return Ok(NaturalPlan { height: planned.extent()?.height + top + bottom, title });
             }
             // A pie's slot is its content height (`pie_content_height`) inside the card and chart padding.
@@ -1186,8 +1197,8 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
                 // A pie trusts any undershoot of its estimate and clamps an overshoot within `PROBE_TOLERANCE` to it.
                 let estimate = pie_natural_height(&slot.site()?, &heights, width)?;
                 let height = if drawn > estimate && drawn <= estimate + PROBE_TOLERANCE { estimate } else { drawn };
-                // Production keeps a pie's first sizing at a width for every later placement and draws the first's cached
-                // render at it, whatever the style of the later one.
+                // A pie keeps its first sizing at a width for every later placement and draws the
+                // first's cached render at it, whatever the style of the later one.
                 let height = *self.natural_heights.entry(key).or_insert(height);
                 let (left, right, top, _) = additive_padding(leaf(style.frame.card_padding, "style.frame.card_padding")?, &slot.placed.charts.pie.base.padding);
                 // A pie drawn as a table stays out of a `cols` row's title band (`chart_title_metrics`).
@@ -1199,7 +1210,7 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
             (Ok(Family::Custom(_)), ModelChart::Custom(_)) => {
                 let heights = Heights::of_patch(self.facts.style(slot.body)?)?;
                 let height = custom_natural_height(&slot.site()?, &heights, width)?;
-                // A titled custom chart shares its `cols` row's band with the Vega families (`title_band.py`).
+                // A titled custom chart shares its `cols` row's band with the Vega families.
                 let (left, right, top, _) = additive_padding(heights.card_padding, &slot.placed.charts.padding);
                 let title = chart_title_metrics(slot, &slot.placed.charts.title, slot.title, slot.subtitle, width, (left, right, top), self.book)?;
                 return Ok(NaturalPlan { height, title });
@@ -1223,8 +1234,8 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
                 let title = chart_title_metrics(slot, &slot.placed.charts.title, map.title.as_deref(), map.subtitle.as_deref(), width, (left, right, top), self.book)?;
                 return Ok(NaturalPlan { height, title });
             }
-            // A failed chart's slot is exactly its estimate (`_unresolved_height`): the error card draws in it, and
-            // production stacks by what the card drew.
+            // A failed chart's slot is exactly its estimate: the error card draws in it, and
+            // the next row stacks by what the card drew.
             (Err(_), ModelChart::Pie(_) | ModelChart::Donut(_) | ModelChart::Scatter(_) | ModelChart::Bar(_) | ModelChart::Funnel(_) | ModelChart::Histogram(_) | ModelChart::Line(_) | ModelChart::Area(_) | ModelChart::Heatmap(_) | ModelChart::Geoshape(_) | ModelChart::Map(_) | ModelChart::PointMap(_) | ModelChart::BubbleMap(_)) => {
                 failed_height(slot, self.facts.style(slot.body)?, width)?
             }
@@ -1270,7 +1281,7 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
                             _ => None,
                         };
                         let canvas = floor.into_iter().chain(crate::plot::strip_canvas_height(slot.bound, chart.id.as_str(), width, self.book, &self.slots.draws, slot.placed, card_padding, (chart.in_cols, chart.in_pane), slot.tier()?)?).fold(estimate, f64::max);
-                        // A probe within `PROBE_TOLERANCE` of the estimate is the estimate (`_height_from_probe`).
+                        // A probe within `PROBE_TOLERANCE` of the estimate is the estimate.
                         let probed = if canvas > estimate + PROBE_TOLERANCE { canvas } else { estimate };
                         // A faceted plot's box is its own sizing render's canvas, which `PlotCard::layout` already clamps.
                         let faceted = crate::plot::facet_box_height(slot.bound, chart.id.as_str(), width, self.book, &self.slots.draws, slot.placed, card_padding, slot.tier()?)?;
@@ -1290,7 +1301,7 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
             (Err(_), ModelChart::Custom(_)) => failed_height(slot, self.facts.style(slot.body)?, width)?,
             (Err(_), _) => slot.estimate,
             // A KPI's slot holds its card's natural height inside the card and chart padding: the
-            // card draws at least that (`kpi::draw`), and production stacks by what it drew.
+            // card draws at least that (`kpi::draw`), and the next row stacks by what it drew.
             (Ok(Family::Kpi(kpi)), ModelChart::Kpi(_)) => {
                 let chart_style = &slot.placed.charts.kpi;
                 let faces = KpiFaces::of(chart_style).ruled_by(kpi);
@@ -1298,7 +1309,7 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
                 let (left, right, top, bottom) = additive_padding(card_padding, &chart_style.padding);
                 let card = KpiCard { id: chart.id.as_str(), kpi, style: chart_style, faces: &faces, pad: Insets { top, right, bottom, left }, row_labeled: slot.row_labeled };
                 let natural = natural_pass(&card, (width - left - right).max(0.0), self.book)?;
-                // `get_chart_content_height` (sizing.py) reads the board's `kpi.default_height`, not the chart's. A `grid` sizes its KPI cells by it alone
+                // `get_chart_content_height` reads the board's `kpi.default_height`, not the chart's. A `grid` sizes its KPI cells by it alone
                 // and never grows them for what a card draws (a support line or a wrapped label makes the card overflow its cell, which is its stamp); a card
                 // in `rows` or `cols` stacks by what it drew.
                 if chart.in_grid { slot.estimate } else { (natural + top + bottom).max(slot.estimate) }
@@ -1328,15 +1339,15 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
 }
 
 /// An error raised while placing or drawing the chart at `at`, tagged with its placement so `render_scoped` makes it
-/// that chart's failure (`refuse_chart`): production turns any `DbtChartsError`, and any other exception as
-/// `ERR-INTERNAL`, into the chart's error card and never aborts the board.
+/// that chart's failure (`refuse_chart`): any error, an unexpected one as
+/// `ERR-INTERNAL`, becomes the chart's error card and never aborts the board.
 pub(crate) fn scoped(at: &ItemId, error: Diagnostic) -> Diagnostic {
     error.with_sink_param("placement", json!(at.to_string()))
 }
 
 /// The band a failed chart's title takes, which the error card draws on and a `cols` row aligns by: none
 /// without a title. A custom chart whose template failed is banded as its drawn title is
-/// (`chart_title_metrics`, production's `_render_stage_title`); every other failure by the failed-tier law.
+/// (`chart_title_metrics`); every other failure by the failed-tier law.
 fn failed_title_metrics(slot: &Slot, failure: &Failure, width: f64, card_padding: f64, root: &Style, book: &FontBook) -> Result<Option<TitleMetrics>, Diagnostic> {
     let Some(text) = slot.title else { return Ok(None) };
     if matches!(slot.chart, ModelChart::Custom(_)) && bind::checks::raised_at_render(&failure.diagnostic) {
@@ -1363,8 +1374,8 @@ fn failed_title_metrics(slot: &Slot, failure: &Failure, width: f64, card_padding
 }
 
 /// The style a failed chart's title is drawn in: its placement's, except for a callout or spark_bar that failed
-/// while the engine measured it, which production records with the root board's title fonts even inside a nested
-/// board (`_sizing_render_failed`).
+/// while the engine measured it, which keeps the root board's title fonts even inside a nested
+/// board.
 fn failed_title_style<'s>(slot: &'s Slot, failure: &Failure, root: &'s Style) -> &'s Style {
     match slot.chart {
         ModelChart::Callout(_) | ModelChart::SparkBar(_) if bind::checks::raised_at_measure(&failure.diagnostic) => root,
@@ -1380,7 +1391,7 @@ fn failed_title_face(slot: &Slot, style: &Style) -> Result<ChartTitleStyle, Diag
 
 /// A failed chart's card: no padding inset, its text from the failure.
 /// Its authored title sits above the tile on the band a chart of `width` gives it, moved by its
-/// `cols` row's `shift` (`_failed_title`).
+/// `cols` row's `shift`.
 pub(crate) fn error_card(facts: &impl EngineFacts, slot: &Slot, failure: &Failure, width: f64, shift: TitleShift, root: &Style, book: &FontBook) -> Result<ErrorCard, Diagnostic> {
     let card_padding = leaf(facts.style(slot.body)?.frame.card_padding, "style.frame.card_padding")?;
     let title = match (slot.title, failed_title_metrics(slot, failure, width, card_padding, root, book)?) {
@@ -1393,7 +1404,7 @@ pub(crate) fn error_card(facts: &impl EngineFacts, slot: &Slot, failure: &Failur
     Ok(ErrorCard { id: slot.facts.id.as_str().to_string(), text: FailedText::of(failure, facts.docs_site())?, tile: ErrorTile::of(total_style(slot.body)?)?, content_left: card_padding, title })
 }
 
-/// What a `cols` row aligns a drawn chart's title by: production's sizing block (`vega_title_block`)
+/// What a `cols` row aligns a drawn chart's title by: the sizing block (`vega_title_block`)
 /// at `top` under the card's edge, in the `width` the padding's `left` and `right` leave, in the
 /// chart's `title_style` (its walked title, or the board's for a family whose title is not walked).
 fn chart_title_metrics(slot: &Slot, title_style: &ChartTitleStyle, text: Option<&str>, subtitle: Option<&str>, width: f64, (left, right, top): (f64, f64, f64), book: &FontBook) -> Result<Option<TitleMetrics>, Diagnostic> {

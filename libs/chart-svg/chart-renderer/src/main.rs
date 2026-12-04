@@ -42,18 +42,15 @@ fn load_fonts(fonts_dir: &Option<String>, payload_path: &str) -> FontBook {
     }
 }
 
-/// `chart-renderer board <payload|-> <out|-> [--report path] [--embed-fonts]`
-/// — item (a) of the R1 engine contract. `-` for the payload arg reads it from stdin; `-`
-/// for the out arg writes the SVG to stdout (never mixed with the status
-/// line the file-path form still prints, so a stdout consumer sees only
-/// SVG bytes). The render report — the per-chart status list (item b:
-/// `rendered`/`refused` per chart id) plus the board-level box list this
-/// binary always wrote as `<out>.boxes.json` before this PR — goes to
-/// `--report <path>` when given, else to stderr as one JSON line when
-/// `out` is `-` (stdout is spoken for), else to `<out>.boxes.json` as
-/// before: the file-path form's on-disk contract is unchanged, only its
-/// content gained the `chart_statuses` key (`board_sweep.py`, the one
-/// production consumer of that file, reads `items`/`container` only).
+/// `chart-renderer board <payload|-> <out|-> [--report path] [--embed-fonts]` — item (a) of the R1
+/// engine contract. `-` for the payload arg reads it from stdin; `-` for the out arg writes the SVG
+/// to stdout (never mixed with the status line the file-path form still prints, so a stdout
+/// consumer sees only SVG bytes). The render report — the per-chart status list (item b:
+/// `rendered`/`refused` per chart id) plus the board-level box list this binary always wrote as
+/// `<out>.boxes.json` before this PR — goes to `--report <path>` when given, else to stderr as one
+/// JSON line when `out` is `-` (stdout is spoken for), else to `<out>.boxes.json` as before: the
+/// file-path form's on-disk contract is unchanged, only its content gained the `chart_statuses`
+/// key.
 ///
 /// A board-level failure (bad payload, a board law this composer does not
 /// model — tabs, an unrecognized layout, etc.) still exits non-zero with
@@ -77,11 +74,9 @@ fn run_board(args: &[String]) {
     } else {
         std::fs::read_to_string(payload_arg).expect("read board payload")
     };
-    // A malformed/drifted payload (a producer out of step with `sizing::
-    // ChartDefaultsDoc` — R3-H1: `engine_payload.py` once omitted
-    // `histogram`) must surface as a NAMED refusal, the same `render
-    // error:` shape every other board-level law violation uses — never a
-    // raw Rust panic, which the cutover plan's error mapping cannot read
+    // A malformed/drifted payload (a producer out of step with `sizing::ChartDefaultsDoc`) must
+    // surface as a NAMED refusal, the same `render error:` shape every other board-level law
+    // violation uses — never a raw Rust panic, which the cutover plan's error mapping cannot read
     // as anything but ERR_INTERNAL.
     let payload: board::BoardPayload = serde_json::from_str(&raw).unwrap_or_else(|e| {
         eprintln!("render error: board payload does not match the engine contract: {e}");
@@ -93,10 +88,8 @@ fn run_board(args: &[String]) {
     let fonts_base = if payload_arg == "-" { "." } else { payload_arg };
     let fonts = load_fonts(&payload.fonts_dir, fonts_base);
 
-    // Computed once here (board::render_board computes its own copy
-    // internally — see size_board's doc) purely so board_sweep.py can diff
-    // Rust's own boxes against production's SIZED board without reading
-    // them back out of the composed SVG.
+    // Computed once here (board::render_board computes its own copy internally — see size_board's
+    // doc) purely so the sidecar boxes need not be read back out of the composed SVG.
     let (boxes, container, _fresh_render) =
         board::size_board(&payload, &fonts).unwrap_or_else(|e| {
             eprintln!("render error: {e}");
@@ -109,7 +102,7 @@ fn run_board(args: &[String]) {
         });
 
     // The derived row title shift of every drawn layout item beside the one the
-    // payload carries, so a harness can prove the derivation against production's.
+    // payload carries, so a harness can prove the derivation against the recorded one.
     let title_shifts: Vec<serde_json::Value> = board::derive_title_shifts(&payload, &fonts, &items)
         .unwrap_or_else(|e| {
             eprintln!("render error: {e}");
@@ -173,7 +166,7 @@ fn run_board(args: &[String]) {
 
     if out_arg == "-" {
         use std::io::Write;
-        // render_board's return has no trailing newline; production's own
+        // render_board's return has no trailing newline; the engine's own
         // render_board_svg doesn't add one either, so stdout must not.
         std::io::stdout()
             .write_all(svg.as_bytes())
@@ -249,7 +242,7 @@ fn write_output(out_arg: &str, bytes: &[u8]) {
 
 /// `chart-renderer png <svg.svg|-> <out.png|-> [--scale N] --fonts-dir DIR` and
 /// `chart-renderer pdf <svg.svg|-> <out.pdf|-> --fonts-dir DIR`: the library's
-/// `rasterize` exports. `--fonts-dir` is `get_fonts_dir()` in production.
+/// `rasterize` exports. `--fonts-dir` names the fonts directory.
 fn run_export(format: &str, args: &[String]) {
     if args.len() < 2 {
         eprintln!("usage: chart-renderer {format} <svg.svg|-> <out|-> [--scale N] --fonts-dir DIR");
@@ -296,7 +289,7 @@ fn run_capitalize_dump() {
     print!("{}", serde_json::json!(entries.into_iter().collect::<std::collections::BTreeMap<_, _>>()));
 }
 
-/// `chart-renderer table-width <payload|->` — the width production's
+/// `chart-renderer table-width <payload|->` — the width the engine's
 /// `measure_table_natural_width` gives one table, as `{"natural_width": N}`
 /// (`null` with nothing to hug). The payload is the table's resolved chart and
 /// its rows (`MeasurePayload`); a table the engine does not draw refuses with

@@ -12,17 +12,7 @@ from __future__ import annotations
 
 import re
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.models.chart.normalized import TableChart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-
-_BOARD_STYLE = resolve_chart_style_context(get_theme_style())
+from ._engine_render import render_chart_svg
 
 
 def _make_wide_table(width: float) -> str:
@@ -31,17 +21,6 @@ def _make_wide_table(width: float) -> str:
     Uses raw numeric values (no format:) so the default formatter applies
     comma separation.  6 columns at narrower widths forces cascade to engage.
     """
-    from dbt_charts.core.compile.models.chart.normalized import TableChart
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-    from ._engine_render import render_table_svg
-
-    chart = TableChart(
-        id="test_cascade",
-        query=SqlQuery(sql="SELECT 1", source="test"),
-        query_name="q",
-        type="table",
-    )
     data = [
         {
             "Opportunity Name": "Enterprise Platform Renewal Agreement 2024",
@@ -53,12 +32,7 @@ def _make_wide_table(width: float) -> str:
         }
         for _ in range(5)
     ]
-    return render_table_svg(
-        resolve(chart, data, chart_style_context=_BOARD_STYLE),
-        data,
-        width=width,
-        board_style=resolve_style(get_theme_style()),
-    )
+    return render_chart_svg({"type": "table"}, data, width=width)
 
 
 def _font_sizes_in_table_text(svg: str) -> list[int]:
@@ -133,16 +107,6 @@ class TestNumericAutoWidth:
 
     def test_numeric_values_do_not_overlap_adjacent_columns(self):
         """Adjacent column text must not have overlapping x extents."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
-        chart = TableChart(
-            id="test_numeric_overlap",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
-            type="table",
-        )
         # Columns: text, unformatted numeric (large, gets commas), text.
         # At width=600 with 4 columns, there's enough room if width calc is
         # correct but overflow if it measures raw digits instead of "125,000".
@@ -166,13 +130,7 @@ class TestNumericAutoWidth:
                 "Stage": "Prospecting",
             },
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = render_chart_svg({"type": "table"}, data, width=600)
 
         # Parse all <text> elements by their x position and approximate
         # rendered width (using text-anchor="end" means x is the RIGHT edge;

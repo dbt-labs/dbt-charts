@@ -1,5 +1,5 @@
-//! A cartesian chart's columns, bound the way production binds them before it resolves the chart
-//! (`resolve/chart/positional.py`'s `bind_channels` and `resolve/chart/column_refs.py`'s
+//! A cartesian chart's columns, bound the way the engine binds them before it resolves the chart
+//! (Python's `bind_channels` and
 //! `match_column_refs`): every column reference takes the spelling its query's result has, and a
 //! chart naming none of its channels reads the result's shape, dimensions first and the measure last.
 //!
@@ -51,6 +51,17 @@ fn shapes(chart: &Chart) -> Option<(&'static str, Shapes)> {
     })
 }
 
+/// The column counts a chart binds by position, each with its channels in column order, by
+/// decimal count; empty for a family that does not.
+pub fn positional_channels(chart: &Chart) -> std::collections::BTreeMap<String, Vec<String>> {
+    shapes(chart).map_or_else(Default::default, |(_, shapes)| {
+        shapes
+            .iter()
+            .map(|(count, channels)| (count.to_string(), channels.iter().map(|c| c.to_string()).collect()))
+            .collect()
+    })
+}
+
 /// The fields every cartesian family shares.
 pub fn cartesian(chart: &Chart) -> Option<&CartesianChartFields> {
     shapes(chart)?;
@@ -75,7 +86,7 @@ fn cartesian_mut(chart: &mut Chart) -> &mut CartesianChartFields {
     }
 }
 
-/// The columns an unbound chart names for a side use, by field (`SIDE_FIELDS`, `_side_columns`): an
+/// The columns an unbound chart names for a side use, by field (`SIDE_FIELDS`): an
 /// order, a table beside the chart, and a mark label on the chart itself.
 fn label_field(field: &Tri<String>) -> Option<&str> {
     match field {
@@ -119,7 +130,7 @@ fn side_columns<'a>(chart: &'a Chart, own: &'a StylePatch) -> Vec<(&'static str,
     out
 }
 
-/// Production's column-reference walk over one chart: each reference replaced by the result column
+/// The engine's column-reference walk over one chart: each reference replaced by the result column
 /// it names (`match_column_refs`). A layer that names its own query reads that query's columns,
 /// and keeps its references as authored when the run has none.
 struct Respell<'a> {
@@ -368,7 +379,7 @@ pub fn bound(chart: &Chart, own: &StylePatch, id: &ChartId, public_id: &str, run
     if let Some(error) = channel_error(chart, public_id, family) {
         return Err(error);
     }
-    // A chart with no `query:` holds no rows (production hands it empty data), so it draws the no-data card.
+    // A chart with no `query:` holds no rows (the engine hands it empty data), so it draws the no-data card.
     let Some(query) = crate::hoisted(chart.base().and_then(|base| base.query.as_ref()))? else { return Ok(None) };
     let dataset = run.dataset(query, id)?;
     let columns: Vec<&str> = dataset.rows.first().map(|row| row.keys().map(String::as_str).collect()).unwrap_or_default();

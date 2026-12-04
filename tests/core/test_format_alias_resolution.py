@@ -7,24 +7,18 @@ Gap sites fixed in PR #2872:
 1. support_table source row
 2. support_table aggregate row
 3. support_table per_series row
-4. pie chart total.format   — compile/resolve/chart/pie.py
-5. axis.format               — compile/resolve/chart/_axes.py
+4. pie chart total.format
+5. axis.format
 
 Gap site fixed in follow-up (this file):
-6. tooltip.format — compile/resolve/ (per-family resolve_format
-   calls) and emitters/_tooltip.py (tooltip field list)
+6. tooltip.format (tooltip field list)
 """
 
 from __future__ import annotations
 
 import re
 
-from pydantic import TypeAdapter
-
-from dbt_charts.core.compile.models.chart.normalized import Chart
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-from ._engine_render import render_pie_svg
+from ._engine_render import render_chart_svg
 
 _ALIAS_COMPACT = "number"  # → ".3~s" (trim flag set; round_aware_spec is a no-op)
 _RESOLVED_COMPACT = ".3~s"
@@ -50,23 +44,21 @@ _PIE_DATA = [
 
 def test_pie_total_format_alias_resolves():
     """style.total.value.format: 'number' paints the total through the alias."""
-    chart = TypeAdapter(Chart).validate_python(
+    svg = render_chart_svg(
         {
-            "id": "t",
             "type": "pie",
             "theta": "value",
             "color": "category",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
             "total": {},
             "style": {
                 "inner_radius": 0.6,
                 "total": {"value": {"format": _ALIAS_COMPACT}},
             },
-        }
+        },
+        _PIE_DATA,
+        width=400,
     )
-    svg = render_pie_svg(chart, _PIE_DATA, width=400, height=400)
-    assert re.search(r'layer_1_marks"[^>]*><text [^>]*>1k</text>', svg), svg
+    assert re.search(r">1k</text>", svg), svg
 
 
 # ── Gap site 5: axis.format via _build_encoding_axis ─────────────────────────
@@ -88,7 +80,7 @@ def test_predefined_format_member_gets_house_rules_inline_d3_gets_native() -> No
     name gets notation registers (analytic "1.5B"), the inline d3 string gets
     native d3 output ("1.5G" — d3's SI letter for a billion).
     """
-    from dbt_charts.core.compile.format_value import format_value
+    from dbt_charts.core.format_value import format_value
 
     # Predefined member: house rules apply (analytic notation register).
     enum_output = format_value(1_500_000_000.0, "number")

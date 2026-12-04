@@ -1,0 +1,3 @@
+kind: Fixes
+body: '`dct validate` on a `meta.yml` now follows its own `extends:` chain and reports `WARN-SCHEMA-MIGRATED` warnings and style refusals.'
+time: 2026-12-03T17:05:53.420071015Z

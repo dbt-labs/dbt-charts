@@ -7,17 +7,15 @@ from datetime import UTC
 from pathlib import Path
 
 import pytest
-import yaml
 
 from dbt_charts.core.column_types import literal_schema
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.execute.cache_backend import (
     BrowsableResultCache,
     CacheUser,
 )
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 from ..._results import rows_result
 from ..._run import Run
@@ -210,20 +208,17 @@ def _one_result_backend() -> ScriptedBackend:
 
 
 def _board_executor(
-    name: str,
-    query: str,
-    backend: ScriptedBackend,
-    cache: TrivialDuckDBCache,
+    name: str, query: str, backend: ScriptedBackend, cache: TrivialDuckDBCache
 ) -> Run:
-    document = {
-        "queries": {query: {"sql": "SELECT 1 AS v", "source": "wh"}},
-        "charts": {"c": {"query": query, "type": "table"}},
-    }
-    board = compile_board(yaml.dump(document)).board
-    assert board is not None
+    text = (
+        f"queries:\n  {query}:\n    sql: SELECT 1 AS v\n    source: wh\n"
+        f"charts:\n  c:\n    query: {query}\n    type: table\n"
+    )
     return Run(
-        board,
-        env=scripted_env(backend, source=_SOURCE),
+        text,
+        env=scripted_env(
+            backend, source=DuckDBSourceConfig(type="duckdb", path=":memory:")
+        ),
         result_cache=cache,
         board_slug=name,
     )
@@ -234,7 +229,12 @@ def test_a_board_served_from_the_cache_is_named_on_the_entry(
 ) -> None:
     """Two boards share a query: the second reads the first's rows, and the
     entry lists both, each under its own query name."""
-    backend = _one_result_backend()
+
+    def answer(_source: object, _query: object) -> QueryResult:
+        assert backend.execute.call_count == 1, "the second board should read the cache"
+        return QueryResult(data=[{"v": 1}], schema=literal_schema([{"v": 1}]))
+
+    backend = ScriptedBackend(side_effect=answer)
     _board_executor("rev", "q", backend, cache).execute_query("q")
     _board_executor("exec", "arr", backend, cache).execute_query("arr")
 

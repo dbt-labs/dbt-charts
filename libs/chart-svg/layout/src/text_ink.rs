@@ -42,3 +42,119 @@ pub fn baseline_rise(font_size: f64, baseline: &str) -> f64 {
 pub fn middle_rise(font_size: f64) -> f64 {
     -rise(font_size, "middle")
 }
+
+/// How far inside a numeral's digit run a centered label keeps its anchor.
+const NUMERAL_GUARD: f64 = 2.0;
+
+/// How far a label centered on its anchor shifts so the anchor stands [`NUMERAL_GUARD`] inside its digit run: `prefix` is the
+/// width ahead of the digits, `digits` their run, `whole` the label's. A label whose anchor already stands that far in does
+/// not move; a run narrower than two guards is centered on.
+pub fn numeral_dx(prefix: f64, digits: f64, whole: f64) -> f64 {
+    let anchor = whole / 2.0;
+    let target = if digits < 2.0 * NUMERAL_GUARD { prefix + digits / 2.0 } else { anchor.clamp(prefix + NUMERAL_GUARD, prefix + digits - NUMERAL_GUARD) };
+    anchor - target
+}
+
+/// [`numeral_dx`] of `text` whose digit run is `run` (`lead` chars, then `len`), `whole` wide: `width` is the call that measured
+/// `whole`, so kerning across the cuts holds.
+pub fn numeral_shift(text: &str, run: bind::formats::DigitRun, whole: f64, width: impl Fn(&str) -> Result<f64, String>) -> Result<f64, String> {
+    let cut = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
+    let prefix = width(&text[..cut(run.lead)])?;
+    let through = width(&text[..cut(run.lead + run.len)])?;
+    Ok(numeral_dx(prefix, through - prefix, whole))
+}
+
+/// How far each label of a left-aligned column moves right so the column stands on its decimal marks: the widest integer part
+/// less the label's own. A label's integer part runs to `locale`'s first decimal mark that follows a digit, or where it has none
+/// through its last digit; a label with no digit does not move. Read by the digits alone, whatever printed them; `width` measures in the painted face.
+pub fn decimal_shifts(texts: &[&str], locale: &d3rs::format::Locale, width: impl Fn(&str) -> Result<f64, String>) -> Result<Vec<f64>, String> {
+    let digit = |c: char| c.is_ascii_digit() || locale.numerals.as_ref().is_some_and(|numerals| numerals.iter().any(|n| n.chars().eq([c])));
+    let mut heads = Vec::with_capacity(texts.len());
+    for text in texts {
+        let mark = text.match_indices(locale.decimal.as_str()).find(|&(at, _)| !locale.decimal.is_empty() && text[..at].chars().next_back().is_some_and(digit)).map(|(at, _)| at);
+        let cut = mark.or_else(|| text.char_indices().rev().find(|&(_, c)| digit(c)).map(|(at, c)| at + c.len_utf8()));
+        heads.push(match cut {
+            Some(cut) => Some(width(&text[..cut])?),
+            None => None,
+        });
+    }
+    let widest = heads.iter().flatten().copied().fold(0.0_f64, f64::max);
+    Ok(heads.into_iter().map(|head| head.map_or(0.0, |head| widest - head)).collect())
+}
+
+/// `shift` held to `room`, which the fit reserved without it: a slide never carries `ink` past it, so it never widens the plot.
+pub fn slide_within(shift: f64, ink: &Bounds, room: &Bounds) -> f64 {
+    shift.clamp((room.x1 - ink.x1).min(0.0), (room.x2 - ink.x2).max(0.0))
+}
+
+#[cfg(test)]
+mod numeral_tests {
+    use super::{numeral_dx, numeral_shift};
+    use bind::formats::DigitRun;
+
+    #[test]
+    fn an_anchor_already_two_pixels_inside_the_digits_does_not_move() {
+        assert_eq!(numeral_dx(6.0, 30.0, 36.0), 0.0);
+        assert_eq!(numeral_dx(0.0, 12.0, 12.0), 0.0, "no affix: whole-string centering");
+    }
+
+    #[test]
+    fn an_anchor_short_of_the_digits_moves_by_the_least_that_puts_it_two_pixels_in() {
+        // `$5`: prefix 7, digit 6, whole 13: the anchor at 6.5 sits on the `$`.
+        assert_eq!(numeral_dx(7.0, 6.0, 13.0), -2.5, "the label moves left, under the digits");
+        // `5 km`: digit 6, tail 20, whole 26: the anchor at 13 sits in the tail.
+        assert_eq!(numeral_dx(0.0, 6.0, 26.0), 9.0);
+    }
+
+    #[test]
+    fn a_run_narrower_than_four_pixels_is_centered_on() {
+        assert_eq!(numeral_dx(5.0, 3.0, 20.0), 3.5);
+    }
+
+    #[test]
+    fn the_shift_measures_the_prefix_and_the_prefix_with_digits_in_the_sites_own_call() {
+        let width = |text: &str| Ok(text.chars().count() as f64 * 6.0);
+        // `$5%`: 3 chars, whole 18, anchor 9; digits span 6..12.
+        assert_eq!(numeral_shift("$5%", DigitRun { lead: 1, len: 1 }, 18.0, width), Ok(0.0));
+        assert_eq!(numeral_shift("$5 km", DigitRun { lead: 1, len: 1 }, 30.0, width), Ok(5.0));
+        assert_eq!(numeral_shift("−$5", DigitRun { lead: 2, len: 1 }, 18.0, width), Ok(-5.0));
+    }
+}
+
+#[cfg(test)]
+mod decimal_tests {
+    use super::decimal_shifts;
+    use d3rs::format::Locale;
+
+    /// Each character is 10 px wide, the decimal mark 4.
+    fn width(text: &str) -> Result<f64, String> {
+        Ok(text.chars().map(|c| if c == '.' || c == ',' { 4.0 } else { 10.0 }).sum())
+    }
+
+    #[test]
+    fn a_column_stands_on_its_decimal_marks() {
+        assert_eq!(decimal_shifts(&["0.0%", "50.0%", "181.8%"], &Locale::en_us(), width).unwrap(), vec![20.0, 10.0, 0.0]);
+    }
+
+    #[test]
+    fn a_label_with_no_decimal_mark_stands_on_its_last_digit() {
+        assert_eq!(decimal_shifts(&["0", "500", "1,500 km"], &Locale::en_us(), width).unwrap(), vec![34.0, 14.0, 0.0]);
+    }
+
+    #[test]
+    fn a_label_with_no_digit_stays_and_a_lone_label_never_moves() {
+        assert_eq!(decimal_shifts(&["n/a", "1.5"], &Locale::en_us(), width).unwrap(), vec![0.0, 0.0]);
+        assert_eq!(decimal_shifts(&["$12.5"], &Locale::en_us(), width).unwrap(), vec![0.0]);
+    }
+
+    #[test]
+    fn a_mark_in_an_affix_is_no_decimal_mark() {
+        assert_eq!(decimal_shifts(&["5 hrs.", "10.5 hrs.", "v.10"], &Locale::en_us(), width).unwrap(), vec![24.0, 14.0, 0.0]);
+    }
+
+    #[test]
+    fn the_mark_is_the_locale_s() {
+        let de = Locale { decimal: ",".into(), ..Locale::en_us() };
+        assert_eq!(decimal_shifts(&["1.500,5", "0,5"], &de, width).unwrap(), vec![0.0, 34.0]);
+    }
+}

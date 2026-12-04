@@ -12,15 +12,15 @@ from unittest.mock import patch
 import pyarrow as pa
 import pytest
 
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.source import (
-    LakeComputeTokenSource,
-    TrinoSourceConfig,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.connections import bulk_tables_for_config
 from dbt_charts.core.execute.env import make_exec_env
 from dbt_charts.core.inspect.resolver import LayeredSchemaResolver
 from dbt_charts.core.inspect.sources.driver import DriverSchemaSource
+from dbt_charts.core.sources.models import (
+    LakeComputeTokenSource,
+    TrinoSourceConfig,
+)
 
 from ..._fake_driver import FakeDriverConnection, fake_lakecompute_driver
 from .test_resolver import _NonFilesystemProject

@@ -11,7 +11,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import ERR_INTERNAL
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import (
@@ -20,12 +19,10 @@ from dbt_charts.core.diagnostics.codes_execute import (
 )
 from dbt_charts.core.execute import QueryError
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure
-from dbt_charts.core.execute.duckdb_cache import compute_cache_key
 from dbt_charts.core.execute.lookup import Ledger, memo_key
 from dbt_charts.core.execute.plan import plan
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
-from dbt_charts.core.text.time_zones import UTC as BOARD_UTC
 
 from .._results import rows_result, rows_schema
 from .._run import Run
@@ -54,7 +51,6 @@ def _make_executor(
     routes: Mock, result_cache=None, adapter_result=None, adapter_side_effect=None
 ):
     """Build a run whose routes answer from *adapter_result* or *adapter_side_effect*."""
-    result = compile(BOARD_YAML)
     if adapter_side_effect:
         routes.side_effect = adapter_side_effect
     elif adapter_result is not None:
@@ -64,7 +60,7 @@ def _make_executor(
         routes.return_value = QueryResult(data=data, schema=rows_schema(data))
 
     return Run(
-        result.board,
+        BOARD_YAML,
         env=scripted_env(ScriptedBackend()),
         result_cache=result_cache,
     )
@@ -209,7 +205,6 @@ class TestDbtChartsErrorNotCached:
     def test_dbt_charts_error_not_written_to_failure_cache(self, routes: Mock):
         cache = TrivialDuckDBCache(failure_ttl_seconds=900)
         try:
-            result = compile(BOARD_YAML)
             policy_error = DbtChartsError("inline source not allowed")
 
             call_count = 0
@@ -221,7 +216,7 @@ class TestDbtChartsErrorNotCached:
 
             routes.side_effect = raise_policy
             executor = Run(
-                result.board,
+                BOARD_YAML,
                 env=scripted_env(ScriptedBackend()),
                 result_cache=cache,
             )
@@ -232,10 +227,8 @@ class TestDbtChartsErrorNotCached:
             assert call_count == 1
 
             # Confirm nothing was stored as this key's outcome
-            q = result.board.queries["good_query"]
-            source_hash, query_hash, variables_hash = compute_cache_key(
-                q, None, result.board.sources, time_zone=BOARD_UTC
-            )
+            [planned] = plan(executor.ctx, ["good_query"])
+            source_hash, query_hash, variables_hash = planned.cache_key
             assert cache.get(source_hash, query_hash, variables_hash) is None
 
             # The next render must also hit the adapter (not replay a cached failure)

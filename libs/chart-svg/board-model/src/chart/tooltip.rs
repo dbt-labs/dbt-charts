@@ -1,4 +1,4 @@
-//! `chart/authored/_tooltip.py`: query columns appended to a mark's hover card.
+//! Query columns appended to a mark's hover card.
 
 use crate::facet::{Channel, DisplayText};
 use crate::primitives::FormatSpec;

@@ -34,7 +34,7 @@ mod tests {
     /// The fit's expression embeds the last entry and the period as text, so a
     /// negative last entry (`+-3.0`) or a non-finite one fails to compile.
     #[test]
-    fn a_plateau_fit_production_cannot_compile_refuses() {
+    fn a_plateau_fit_that_cannot_compile_refuses() {
         for raw in ["-3", "1 -1", "5 inf", "nan 1", "1e308 1e308"] {
             assert!(parse("line", raw, true).is_err(), "{raw}");
             assert!(parse("line", raw, false).is_ok() || raw.contains("inf") || raw.contains("nan"), "{raw}");

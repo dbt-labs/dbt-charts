@@ -106,20 +106,18 @@ def _timed(stage: str, fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def install_timers() -> None:
-    for name in (
-        "compile",
-        "plan",
-        "render_chart",
-        "render_board",
-        "measure_table_natural_width",
-    ):
+    for name in ("compile", "plan", "render_board"):
         setattr(_engine, name, _timed(f"engine.{name}", getattr(_engine, name)))
     _engine.PreparedBoard = _timed("engine.prepare_board", _engine.PreparedBoard)
     for name in ("lookup_names", "run_misses", "collect"):
         setattr(renderer, name, _timed(f"execute.{name}", getattr(renderer, name)))
-    planned.plan_board = _timed("py.plan_board (incl. engine.plan)", planned.plan_board)
-    planned.parse_query_plan = _timed("py.parse_query_plan", planned.parse_query_plan)
-    board_module.plan_board = planned.plan_board
+    planned.plan_board_text = _timed(
+        "py.plan_board (incl. engine.plan)", planned.plan_board_text
+    )
+    board_module.plan_board_text = planned.plan_board_text
+    board_module.parse_query_plan = _timed(
+        "py.parse_query_plan", board_module.parse_query_plan
+    )
 
 
 def run(name: str, text: str, runs: int, fmt: RenderFormat) -> dict[str, float]:

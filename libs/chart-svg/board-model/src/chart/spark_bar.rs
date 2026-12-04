@@ -1,4 +1,4 @@
-//! `chart/authored/spark_bar.py`: compact horizontal bars.
+//! Compact horizontal bars.
 
 use super::SharedChartFields;
 use crate::facet::Channel;
@@ -44,16 +44,14 @@ impl Spell for LabelColumn {
 union_leaf!(
     LabelColumn,
     ::model_core::TypeExpr::Either(
-        &::model_core::TypeExpr::Scalar(::model_core::Scalar::Str),
+        &super::columns::CHANNEL,
         &::model_core::TypeExpr::Keyed(
             &::model_core::Keywords {
                 min_items: Some(1),
                 max_items: Some(1),
                 ..::model_core::Keywords::NONE
             },
-            &::model_core::TypeExpr::List(&::model_core::TypeExpr::Scalar(
-                ::model_core::Scalar::Str
-            )),
+            &::model_core::TypeExpr::List(&super::columns::CHANNEL),
         ),
     )
 );
@@ -70,6 +68,6 @@ pub struct SparkBarChart {
     #[model(absent = "auto-detected from the query columns")]
     pub y: Option<LabelColumn>,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: SparkBarChartStyle,
 }

@@ -9,18 +9,10 @@ Purpose: The only place that resolves dbt refs, composes ``{{ queries.X }}``
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.compile.models.board.normalized import VariableValues
-from dbt_charts.core.compile.models.query.normalized import (
-    SqlQuery,
-)
-from dbt_charts.core.compile.models.source import SemanticSourceConfig, is_file_source
-from dbt_charts.core.compile.sql_guard import validate_select_only, validate_setup_sql
-from dbt_charts.core.compile.template.parameterized import (
-    render_parameterized_with_queries,
-)
 from dbt_charts.core.diagnostics.base import DbtChartsError, Operation
 from dbt_charts.core.dialects import SQLDialect, get_dialect
 from dbt_charts.core.execute.dbt_jinja import dbt_macro_kind, has_dbt_jinja
@@ -50,11 +42,20 @@ from dbt_charts.core.execute.sql_translate import (
     engine_dialect,
     render_in_dialect,
 )
+from dbt_charts.core.query.normalized import (
+    SqlQuery,
+)
+from dbt_charts.core.query.sql_guard import validate_select_only, validate_setup_sql
+from dbt_charts.core.sources.models import SemanticSourceConfig, is_file_source
+from dbt_charts.core.template.parameterized import (
+    render_parameterized_with_queries,
+)
+from dbt_charts.core.template.variables import VariableValues
 from dbt_charts.core.text.time_zones import TimeZoneName
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
     from dbt_charts.core.project import Project
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,7 @@ def compose(
     queries: QueryRegistry | None,
     time_zone: TimeZoneName,
     variables: VariableValues | None,
+    identifier_options: Mapping[str, Sequence[str]],
     params: QueryParams,
     source_config: ResolvedSourceConfig,
     dialect_name: str,
@@ -119,6 +121,7 @@ def compose(
         queries: Supplies the ``{{ queries.X }}`` registry (name to an entry with ``sql``).
         time_zone: The session zone the query runs in.
         variables: Variable values the SQL and ``setup_sql`` render with.
+        identifier_options: The names ``identifier()`` may write, by variable.
         params: Bindings the caller already rendered the SQL against, or None
             to render here. Pre-rendered SQL cannot be translated.
         source_config: The query's resolved source.
@@ -163,6 +166,7 @@ def compose(
                 read,
                 engine_dialect(read, source_config),
                 bound_variables,
+                identifier_options,
                 queries,
                 strict,
                 refs,
@@ -193,6 +197,7 @@ def compose(
                     dialect=render_dialect,
                     strict=strict,
                     warehouse=get_dialect(dialect_name),
+                    identifier_options=identifier_options,
                 )
             except (ValueError, KeyError, TypeError) as exc:
                 return handle_adapter_error("SQL parameterization", exc)
@@ -277,6 +282,7 @@ def compose_sql(
     queries: QueryRegistry | None,
     time_zone: TimeZoneName,
     variables: VariableValues | None,
+    identifier_options: Mapping[str, Sequence[str]],
     params: QueryParams,
     source_config: ResolvedSourceConfig,
     render_dialect: SQLDialect,
@@ -297,6 +303,7 @@ def compose_sql(
         queries=queries,
         time_zone=time_zone,
         variables=variables,
+        identifier_options=identifier_options,
         params=params,
         source_config=source_config,
         dialect_name=source_config.type,
@@ -316,6 +323,7 @@ def compose_file_source(
     queries: QueryRegistry | None,
     time_zone: TimeZoneName,
     variables: VariableValues | None,
+    identifier_options: Mapping[str, Sequence[str]],
     params: QueryParams,
     source_config: ResolvedSourceConfig,
     render_dialect: SQLDialect,
@@ -334,6 +342,7 @@ def compose_file_source(
             queries=queries,
             time_zone=time_zone,
             variables=variables,
+            identifier_options=identifier_options,
             params=params,
             source_config=source_config,
             dialect_name="duckdb",
@@ -367,6 +376,7 @@ def compose_pydantic(
         queries=queries,
         time_zone=time_zone,
         variables=variables,
+        identifier_options={},
         params=params,
         source_config=source_config,
         render_dialect=render_dialect,

@@ -11,33 +11,15 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, Any
 from unittest.mock import Mock
 
 import pytest
-from pydantic import BaseModel
 from pytest_postgresql import factories
 
 from dbt_charts._process_tz import pin_process_tz_utc
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
-from dbt_charts.core.compile.models.chart.normalized import (
-    AreaChart,
-    BarChart,
-    CalloutChart,
-    GeoshapeChart,
-    HeatmapChart,
-    KpiChart,
-    LineChart,
-    PieChart,
-    PointMapChart,
-    ScatterChart,
-    SparkBarChart,
-    TableChart,
-)
-from dbt_charts.core.compile.models.query.normalized import AnyQuery, SqlQuery
-from dbt_charts.core.compile.models.source import ResolvedSourceConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.diagnostics.registry import DiagnosticCode
 from dbt_charts.core.execute import run as run_stage
@@ -59,53 +41,11 @@ from dbt_charts.core.project import (
     glob_to_regex,
     iter_dir_from_relpaths,
 )
+from dbt_charts.core.query.normalized import AnyQuery
+from dbt_charts.core.sources.models import ResolvedSourceConfig
+from dbt_charts.core.template.variables import VariableValues
 
 from ._paths import DBT_CHARTS_DIR
-
-_CHART_CLS = {
-    "bar": BarChart,
-    "histogram": BarChart,
-    "line": LineChart,
-    "area": AreaChart,
-    "scatter": ScatterChart,
-    "heatmap": HeatmapChart,
-    "pie": PieChart,
-    "donut": PieChart,
-    "arc": PieChart,
-    "kpi": KpiChart,
-    "table": TableChart,
-    "geoshape": GeoshapeChart,
-    "map": GeoshapeChart,
-    "point_map": PointMapChart,
-    "bubble_map": PointMapChart,
-    "spark_bar": SparkBarChart,
-    "callout": CalloutChart,
-}
-
-# Maps chart_type → the style family key the old nested ChartStylePatch used.
-# `layered` is intentionally absent: its style keeps nested per-family sub-patches.
-_CHART_FAMILY_KEY = {
-    "bar": "bar",
-    "histogram": "bar",
-    "line": "line",
-    "area": "area",
-    "scatter": "scatter",
-    "heatmap": "heatmap",
-    "pie": "pie",
-    "donut": "pie",
-    "arc": "pie",
-    "kpi": "kpi",
-    "table": "table",
-    "geoshape": "geoshape",
-    "map": "geoshape",
-    "point_map": "point_map",
-    "bubble_map": "point_map",
-    "spark_bar": "spark_bar",
-    "callout": "callout",
-}
-
-if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.style.theme import Style
 
 _DBT_CHARTS_DIR = DBT_CHARTS_DIR
 
@@ -120,17 +60,10 @@ def pin_render_tz_utc() -> None:
     a golden approved on one contributor's machine can silently differ from
     one regenerated on another's -- see ``dbt_charts._process_tz`` for why.
 
-    Setting the env var alone only pins vl-convert's *next* fresh process --
-    within this one, vl-convert's own TZ cache still seeds off whatever the
-    first call observes. Force that first observation to happen right here,
-    so no fixture-ordering accident (some other autouse fixture, or a test
-    that imports vl-convert before this one runs) can seed it from the
-    ambient host zone instead.
+    DuckDB's session TimeZone reads the process zone, so the pin has to land
+    before the first query.
     """
-    import vl_convert as vlc
-
     pin_process_tz_utc()
-    vlc.get_local_tz()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -258,7 +191,7 @@ def routes(monkeypatch: pytest.MonkeyPatch) -> Mock:
         query: AnyQuery,
         _variables: VariableValues | None,
         _params: QueryParams,
-        _board: Board | None,
+        _plan: QueryPlan | None,
         _query_name: str,
         _source: ResolvedSourceConfig | None,
     ) -> QueryResult:
@@ -293,9 +226,7 @@ def isolate_user_cache_dir(
             created.append(tmp_path_factory.mktemp("user-cache"))
         return str(created[0])
 
-    monkeypatch.setattr(
-        "dbt_charts.core.compile.config.user_cache_dir", _user_cache_dir
-    )
+    monkeypatch.setattr("dbt_charts.core.config.user_cache_dir", _user_cache_dir)
 
 
 @pytest.fixture(autouse=True)
@@ -364,23 +295,6 @@ def isolate_semantic_layer_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(metricflow, "_LAYERS", OrderedDict())
 
 
-@pytest.fixture(autouse=True)
-def isolate_resolve_style_cache() -> Iterator[None]:
-    """Clear the resolve_style cache around every test.
-
-    resolve_style returns shared frozen ResolvedStyle instances. Tests that
-    mutate nested pydantic sub-fields (e.g. ``es.table.symbol_mode = "all"``)
-    would otherwise poison the cache for any later test on the same xdist
-    worker. The cache is cheap to rebuild — a single _finalize_style
-    pass per unique base — so isolating per-test is the simple, correct fix.
-    """
-    from dbt_charts.core.compile.resolve.style.board import clear_resolve_style_cache
-
-    clear_resolve_style_cache()
-    yield
-    clear_resolve_style_cache()
-
-
 def dbt_charts_wheel(out_dir: Path) -> Path:
     """The wheel under test: `DCT_PREBUILT_WHEEL` (CI's engine job builds it
     once per run), else a fresh `uv build --wheel` into ``out_dir``."""
@@ -408,103 +322,6 @@ def built_dbt_charts_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def dbt_charts_wheel_entries(built_dbt_charts_wheel: Path) -> set[str]:
     with zipfile.ZipFile(built_dbt_charts_wheel) as wheel:
         return set(wheel.namelist())
-
-
-@pytest.fixture(scope="session")
-def compiled_themes() -> dict[str, Style]:
-    """All production (non-diagnostics) built-in themes, compiled once per worker.
-
-    Tests that iterate every theme should consume this dict directly instead of
-    calling get_theme_style() in a loop. The value is stored in the fixture
-    (not in the module-level cache), so reset_config() calls made by other tests
-    cannot invalidate it. Compile errors surface immediately — a failed compile
-    raises rather than silently producing a wrong value.
-    """
-    from dbt_charts.core.compile.config import get_theme_style, list_built_in_themes
-    from dbt_charts.core.compile.models.style.theme import Style
-
-    out: dict[str, Style] = {}
-    for name in list_built_in_themes():
-        if name.startswith("diagnostics-") or name.startswith("_"):
-            continue
-        theme = get_theme_style(name)
-        assert isinstance(theme, Style), (
-            f"Theme {name!r}: expected Style, got {type(theme)}"
-        )
-        out[name] = theme
-    return out
-
-
-@pytest.fixture
-def model_copy_at():
-    """Return a function that builds a modified copy of a frozen pydantic model.
-
-    Compiled style models carry ``frozen=True``, so direct attribute assignment
-    raises ``ValidationError``. Tests that need a custom style value call
-    ``model_copy_at(model, "dotted.path", value)`` to rebuild the model tree immutably
-    via ``model_copy(update=...)``.
-
-    Raises ``ValueError`` when an intermediate field on the path is ``None``.
-    """
-
-    def _model_copy_at(model: BaseModel, dotted_path: str, value: Any) -> BaseModel:
-        head, _, rest = dotted_path.partition(".")
-        if not rest:
-            return model.model_copy(update={head: value})
-        child = getattr(model, head)
-        if child is None:
-            raise ValueError(
-                f"Cannot traverse '{head}' in {type(model).__name__}: field is None. "
-                f"Remaining path: '{rest}'"
-            )
-        return model.model_copy(update={head: _model_copy_at(child, rest, value)})
-
-    return _model_copy_at
-
-
-@pytest.fixture
-def make_chart():
-    """Factory fixture for creating Chart objects with sensible defaults."""
-
-    def _make(chart_type="bar", x="x_field", y="y_field", **kwargs):
-        chart_id = kwargs.get("id", f"test_{chart_type}")
-        defaults: dict[str, Any] = {
-            "id": chart_id,
-            # The normalizer gives every `charts:` entry its authoring path, so
-            # a chart built without one is a shape production never produces —
-            # and a test that relies on that hole passes for the wrong reason.
-            "source_path": f"charts.{chart_id}",
-            "query": SqlQuery(sql="SELECT 1", source="test_profile"),
-            "query_name": "q",
-            "type": chart_type,
-        }
-        if chart_type in ("arc", "pie", "donut"):
-            defaults.update(theta=y, color=x)
-        elif chart_type not in ("kpi", "callout"):
-            defaults.update(x=x, y=y)
-        defaults.update(kwargs)
-
-        # For V2 family models, style dicts must match the per-family patch shape.
-        # V1 used ChartStylePatch(bar=BarChartStylePatch(...)); V2 uses
-        # BarChartStylePatch(...) directly. Unwrap the legacy nested family key
-        # that matches this chart's family (layered keeps its nested families).
-        if "style" in defaults and isinstance(defaults["style"], dict):
-            family_key = _CHART_FAMILY_KEY.get(chart_type)
-            style = defaults["style"]
-            if (
-                family_key is not None
-                and family_key in style
-                and isinstance(style[family_key], dict)
-            ):
-                inner = style.pop(family_key)
-                defaults["style"] = {**style, **inner}
-
-        cls = _CHART_CLS[chart_type]
-        # Filter out keys the family model doesn't declare (extra="forbid")
-        valid = set(cls.model_fields)
-        return cls(**{k: v for k, v in defaults.items() if k in valid})
-
-    return _make
 
 
 class InMemoryFileQueries(ProjectFileQueries):
@@ -708,30 +525,3 @@ def no_glob_traversable() -> Callable[[Path], Any]:
     ``InMemoryProject``: the concrete double lives only in this conftest.
     """
     return NoGlobTraversable
-
-
-def _record_compiled_text() -> None:
-    """Let ``tests/_compile.py`` find the text of every board ``compile`` returns."""
-    import dbt_charts.core.compile as compile_package
-    import dbt_charts.core.compile.compiler as compiler_module
-
-    from ._compile import remember
-
-    compile_text = compile_package.compile
-
-    def compile_and_remember(text: str, *args: Any, **kwargs: Any) -> Any:
-        result = compile_text(text, *args, **kwargs)
-        if result.board is not None:
-            remember(
-                result.board,
-                text,
-                kwargs.get("base_dir", args[1] if len(args) > 1 else None),
-                kwargs.get("project_sources", args[2] if len(args) > 2 else None),
-            )
-        return result
-
-    compile_package.compile = compile_and_remember
-    compiler_module.compile = compile_and_remember
-
-
-_record_compiled_text()

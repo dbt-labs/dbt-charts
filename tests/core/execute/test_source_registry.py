@@ -1,7 +1,7 @@
 from collections.abc import Callable
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import load_project_sources
+from dbt_charts.core.config import load_project_sources
 from dbt_charts.core.execute import source_registry as source_registry_module
 from dbt_charts.core.execute.source_registry import SourceRegistry
 

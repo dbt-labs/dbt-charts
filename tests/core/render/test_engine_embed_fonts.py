@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -135,14 +134,12 @@ rows:
 
 def _export(yaml: str, tmp_path: Path, format: str) -> str:
     """The standalone export of `yaml`."""
-    result = compile_board(yaml)
-    assert result.success and result.board is not None, result.errors
     run = Run(
-        result.board,
+        yaml,
         build_exec_env(FilesystemProject(tmp_path)),
         clock=lambda: datetime(2026, 11, 6, tzinfo=UTC),
     )
-    rendered = render(result.board, run.ctx, run.ledger, format=format, standalone=True)
+    rendered = render(run.ctx, run.ledger, format=format, standalone=True)
     assert rendered.board_error is None
     assert isinstance(rendered.output, str)
     return rendered.output

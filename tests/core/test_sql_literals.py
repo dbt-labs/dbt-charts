@@ -409,7 +409,7 @@ class TestLiteralEscaping:
 
         import sqlglot
 
-        from dbt_charts.core.compile.sql_guard import sqlglot_dialect
+        from dbt_charts.core.query.sql_guard import sqlglot_dialect
 
         dialect = get_dialect(profile_type)
         sql = inline_params("SELECT * FROM t WHERE c = $1", [value], dialect)

@@ -66,7 +66,7 @@ def prepare_serve(
     uncaught; the CLI's own `try/except` around this call handles that,
     unchanged from before this function existed.
     """
-    from dbt_charts.core.compile.config import get_default_theme_name, load_config
+    from dbt_charts.core.config import get_default_theme_name, load_config
     from dbt_charts.core.project import PROJECT_CONFIG_NAME
     from dbt_charts.core.render.dir_context import check_nav_order
     from dbt_charts.core.serve.port import resolve_listener

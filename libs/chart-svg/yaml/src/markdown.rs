@@ -1,7 +1,7 @@
 //! Markdown boards: a `.md` file read into the board's [`Node`] tree, spans into the `.md`.
 //!
-//! `core/compile/parse/markdown.py` turns a Markdown file into a YAML string; this builds the
-//! node directly (spec § 6), so a diagnostic about the board points at a line of the file.
+//! This builds the node directly from the Markdown file (spec § 6), so a diagnostic about the
+//! board points at a line of the file.
 //!
 //! - The frontmatter is document metadata, except a single `board:` key whose mapping is the
 //!   board. Without `board:` the file is a document: every frontmatter key is metadata.

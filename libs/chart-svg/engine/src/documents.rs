@@ -384,8 +384,8 @@ impl<'a> Built<'a> {
                         alone = chart;
                         Some(&alone)
                     }
-                    // A chart the engine does not draw yet has no bound words; any other refusal is the board's.
-                    Err(refusal) if refusal.code == diagnostic::codes::ERR_ENGINE_REFUSED.id => None,
+                    // A chart the engine refuses, or whose bind fails it alone, has no bound words; any other error is the board's.
+                    Err(refusal) if bind::board::fails_its_bind(&refusal) => None,
                     Err(other) => return Err(other),
                 },
             };

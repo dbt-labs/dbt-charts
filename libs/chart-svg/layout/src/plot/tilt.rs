@@ -1,8 +1,8 @@
-//! The tilt ladder (`emitters/_label_overlap.py`): whether category labels fit flat in their
+//! The tilt ladder: whether category labels fit flat in their
 //! bands, and the shallowest angle off the theme's ladder whose rotated footprint does. Every
 //! axis that tilts its labels (band, point, time) decides through these.
 
-/// The widest adjacent-pair mean advance in a sequence of label widths (`_max_pair`): a lone label
+/// The widest adjacent-pair mean advance in a sequence of label widths: a lone label
 /// is its own width; otherwise only adjacent pairs' means count, never a single wide label alone.
 pub fn max_pair(widths: &[f64]) -> f64 {
     if widths.len() == 1 {
@@ -11,7 +11,7 @@ pub fn max_pair(widths: &[f64]) -> f64 {
     widths.windows(2).map(|w| (w[0] + w[1]) / 2.0).fold(0.0, f64::max)
 }
 
-/// True when `widths` fit flat against one already-divided `band` (`_fits_flat`).
+/// True when `widths` fit flat against one already-divided `band`.
 pub fn fits_flat(widths: &[f64], band: f64) -> bool {
     widths.is_empty() || max_pair(widths) <= band
 }
@@ -21,12 +21,12 @@ pub fn fits_flat(widths: &[f64], band: f64) -> bool {
 pub struct TiltPick {
     pub angle: f64,
     pub fits: bool,
-    /// The widest label's rotated bounding-box height at `angle` (`_label_block_height`): what
+    /// The widest label's rotated bounding-box height at `angle`: what
     /// the tilt costs below the axis.
     pub block_height: f64,
 }
 
-/// `_label_block_height`: the rotated bounding-box height of the widest label, read as one line
+/// The rotated bounding-box height of the widest label, read as one line
 /// of text.
 pub fn label_block_height(max_width: f64, font_size: f64, angle: f64) -> f64 {
     let (sin, cos) = angle.abs().to_radians().sin_cos();
@@ -40,7 +40,7 @@ pub fn padded_widths<T: AsRef<str>>(texts: &[T], gap: f64, mut measure: impl FnM
 }
 
 /// The shallowest ladder angle whose rotated footprint `w·cos + font_size·sin` of the widest
-/// label fits one `band` (`_pick_tilt_for_widths`), else the last rung, not fitting; flat when
+/// label fits one `band`, else the last rung, not fitting; flat when
 /// the ladder or the labels are empty. `band` is already divided by `widths.len()`.
 pub fn pick_tilt(widths: &[f64], band: f64, increments: &[f64], font_size: f64) -> TiltPick {
     if increments.is_empty() || widths.is_empty() {

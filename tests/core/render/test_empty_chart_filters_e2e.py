@@ -1,7 +1,7 @@
 """End-to-end: a board whose filter leaves a chart no rows draws the quiet "No results"
 card naming the filter, and a KPI over it a muted dash.
 
-Proves the full seam -- compile() -> render() -> the engine payload's `empty_filters` -> the
+Proves the full seam -- board text -> render() -> the engine payload's `empty_filters` -> the
 SVG. Dropping the `variable_defs(...)` scope in `boards.py` or `renderer.py` leaves the
 filter line out while every direct `empty_filters` unit test stays green.
 """
@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -50,16 +49,14 @@ _NO_ROWS = typed_rows(
 
 
 def _svg(region: str) -> str:
-    result = compile(_YAML)
-    assert result.success and result.board is not None, result.errors
     backend = ScriptedBackend(side_effect=lambda _source, _query: _NO_ROWS)
-    executor = Run(result.board, env=scripted_env(backend))
+    given = {"region": region}
+    executor = Run(_YAML, env=scripted_env(backend), variables=given)
     rendered = render(
-        result.board,
         executor.ctx,
         executor.ledger,
         format="svg",
-        variables={"region": region},
+        variables=given,
     )
     assert rendered.board_error is None, rendered.board_error
     assert isinstance(rendered.output, str)

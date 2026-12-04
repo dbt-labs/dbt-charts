@@ -71,13 +71,7 @@ import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
 
 from dbt_charts.core.attribution import attribute, attribution_payload
-from dbt_charts.core.compile.models.source import AttributedSourceConfig, is_file_source
-from dbt_charts.core.compile.sql_guard import (
-    as_expressions,
-    build_skeleton,
-    sqlglot_dialect,
-)
-from dbt_charts.core.compile.template.daterange import board_clock
+from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BINDER_GROUP_BY,
     ERR_BINDER_QUERY_SHAPE,
@@ -87,6 +81,8 @@ from dbt_charts.core.diagnostics.codes_execute import (
     ERR_DBT_CALL_UNSUPPORTED,
     ERR_DBT_REF_UNKNOWN_NODE,
     ERR_DBT_SOURCE_UNKNOWN_TABLE,
+    ERR_IDENTIFIER_OPTIONS_UNAVAILABLE,
+    ERR_IDENTIFIER_VALUE_INVALID,
     ERR_MUTATING_SQL,
     ERR_UNPARSEABLE_SQL,
     ERR_WAREHOUSE_RUNTIME,
@@ -102,11 +98,18 @@ from dbt_charts.core.execute.planned import compose_query, translate_query
 from dbt_charts.core.execute.query_plan import QueryPlan
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.run import execute_on_backend, run_planned
+from dbt_charts.core.query.sql_guard import (
+    as_expressions,
+    build_skeleton,
+    sqlglot_dialect,
+)
+from dbt_charts.core.sources.models import AttributedSourceConfig, is_file_source
+from dbt_charts.core.template.daterange import board_clock
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
     from dbt_charts.core.diagnostics.registry import ErrorCode
     from dbt_charts.core.execute.env import ExecEnv
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 CheckStatus = Literal["valid", "invalid", "unchecked"]
 
@@ -173,10 +176,20 @@ class WarehouseCheck(BaseModel):
     reason: str = ""
 
 
+# `identifier()` over options this check does not run, or a default that is no name: the
+# warehouse never saw the query, whichever path composed it.
+_IDENTIFIER_UNCHECKED = (
+    ERR_IDENTIFIER_OPTIONS_UNAVAILABLE,
+    ERR_IDENTIFIER_VALUE_INVALID,
+)
+
+
 def warehouse_check(
     plan: QueryPlan, query_name: str, *, env: ExecEnv
 ) -> WarehouseCheck:
     """Check one SQL query of *plan* against its warehouse without executing it.
+
+    A query whose `identifier()` this check cannot resolve comes back ``unchecked``.
 
     Composition, source resolution and the route a statement takes are the
     plan-keyed entry points of ``planned``, the ones a run uses.
@@ -185,6 +198,26 @@ def warehouse_check(
         KeyError: The plan holds no query *query_name*.
         DbtChartsError: the query's source cannot be resolved.
     """
+    try:
+        return _check_query(plan, query_name, env)
+    except DbtChartsError as exc:
+        if exc.code not in _IDENTIFIER_UNCHECKED:
+            raise
+        return _identifier_unchecked(str(exc))
+
+
+def _identifier_unchecked(message: str) -> WarehouseCheck:
+    return WarehouseCheck(
+        status="unchecked",
+        adapter_type="none",
+        mechanism="identifier",
+        columns_checked=False,
+        error=message,
+        reason=f"the warehouse gave no verdict on it ({message})",
+    )
+
+
+def _check_query(plan: QueryPlan, query_name: str, env: ExecEnv) -> WarehouseCheck:
     entry = plan["queries"][query_name]
     assert entry["type"] == "sql"
 
@@ -231,6 +264,8 @@ def warehouse_check(
             )
             if isinstance(translated, QueryResult):
                 assert translated.error is not None
+                if translated.error.code in _IDENTIFIER_UNCHECKED:
+                    return _identifier_unchecked(str(translated.error))
                 return _failure(
                     str(translated.error),
                     rejected=True,
@@ -452,6 +487,7 @@ def _check_via_wrap(
         query_name,
         source_config=source_config,
         rewrite=lambda sql: f"{check.keyword} {sql}",
+        probed={},
     )
     if result.error:
         return _failure(

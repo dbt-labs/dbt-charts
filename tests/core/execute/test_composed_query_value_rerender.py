@@ -25,16 +25,15 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import TypedRows
-from dbt_charts.core.compile.compiler import compile
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    PostgresSourceConfig,
-    ResolvedSourceConfig,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.backends.dbt_core import DbtBackend
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    PostgresSourceConfig,
+    ResolvedSourceConfig,
+)
 
 from ..._run import Run
 from ..conftest import DbtHarness
@@ -87,14 +86,11 @@ def _executor(
     local_project: Callable[..., FilesystemProject],
     source: dict[str, Any],
 ) -> Run:
-    result = compile(yaml_body)
-    assert result.success, [str(e) for e in result.errors]
-    assert result.board is not None
     project = local_project(Path.cwd())
-    # sources is a cached_property; pre-populate its cache via the writable
+    # declared_sources is a cached_property; pre-populate its cache via the writable
     # instance dict (vars()), matching the sibling composed-query suite.
-    vars(project)["sources"] = ProjectSourcesConfig(sources={"db": source})
-    return Run(result.board, build_exec_env(project), use_cache=False)
+    vars(project)["declared_sources"] = ProjectSourcesConfig(sources={"db": source})
+    return Run(yaml_body, build_exec_env(project), use_cache=False)
 
 
 class TestComposedQueryValuesAreNeverRendered:

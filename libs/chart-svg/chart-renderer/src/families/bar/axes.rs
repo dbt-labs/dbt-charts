@@ -57,9 +57,8 @@ pub(crate) fn flush_threshold(flush: Option<&serde_json::Value>) -> Result<Optio
 
 /// Format value-axis tick labels (ruler or d3 format or plain).
 ///
-/// `normalize` forces percent labels regardless of any authored format —
-/// Vega-Lite auto-formats a `stack: "normalize"` value axis as a percentage
-/// (see `_NORMALIZE_QUARTILE_TICKS` in `emitters/bar.py`).
+/// `normalize` forces percent labels regardless of any authored format — Vega-Lite auto-formats a
+/// `stack: "normalize"` value axis as a percentage.
 pub(crate) fn format_tick_labels(
     tick_values: &[f64],
     ax_y: &AxisStyle,

@@ -1,0 +1,3 @@
+kind: Fixes
+body: A KPI caption now draws in the board's sans instead of the tabular `numeral` face, which only the support row keeps; restyle that row with `fonts.numeral` or `charts.kpi.support.font`.
+time: 2026-12-03T22:53:26.861336203Z

@@ -7,16 +7,13 @@ import re
 
 import pytest
 
-from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.diagnostics.codes_compile import (
     ERR_AXIS_COLUMN_REQUIRES_TABULAR_FONT,
 )
-from dbt_charts.core.fonts import registry_family
 
 from .._svg_render import render_board_svg_result, render_board_to_svg
 
 _THEMES = ["clarity", "paper", "stark", "vivid", "neon"]
-_TABULAR = registry_family(get_theme_style().numeral_family())
 
 _BOARD = """
 theme: {theme}
@@ -103,11 +100,6 @@ def test_a_board_family_paints_every_kpi_run_in_that_family(theme: str) -> None:
     assert [(t, f) for t, f in runs if not f.startswith("Roboto")] == []
 
 
-def test_a_board_that_sets_no_family_keeps_the_tabular_digits() -> None:
-    tabular = {t for t, f in _digit_runs(_render()) if _TABULAR in f}
-    assert {"1,234,567", "2,345,678"} <= tabular
-
-
 def test_an_authored_numeral_family_beats_the_board_family() -> None:
     style = _ROBOTO + "\n  fonts:\n    numeral:\n      family: Georgia"
     cells = {f for t, f in _render(style) if t == "1,234,567"}
@@ -152,12 +144,6 @@ def test_a_proportional_family_refuses_an_authored_right_aligned_compacting_axis
     assert _column_axis_errors(_ROBOTO, "right") == [
         ERR_AXIS_COLUMN_REQUIRES_TABULAR_FONT.code
     ]
-
-
-def test_the_same_axis_renders_with_no_board_family_or_with_a_tabular_numeral() -> None:
-    assert _column_axis_errors("", "right") == []
-    tabular = _ROBOTO + "\n  fonts:\n    numeral:\n      family: " + _TABULAR
-    assert _column_axis_errors(tabular, "right") == []
 
 
 def test_a_proportional_family_renders_an_unaligned_compacting_axis() -> None:

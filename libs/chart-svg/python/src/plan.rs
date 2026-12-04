@@ -42,6 +42,15 @@ fn plan(
     .map_err(|d| coded_error(py, &d))
 }
 
+/// `routing_key(board, plan_json) -> str`: the digest a host keys the facts it recorded for a run by, over `plan_json` (exactly the text
+/// `plan` returned) and the compiled board (`engine::routing_key`). The GIL is released while hashing.
+#[pyfunction]
+fn routing_key(py: Python<'_>, board: &Bound<'_, CompiledBoard>, plan_json: &str) -> PyResult<String> {
+    let board = board.get();
+    py.detach(|| engine::routing_key::routing_key(&board.0, plan_json)).map_err(|d| coded_error(py, &d))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(plan, m)?)
+    m.add_function(wrap_pyfunction!(plan, m)?)?;
+    m.add_function(wrap_pyfunction!(routing_key, m)?)
 }

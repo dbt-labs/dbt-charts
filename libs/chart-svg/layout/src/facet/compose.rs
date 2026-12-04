@@ -24,17 +24,16 @@
 //!
 //! Byte identity: hoisting this body verbatim out of `bar.rs` changed
 //! nothing about ITS OWN laws — `the retired per-chart sweep --group multiples` and
-//! `board_sweep.py` both diff byte-identical on bar's own rungs 01-05
+//! the board sweep both diff byte-identical on bar's own rungs 01-05
 //! before/after this move (see `docs/laws-shared.md`'s facet ledger).
 //!
 //! **This composer's own height-correction law**: `layout::facet::compose::correct_facet_child_extent` —
-//! production's own single-pass facet-overshoot correction
-//! (`_correct_facet_overshoot`, `converters/chart.py:729`) — replaces the
-//! old closed-form `child_height` subtraction with a render-first probe:
+//! the single-pass facet-overshoot correction
+//! — replaces a closed-form `child_height` subtraction with a render-first probe:
 //! one render at the naive `at.height / panel_rows_n`, then the
 //! composite's own measured overshoot past `at.height` divided evenly
 //! across every row, `Err` on a non-positive result rather than silently
-//! skipped (production's own docstring allows a skip; this composer's every
+//! skipped (this composer's every
 //! other collapse guard already refuses instead). The composite's own outer
 //! top margin is now real Vega's `ceil(-viewBounds.y1)` (`ViewLayout.js:
 //! 165`'s `viewSizeLayout`), where `viewBounds` UNIONS every row-header/
@@ -42,8 +41,7 @@
 //! so `margin_top` is `header_band.max(topmost_row.top_axis_overhang).ceil()`,
 //! measured TWICE at two different heights (the naive probe, folded into
 //! the height-correction pass alone; the corrected final height, for the
-//! real canvas/translate/paint) and never shared between them, mirroring
-//! production's own probe-then-real-render shape. The column header now
+//! real canvas/translate/paint) and never shared between them (a probe render, then the real one). The column header now
 //! anchors at `pad_t + margin_top - COLUMN_HEADER_BAND_HEIGHT` rather than
 //! flush `pad_t`, so a large value-axis label font that makes the axis
 //! overhang win the union rides the view origin down with the panels
@@ -181,36 +179,25 @@ pub fn axis_reach(nodes: &[Node]) -> (f64, f64) {
     (below, above)
 }
 
-/// Production's own single-pass facet-overshoot correction
-/// (`_correct_facet_overshoot`, `converters/chart.py:729`), the height
-/// branch: probe once at the naive per-panel extent, measure the
-/// composite's own real total ink, then divide the OVERSHOOT (never the
-/// shortfall) evenly across every panel. One-directional and single-pass,
-/// matching production exactly — `if overshoot > 0` (a probe that comes
-/// back no taller than `target` is not spare room to grow into, it means
-/// the naive guess already fits, so `naive` returns unchanged) and no
-/// second probe-and-recheck loop (production's own docstring: "Single-pass,
-/// not iterative"). `compose_facet` calls this once, feeding it its own
-/// `panel_h_guess`/probed composite canvas height/`at.height`/
-/// `panel_rows_n` — the exact same four terms production's branch reads as
-/// `orig_h`/`probe["height"]`/`target_height`/`panel_rows`.
+/// The single-pass facet-overshoot correction, the height branch: probe once at the naive
+/// per-panel extent, measure the composite's own real total ink, then divide the OVERSHOOT (never
+/// the shortfall) evenly across every panel. One-directional and single-pass: `if overshoot > 0`
+/// (a probe that comes back no taller than `target` is not spare room to grow into, it means the
+/// naive guess already fits, so `naive` returns unchanged) and no second probe-and-recheck loop.
+/// `compose_facet` calls this once, feeding it its own `panel_h_guess`, the probed composite
+/// canvas height, `at.height` and `panel_rows_n`.
 ///
-/// Pinned directly against production's own real numbers for two fixtures
-/// (this module's tests): `dbt-charts/tests/visual/
-/// fixtures/facet-panel-axis-title.yml` (naive `802.0/7.0`, probed `993.0`,
-/// target `802.0`, 7 rows → `87.28571428571428`) and `fixtures/multiples/
-/// 01-rows-only.yml` (naive `216.0`, probed `506.0`, target `432.0`, 2 rows
-/// → `179.0`), both captured by wrapping the real `_correct_facet_overshoot`
-/// with a spy that records its own probe/target/corrected floats while
-/// rendering each board through the real production pipeline.
+/// Pinned directly against the recorded numbers for two fixtures (this module's tests):
+/// `dbt-charts/tests/visual/fixtures/facet-panel-axis-title.yml` (naive `802.0/7.0`, probed
+/// `993.0`, target `802.0`, 7 rows → `87.28571428571428`) and `fixtures/multiples/
+/// 01-rows-only.yml` (naive `216.0`, probed `506.0`, target `432.0`, 2 rows → `179.0`).
 ///
-/// Like production, a shrink that would leave the panel non-positive is
-/// skipped rather than raised: the naive extent stays and the card boundary
-/// still wins.
+/// A shrink that would leave the panel non-positive is skipped rather than raised: the naive
+/// extent stays and the card boundary still wins.
 pub fn correct_facet_child_extent(naive: f64, probed_composite: f64, target: f64, panel_count: usize) -> f64 {
     let overshoot = probed_composite - target;
     // A shrink that would leave the panel non-positive is skipped, not raised
-    // (`_correct_facet_overshoot`): the card boundary still wins.
+// the card boundary still wins.
     let corrected = naive - overshoot / panel_count as f64;
     if overshoot > 0.0 && corrected > 0.0 { corrected } else { naive }
 }
@@ -219,24 +206,15 @@ pub fn correct_facet_child_extent(naive: f64, probed_composite: f64, target: f64
 mod tests {
     use super::*;
 
-    /// Production's own real numbers for `dbt-charts/tests/visual/
-    /// fixtures/facet-panel-axis-title.yml` at its real production slot
-    /// (600×802, 7-row facet, `axis_y.position: right`, baked
-    /// `tick_values`, authored x-label format) — captured by wrapping
-    /// the real `_correct_facet_overshoot` (`converters/chart.py:729`)
-    /// with a spy that records its own `orig_h`/`probe["height"]`/
-    /// `target_height`/`panel_rows` while rendering this exact board
-    /// through the real production pipeline (`_board_render_contexts` +
-    /// `_prod_render`, the retired per-chart sweep's own machinery). The spy
-    /// recorded `orig_h=802.0/7.0=114.57142857142857`,
-    /// `probe["height"]=993.0`, `target_height=802.0`, `panel_rows=7`,
-    /// and — after `_correct_facet_overshoot` ran — `unit["height"]=
-    /// 87.28571428571428`. Applying the SAME formula by hand:
-    /// `overshoot = 993.0 - 802.0 = 191.0`,
-    /// `corrected = 114.57142857142857 - 191.0 / 7.0 = 87.28571428571428` — matching the spy's own
-    /// captured `unit["height"]` exactly.
+    /// The recorded numbers for `dbt-charts/tests/visual/fixtures/facet-panel-axis-title.yml` at
+    /// its real slot (600×802, 7-row facet, `axis_y.position: right`, baked `tick_values`,
+    /// authored x-label format): `orig_h=802.0/7.0=114.57142857142857`, `probe["height"]=993.0`,
+    /// `target_height=802.0`, `panel_rows=7`, corrected `unit["height"]=87.28571428571428`.
+    /// Applying the SAME formula by hand: `overshoot = 993.0 - 802.0 = 191.0`,
+    /// `corrected = 114.57142857142857 - 191.0 / 7.0 = 87.28571428571428`, matching the
+    /// recorded `unit["height"]` exactly.
     #[test]
-    fn matches_production_on_facet_panel_axis_title() {
+    fn matches_the_recording_on_facet_panel_axis_title() {
         let naive = 802.0 / 7.0;
         let corrected = correct_facet_child_extent(naive, 993.0, 802.0, 7);
         assert!(
@@ -245,24 +223,22 @@ mod tests {
         );
     }
 
-    /// Same spy, `libs/chart-svg/fixtures/multiples/01-rows-only.yml`
-    /// at its real production slot (600×432, 2-row facet, unauthored
-    /// `axis_y.position` — production's own unlayered-bar default is
-    /// `"right"`, `_overlay.py:633`, the same default this composer's
-    /// own hardcoded right-side math assumes throughout): spy recorded
-    /// `orig_h=216.0`, `probe["height"]=506.0`, `target_height=432.0`,
+    /// The recorded numbers for `libs/chart-svg/fixtures/multiples/01-rows-only.yml`
+    /// at its real slot (600×432, 2-row facet, unauthored
+    /// `axis_y.position` — the unlayered-bar default is
+    /// `"right"`, the same default this composer's
+    /// own hardcoded right-side math assumes throughout): `orig_h=216.0`, `probe["height"]=506.0`, `target_height=432.0`,
     /// `panel_rows=2`, corrected `unit["height"]=179.0`. By hand:
     /// `overshoot = 506.0 - 432.0 = 74.0`, `corrected = 216.0 - 74.0/2.0
     /// = 179.0` — a real, non-trivial correction (not a no-op) on this
     /// rung too.
     #[test]
-    fn matches_production_on_01_rows_only() {
+    fn matches_the_recording_on_01_rows_only() {
         let corrected = correct_facet_child_extent(216.0, 506.0, 432.0, 2);
         assert_eq!(corrected, 179.0, "expected 216.0 - 74.0/2.0 = 179.0");
     }
 
-    /// Production's own one-directional guard (`if overshoot > 0` in
-    /// `_correct_facet_overshoot`): a probe that lands AT or BELOW the
+    /// The one-directional guard (`if overshoot > 0`): a probe that lands AT or BELOW the
     /// target is not spare room to grow into — it means the naive guess
     /// already fits, so the naive value returns unchanged, never grown.
     #[test]
@@ -375,7 +351,7 @@ pub struct PanelGeometry<A> {
     pub val_gutter: f64,
     /// The primary value axis's own tick length (`0.0` when its ticks are
     /// hidden): Vega anchors an axis label at `sign * ((tickSize if ticks
-    /// visible else 0) + labelPadding)` (`utils.py:853-860`), so the primary's
+    /// visible else 0) + labelPadding)`, so the primary's
     /// paint and the ghost's reserve both read it from the one panel that
     /// painted the axis. `0.0` where an arm never populates it.
     pub val_tick_size: f64,
@@ -704,7 +680,7 @@ fn compose_facet_at<A: FacetXAxis>(
     let probe_placed = Placed::new(tracks, probe.iter().map(PanelGeometry::ink_box), (panel_w_guess, panel_h_guess), align_none);
     let (probe_offsets, mut probe_bounds) = (&probe_placed.offsets, probe_placed.bounds);
 
-    // Production's facet header is a VL `title`-role mark under the
+// A facet header is a VL `title`-role mark under the
     // spec's shared "guide-label" text style — Vega's own hardwired
     // `guide-label` defaults, `fontSize: 10`/`fill: #000` (probed against
     // `fixtures/facet-panel-axis-title` and `fixtures/multiples/01-rows-
@@ -769,8 +745,8 @@ fn compose_facet_at<A: FacetXAxis>(
     // (naive-height) probe pass only; the topmost tick's own y-position
     // scales with panel height whenever it sits below the domain max (the
     // common baked-headroom case), so the height-correction probe below
-    // must use this naive-height reading (matching production's own
-    // naive-height scenegraph probe) while the REAL final canvas/paint
+    // must use this naive-height reading (the naive-height
+    // scenegraph probe) while the REAL final canvas/paint
     // re-measures it at the corrected `child_height` instead (below,
     // after `final_panels` — never this same `probe[0]` value, which
     // would carry the wrong height's own tick position). `probe_bounds.
@@ -822,11 +798,19 @@ fn compose_facet_at<A: FacetXAxis>(
     // The labels drawn at a pass's own height: a log ladder's overlap thinning
     // drops rungs as the panel shrinks, so the left edge is re-derived from the
     // final pass's labels (`left_edges`, below) once it renders.
+    let above = spec.axis_facts.y_labels_above;
+    let slides = |style: &GhostStyle, labels: &[&String]| -> Result<Vec<f64>, String> {
+        let texts: Vec<&str> = labels.iter().map(|label| label.as_str()).collect();
+        crate::text_ink::decimal_shifts(&texts, &::bind::formats::locale::active_number_locale().locale, |part| fonts.shaped_width(part, &style.val_family, style.val_font_size))
+    };
+    // The widest of a ghost column's labels, each past its slide where the column starts at its x.
+    let reach = |style: &GhostStyle, labels: &[&String], starts: bool| -> Result<f64, String> {
+        let slid = if starts { slides(style, labels)? } else { vec![0.0; labels.len()] };
+        labels.iter().zip(slid).try_fold(0.0_f64, |acc, (label, slide)| fonts.shaped_width(label, &style.val_family, style.val_font_size).map(|w| acc.max(w + slide)))
+    };
     let widest_of = |g: &PanelGeometry<A>| -> Result<f64, String> {
         match &g.mirror_style {
-            Some(style) if ghost_left => ghost_texts(g).iter().try_fold(0.0_f64, |acc, label| {
-                fonts.shaped_width(label, &style.val_family, style.val_font_size).map(|w| acc.max(w))
-            }),
+            Some(style) if ghost_left => reach(style, &ghost_texts(g), above),
             _ => Ok(g.widest_val_tick_label_width),
         }
     };
@@ -933,7 +917,11 @@ fn compose_facet_at<A: FacetXAxis>(
         if panel_cols_n > 1 && !spec.own_value_axes && !ghost_right { probe[0].axis_w_overhang - left_mark_overhang.get() } else { 0.0 };
     // The view's right extent: the last column's cell, the shared axis's last label, and a left
     // axis's mirror hung off `row_footer`'s anchor, `ceil(cell x2)`.
-    let ghost_right_reach = if ghost_right { primary_reserve + 0.5 + probe[0].widest_val_tick_label_width } else { 0.0 };
+    let ghost_right_reach = match &probe[0].mirror_style {
+        Some(style) if ghost_right && !above => primary_reserve + 0.5 + reach(style, &probe[0].val_ticks.iter().map(|(_, label)| label).collect::<Vec<_>>(), true)?.max(probe[0].widest_val_tick_label_width),
+        _ if ghost_right => primary_reserve + 0.5 + probe[0].widest_val_tick_label_width,
+        _ => 0.0,
+    };
     let view_right = |bounds_x2: f64, offsets: &[(f64, f64)], plot_w: f64, row_footer_overhang: f64, axis: &A| -> f64 {
         let last_dx = offsets.iter().map(|o| o.0).fold(0.0, f64::max);
         let ghost_x2 = if ghost_right { last_dx + plot_w + row_footer_overhang + ghost_right_reach } else { 0.0 };
@@ -962,8 +950,8 @@ fn compose_facet_at<A: FacetXAxis>(
             }
         }
     };
-    // Production's width law is the same single-pass overshoot correction
-    // the height gets (`_correct_facet_overshoot`, `converters/chart.py:731`):
+    // The width law is the same single-pass overshoot correction
+    // the height gets:
     // the probe render at the flat `facet_panel_width` guess measures the
     // composite's real width, and the overshoot past the card comes off
     // every column evenly. The flat guess budgets a fixed chrome gutter; the
@@ -1122,9 +1110,9 @@ fn compose_facet_at<A: FacetXAxis>(
     // the rows-only case's single last-row cell exactly (`groups[1].
     // bounds.y2`).
 
-    // Production's own facet child-height law is NOT a closed-form
-    // subtraction: `_correct_facet_overshoot` (`converters/chart.py:729`,
-    // ported as `crate::facet::compose::correct_facet_child_extent`) compiles the naive
+    // The facet child-height law is NOT a closed-form
+    // subtraction:
+    // (`crate::facet::compose::correct_facet_child_extent`) compiles the naive
     // per-panel height (`panel_h_guess`), probes ONE real render for the
     // composite's own actual total ink, then divides the overshoot evenly
     // across every row before the real, corrected render — the SAME
@@ -1134,12 +1122,12 @@ fn compose_facet_at<A: FacetXAxis>(
     // correction) already IS that naive-height first pass; folding its own
     // panels through the SAME grid math the real render below uses gives
     // this composite's own real total height at the naive guess, exactly
-    // what production's scenegraph probe reads off `probe["height"]`.
+    // what the scenegraph probe reads off `probe["height"]`.
     //
     // `probe_bounds` (computed early, above) mirrors the real render's own
     // `cells`/`bounds` below — identical math, fed the naive-height probe
-    // panels instead of the corrected-height final ones, matching
-    // production's own "probe pass, then real pass" shape rather than a
+    // panels instead of the corrected-height final ones: a
+    // probe pass, then the real pass, rather than a
     // second, hand-derived formula.
     let probe_last_dy = probe_offsets[tracks.last_row_start()].1;
     let probe_cell_bottom = footer_bottom(probe_bounds.y2 + probe[0].plot_top) + footer_reach;
@@ -1150,7 +1138,7 @@ fn compose_facet_at<A: FacetXAxis>(
         probe_margin_top,
         legend_bottom(panel_h_guess, probe_stack.frame_top, probe_ink_bottom),
     );
-    // Production's own probe height (`probe["height"]`, `vlc.
+// The probe height (`probe["height"]`, `vlc.
     // vegalite_to_scenegraph`) is Vega's own integer VIEW height —
     // `viewSizeLayout`'s `top`/`bottom` (and `left`/`right`) are each
     // `Math.ceil`'d before `viewHeight = height + top + bottom` sums them
@@ -1197,7 +1185,7 @@ fn compose_facet_at<A: FacetXAxis>(
     // The topmost tick's own y-position scales with panel height whenever
     // it sits below the domain max, so the SAME `probe[0]` reading above
     // (measured at the naive `panel_h_guess`) is the WRONG term for the
-    // real, corrected-height render — production's own real Vega render
+    // real, corrected-height render — Vega's real render
     // re-lays-out fresh at `child_height` and its own top margin reflects
     // THAT height, never the probe pass's. Re-measured here, off `bounds`
     // (the grid union at the real, corrected `child_height`), for the
@@ -1257,7 +1245,6 @@ fn compose_facet_at<A: FacetXAxis>(
     // The paint itself reads the SAME resolved style the primary painted
     // with, carried on `PanelGeometry`, rather than a second, independent
     // read of the axis style.
-    let above = spec.axis_facts.y_labels_above;
     // Every shared axis paints after the cells, over every panel's marks.
     let mut shared_axes = Vec::new();
     if ghost_left {
@@ -1274,11 +1261,14 @@ fn compose_facet_at<A: FacetXAxis>(
             let (anchor, label_x) = if above { ("start", ghost_x - widest_of(geom)?) } else { ("end", ghost_x) };
             let ys: Vec<f64> = geom.val_ticks.iter().map(|(abs_y, _)| canvas_y(dy, geom) + abs_y).collect();
             let rows = ghost_rows(ys.iter().copied(), style.val_font_size);
+            let texts = ghost_texts(geom);
+            let slid = if above { slides(style, &texts)? } else { vec![0.0; texts.len()] };
             let mut ink: Vec<Node> = ys
                 .iter()
                 .zip(&rows)
-                .zip(ghost_texts(geom))
-                .map(|((&y, &row), label)| ghost_label(style, anchor, (label_x, ghost_label_y(above, row, y, style)), label))
+                .zip(texts)
+                .zip(slid)
+                .map(|(((&y, &row), label), slide)| ghost_label(style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label))
                 .collect();
             if above {
                 body.push(ghost_gridlines(spec.axis_facts.y_grid, &rows, plot_x(dx) + 0.5, label_x)?);
@@ -1442,11 +1432,14 @@ fn compose_facet_at<A: FacetXAxis>(
             };
             let ys: Vec<f64> = geom.val_ticks.iter().map(|(abs_y, _)| canvas_y(dy, geom) + abs_y).collect();
             let rows = ghost_rows(ys.iter().copied(), style.val_font_size);
+            let texts: Vec<&String> = geom.val_ticks.iter().map(|(_, label)| label).collect();
+            let slid = if above { vec![0.0; texts.len()] } else { slides(style, &texts)? };
             let mut ink: Vec<Node> = ys
                 .iter()
                 .zip(&rows)
-                .zip(&geom.val_ticks)
-                .map(|((&y, &row), (_, label))| ghost_label(style, anchor, (label_x, ghost_label_y(above, row, y, style)), label))
+                .zip(texts)
+                .zip(slid)
+                .map(|(((&y, &row), label), slide)| ghost_label(style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label))
                 .collect();
             if above {
                 body.push(ghost_gridlines(spec.axis_facts.y_grid, &rows, plot_x(dx) + panel_w + 0.5, label_x)?);

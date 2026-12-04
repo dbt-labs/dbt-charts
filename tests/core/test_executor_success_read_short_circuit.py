@@ -6,12 +6,7 @@ Verifies that:
 - force_refresh=True bypasses the DuckDB success cache and calls the adapter.
 """
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.execute.duckdb_cache import (
-    compute_query_hash,
-    compute_source_hash,
-    compute_variables_hash,
-)
+from dbt_charts.core.execute.duckdb_cache import compute_query_hash
 from dbt_charts.core.execute.plan import plan
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
 
@@ -37,31 +32,22 @@ rows:
 CACHED_ROWS = [{"amount": 999}]
 
 
-def _compiled():
-    return compile(BOARD_YAML)
-
-
 def _make_executor(result_cache: TrivialDuckDBCache) -> tuple[Run, ScriptedBackend]:
     """Return (executor, backend) with a backend that raises if called."""
-    result = _compiled()
     mock_registry_backend = ScriptedBackend(
         error=AssertionError(
             "backend.execute() must not be called — should have hit result cache",
         )
     )
     executor = Run(
-        result.board,
+        BOARD_YAML,
         env=scripted_env(mock_registry_backend),
         result_cache=result_cache,
     )
     return executor, mock_registry_backend
 
 
-def _board_slug() -> str:
-    """Return the board slug the Executor._get_board_slug() will compute."""
-    result = _compiled()
-    board = result.board
-    return board.title or board.id or "default"
+BOARD_SLUG = "Test"
 
 
 def _seed_cache(cache: TrivialDuckDBCache) -> None:
@@ -70,7 +56,7 @@ def _seed_cache(cache: TrivialDuckDBCache) -> None:
     Uses the planned query's cache key — the single source of truth — so the
     seeded key always matches what execute_query will look up.
     """
-    run = Run(_compiled().board, env=scripted_env(ScriptedBackend()))
+    run = Run(BOARD_YAML, env=scripted_env(ScriptedBackend()))
     [planned] = plan(run.ctx, ["revenue"])
     source_hash, query_hash, variables_hash = planned.cache_key
 
@@ -79,7 +65,7 @@ def _seed_cache(cache: TrivialDuckDBCache) -> None:
         query_hash,
         variables_hash,
         rows_result(CACHED_ROWS),
-        board_slug=_board_slug(),
+        board_slug=BOARD_SLUG,
         query_name="revenue",
     )
 
@@ -136,13 +122,12 @@ class TestDuckDBSuccessCacheShortCircuit:
         cache = TrivialDuckDBCache()
         try:
             _seed_cache(cache)
-            result = _compiled()
             fresh_rows = [{"amount": 1}]
             mock_registry_backend = ScriptedBackend(fresh_rows)
             mock_registry = scripted_env(mock_registry_backend)
 
             executor = Run(
-                result.board,
+                BOARD_YAML,
                 env=mock_registry,
                 result_cache=cache,
             )
@@ -156,12 +141,11 @@ class TestDuckDBSuccessCacheShortCircuit:
 
     def test_no_result_cache_configured_hits_adapter(self):
         """When no result cache is configured, adapter is always called."""
-        result = _compiled()
         mock_registry_backend = ScriptedBackend([{"amount": 42}])
         mock_registry = scripted_env(mock_registry_backend)
 
         executor = Run(
-            result.board,
+            BOARD_YAML,
             env=mock_registry,
             result_cache=None,
         )
@@ -179,21 +163,18 @@ class TestDuckDBSuccessCacheShortCircuit:
         """
         cache = TrivialDuckDBCache()
         try:
-            result = _compiled()
-
             # Seed cache with a DIFFERENT query_hash (as if SQL had changed)
-            board = result.board
             stale_hash = compute_query_hash("SELECT old_column FROM old_table")
-            source_hash = compute_source_hash(
-                board.queries["revenue"].source, board_sources=board.sources
+            [planned] = plan(
+                Run(BOARD_YAML, env=scripted_env(ScriptedBackend())).ctx, ["revenue"]
             )
-            variables_hash = compute_variables_hash({})
+            source_hash, _, variables_hash = planned.cache_key
             cache.put(
                 source_hash,
                 stale_hash,
                 variables_hash,
                 rows_result([{"amount": 0}]),  # stale rows
-                board_slug=_board_slug(),
+                board_slug=BOARD_SLUG,
                 query_name="revenue",
             )
 
@@ -203,7 +184,7 @@ class TestDuckDBSuccessCacheShortCircuit:
             mock_registry = scripted_env(mock_registry_backend)
 
             executor = Run(
-                result.board,
+                BOARD_YAML,
                 env=mock_registry,
                 result_cache=cache,
             )

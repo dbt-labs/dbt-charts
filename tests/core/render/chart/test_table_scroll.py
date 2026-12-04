@@ -10,17 +10,11 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
-from pathlib import Path
 
 import pytest
 
-from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render.render_result import RenderResult
 
-from ...._compile import plan_of
 from ..._svg_render import render_board_svg_result
 
 _WIDE_COLUMNS = 30
@@ -267,44 +261,9 @@ def test_freeze_without_scroll_is_an_error() -> None:
     assert "overflow: scroll" in str(result.chart_errors)
 
 
-def test_pagination_off_compiles_under_the_scroll_default() -> None:
-    result = compile_board(_board("      pagination: {enabled: false}\n"))
-    assert result.success
-
-
 def test_freezing_more_columns_than_drawn_is_an_error() -> None:
     _, result = _render(_board("      column_layout: {freeze: 4}\n", columns=3))
     assert "ERR-TABLE-FREEZE-INVALID" in str(result.chart_errors)
-
-
-@pytest.mark.parametrize("fmt", ["png", "pdf"])
-def test_an_image_or_pdf_export_keeps_the_authored_scroll_layout(
-    fmt: str,
-    monkeypatch: pytest.MonkeyPatch,
-    local_project: Callable[..., FilesystemProject],
-) -> None:
-    from dbt_charts.core.execute.lookup import Ledger
-    from dbt_charts.core.execute.plan import make_context, utc_now
-    from dbt_charts.core.render import renderer as renderer_module
-
-    converted: list[str] = []
-
-    def capture(svg: str, *_args: object) -> bytes:
-        converted.append(svg)
-        return b"bytes"
-
-    monkeypatch.setattr(renderer_module, f"to_{fmt}", capture)
-    result = compile_board(_board("      column_layout: {freeze: 1}\n"))
-    assert result.board is not None
-    env = build_exec_env(local_project(Path.cwd()))
-    ctx = make_context(plan_of(result.board, env, utc_now(), all_queries=True), env)
-    rendered = renderer_module.render(result.board, ctx, Ledger(), format=fmt)
-    assert not rendered.chart_errors
-    (svg,) = converted
-    assert "data-dbt-table-scroll" in svg
-    screen = renderer_module.render(result.board, ctx, Ledger(), format="svg").output
-    assert isinstance(screen, str)
-    assert _table_geometry(svg) == _table_geometry(screen)
 
 
 def _table_geometry(svg: str) -> list[str]:

@@ -32,7 +32,7 @@ use crate::allowlist::{checked_svg_content, scope_template_ids};
 use crate::template::{self, unknown_placeholder, LINK_CHANNELS};
 
 /// Why a custom chart did not draw: its template's output outgrew the budget left to it (whose accounting
-/// belongs to the host), or anything else. Either way `diagnostic` is what production raises.
+/// belongs to the host), or anything else. Either way `diagnostic` is what the render raises.
 #[derive(Debug)]
 pub struct DrawError {
     pub diagnostic: Diagnostic,
@@ -113,7 +113,7 @@ fn chart_anchor(custom: &Custom, run: &CustomRun) -> Result<Option<String>, Diag
         bind::links::expand_channels(&chart_link.template, |name| {
             named = true;
             match first {
-                Some(row) if !LINK_CHANNELS.contains(&name) && !row.contains_key(name) => Err(Diagnostic::refused(bind::links::unknown_placeholder(name))),
+                Some(row) if !LINK_CHANNELS.contains(&name) && !row.contains_key(name) => Err(diag::err_link_placeholder_unknown(name)),
                 _ => Ok(String::new()),
             }
         })

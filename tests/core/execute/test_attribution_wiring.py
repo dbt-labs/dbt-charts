@@ -14,8 +14,7 @@ import nanoarrow as na
 import pyarrow as pa
 
 from dbt_charts.core.attribution import current_attribution
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.dialects import SQLDialect
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.compose import ResolvedQuery
@@ -23,6 +22,7 @@ from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
 from dbt_charts.core.project import Project
+from dbt_charts.core.query.normalized import SqlQuery
 
 
 class _RecordingBackend:

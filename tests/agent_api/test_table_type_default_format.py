@@ -5,11 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-import pytest
-
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import render_dashboard
-from dbt_charts.core.compile.format import inferred_number_format
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import InMemoryBoard
 
@@ -28,23 +25,6 @@ charts:
 rows:
   - t
 """
-
-
-@pytest.mark.parametrize(
-    ("name", "values", "expected"),
-    [
-        ("model_year", [1970, 1982, None], "year"),
-        ("units", [1200, 5], "integer"),
-        ("year_count", [1200, 50000], "integer"),
-        ("units", [1.5, 2], None),
-        ("units", [True, False], None),
-        ("units", [None], None),
-    ],
-)
-def test_inferred_number_format(
-    name: str, values: list[object], expected: str | None
-) -> None:
-    assert inferred_number_format(name, values) == expected
 
 
 def test_table_prints_year_and_hugeint_sum_plain(

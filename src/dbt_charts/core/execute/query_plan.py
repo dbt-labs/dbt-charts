@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Literal, TypedDict
 
-QUERY_PLAN_VERSION = 2
+QUERY_PLAN_VERSION = 3
 
 # JSON the engine spells and Python passes through unread: a values query's keys, a variable
 # value ({"kind": ..., "value": ...}).
@@ -102,6 +102,9 @@ class VariableQueries(TypedDict):
     untyped_choice: bool
     #: The `options.column` the variable authors.
     options_column: str | None
+    #: The non-empty static options when they are text, else null: the names `identifier()` may
+    #: write for the variable without an options query.
+    text_options: list[str] | None
 
 
 class QueryPlan(TypedDict):

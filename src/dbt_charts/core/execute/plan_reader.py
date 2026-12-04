@@ -10,21 +10,11 @@ Purpose: What every stage that holds a plan asks of it, kept below the stages
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any
 
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.source import ResolvedSourceConfig
-from dbt_charts.core.compile.template.daterange import BoardClock
-from dbt_charts.core.compile.template.jinja import (
-    expand_query_refs,
-    extract_sql_variable_dependencies,
-)
-from dbt_charts.core.compile.template.variables import (
-    VariableValues,
-    coerce_choice_member,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
 from dbt_charts.core.execute.env import ExecEnv
@@ -36,6 +26,16 @@ from dbt_charts.core.execute.query_plan import (
     QueryPlan,
 )
 from dbt_charts.core.execute.query_result import RowFetchLimit
+from dbt_charts.core.sources.models import ResolvedSourceConfig
+from dbt_charts.core.template.daterange import BoardClock
+from dbt_charts.core.template.jinja import (
+    expand_query_refs,
+    extract_sql_variable_dependencies,
+)
+from dbt_charts.core.template.variables import (
+    VariableValues,
+    coerce_choice_member,
+)
 from dbt_charts.core.text.time_zones import TimeZoneName
 
 # `{{ queries.X }}`: the embeds whose setup_sql a query inherits.
@@ -282,6 +282,20 @@ def resolve_planned_source(
     )
 
 
+def identifier_options(
+    plan: QueryPlan, probed: Mapping[str, Sequence[str]]
+) -> dict[str, Sequence[str]]:
+    """The names ``identifier()`` may write, by variable: each variable's static text
+    options from the plan, and *probed*, the text values of the options query a run
+    already ran for the others."""
+    static = {
+        name: queries["text_options"]
+        for name, queries in plan["variable_queries"].items()
+        if queries["text_options"] is not None
+    }
+    return {**static, **probed}
+
+
 def compose_fields(
     plan: QueryPlan,
     name: str,
@@ -289,6 +303,7 @@ def compose_fields(
     *,
     strict: bool,
     limit: RowFetchLimit,
+    probed: Mapping[str, Sequence[str]],
 ) -> dict[str, Any]:  # type-state: explicit_any — kwargs spread into compose
     registry = reachable(plan, name)
     return {
@@ -302,6 +317,7 @@ def compose_fields(
         "queries": registry,
         "time_zone": TimeZoneName(plan["time_zone"]),
         "variables": plan_variables(plan),
+        "identifier_options": identifier_options(plan, probed),
     }
 
 

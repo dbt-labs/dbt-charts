@@ -973,7 +973,7 @@ pub enum TextImageError<E> {
     Reshaped(String),
 }
 
-/// `image_assets.py::rewrite_markdown_text_images`: `text` with each image's destination replaced by
+/// `text` with each image's destination replaced by
 /// `resolve`'s URL, for a consumer that reads the text itself (a hash, a warning).
 ///
 /// The parse decides which `![](..)` is an image: each candidate the parser's own image pattern

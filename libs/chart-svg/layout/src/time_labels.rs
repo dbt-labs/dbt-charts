@@ -1,9 +1,9 @@
 //! Temporal x-axis cadence for date-valued x axes.
 //!
-//! Production detects the time-unit grain from the row data at render time,
-//! then coarsens the *visible* opener set (never the label text itself) until
-//! consecutive labels clear each other. This module ports that logic into
-//! Rust so line/area/bar charts can format date labels without Vega-Lite.
+//! The time-unit grain is detected from the row data at render time, and the *visible*
+//! opener set (never the label text itself) is coarsened until consecutive labels clear each
+//! other. This module does so in Rust, so line/area/bar charts can format date labels without
+//! Vega-Lite.
 //! See [`resolve_label_visibility`] for the format-vs-visibility split.
 //!
 //! ## Coarsening ladder (in order tried)
@@ -16,7 +16,7 @@
 //! leg is a structural promotion (unconditional once ≥2 months are spanned),
 //! not a measured one.
 //!
-//! ## Label vocabulary (matches production)
+//! ## Label vocabulary
 //!
 //! | Grain           | row1        | row2                           |
 //! |-----------------|-------------|--------------------------------|
@@ -49,11 +49,11 @@ pub enum LabelUnit {
     Calendar(TimeUnit),
     /// `none` or a time-part grain: no smart `labelExpr`, so Vega paints the
     /// raw band strings. The part names the vocabulary the crowding test
-    /// measures instead (`_GENERIC_FORMATTERS`).
+    /// measures instead.
     Raw(Option<TimePart>),
 }
 
-/// `_GENERIC_FORMATTERS`: the text the crowding test measures for a date.
+/// The text the crowding test measures for a date.
 pub fn part_text(part: TimePart, y: i32, m: u8, d: u8, hour: u32) -> String {
     let moment = || Moment::midnight(y as u32, m.into(), d.into());
     match part {
@@ -85,8 +85,7 @@ impl LabelUnit {
     }
 
     /// The text a raw-labeled band's crowding is measured on: the author's
-    /// format, else the time part's vocabulary, else the band string itself
-    /// (`_generic_temporal_labels`).
+    /// format, else the time part's vocabulary, else the band string itself.
     pub fn raw_measure_text(
         self,
         band: &str,
@@ -121,10 +120,10 @@ pub fn next_coarser(tu: TimeUnit) -> Option<TimeUnit> {
 // ── Time-unit detection ───────────────────────────────────────────────────────
 
 /// True when `month` (1-12) opens a fiscal period of `period_len` months
-/// under a fiscal year starting in `fiscal_start` (1-12). Port of
-/// `_opens_fiscal_period` (`time_unit_detect.py`): `fiscal_start == 1`
+/// under a fiscal year starting in `fiscal_start` (1-12).
+/// `fiscal_start == 1`
 /// reproduces the plain calendar check.
-/// Production's `opens_label_period` gate (`time_unit_detect.py:1870-1912`) on a Vega TICK date: whether a tick of
+/// The `opens_label_period` gate on a Vega TICK date: whether a tick of
 /// a `data_tu` axis opens a `label_tu` period. Unlike [`is_opener`], the per-ROW predicate, it keeps the gate's own
 /// clauses exactly, so a monthly axis carries no day clause (every tick inside an opening month passes) and equal
 /// or unlisted grain pairs have no gate at all.
@@ -146,8 +145,7 @@ pub fn opens_label_period(y: i32, m: u8, d: u8, data_tu: TimeUnit, label_tu: Tim
 }
 
 /// True when `(year, month, day)` (data grain `data_tu`) opens a new period
-/// at `label_tu`. Mirrors production's `is_label_opener`
-/// (`time_unit_detect.py`): same-cadence or unhandled combinations fall
+/// at `label_tu`. Mirrors `is_label_opener`: same-cadence or unhandled combinations fall
 /// through to `true`. `fiscal_start` (1=Jan..12=Dec) shifts the
 /// year/yearquarter boundary check — a no-op at the default `1`.
 pub fn is_opener(
@@ -213,7 +211,7 @@ pub fn openers_at(
 
 /// True when the date at `(y, m, d)` sits on a native Vega calendar tick for
 /// `format_tu` — used only to decide whether the trailing edge of a flushed
-/// axis reserves its full label width (mirrors `_is_calendar_tick`).
+/// axis reserves its full label width.
 fn is_calendar_tick(
     y: i32,
     m: u8,
@@ -232,19 +230,15 @@ fn is_calendar_tick(
 }
 
 /// Rendered width (px) of the label's own row 1 at `dates[pos]` in
-/// `format_tu`'s vocabulary — port of `_cadence_token_width`
-/// (`time_unit_detect.py:235-284`). `yearmonth`/`yearquarter` return row 1
+/// `format_tu`'s vocabulary. `yearmonth`/`yearquarter` return row 1
 /// ALONE: their row 2 (the stacked year-context line) paints as a separate
 /// text line and is checked as its own, independent clearance by
 /// [`year_row_width`]/`pair_clears`, never folded into this width via
-/// `max()`. `yearmonthdate` still folds its row 2 in here — production
-/// leaves that grain unsplit too (`time_unit_detect.py:260-284`, an explicit
-/// `max()` with its own docstring: the day path's row 2 is a three-way shape
-/// `_pair_clears` has no independent check for). `yearweek` folds its row 2
-/// here too, but production does NOT: `time_unit_detect.py:258-259` measures
-/// `W%V` alone, no `max()`, no row 2 — a pre-existing over-reservation on
-/// this grain (the old `label_token_width` folded identically), not
-/// introduced here and not fixed here.
+/// `max()`. `yearmonthdate` still folds its row 2 in here with an explicit
+/// `max()`: the day path's row 2 is a three-way shape
+/// `pair_clears` has no independent check for. `yearweek` folds its row 2
+/// here too, an over-reservation on
+/// this grain (`W%V` alone would suffice) that is not fixed here.
 pub fn cadence_token_width(
     dates: &[(i32, u8, u8)],
     pos: usize,
@@ -268,8 +262,8 @@ pub fn cadence_token_width(
 }
 
 /// Rendered width (px) of the stacked year-context row at `dates[pos]`, or
-/// `None` when this tick doesn't carry one — port of `_year_row_width`,
-/// gated exactly the way `_pair_clears` gates it (`format_tu` stacks a year
+/// `None` when this tick doesn't carry one,
+/// gated exactly the way `pair_clears` gates it (`format_tu` stacks a year
 /// row at all only for `yearmonth`/`yearquarter`; even then, only some of
 /// their ticks carry it — `format_label`'s row 2 is already empty on the
 /// ticks that don't).
@@ -320,10 +314,10 @@ pub(crate) fn pair_reach(
 }
 
 /// True when labeled buckets at `labeled[a]`/`labeled[b]` (domain indices
-/// `i < j`) sit at least [`TEMPORAL_LABEL_GAP_PX`] apart. Port of `_pair_clears`:
+/// `i < j`) sit at least [`TEMPORAL_LABEL_GAP_PX`] apart:
 /// clearance is `(j - i) * band` against each side's [`pair_reach`]. Row 1
 /// and the stacked year row are two independent clearances, not one
-/// `max()`'d width (`_pair_clears:359-366`): row 1 of one tick can only ever
+/// `max()`'d width: row 1 of one tick can only ever
 /// collide with row 1 of its neighbor; the year row only with a
 /// neighbor's year row, and only when both ticks actually carry one.
 fn pair_clears(
@@ -398,9 +392,9 @@ pub(crate) fn visibility_fits(
 
 /// Visibility coarsening once `format_tu` is fixed at a bucketed calendar
 /// grain: [`resolve_visibility_loop`]'s ladder, with the vocabulary promoted
-/// to the bare year at year cadence (`_temporal_layout`'s
-/// `promoted_format_time_unit`). Returns `(format_tu, visibility_tu)`; tilt
-/// and parity handle the remainder in production and are out of scope here.
+/// to the bare year at year cadence (`promoted_format_time_unit`). Returns
+/// `(format_tu, visibility_tu)`; tilt
+/// and parity handle the remainder and are out of scope here.
 fn resolve_visibility(
     dates: &[(i32, u8, u8)],
     data_tu: TimeUnit,
@@ -428,14 +422,14 @@ fn resolve_visibility(
 }
 
 /// Resolve `(format_tu, visibility_tu)` from the data grain and measured
-/// label widths. Port of `_temporal_layout`'s bucketed-calendar branches.
+/// label widths. The bucketed-calendar branches.
 ///
 /// An authored `axis_x.labels.time_unit` pins `format_tu` outright and skips
-/// the day/week native/Monday-rung candidates below (production only tries
-/// those when `axis.labels.time_unit in (None, "auto")`) — but it does
-/// **not** skip [`resolve_visibility`]'s coarsening: production always runs
-/// `resolve_temporal_label_visibility` on whatever `format_tu` it lands on,
-/// authored or not (`_temporal_layout`'s generic bucketed branch has no
+/// the day/week native/Monday-rung candidates below (those are only tried
+/// when `axis.labels.time_unit in (None, "auto")`) — but it does
+/// **not** skip [`resolve_visibility`]'s coarsening:
+/// `resolve_temporal_label_visibility` always runs on whatever `format_tu` it lands on,
+/// authored or not (the generic bucketed branch has no
 /// "authored, so skip" gate). An authored `yearmonthdate` format on a domain
 /// too wide for daily labels still thins to month openers — it just never
 /// gets promoted to `yearweek`/`yearmonth` text. `skip` is the axis's
@@ -447,24 +441,23 @@ fn resolve_visibility(
 ///
 /// Without an authored format, weekly/daily data first tries its own native
 /// cadence flat (every bucket labeled). When the axis is `bucket_aligned`, or
-/// `continuous_temporal` over daily data (`_label_overlap.py:570-573`), that
+/// `continuous_temporal` over daily data, that
 /// check is [`submonth_candidate_fits`] (day and context rows clear apart)
-/// and daily also tries a Monday-only rung (`:576-598`); otherwise it is one
+/// and daily also tries a Monday-only rung; otherwise it is one
 /// gapped width per label. Neither is a coarsening *step*: they're read
 /// as-is, only promoting to `yearmonth` when the domain spans ≥2 months.
 /// [`resolve_visibility`]'s `pair_clears` carries [`TEMPORAL_LABEL_GAP_PX`] instead.
 ///
-/// `bucket_aligned` mirrors production's `bucket_aligned_temporal` flag
-/// (`curve == "step"`, `_cartesian.py:503`): bar's discrete/ordinal x-scale
-/// always passes `true`; line/area pass `false` for every curve this Rust
-/// port supports, since it never emits `step`.
+/// `bucket_aligned` is the `bucket_aligned_temporal` flag
+/// (`curve == "step"`): bar's discrete/ordinal x-scale
+/// always passes `true`; line/area pass `false` for every curve supported
+/// here, since none emits `step`.
 ///
-/// `continuous_temporal` mirrors `vl_type == "temporal"`
-/// (`_cartesian.py:505`, `bar.py:987`): line/area's utc-scale axis. It adds
+/// `continuous_temporal` mirrors `vl_type == "temporal"`:
+/// line/area's utc-scale axis. It adds
 /// the Monday rung to a daily axis and changes what is measured: every
 /// calendar bucket between the extremes, whether or not a row falls in it
-/// (`enumerated_axis_values`, `time_unit_detect.py:1132`;
-/// `_label_overlap.py:539-546`), where an ordinal axis keeps one band per row
+/// (`enumerated_axis_values`), where an ordinal axis keeps one band per row
 /// ([`enumerate_continuous_span`]).
 pub fn resolve_label_visibility(
     dates: &[(i32, u8, u8)],
@@ -505,8 +498,8 @@ pub fn resolve_label_visibility(
                 }
             }
         } else if data_tu == TimeUnit::YearMonthDate {
-            // One measured space per label: production's `_fits_flat` over
-            // gapped native widths (`_label_overlap.py:620-650`). A week's axis has no
+            // One measured space per label: `fits_flat` over
+            // gapped native widths. A week's axis has no
             // native rung here: it goes straight to the month openers (`resolve_vega_label_layout`).
             let gap = measure(" ")?;
             let mut gapped = |s: &str| -> Result<f64, String> { Ok(measure(s)? + gap) };
@@ -565,9 +558,8 @@ pub fn resolve_label_visibility(
 /// edge, so that tick reserves its *full* measured width in the fit test rather
 /// than half; a centered axis reserves half.
 /// Returns the label sequence plus the visibility grain the ladder settled
-/// on — `visibility_tu != data_tu` is production's "labels grew sparser than
-/// buckets" fact (`visibility_thinned` / `label_tick_cadence` in
-/// type_inference.py), which the bar family reads to restore its tick marks;
+/// on — `visibility_tu != data_tu` is the "labels grew sparser than
+/// buckets" fact (`visibility_thinned` / `label_tick_cadence`), which the bar family reads to restore its tick marks;
 /// a `year_step` above 1 (every 5th/10th year) is the same fact at `year` grain.
 pub fn resolve_temporal_labels(
     domain: &Dates,
@@ -612,8 +604,7 @@ pub fn resolve_temporal_labels(
 // is additive, called only from line/area's fit and rail-concat arms.
 
 /// L2: fold a two-row temporal label onto one row for a steep tilt
-/// (`abs(angle) >= 90`) — port of `_day_number_label`/`_year_context_row`
-/// with `inline=True`. Day/week labels put the day number first
+/// (`abs(angle) >= 90`). Day/week labels put the day number first
 /// (`"1 Jan'24"`); month/quarter labels put the year context first
 /// (`"2024 Jan"`, `"2024 Q1"`). A label with no context row (row2 empty,
 /// e.g. an inner tick, or the bare `year` vocabulary) is returned as-is.
@@ -627,7 +618,7 @@ pub fn inline_label(label: &TemporalLabel, format_tu: TimeUnit) -> String {
     }
 }
 
-/// Production's `steep_tilt`: an authored angle of 90 degrees or more.
+/// A steep tilt: an authored angle of 90 degrees or more.
 pub fn is_steep_tilt(angle: f64) -> bool {
     angle.abs() >= 90.0
 }
@@ -727,7 +718,7 @@ pub enum ExprBands {
 
 /// The labels an ordinal calendar-grain x paints, as `build_cartesian_x_encoding`
 /// and `resolve_axis_x_overlap` decide them: `none` and the time-part grains paint
-/// the raw band strings (crowded by `_generic_layout` over the author's format or
+/// the raw band strings (crowded by `generic_layout` over the author's format or
 /// the time part's vocabulary), an authored `labels.angle` returns before the
 /// cadence ladder, and an authored `labels.expr` rewrites the text of `expr_bands`.
 pub struct OrdinalDateLabels {
@@ -756,9 +747,10 @@ pub fn ordinal_date_labels(
     values: Option<&[Value]>,
     fiscal_start: u8,
     authored: Option<AuthoredTimeFormat>,
-    // Production's `bucket_aligned_temporal`: a bar's band sets it, a step line's does not (`resolve_vega_x_labels`).
+    // A bar's band sets it, a step line's does not (`resolve_vega_x_labels`).
     bucket_aligned: bool,
-    // Production's `continuous`: a scatter's point scale thins its labels over every calendar bucket between the first and the last date, not the buckets its rows fill.
+    // A scatter's point scale thins its labels over every calendar bucket between the first and the
+    // last date, not the buckets its rows fill.
     continuous: bool,
     // The width the cadence ladder measures against, and the chart's own width
     // that the crowding remedies scale by `label_usable_ratio`.
@@ -859,8 +851,8 @@ pub struct GenericLayout {
     pub collision: Option<usize>,
 }
 
-/// Port of `_generic_layout` (`emitters/_label_overlap.py`): flat first: if
-/// `widths` clears `usable_width` (`_fits_flat` — mean-of-adjacent-pair vs
+/// Flat first: if
+/// `widths` clears `usable_width` (`fits_flat` — mean-of-adjacent-pair vs
 /// band, no flushed-edge doubling), draw every label flat. Otherwise, under
 /// `overlap.skip`, halve to alternating labels and retry flat; failing that
 /// (or with `overlap.skip` off), under `overlap.tilt` walk the ladder on
@@ -908,7 +900,7 @@ pub fn generic_layout(
 
 /// L4: the bucketed cadence ladder LOOPS — port of
 /// `resolve_temporal_label_visibility`. Steps `next_coarser` repeatedly
-/// (only when `allow_skip`, mirroring production's `overlap.skip` gate on
+/// (only when `allow_skip`, the `overlap.skip` gate on
 /// the loop itself — coarsening the label set is its own kind of thinning)
 /// until a rung's own openers clear each other, preferring the finest rung
 /// whose average spacing lands within [`SPARSE_CEILING_PX`] but accepting a
@@ -939,7 +931,7 @@ pub fn resolve_visibility_loop(
     })
 }
 
-/// `walk_label_cadence_ladder` (`time_unit_detect.py`): walks the label
+/// `walk_label_cadence_ladder`: walks the label
 /// cadence from `format_tu` coarser until `fits(labeled, vocab_tu)` clears,
 /// preferring the finest rung no sparser than [`SPARSE_CEILING_PX`]. At
 /// `year` cadence the clearance test itself uses the bare-year vocabulary
@@ -1018,7 +1010,7 @@ fn year_step_rung<E>(
     Ok((unit, 1, false))
 }
 
-/// The tick label of a date measure (`_DATE_TICK_LABEL_EXPR`): the coarsest boundary the tick sits on, `2026` on a
+/// The tick label of a date measure: the coarsest boundary the tick sits on, `2026` on a
 /// January 1, `Feb` on any other month start, `Feb 9` mid-month.
 pub fn date_tick_label(day: i64) -> Result<String, String> {
     let (y, m, d) = d3rs::calendar::civil_from_days(day);
@@ -1143,7 +1135,7 @@ fn opener_key(year: i32, month: u8, day: u8, label_tu: TimeUnit) -> (i32, u16) {
 }
 
 /// The rows one tick paints: the author's own format on one row (no stacked
-/// context row — `cadence_label_text`, `_authored_format_label`), else
+/// context row — `cadence_label_text`), else
 /// [`format_label`]'s per-grain vocabulary.
 pub fn label_rows(
     year: i32,
@@ -1160,7 +1152,7 @@ pub fn label_rows(
     }
 }
 
-/// Port of `_submonth_candidate_indices` (`_label_overlap.py:254-259`): the
+/// The
 /// buckets a daily axis labels at the weekly candidate are its Mondays.
 pub fn submonth_candidate_indices(dates: &[(i32, u8, u8)], data_tu: TimeUnit, candidate: TimeUnit) -> Vec<usize> {
     if data_tu == TimeUnit::YearMonthDate && candidate == TimeUnit::YearWeek {
@@ -1170,7 +1162,7 @@ pub fn submonth_candidate_indices(dates: &[(i32, u8, u8)], data_tu: TimeUnit, ca
     }
 }
 
-/// Port of `_submonth_candidate_fits` (`_label_overlap.py:262-297`): whether
+/// Whether
 /// `candidate`'s labels over daily/weekly `dates` clear each other. Each of
 /// the day-number row and the context row is its own clearance, so a row's
 /// neighbors only compete with each other; the clearance between two labels
@@ -1248,12 +1240,12 @@ pub fn iso_format_day(text: &str) -> Option<f64> {
 /// height-budgeted cadence, and whether that cadence cleared.
 pub struct VerticalTemporalLabels {
     pub labels: Vec<TemporalLabel>,
-    /// False when even the coarsest rung collides: production then hands the
-    /// leftovers to Vega's `labelOverlap: greedy`.
+    /// False when even the coarsest rung collides: the
+    /// leftovers are then handed to Vega's `labelOverlap: greedy`.
     pub fits: bool,
 }
 
-/// `resolve_axis_y_overlap` (`emitters/_label_overlap.py`): the vertical twin
+/// `resolve_axis_y_overlap`: the vertical twin
 /// of the x cadence for a date-valued band axis. Two adjacent visible labels
 /// clear when their band spacing covers half of each text block plus
 /// `min_gap`. A block is `font_size` per row: two on the anchor and on a
@@ -1390,7 +1382,7 @@ mod tests {
     }
 
     /// fiscal_year_start_month shifts the quarter boundary: with a fiscal
-    /// year starting in March (production's `xaxis-cadence-ladder` board),
+    /// year starting in March (the `xaxis-cadence-ladder` board),
     /// March opens Q1, so June/September/December are Q2/Q3/Q4 and January/
     /// February fall in the *previous* fiscal year's Q4. Deleting the
     /// `fiscal_start` shift (falling back to the calendar convention) would
@@ -1401,7 +1393,7 @@ mod tests {
         let fiscal_start = 3; // March
 
         // March is the fiscal year's first month → Q1, with year row (fiscal
-        // year opener, mirrors the `is_first`/year-start OR in production).
+        // year opener, mirrors the `is_first`/year-start OR).
         let (r1, r2) = format_label(2024, 3, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
         assert_eq!(r1, "Q1");
         assert_eq!(r2, "2024");
@@ -1490,7 +1482,7 @@ mod tests {
     }
 
     /// 52 ISO weekly Mondays from 2025-01-06, at a wide (~1128px) plot: every
-    /// week's day number ("6, 3, 3, 7…") does not fit — production coarsens
+    /// week's day number ("6, 3, 3, 7…") does not fit — the axis coarsens
     /// straight to month openers, Jan..Dec, year on the first label only.
     #[test]
     fn wk_52_coarsens_to_month_openers() {
@@ -1604,9 +1596,9 @@ mod tests {
     /// stacks a "2024" year row, 1 char wider than any row 1. Folding that
     /// year row into the anchor's reserved width via `max()` (the bug) pads
     /// the anchor-adjacent pair past the band and coarsens the whole axis to
-    /// quarters; production's `_cadence_token_width` reserves row 1 ALONE
-    /// (`time_unit_detect.py:243-257`) and checks the year row as its own,
-    /// independent clearance (`_pair_clears:394-400`) — which never fires
+    /// quarters; `cadence_token_width` reserves row 1 ALONE
+    /// and checks the year row as its own,
+    /// independent clearance (`pair_clears`) — which never fires
     /// here, since no other tick in this domain also carries a year row.
     #[test]
     fn monthly_row1_fits_despite_wider_anchor_year_row() {
@@ -1637,8 +1629,8 @@ mod tests {
     /// domain's anchor, so its row 2 is a bare year per `format_label`'s
     /// `is_first` branch; Jan opens the next year). Row 1 ("Dec"/"Jan")
     /// clears easily, but the two year rows ("2024"/"2025", same width)
-    /// alone do not at this band — production's independent year-row check
-    /// (`_pair_clears:394-400`, gated on `i_carries_year_row &&
+    /// alone do not at this band — the independent year-row check
+    /// (`pair_clears`, gated on `i_carries_year_row &&
     /// j_carries_year_row`) must still coarsen the axis even though row 1
     /// fits; deleting that check would wrongly leave it flat.
     #[test]
@@ -1722,8 +1714,8 @@ mod tests {
 
     /// An authored format that matches the native grain still has its
     /// *visibility* thinned when the width doesn't hold every label —
-    /// production runs the same coarsening on an authored format
-    /// as it does on an auto-detected one (only the day/week
+    /// the same coarsening runs on an authored format
+    /// as on an auto-detected one (only the day/week
     /// native/Monday-rung candidates are auto-only). Port of the
     /// `native_day` fixture ("Encoding: yearmonthdate · labels:
     /// yearmonthdate"): thins to month openers, but the surviving ticks
@@ -1779,7 +1771,7 @@ mod tests {
     /// 150 daily points from 2025-02-19 at a 900px plot: daily labels (21px
     /// each at a 6px band) cannot fit, the Monday rung (42px pitch) can. A
     /// continuous axis takes that rung before it falls to month openers
-    /// (`_label_overlap.py:570-598`), measured over every calendar day.
+    /// measured over every calendar day.
     #[test]
     fn continuous_daily_axis_takes_the_weekly_rung_before_month_openers() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -1813,7 +1805,7 @@ mod tests {
 
     /// 20 daily bars at a 29px band: the day row clears (`10`/`11` need 28px),
     /// and the opener's `Mar'26` context row has no neighbor on its line, so
-    /// every day keeps its label (`_submonth_candidate_fits`).
+    /// every day keeps its label (`submonth_candidate_fits`).
     #[test]
     fn bucket_aligned_daily_axis_checks_the_day_and_context_rows_apart() {
         let _locale = ::bind::time_locale::en_us_scope();
@@ -1862,7 +1854,7 @@ mod tests {
     }
 
     /// A continuous axis measures every calendar day between its extremes
-    /// (`enumerated_axis_values`, `_label_overlap.py:539-546`), whether or not
+    /// (`enumerated_axis_values`), whether or not
     /// the rows cover each day: dropping a day from the domain leaves the
     /// visibility and the label texts unchanged.
     #[test]
@@ -1933,7 +1925,7 @@ mod tests {
     /// domain's first tick ("Nov", flushed to the plot's left edge) reserves
     /// its *full* width rather than half, so `Nov`→`Dec` fails to clear and
     /// the ladder promotes visibility straight to quarter
-    /// openers — matching production exactly. Deletion counterfactual:
+    /// openers. Deletion counterfactual:
     /// hardcoding `edge_labels_flushed=false` here (the pre-fix behavior)
     /// makes every month "fit" and this test fails with 16 monthly labels
     /// instead of 5 quarterly ones.
@@ -1988,10 +1980,10 @@ mod tests {
         assert!(AuthoredTimeFormat::parse("bar", Some("100%%")).unwrap().is_none());
     }
 
-    /// A letter outside production's compile-time gate is a payload fault; so
+    /// A letter outside the compile-time gate is a payload fault; so
     /// are a modifier on a non-numeric directive and a trailing `%`.
     #[test]
-    fn an_authored_format_names_what_production_gates_out() {
+    fn an_authored_format_names_what_the_gate_refuses() {
         for letter in ['g', 'Z', 'z', 's', 'F', 'C'] {
             let fmt = format!("%b %{letter}");
             let err = AuthoredTimeFormat::parse("bar", Some(&fmt)).expect_err(&fmt);
@@ -2308,8 +2300,8 @@ pub fn band_interval_axis(
 
 
 /// [`build_temporal_labels`] for an unthinned axis: every domain entry is a
-/// tick that speaks, whatever the opener rule would say of it (production
-/// keeps `values` at the full bucket list until the labels thin).
+/// tick that speaks, whatever the opener rule would say of it (the
+/// `values` stay at the full bucket list until the labels thin).
 pub fn build_all_temporal_labels(
     domain: &Dates,
     format_tu: TimeUnit,

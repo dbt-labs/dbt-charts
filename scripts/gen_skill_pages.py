@@ -2,7 +2,7 @@
 
 Each page is `skill_pages/<name>.md.j2` (orientation, the Finish loop, a few
 one-line rules, section order) plus tables pulled from the engine at generation
-time: the authored pydantic models, the Typer CLI, the diagnostics registry, the
+time: the board JSON Schema, the Typer CLI, the diagnostics registry, the
 format and palette registries, the Jinja helpers. `skill_pages/allowlist.yml`
 names which keys and sections to show in full; it carries no descriptions,
 types or values, and a name the engine no longer has fails generation.
@@ -18,12 +18,14 @@ import functools
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import typer
 import typer.core
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+from dbt_charts.core.board_grammar import board_grammar, board_json_schema
 
 _DBT_CHARTS_DIR = Path(__file__).resolve().parents[1]
 SOURCE_DIR = Path(__file__).resolve().parent / "skill_pages"
@@ -42,13 +44,66 @@ def _load() -> dict[str, Any]:
 
 
 _Command = Any  # type-state: explicit_any — typer vendors its own click Command
+_Json = dict[str, Any]  # a JSON Schema node: the engine's schema is untyped here
+
+
+class _Field(NamedTuple):
+    name: str
+    prop: _Json
+    required: bool
+
+    @property
+    def description(self) -> str:
+        return str(self.prop.get("description", ""))
+
+    @property
+    def enum_values(self) -> list[Any] | None:
+        arms = [self.prop, *self.prop.get("anyOf", [])]
+        values = [v for arm in arms for v in arm.get("enum", [])]
+        return values or None
+
+
+class _Model(NamedTuple):
+    name: str
+    doc: str
+    fields: list[_Field]
 
 
 @functools.cache
-def _schema() -> Any:  # type-state: explicit_any — AuthorableSchema, imported lazily
-    from dbt_charts.core.compile.schema.introspection import introspect
+def _defs() -> dict[str, Any]:
+    schema = board_json_schema()
+    defs = schema["$defs"]
+    assert isinstance(defs, dict)
+    return {"Board": schema, **defs}
 
-    return introspect()
+
+def _model(name: str) -> _Model:
+    d = _defs()[name]
+    required = set(d.get("required", []))
+    return _Model(
+        name,
+        d.get("description", ""),
+        [_Field(k, p, k in required) for k, p in d.get("properties", {}).items()],
+    )
+
+
+def _refs(node: Any) -> list[str]:
+    """The `$defs` names a property reaches, at any depth of list, map or union."""
+    if isinstance(node, dict):
+        own = [node["$ref"].rsplit("/", 1)[1]] if "$ref" in node else []
+        return own + [r for v in node.values() for r in _refs(v)]
+    if isinstance(node, list):
+        return [r for v in node for r in _refs(v)]
+    return []
+
+
+def _variants(name: str) -> list[str]:
+    """The models a tagged union selects between; a plain model is itself."""
+    d = _defs()[name]
+    picked = [r for arm in d.get("allOf", []) for r in _refs(arm.get("then", {}))]
+    if not picked and "properties" not in d and "anyOf" in d:
+        picked = _refs(d["anyOf"])
+    return list(dict.fromkeys(picked)) or [name]
 
 
 def _names(names: list[str]) -> str:
@@ -81,33 +136,33 @@ def _summary(text: str, where: str, *, max_words: int = _SUMMARY_MAX_WORDS) -> s
 # --- model walking -------------------------------------------------------------
 
 
-def _nested_models(field: Any) -> list[str]:
+def _nested_models(field: _Field) -> list[str]:
     """The models a field holds, a discriminated union read as its variants."""
-    models = _schema().models
     return [
-        variant
-        for n in field.nested_models
-        if not n.endswith("Ref")
-        for variant in (
-            models[n].union.variants.values() if models[n].union is not None else [n]
-        )
+        variant for n in _nested_names(field) for variant in dict.fromkeys(_variants(n))
     ]
 
 
-def _resolve(path: str) -> tuple[Any, str]:
+def _nested_names(field: _Field) -> list[str]:
+    """The models a field names, a union itself and not yet its variants."""
+    return list(dict.fromkeys(n for n in _refs(field.prop) if not n.endswith("Ref")))
+
+
+def _resolve(path: str) -> tuple[_Model, str]:
     """Walk `Root.field.field` or `chart:bar.field` to a model; return it and its YAML path."""
-    schema = _schema()
     root, *steps = path.split(".")
     if root.startswith("chart:"):
         tag = root.removeprefix("chart:")
-        variants = schema.models["AuthoredChart"].union.variants
-        if tag not in variants:
-            raise KeyError(f"{path}: no chart type {tag!r}; have {sorted(variants)}")
-        model, shown = schema.models[variants[tag]], []
+        chart_models = board_grammar()["chart_models"]
+        if tag not in chart_models:
+            raise KeyError(
+                f"{path}: no chart type {tag!r}; have {sorted(chart_models)}"
+            )
+        model, shown = _model(chart_models[tag]), []
     else:
-        if root not in schema.models:
+        if root not in _defs():
             raise KeyError(f"{path}: no model {root!r}")
-        model, shown = schema.models[root], []
+        model, shown = _model(root), []
     for step in steps:
         step, _, pick = step.partition("=")
         field = next((f for f in model.fields if f.name == step), None)
@@ -121,12 +176,20 @@ def _resolve(path: str) -> tuple[Any, str]:
                 f"{path}: {model.name}.{step} reaches {nested}; "
                 "the allowlist path must reach exactly one model"
             )
-        model = schema.models[nested[0]]
+        model = _model(nested[0])
         shown.append(step)
     return model, ".".join(shown)
 
 
-def _field(model: Any, key: str, where: str) -> Any:
+def _only_tag(model: _Model) -> str:
+    """The one `type:` spelling a variant model is selected by."""
+    values = _field(model, "type", model.name).enum_values
+    if values is None or len(values) != 1:
+        raise ValueError(f"{model.name}.type is not a single tag: {values}")
+    return str(values[0])
+
+
+def _field(model: _Model, key: str, where: str) -> _Field:
     field = next((f for f in model.fields if f.name == key), None)
     if field is None:
         raise KeyError(
@@ -137,72 +200,67 @@ def _field(model: Any, key: str, where: str) -> Any:
 
 
 _SCALARS = {
-    "str": "text",
-    "int": "int",
-    "float": "number",
-    "bool": "bool",
-    "Any": "any",
+    "string": "text",
+    "integer": "int",
+    "number": "number",
+    "boolean": "bool",
 }
 _MAX_ENUM = 16
 
 
-def _split_union(text: str) -> list[str]:
-    parts, depth, start = [], 0, 0
-    for i, ch in enumerate(text):
-        depth += ch == "["
-        depth -= ch == "]"
-        if ch == "|" and depth == 0:
-            parts.append(text[start:i].strip())
-            start = i + 1
-    return [*parts, text[start:].strip()]
+def _arm_label(arm: _Json) -> str:
+    """One arm of a type: a scalar, `mapping`, `list of X`, `map of X` or `name` (a long enum)."""
+    if "$ref" in arm:
+        return "mapping"
+    if "enum" in arm:
+        return "name"
+    match arm.get("type"):
+        case "array":
+            return f"list of {_label(arm.get('items', {}))}"
+        case "object" if isinstance(arm.get("additionalProperties"), dict):
+            return f"map of {_label(arm['additionalProperties'])}"
+        case "object":
+            return "mapping"
+        case str(scalar):
+            return _SCALARS[scalar]
+        case _:
+            return "any"
 
 
-def _union_label(text: str) -> str:
-    names: list[str] = []
-    for part in _split_union(text):
-        if part in ("None", ""):
-            continue
-        if m := re.fullmatch(r"list\[(.*)\]", part):
-            label = f"list of {_union_label(m.group(1))}"
-        elif m := re.fullmatch(r"dict\[\w+, (.*)\]", part):
-            label = f"map of {_union_label(m.group(1))}"
-        elif part == "ENUM":
-            label = "name"
-        else:
-            label = _SCALARS.get(part, "mapping" if part[:1].isupper() else part)
-        if label not in names:
-            names.append(label)
-    return "|".join(names)
+def _label(prop: _Json) -> str:
+    arms = prop.get("anyOf") or [prop]
+    names = (_arm_label(a) for a in arms if a.get("type") != "null")
+    return "|".join(dict.fromkeys(names))
 
 
-def _type_label(field: Any) -> str:
+def _type_label(field: _Field) -> str:
     """Compact type: enum members, scalar names, `mapping`, `list of X`, `map of X`."""
-    if field.enum_values is not None and len(field.enum_values) <= _MAX_ENUM:
-        names: list[str] = [str(_SCALARS.get(t, t)) for t in field.extra_union_types]
-        names += [
-            str(v).lower() if isinstance(v, bool) else str(v) for v in field.enum_values
-        ]
-        return "|".join(names)
-    return _union_label(
-        re.sub(r"one of: ('[^']*'(, )?)+(\.\.\.)?", "ENUM", field.type_repr)
-    )
+    values = field.enum_values
+    if values is None or len(values) > _MAX_ENUM:
+        return _label(field.prop)
+    arms = field.prop.get("anyOf", [])
+    scalars = [_SCALARS[a["type"]] for a in arms if a.get("type") in _SCALARS]
+    members = [str(v).lower() if isinstance(v, bool) else str(v) for v in values]
+    return "|".join([*scalars, *members])
 
 
-def _default(field: Any) -> str:
-    d = field.default_repr
-    return "" if d in (None, "None", "{}", "[]", "null") else str(d).strip('"')
+def _default(field: _Field) -> str:
+    d = field.prop.get("default")
+    if isinstance(d, bool):
+        return str(d).lower()
+    return "" if d in (None, {}, []) else str(d)
 
 
 _MAX_SHAPE_KEYS = 8
 
 
-def _opens(field: Any) -> bool:
+def _opens(field: _Field) -> bool:
     return field.name != "font" and not any(
-        n.endswith("ChartMarksStylePatch") for n in field.nested_models
+        n.endswith("ChartMarksStyle") for n in _nested_names(field)
     )
 
 
-def _shape(field: Any, depth: int) -> str | None:
+def _shape(field: _Field, depth: int) -> str | None:
     """A mapping field's keys as `{a, b: {c, d}}`, a nested mapping opened `depth` more levels.
 
     None when the field is not a mapping of one model or that model has more
@@ -210,10 +268,10 @@ def _shape(field: Any, depth: int) -> str | None:
     `font` stays `{}`: the same typography keys repeat in every slot. One chart
     type's nested marks stay `{}`: an entry such as `layers[]` stands for every type.
     """
-    nested = [n for n in field.nested_models if not n.endswith("Ref")]
+    nested = _nested_names(field)
     if len(nested) != 1 or "mapping" not in _type_label(field).split("|"):
         return None
-    fields = _schema().models[nested[0]].fields
+    fields = _model(nested[0]).fields
     if len(fields) > _MAX_SHAPE_KEYS:
         return None
     inner = [
@@ -225,7 +283,7 @@ def _shape(field: Any, depth: int) -> str | None:
     return "{" + ", ".join(inner) + "}"
 
 
-def _line(field: Any, where: str, *, full: bool) -> str:
+def _line(field: _Field, where: str, *, full: bool) -> str:
     typ = _type_label(field)
     if shape := _shape(field, 1):
         typ = typ.replace("mapping", shape, 1)
@@ -244,6 +302,166 @@ def _line(field: Any, where: str, *, full: bool) -> str:
 
 
 # --- generated blocks ----------------------------------------------------------
+
+
+# Chart shapes the world names that dbt Charts draws by composing existing fields
+# rather than by a `type:` tag. The value spells the recipe out: an author who
+# looked for the noun and did not find it gets no help from a bare pointer to the
+# docs. No noun here may be a `type:` tag
+# (tests/ai/skills/test_gen_skill_pages.py).
+_CHART_SHAPE_RECIPES = {
+    "streamgraph": "type: area with color: and style.stack: center",
+    "stacked_area": "type: area with color: and style.stack: zero",
+    "stacked_bar": "type: bar with color: and style.stack: zero",
+    "grouped_bar": "type: bar with color: and style.stack: none",
+    "clustered_bar": "type: bar with color: and style.stack: none",
+    "horizontal_bar": "type: bar with style.orientation: horizontal",
+    "column": "type: bar with style.orientation: vertical",
+    "100% stacked": "type: bar or type: area with color: and style.stack: normalize",
+    "percent_stacked_bar": "type: bar with color: and style.stack: normalize",
+    "normalized_bar": "type: bar with color: and style.stack: normalize",
+    "small_multiples": "multiples.rows: <column> (or multiples.columns:) on a cartesian chart",
+    "trellis": "multiples.rows: <column> (or multiples.columns:) on a cartesian chart",
+    "faceted": "multiples.rows: <column> (or multiples.columns:) on a cartesian chart",
+    "dual_axis": (
+        "layers: on a cartesian chart, with axis_y.position: right on the "
+        "added layer for its own y-axis"
+    ),
+    "combo": (
+        "layers: on a cartesian chart, with axis_y.position: right on the "
+        "added layer for its own y-axis"
+    ),
+    "bar_and_line": (
+        "layers: on a cartesian chart, with axis_y.position: right on the "
+        "added layer for its own y-axis"
+    ),
+    # The _column nouns promise a vertical layout, which orientation inference
+    # doesn't guarantee for a categorical x — style.orientation: vertical is
+    # explicit here, unlike the plain _bar recipes above.
+    "stacked_column": "type: bar with style.orientation: vertical, color:, and style.stack: zero",
+    "grouped_column": "type: bar with style.orientation: vertical, color:, and style.stack: none",
+    "clustered_column": "type: bar with style.orientation: vertical, color:, and style.stack: none",
+    "row_chart": "type: bar with style.orientation: horizontal",
+    "vertical_bar": "type: bar with style.orientation: vertical",
+    "stream_chart": "type: area with color: and style.stack: center",
+    # Shapes composed from a base plus a `layers:` entry, or from one family
+    # pointed at an unusual column. Measured by rendering each recipe and
+    # looking at it, not by reasoning about whether it ought to work.
+    "lollipop": (
+        "type: bar with style.marks.bar.band_width thinned to a stem, plus a "
+        "layers: scatter on the same y (style.marks.bar.size, a fixed pixel width, "
+        "thins the bar too and wins over band_width)"
+    ),
+    "bullet": (
+        "type: bar with style.stack: zero, style.series_order: data and color: "
+        "on the qualitative range column — one row per (category, band) — plus "
+        "a layers: bar on the value and a layers: line on the target, both "
+        "reading their own one-row-per-category source via layers[].query "
+        "(sharing the ranges' rows multiplies each by the band count). Thin "
+        "the value bar with style.marks.bar.band_width so the ranges stay "
+        "visible, give the target style.marks.line.curve: step with "
+        "connect: false for the goal tick, and set style.orientation: vertical"
+    ),
+    "slope": (
+        "type: line with a two-category x and color: on the series column "
+        "(year-shaped x values resolve to a continuous temporal scale, which "
+        "fills in the span between the pair)"
+    ),
+    "bump": (
+        "type: line on a rank column with color: on the series column (the data "
+        "is entity x period x rank, so without it the rows collide on the "
+        "period key) and a descending style.axis_y.scale.continuous.domain "
+        "(e.g. [6, 1]) so rank 1 is on top"
+    ),
+    "dot_plot": (
+        "type: scatter with a categorical x and a measure y; for several dots "
+        "per category use long-format rows with color: on the series column "
+        "rather than layers:, which keeps the shape rotatable"
+    ),
+    "cleveland_dot_plot": (
+        "type: scatter with a categorical x and a measure y; for several dots "
+        "per category use long-format rows with color: on the series column "
+        "rather than layers:, which keeps the shape rotatable"
+    ),
+    "dumbbell": (
+        "type: bar with y_start for one end and y for the other, thinned to a "
+        "stem with style.marks.bar.band_width (0.03), plus a layers: scatter "
+        "on each end. The y dot wears the stem's legend color, so paint only "
+        "the y_start dot, with layers[].style.marks.point.color"
+    ),
+    "barbell": (
+        "type: bar with y_start for one end and y for the other, thinned to a "
+        "stem with style.marks.bar.band_width (0.03), plus a layers: scatter "
+        "on each end. The y dot wears the stem's legend color, so paint only "
+        "the y_start dot, with layers[].style.marks.point.color"
+    ),
+    "connected_dot_plot": (
+        "type: bar with y_start for one end and y for the other, thinned to a "
+        "stem with style.marks.bar.band_width (0.03), plus a layers: scatter "
+        "on each end. The y dot wears the stem's legend color, so paint only "
+        "the y_start dot, with layers[].style.marks.point.color"
+    ),
+    "ranged_dot": (
+        "type: bar with y_start for the low end, drawn as a pale interval "
+        "(color: from style.color.categorical.palette), plus a layers: "
+        "scatter on the point estimate"
+    ),
+    "floating_bar": "type: bar with y_start, so the bar runs from y_start to y instead of from zero",
+    "range_bar": "type: bar with y_start, so the bar runs from y_start to y instead of from zero",
+    "waterfall": (
+        "type: bar with y_start and y from a running total the query "
+        "computes over one row per step (SUM(delta) OVER (ORDER BY ord) - "
+        "delta and SUM(delta) OVER (ORDER BY ord), ord unique per step; the "
+        "opening and closing totals are rows starting at 0), color: on the "
+        "query's own direction column pinned with board category_colors, "
+        "style.overlap: full so each step's bar fills its band instead of "
+        "splitting into a grouped slot, and style.orientation: vertical"
+    ),
+    "bridge_chart": (
+        "type: bar with y_start and y from a running total the query "
+        "computes over one row per step (SUM(delta) OVER (ORDER BY ord) - "
+        "delta and SUM(delta) OVER (ORDER BY ord), ord unique per step; the "
+        "opening and closing totals are rows starting at 0), color: on the "
+        "query's own direction column pinned with board category_colors, "
+        "style.overlap: full so each step's bar fills its band instead of "
+        "splitting into a grouped slot, and style.orientation: vertical"
+    ),
+    "candlestick": (
+        "type: bar with y_start: low and y: high as a thin wick, plus a "
+        "layers: bar with y_start: open and y: close as the body. Same-color "
+        "convention: color: on the query's session column on both the base "
+        "bar and the body layer, with style.marks.bar.border.width: 0 to drop "
+        "the knockout outline and border.radius: 0 for square candles. "
+        "Ink-outline convention: no color: on the base "
+        "bar (an ink palette slot), color: on the body layer alone, and "
+        "style.marks.bar.border in ink"
+    ),
+    "ohlc": (
+        "type: bar with y_start: low and y: high as a thin wick, plus a "
+        "layers: bar with y_start: open and y: close as the body. Same-color "
+        "convention: color: on the query's session column on both the base "
+        "bar and the body layer, with style.marks.bar.border.width: 0 to drop "
+        "the knockout outline and border.radius: 0 for square candles. "
+        "Ink-outline convention: no color: on the base "
+        "bar (an ink palette slot), color: on the body layer alone, and "
+        "style.marks.bar.border in ink"
+    ),
+    "stock_chart": (
+        "type: bar with y_start: low and y: high as a thin wick, plus a "
+        "layers: bar with y_start: open and y: close as the body. Same-color "
+        "convention: color: on the query's session column on both the base "
+        "bar and the body layer, with style.marks.bar.border.width: 0 to drop "
+        "the knockout outline and border.radius: 0 for square candles. "
+        "Ink-outline convention: no color: on the base "
+        "bar (an ink palette slot), color: on the body layer alone, and "
+        "style.marks.bar.border in ink"
+    ),
+    "gantt": (
+        "type: bar with a date y and a date y_start, style.orientation: "
+        "horizontal so time runs left to right, keeping the query's row "
+        "order rather than the usual value-descending default"
+    ),
+}
 
 
 class Generator:
@@ -322,6 +540,18 @@ class Generator:
             out.append(f"Also exist: {names}.")
         return self._wrap("\n".join(out))
 
+    def rules(self, name: str) -> str:
+        """Cross-field rules a model declares, as the engine states them."""
+        spec = self.cfg["rules"][name]
+        stated = board_grammar()["rules"][spec["model"]]
+        for part in spec["only"]:
+            if not any(part in rule for rule in stated):
+                raise KeyError(
+                    f"rules.{name}: no {spec['model']} rule contains {part!r}"
+                )
+        picked = [r for r in stated if any(part in r for part in spec["only"])]
+        return self._wrap("\n".join(f"- {rule.rstrip('.')}." for rule in picked))
+
     def key(self, path: str) -> str:
         """One key named in prose (`chart:bar.style.axis_y.title.visible`), as its
         YAML path; its last step must be a field of the model the rest reaches."""
@@ -344,15 +574,14 @@ class Generator:
 
     def chart_types(self) -> str:
         """Per chart type: the shared keys it takes, then its own keys in full."""
-        schema = _schema()
-        variants = schema.models["AuthoredChart"].union.variants
+        variants = board_grammar()["chart_models"]
         shared = set(self.cfg["objects"]["chart_common"]["keys"])
         out = []
         for entry in self.cfg["chart_types"]:
             tag, keys = entry["type"], entry.get("keys", [])
             if tag not in variants:
                 raise KeyError(f"chart_types: no chart type {tag!r}")
-            model = schema.models[variants[tag]]
+            model = _model(variants[tag])
             where = f"chart_types.{tag}"
             for k in keys:
                 _field(model, k, where)
@@ -381,7 +610,7 @@ class Generator:
     def positional(self) -> str:
         """The channels a chart naming none binds its query's columns to, per family and
         column count, from the binder's own table."""
-        from dbt_charts.core.compile.resolve.chart.positional import POSITIONAL_CHANNELS
+        from dbt_charts.core.query.positional import POSITIONAL_CHANNELS
 
         groups: dict[tuple[tuple[int, tuple[str, ...]], ...], list[str]] = {}
         for family, by_count in POSITIONAL_CHANNELS.items():
@@ -396,11 +625,10 @@ class Generator:
 
     def query_types(self) -> str:
         """Query kinds beyond SQL: each variant's `type` and its model's own summary."""
-        schema = _schema()
         kinds: dict[str, list[str]] = {}
-        for cls in schema.models["AuthoredQuery"].union.variants.values():
-            model = schema.models[cls]
-            tag = _field(model, "type", cls).enum_values[0]
+        for cls in _variants("Query"):
+            model = _model(cls)
+            tag = _only_tag(model)
             if tag != "sql":
                 kinds.setdefault(tag, []).append(
                     _first_sentence(model.doc).rstrip(".").lower()
@@ -410,20 +638,12 @@ class Generator:
 
     def layer_types(self) -> str:
         """The mark types a chart `layers:` entry can take, from its layer models."""
-        schema = _schema()
-        field = _field(schema.models["BarChart"], "layers", "layer_types")
-        tags = [
-            _field(schema.models[n], "type", n).enum_values[0]
-            for n in _nested_models(field)
-        ]
+        field = _field(_model("BarChart"), "layers", "layer_types")
+        tags = [_only_tag(_model(n)) for n in _nested_models(field)]
         return self._wrap(_names(tags))
 
     def _recipes(self) -> dict[str, list[str]]:
         """Allowlisted recipe text to every noun that names it, in allowlist order."""
-        from dbt_charts.core.compile.parse.yaml_error_formatter import (
-            _CHART_SHAPE_RECIPES,
-        )
-
         nouns: dict[str, list[str]] = {}
         for noun, recipe in _CHART_SHAPE_RECIPES.items():
             nouns.setdefault(recipe, []).append(noun.replace("_", " "))
@@ -449,18 +669,6 @@ class Generator:
             for recipe, nouns in self._recipes().items()
         ]
         return self._wrap("\n".join(lines))
-
-    def rules(self, name: str) -> str:
-        """Cross-field rules a model declares, as the validator states them."""
-        spec = self.cfg["rules"][name]
-        model, _ = _resolve(spec["path"])
-        plain = [c.message for c in model.constraints if "{" not in c.message]
-        wanted = spec["only"]
-        for w in wanted:
-            if not any(w in m for m in plain):
-                raise KeyError(f"rules.{name}: no {model.name} rule contains {w!r}")
-        msgs = [m for m in dict.fromkeys(plain) if any(w in m for w in wanted)]
-        return self._wrap("\n".join(f"- {m}" for m in msgs))
 
     def commands(self) -> str:
         cmds = _cli_commands()
@@ -496,13 +704,17 @@ class Generator:
         """A Jinja query helper: signature, summary and the docs of the listed args."""
         import inspect
 
-        from dbt_charts.core.compile.template import parameterized as p
+        from dbt_charts.core.template import parameterized as p
 
         maker = {
             "filter": p.make_filter_helper,
             "filter_date_range": p.make_filter_date_range_helper,
         }
-        fn = maker[name](_placeholder, None)
+        fn = (
+            p.make_identifier_helper({}, p.get_dialect("duckdb"))
+            if name == "identifier"
+            else maker[name](_placeholder, None)
+        )
         full = inspect.signature(fn, eval_str=True)
         shown = full.replace(
             parameters=[
@@ -510,6 +722,9 @@ class Generator:
             ]
         )
         sig = re.sub(r" -> .*", "", str(shown).replace("*, ", ""))
+        if any(q.kind is q.VAR_POSITIONAL for q in shown.parameters.values()):
+            # The helper checks its own arity, to raise a coded error: show what it takes.
+            sig = f"({', '.join(self.cfg['helpers'][name])})"
         doc = inspect.getdoc(fn) or ""
         summary = doc.splitlines()[0].rstrip(".")
         args = dict(re.findall(r"^\s{4}(\w+): (.+(?:\n\s{8}.+)*)", doc, re.M))
@@ -523,7 +738,7 @@ class Generator:
 
     def formats(self) -> str:
         """Each format name beside what the engine prints for a sample value."""
-        from dbt_charts.core.compile.format_value import format_value
+        from dbt_charts.core.format_value import format_value
 
         out = []
         for group in self.cfg["formats"]:
@@ -569,11 +784,11 @@ class Generator:
 
     def palettes(self, family: str) -> str:
         """Palette names of one family; a `-dark` twin is folded into its base name."""
-        from dbt_charts.core.compile.models.palette import (
+        from dbt_charts.core.models.palette import (
             PALETTE_WARN_RECOMMENDATIONS,
             build_palette_index,
         )
-        from dbt_charts.core.compile.models.schema_names import _DEFAULTS_DIR
+        from dbt_charts.core.models.schema_names import _DEFAULTS_DIR
 
         index = build_palette_index(_DEFAULTS_DIR / "palettes")
         # Warned palettes draw but are never recommended, so agents aren't offered them.
@@ -610,14 +825,14 @@ class Generator:
         return ", ".join(f"`{part}`" for part in parts)
 
     def data_extensions(self) -> str:
-        from dbt_charts.core.compile.file_refs import INLINE_FILE_SOURCE_SUFFIXES
+        from dbt_charts.core.file_refs import INLINE_FILE_SOURCE_SUFFIXES
 
         return self._wrap(", ".join(f"`{e}`" for e in INLINE_FILE_SOURCE_SUFFIXES))
 
     def source_types(self) -> str:
         from typing import get_args
 
-        from dbt_charts.core.compile.models.source import SourceConfig
+        from dbt_charts.core.sources.models import SourceConfig
 
         wanted = self.cfg["source_types"]
         have = {
@@ -649,8 +864,8 @@ def _theme_value(root: Any, name: str, path: tuple[str, ...]) -> str:
 
 def _palette(name: str) -> dict[str, Any]:
     """A palette file with its `extends` parent's colors and aliases merged underneath."""
-    from dbt_charts.core.compile.models.palette import build_palette_index
-    from dbt_charts.core.compile.models.schema_names import _DEFAULTS_DIR
+    from dbt_charts.core.models.palette import build_palette_index
+    from dbt_charts.core.models.schema_names import _DEFAULTS_DIR
 
     entry = build_palette_index(_DEFAULTS_DIR / "palettes")[name]
     data = yaml.safe_load(entry["path"].read_text())
@@ -663,18 +878,26 @@ def _palette(name: str) -> dict[str, Any]:
     return data
 
 
+def _scaffold_hex(token: str, chrome: str) -> str:
+    """A theme color token (`dbt-grays.white`, `chrome[12]`, `#FEFCF9`) as hex."""
+    if token.startswith("#"):
+        return token
+    step = re.fullmatch(r"([\w-]+)\[(\d+)\]", token)
+    name, key = step.groups() if step else token.split(".")
+    data = _palette(chrome if name == "chrome" else name)
+    aliases = data.get("aliases") or {}
+    value = aliases[key] if key in aliases else data["colors"][int(key) - 1]
+    while not value.startswith("#"):
+        value = aliases[value]
+    return value
+
+
 def _canvas_word(token: str, chrome: str) -> str:
     """`dark`, `cream` or `white` for a theme's canvas color token.
 
     ``chrome`` is the scaffold palette the theme binds to the ``chrome`` role.
     """
-    from dbt_charts.core.compile.resolve.style.palette import color, color_from_theme
-
-    resolved = (
-        color_from_theme(token, palettes={"chrome": chrome})
-        if token.startswith("chrome")
-        else color(token)
-    )
+    resolved = _scaffold_hex(token, chrome)
     hexcolor = resolved.lstrip("#")
     r, g, b = (int(hexcolor[k : k + 2], 16) / 255 for k in (0, 2, 4))
     if 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5:

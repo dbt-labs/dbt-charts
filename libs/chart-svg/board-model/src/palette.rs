@@ -1,9 +1,9 @@
 //! The shipped palettes and the color-token grammar over them: `palette.slot`, `role[N]`,
-//! `role.alias`, a bare theme role, and a trailing variant, as `compile/resolve/style/palette.py`'s
-//! `color` and `color_from_theme` resolve them. The catalog is the package's palette YAML, compiled
+//! `role.alias`, a bare theme role, and a trailing variant, as Python's
+//! `color` and `color_from_theme` resolved them. The catalog is the package's palette YAML, compiled
 //! in (`build.rs`); an unknown palette, role, alias or stop is an error naming it. Palette
-//! references (`:N`, `_r`, a role, a variant) resolve as `compile/resolve/style/palette.py` does,
-//! checked by `tests/test_board_model_palette_fixture.py`.
+//! references (`:N`, `_r`, a role, a variant) resolve as Python's did,
+//! checked by `tests/it/palette.rs` over `tests/fixtures/palette_tokens.json`.
 
 use crate::names::{HARD_FAIL_PALETTE_NAMES, WARNED_RECOMMENDATIONS};
 use indexmap::IndexMap;
@@ -200,7 +200,7 @@ fn parse(family: &'static str, text: &str) -> Result<(String, Raw), PaletteError
     if !shadowed.is_empty() {
         return err(format!("palette '{name}' declares numeric alias(es) [{}] inside its own stops 1-{stops}; declare only stops outside them.", shadowed.join(", ")));
     }
-    // `_load_spine_raw`: the four variant words are reserved on a categorical palette's own aliases.
+    // The four variant words are reserved on a categorical palette's own aliases.
     if let Some(alias) = family
         .eq("categorical")
         .then(|| {
@@ -349,7 +349,7 @@ fn line_style_of(name: &str, item: &Node) -> Result<LineStyle, PaletteError> {
     })
 }
 
-/// `Palette._pattern_shape`: the `kind`, `motifs`, `ladder`, `ramp` and `steps` of a pattern palette file, which must agree.
+/// The `kind`, `motifs`, `ladder`, `ramp` and `steps` of a pattern palette file, which must agree.
 fn pattern_of(
     name: &str,
     map: &IndexMap<String, yaml::Entry>,
@@ -497,7 +497,7 @@ fn spine(name: &str) -> Result<&'static Spine, PaletteError> {
 }
 
 /// Every alias of tone palette `name` (`solid`, `bg`, ...) as its color, in the palette's own order
-/// (`tone_colors`, `compile/resolve/style/palette.py`).
+/// (Python's `tone_colors`).
 pub fn tone_colors(name: &str) -> Result<IndexMap<String, String>, PaletteError> {
     let sp = spine(name)?;
     if sp.family != "tone" {
@@ -934,7 +934,7 @@ pub fn color_from_theme(token: &str, theme: &ThemeColors) -> Result<String, Pale
 }
 
 /// What a token resolves to wherever the theme's palette context applies: a direct
-/// `palette.slot` address first, then the role-indirected forms, as `_resolve_one_color_token`.
+/// `palette.slot` address first, then the role-indirected forms.
 pub fn resolve_token(token: &str, theme: &ThemeColors) -> Result<String, PaletteError> {
     // A token whose head names no shipped palette (no dot at all, or `role.slot`) is no `palette.slot` address: the direct
     // read can only fail, and its message, a did-you-mean over every palette, is never used.
@@ -1109,7 +1109,7 @@ fn reference(authored: &str) -> Result<Reference, PaletteError> {
         .map_err(|unresolved| PaletteError(unresolved.raised(authored).message))
 }
 
-/// `_unknown_palette_message`: the retirement hint for a retired spelling of `authored`, else the shipped palette `name`
+/// The retirement hint for a retired spelling of `authored`, else the shipped palette `name`
 /// is closest to.
 pub fn unknown_palette_message(name: &str, authored: &str) -> String {
     if let Some(now) = diagnostic::hints::respell_retired_variant(authored) {
@@ -1155,7 +1155,7 @@ pub fn palette_list(authored: &str) -> Result<Vec<String>, PaletteError> {
 /// What `palette()` raises for a palette that is no list of color stops, or `None`.
 fn not_stops(name: &str, family: &str) -> Option<Raised> {
     match family {
-        "tone" => Some(raised("ToneAsPaletteError", format!("'{name}' is a tone palette. Use color('{name}.solid') etc., not palette()."))),
+        "tone" => Some(raised("ToneAsPaletteError", format!("'{name}' is a tone palette. Write a slot such as {name}.solid as a color, not as a palette name."))),
         "pattern" => Some(raised("PatternAsPaletteError", format!("'{name}' is a pattern palette: it names fill patterns, not color stops. Set it as `style.pattern.palette`."))),
         "line" => Some(raised("LineAsPaletteError", format!("'{name}' is a line palette: it names stroke styles, not color stops. Set it as the `palettes.line_category` role."))),
         _ => None,
@@ -1229,8 +1229,9 @@ fn variants_on_continuous(name: &str, variants: &[&str]) -> Raised {
 }
 
 /// `resolve_named_palette(name, surface="table", text_color=..., canvas_tone=...)`: a sequential or diverging palette carved to the
-/// stops whose fill holds `text_color` at WCAG AA (`_table_surface_seq` and `_table_surface_div`), on a dark canvas the
-/// palette's `-dark` twin when it has one. `Err` is the exception `palette()` raises, as `Class: message`.
+/// stops whose fill holds `text_color` at WCAG AA (see [`carve_sequential`] and
+/// [`carve_diverging`]), on a dark canvas the palette's `-dark` twin when it has one. `Err` is the
+/// exception `palette()` raises, as `Class: message`.
 pub fn table_palette_list(
     authored: &str,
     text_color: &str,
@@ -1304,7 +1305,7 @@ pub fn table_palette_list(
 /// WCAG AA, the contrast `_WCAG_TABLE_MIN` asks of a cell's text on its fill.
 const WCAG_TABLE_MIN: f64 = 4.5;
 
-/// `_interpolate_oklch_at_t`: the OKLCH spine at `t`, hue by the shortest arc.
+/// The OKLCH spine at `t`, hue by the shortest arc.
 fn oklch_at(spine: &[(f64, f64, f64)], t: f64) -> Result<String, Raised> {
     let n = spine.len();
     let segment = t * n.saturating_sub(1) as f64;
@@ -1329,7 +1330,7 @@ fn contrast_at(spine: &[(f64, f64, f64)], t: f64, text: &str) -> Result<f64, Rai
     color::wcag_contrast(text, &oklch_at(spine, t)?).map_err(|e| raised("ValueError", e))
 }
 
-/// `_wcag_boundary_t`: the last `t` that holds the text, searched from a passing `t_pass` toward a failing `t_fail`.
+/// The last `t` that holds the text, searched from a passing `t_pass` toward a failing `t_fail`.
 fn boundary(
     spine: &[(f64, f64, f64)],
     (mut t_pass, mut t_fail): (f64, f64),
@@ -1346,7 +1347,7 @@ fn boundary(
     Ok(t_pass)
 }
 
-/// `_table_surface_seq`: the sub-range of the spine that holds `text`, anchored on its better end, `steps` stops.
+/// The sub-range of the spine that holds `text`, anchored on its better end, `steps` stops.
 fn carve_sequential(
     spine: &[(f64, f64, f64)],
     steps: usize,
@@ -1391,8 +1392,8 @@ fn carve_sequential(
         .collect()
 }
 
-/// `_table_surface_div`: each arm of the spine truncated toward its pole until the fill no longer holds `text`, anchored on the
-/// midpoint, which must hold it; an even `steps` flanks the midpoint and leaves it out.
+/// Each arm of the spine truncated toward its pole until the fill no longer holds `text`, anchored
+/// on the midpoint, which must hold it; an even `steps` flanks the midpoint and leaves it out.
 fn carve_diverging(
     spine: &[(f64, f64, f64)],
     steps: usize,
@@ -1740,7 +1741,7 @@ pub mod hook {
     }
 
     /// As [`resolve_binding`] for a color field, where a bare word that is neither a token, a theme
-    /// role nor a CSS color name is refused (`_unknown_color_name`).
+    /// role nor a CSS color name is refused.
     pub fn resolve(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
         let resolved = resolve_binding(ctx, s)?;
         if resolved.is_none() && ctx.canvas.is_none() && color::is_unknown_color_name(s) {
@@ -1778,8 +1779,9 @@ pub mod hook {
         resolve(ctx, s)
     }
 
-    /// As [`resolve_binding`], for a field that may name a query column or holds free text (production's walk
-    /// reads every string of a style): a bare word there is the column or the text, never a role.
+    /// As [`resolve_binding`], for a field that may name a query column or holds free text (the
+    /// walk reads every string of a style): a bare word there is the column or the text, never a
+    /// role.
     pub fn resolve_column(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
         if s == "theme.background" || ctx.canvas.is_some() {
             return Ok(ctx.canvas.clone().filter(|_| s == "theme.background"));
@@ -2094,7 +2096,7 @@ pub mod hook {
 mod line_palette_tests {
     use super::*;
 
-    /// Every line palette body Python's `Palette` refuses (`dump_lines`, `tests/test_board_model_palette_fixture.py`) is refused here
+    /// Every line palette body Python's `Palette` refused (recorded in `tests/fixtures/line_palettes.json`) is refused here
     /// with its message.
     #[test]
     fn a_line_palette_file_python_refuses_is_refused_with_its_message() -> Result<(), String> {
@@ -2119,6 +2121,21 @@ mod line_palette_tests {
             assert_eq!(error.0, field("msg")?, "{label}");
         }
         assert!(parse("line", "name: probe\nkind: line\nstyles:\n  - width: 1\n").is_ok());
+        Ok(())
+    }
+
+    /// A categorical palette file whose own alias reuses a numbered stop inside its ladder, or one of the four variant words, is
+    /// refused when it loads: the first would silently redefine that stop and the second collides with the variant segment.
+    #[test]
+    fn a_categorical_palette_alias_may_not_shadow_a_stop_or_name_a_variant() -> Result<(), String> {
+        let body = |aliases: &str| format!("name: probe\ncolors: ['#111111', '#222222', '#333333', '#444444']\naliases:\n{aliases}");
+        let shadowed = parse("categorical", &body("  '3': '#abcdef'\n")).err().ok_or("a numeric alias inside the ladder is refused")?;
+        assert!(shadowed.0.contains("numeric alias(es) ['3']") && shadowed.0.contains("stops 1-4"), "{}", shadowed.0);
+        for word in ["dark", "pale"] {
+            let collides = parse("categorical", &body(&format!("  {word}: 2\n"))).err().ok_or("a variant word alias is refused")?;
+            assert!(collides.0.contains(&format!("alias '{word}' collides with the variant segment")), "{}", collides.0);
+        }
+        assert!(parse("categorical", &body("  '7': '#abcdef'\n  ink: 2\n")).is_ok());
         Ok(())
     }
 }

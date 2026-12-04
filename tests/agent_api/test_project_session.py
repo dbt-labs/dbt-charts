@@ -17,9 +17,8 @@ from dbt_charts.agent_api import (
 from dbt_charts.agent_api.migrate import MigrateSummary
 from dbt_charts.agent_api.query import BoardQueryLookupResult
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core import board as _core_dashboard_module
-from dbt_charts.core.compile import config as config_module
-from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core import board as _core_dashboard_module, config as config_module
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.env import (
     ExecEnv,
@@ -454,7 +453,7 @@ def test_project_injected_registry_refresh_skips_registry_rebuild_but_clears_cac
         "warnings:\n  ignore:\n    - WARN-REAGGREGATION\n"
     )
 
-    from dbt_charts.core.compile.config import (
+    from dbt_charts.core.config import (
         get_project_warnings_ignore as real_warnings_loader,
         load_project_sources as real_sources_loader,
     )

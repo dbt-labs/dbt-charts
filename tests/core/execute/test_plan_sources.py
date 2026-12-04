@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import load_project_sources
+from dbt_charts.core.config import load_project_sources
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.plan_sources import list_sql_sources, resolve_source_config

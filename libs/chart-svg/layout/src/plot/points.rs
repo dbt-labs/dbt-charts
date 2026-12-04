@@ -1,5 +1,5 @@
 //! A point layer's marks in plot-local coordinates: one Vega symbol per datum, each in its own
-//! symbol mark group as production paints it (`scatter/layout.rs`: `point_glyph`, `mark_group`).
+//! symbol mark group (`scatter/layout.rs`: `point_glyph`, `mark_group`).
 //! Bind draws points as one Vega symbol per datum (the point mark's authored one, or its shape channel's)
 //! at numbers on linear scales, at instants on a time scale (kept off the plot edge by the layer's
 //! [`edge_pad`]) or at the band centers of a point scale, in an opaque fill or as a ring over the mark's
@@ -163,7 +163,7 @@ pub fn y_overhang(plot: &bound::Plane, panel: Option<usize>, size: Size) -> Resu
 }
 
 /// Each dot of a scatter layer: where it stands along x and how far its ink reaches, its circle and a hollow
-/// one's full ring (`mark_reach`), which production adds to the plot's fit ink.
+/// one's full ring (`mark_reach`), which the plot's fit ink counts.
 fn dot_reaches(plot: &bound::Plane, size: Size) -> Result<Vec<(f64, f64, f64)>, Diagnostic> {
     let mut found = Vec::new();
     for layer in plot.layers() {
@@ -213,7 +213,7 @@ pub(crate) fn named_symbol(name: &str) -> Result<VegaSymbol, Diagnostic> {
 }
 
 /// The datums of `marks`, the plot's layer `layer`, in one panel on a plot of `size`, under the
-/// plot's point mark. `group` is the mark group's name, which production numbers after the rule
+/// plot's point mark. `group` is the mark group's name, which is numbered after the rule
 /// layers drawn before it. [`Plot::new`] holds that every layer's y scale and every datum's
 /// series exist, and that a plot with a point layer carries its point mark.
 pub fn points(plot: &bound::Plane, (layer, panel): (usize, usize), marks: &MarkLayer, datums: &[Datum], size: Size, group: &str) -> Result<Vec<Node>, Diagnostic> {
@@ -258,7 +258,7 @@ pub fn points(plot: &bound::Plane, (layer, panel): (usize, usize), marks: &MarkL
                     .set("stroke", patch.and_then(|patch| patch.color.as_deref()).or(stroke.as_deref()).unwrap_or(&series_hex))
                     .num("stroke-width", stroke_width)
                     .set_if(miter_limit(symbol).is_some(), "stroke-miterlimit", miter_limit(symbol).unwrap_or_default()),
-                // Production prints a filled point's width only when it draws one.
+                // A filled point's width prints only when it draws one.
                 None => {
                     let attrs = Attrs::new().set("fill", patch.and_then(|patch| patch.color.as_deref()).unwrap_or(&series_hex));
                     if stroke_width > 0.0 { attrs.num("stroke-width", stroke_width) } else { attrs }
@@ -303,7 +303,8 @@ pub fn label_inks(plot: &bound::Plane, panel: usize, size: Size, chart: (&FontBo
 
 /// A scatter layer `layer` of `plot`, whose dots stand at their band's center over bars, or at their value on a linear
 /// x, and at their value on the shared y scale, kept on the plot (`scatter_layer_marks`): one `layer_N_marks` group holding every dot of facet panel `panel`, each
-/// in its series' paint, as production's layer painter lays them down, then its captions. On a line's time x `pad` is how far the scale keeps its marks off each edge; elsewhere zero.
+/// in its series' paint, as the layer painter lays them down, then its captions. On a line's time x
+/// `pad` is how far the scale keeps its marks off each edge; elsewhere zero.
 pub fn layer_dots(plot: &bound::Plane, (layer, panel): (usize, usize), size: Size, pad: f64, (book, chart_id): (&FontBook, &str), ground: (&str, &[Node]), clip: Option<(&str, &mut bool)>) -> Result<Vec<Node>, Diagnostic> {
     let (marks, datums) = layer_of(plot, layer, panel)?;
     let Mark::Dots(style) = &marks.mark else {
@@ -352,7 +353,8 @@ pub(crate) fn dot_at(plot: &bound::Plane, y_scale: usize, datum: &Datum, size: S
 }
 
 /// Whether a dot layer's dots keep the place their scale gives them past the plot's edge: on a scale of its own that the plot clip cuts, and
-/// over a scatter base, whose shared scale an authored domain can leave a layer's value past (production clamps neither), and under
+/// over a scatter base, whose shared scale an authored domain can leave a layer's value past
+/// (neither is clamped), and under
 /// a plot clip of the shared scale (`clamp_unless_clipped`).
 fn layer_unclamped(plot: &bound::Plane, y_scale: usize, clipped: bool) -> bool {
     clipped || y_scale >= plot.layer_scales_from() || matches!(plot.layers()[0].mark, Mark::Points { .. })
@@ -366,7 +368,7 @@ pub(crate) fn dot_captions(plot: &bound::Plane, (layer, rows, scale): (usize, us
     let y_scale = plot.y_scale(marks, scale);
     // A caption stands where its dot does: on a scale of its own that the plot clip cuts, past the plot's edge.
     let unclamped = layer_unclamped(plot, y_scale, matches!(&marks.mark, Mark::Dots(style) if style.clip));
-    crate::plot::layer_labels::captions(labels, (rows, datums), |site| {
+    crate::plot::layer_labels::captions(labels, (rows, datums), size.width, |site| {
         let datum = &datums[site.datum];
         let moved = site.x.as_ref().map(|x| Datum { x: x.clone(), ..datum.clone() });
         Ok((dot_at(plot, y_scale, moved.as_ref().unwrap_or(datum), size, pad, unclamped)?, super::lines::caption_color(plot, datum.series)?))

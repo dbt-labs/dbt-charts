@@ -51,7 +51,7 @@ pub fn grammar_stack(mode: &str, values: &[Vec<f64>]) -> Result<Vec<Vec<[f64; 2]
 
 /// The center stack's tallest pile per sign layer, which floats every column to the middle of the
 /// tallest. A chart holding both signs with a corner radius splits into a `>= 0` and a `< 0` layer
-/// (`_layers.py::emit_bar_layer`): each layer is a stack of its own, so each centers on its own tallest
+/// (`emit_bar_layer`): each layer is a stack of its own, so each centers on its own tallest
 /// pile. A facet folds the tallest across its panels by building one over all of them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CenterStack {
@@ -60,7 +60,7 @@ pub struct CenterStack {
 }
 
 impl CenterStack {
-    /// Whether production splits the chart's bars by sign (`sign_layers`): a corner radius over values of both signs.
+    /// Whether the engine splits the chart's bars by sign (`sign_layers`): a corner radius over values of both signs.
     pub fn splits(radius: Option<f64>, values: impl IntoIterator<Item = f64>) -> bool {
         let (mut up, mut down) = (false, false);
         for v in values {
@@ -119,7 +119,7 @@ pub fn share_entry(span: [f64; 2]) -> Result<Option<TooltipEntry>, Diagnostic> {
 /// A bound stack: the series of one stacked chart piled over its columns (a bar's categories, an area's
 /// x values). The one law bar and area both read, so no family re-derives an offset, a pile or an order.
 ///
-/// Rows of one `(series, column)` cell: the last wins the segment (production's `data_map` insert), while
+/// Rows of one `(series, column)` cell: the last wins the segment (the engine's `data_map` insert), while
 /// every row adds to the column's totals (`category_totals`) and to the center stack's piles.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stack {
@@ -169,7 +169,7 @@ impl Stack {
     /// A `center` stack floated on each group of columns' own tallest pile, not the tallest of all of them: Vega-Lite
     /// stacks each panel of an area on its own data, while the scale spans them all.
     ///
-    /// A value label still reads the span the stack floated on the tallest of all the groups: production places a faceted
+    /// A value label still reads the span the stack floated on the tallest of all the groups: the engine places a faceted
     /// funnel's labels there while its bars stand on their own panel's.
     pub fn centered_by_group(&mut self, groups: &[std::ops::Range<usize>]) {
         self.label_spans.get_or_insert_with(|| self.spans.clone());
@@ -209,8 +209,8 @@ impl Stack {
         self.totals[column]
     }
 
-    /// The hover's group total (`_stack_group_total`): a `zero` pile's signed sum, absent once any column holds a
-    /// negative (`_wide_negative`), and a `normalize` pile's sum of magnitudes. A `center` pile has none. Cells are
+    /// The hover's group total: a `zero` pile's signed sum, absent once any column holds a
+    /// negative, and a `normalize` pile's sum of magnitudes. A `center` pile has none. Cells are
     /// the drawn ones: a null or missing cell adds nothing.
     pub fn hover_total(&self, column: usize) -> Option<f64> {
         let cells = || self.values.iter().map(|series| series[column]).filter(|v| !v.is_nan());
@@ -241,7 +241,7 @@ impl Stack {
         }
     }
 
-    /// Where a rail names each series, baseline first (`_stacked_midpoints`): the midpoint of its segment in the
+    /// Where a rail names each series, baseline first: the midpoint of its segment in the
     /// last column that carries it, no later than the latest column whose total is at least `RAIL_MEATY_TOTAL` of
     /// the median total, so a final period still filling in does not drag the rail onto it; else in the last column
     /// that carries it at all. `None` for a series with no value anywhere. A thin or zero segment inside a full
@@ -263,13 +263,13 @@ impl Stack {
             .collect()
     }
 
-    /// Every row's value: the numbers the stacked ladder's floor reads (`_resolve_stacked_bar_ticks`).
+    /// Every row's value: the numbers the stacked ladder's floor reads.
     pub fn drawn(&self) -> &[f64] {
         &self.drawn
     }
 }
 
-/// A stacked chart's endpoint-rail cascade range, `_stacked_y_domain` (`endpoint_labels.py`): `[0, max column total]`, or
+/// A stacked chart's endpoint-rail cascade range (`endpoint_labels.py`): `[0, max column total]`, or
 /// `[0, 1]` normalized, whatever domain is authored. The one copy: layout reads it off the bound rail.
 pub fn stacked_cascade_bounds(normalize: bool, max_col_total: f64) -> (f64, f64) {
     (0.0, if normalize { 1.0 } else { max_col_total })
@@ -354,8 +354,8 @@ fn normalized(values: &[Vec<f64>]) -> Vec<Vec<[f64; 2]>> {
 const RAIL_MEATY_TOTAL: f64 = 0.25;
 
 /// Where a rail label anchors on a stacked segment: its midpoint, or the raw zero
-/// stack's midpoint, 0, for a normalized segment with no share (`_stacked_midpoints`:
-/// `mid / col_total if col_total else mid`).
+/// stack's midpoint, 0, for a normalized segment with no share
+/// (`mid / col_total if col_total else mid`).
 pub fn rail_anchor(span: [f64; 2]) -> f64 {
     if span[0].is_nan() {
         0.0
@@ -408,7 +408,7 @@ fn zero_stack(values: &[Vec<f64>]) -> Vec<Vec<[f64; 2]>> {
 }
 
 /// A stacked or grouped chart's series order, baseline-first or first-slot-first — port of
-/// `core/utils.py::sorted_by_series_order`. `value` (the default when
+/// `sorted_by_series_order`. `value` (the default when
 /// `series_order` is unauthored): descending global sum of `y_field`, ties by
 /// name; `alphabetical`: by name; `data`: first encounter of the series cell
 /// in `rows`, a series never encountered ranking last. Any other string
@@ -760,7 +760,7 @@ mod stack_tests {
         vec!["a".into(), "b".into()]
     }
 
-    /// Hand-derived from `grammar_stack` and production's `category_totals` / `stacked_totals_max`.
+    /// Hand-derived from `grammar_stack` and the engine's `category_totals` / `stacked_totals_max`.
     fn stack(cells: &[(usize, usize, f64)], mode: StackMode, center: Option<CenterStack>) -> Stack {
         Stack::new(mode, order(), 2, cells, center).unwrap()
     }

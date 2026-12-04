@@ -33,12 +33,16 @@
 //!   A `<<` whose value is not a mapping or a sequence of mappings, and a
 //!   sequence or mapping used as a key, are `ERR-YAML-SYNTAX` too. Keys equal
 //!   in Python (`1`, `1.0`, `true`) are duplicates.
-//! - not carried (`ERR-ENGINE-REFUSED`, Python accepts them): an explicit tag
+//! - not carried (`ERR-YAML-VALUE-UNSUPPORTED`, Python accepts them): an explicit tag
 //!   (remove the tag), a timestamp key, keys that are one key in JSON
 //!   text but two in Python (`1` and `'1'`) or the reverse (`1` and `1.0`), a
 //!   number JSON cannot hold (an integer beyond 64 bits, `.inf`, `.nan`).
 //!
-//! Only the first error is reported, as Python's loader raises one.
+//! [`patch`] edits authored text in place, keeping its comments and layout, and
+//! [`key_lines`] says where each key of a document sits in its text.
+//!
+//! Only the first error is reported, as Python's loader raises one; except that every unquoted
+//! `: ` value in a board is reported with its quoted line (`colon_typos`).
 
 #![cfg_attr(
     not(test),
@@ -51,16 +55,22 @@
 )]
 
 mod build;
+mod colon_typos;
+pub use colon_typos::{find as colon_typos, ColonTypos};
+mod emit;
 mod errors;
 pub use errors::{requote, UNNAMED_SOURCE};
 mod key;
+mod lines;
 pub mod markdown;
 mod node;
+pub mod patch;
 mod resolve;
 
 use dbt_yaml::StringNode;
 use diagnostic::Diagnostic;
-pub use node::{Entry, KeyKind, Kind, Node, Span, Value};
+pub use lines::{anchored_lines, key_lines};
+pub use node::{Entry, KeyKind, Kind, Node, Seg, Span, Value};
 
 /// Parses one YAML document into a [`Node`] whose root is a mapping.
 pub fn parse_node(text: &str) -> Result<Node, Vec<Diagnostic>> {
@@ -79,7 +89,8 @@ pub fn parse_node(text: &str) -> Result<Node, Vec<Diagnostic>> {
 /// as a Markdown fence, that may hold a bare string. The refusals of [`parse_node`] except those of a
 /// root that is not a mapping.
 pub fn parse_any(text: &str) -> Result<Node, Vec<Diagnostic>> {
-    let tree = StringNode::from_str(text).map_err(|e| vec![load_error(text, &e)])?;
+    let tree = StringNode::from_str(text)
+        .map_err(|e| colon_typos::find(text).map_or_else(|| vec![load_error(text, &e)], |typos| typos.errors))?;
     build::Builder::new(text)
         .node(&tree, 0)
         .map_err(|d| vec![d])

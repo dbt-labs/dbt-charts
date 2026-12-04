@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol
 
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.sources.models import (
     LakeComputeSourceBase,
     ResolvedSourceConfig,
     TrinoSourceConfig,

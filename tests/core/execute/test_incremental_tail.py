@@ -45,18 +45,19 @@ import pytest
 import sqlglot
 import sqlglot.expressions as exp
 
+from dbt_charts._engine import CompileError
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as df_compile
-from dbt_charts.core.compile.models.source import (
-    DbtTargetSourceConfig,
-    DuckDBSourceConfig,
-)
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.cache_backend import CacheHit
 from dbt_charts.core.execute.env import ExecEnv, build_exec_env
+from dbt_charts.core.execute.plan import plan
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.sources.models import (
+    DbtTargetSourceConfig,
+    DuckDBSourceConfig,
+)
 
-from ..._run import Run
+from ..._run import Run, planned
 from ..._scripted_env import ScriptedBackend, backend_of, scripted_env
 
 # ─── helpers ─────────────────────────────────────────────────────────────────
@@ -77,12 +78,24 @@ def _adapter(*datasets: list[dict], dialect: str = "duckdb") -> ExecEnv:
     )
 
 
-def _executor(board_result, adapter: ExecEnv, cache) -> Run:
+def _executor(board: str, adapter: ExecEnv, cache) -> Run:
     return Run(
-        board_result.board,
+        board,
         env=adapter,
         result_cache=cache,
     )
+
+
+def _refusal(board: str) -> str:
+    with pytest.raises(CompileError) as raised:
+        planned(board)
+    return str(raised.value)
+
+
+def _incremental_of(board: str) -> str | None:
+    """The watermark column the plan gives query q."""
+    [found] = plan(Run(board, env=scripted_env(ScriptedBackend())).ctx, ["q"])
+    return found.entry["incremental"]
 
 
 _BOARD_INC = """\
@@ -128,15 +141,14 @@ class TestTailQueryWatermarkFilter:
 
     def test_tail_sql_contains_watermark_and_key(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_INC)
 
         initial = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_INC, _adapter(initial), cache).execute_query("q")
 
         # Second render — should issue a tail-bounded query
         tail = [{"ts": 3, "val": 30}]
         ad2 = _adapter(tail)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(_BOARD_INC, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         call_query = backend_of(ad2).execute.call_args[0][1]
@@ -154,13 +166,12 @@ class TestRenderServesStoredIncrementalRowsAsStored:
         from dbt_charts.core.render import render
 
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_INC)
         initial = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_INC, _adapter(initial), cache).execute_query("q")
 
         adapter = _adapter([{"ts": 3, "val": 30}])
-        executor = _executor(result, adapter, cache)
-        render(result.board, executor.ctx, executor.ledger, format="json")
+        executor = _executor(_BOARD_INC, adapter, cache)
+        render(executor.ctx, executor.ledger, format="json")
 
         backend_of(adapter).execute.assert_not_called()
         assert executor.execute_query("q") == initial
@@ -173,15 +184,14 @@ class TestMergedEqualsFullRefresh:
     """Incremental merge produces the same row set as running the full query."""
 
     def test_incremental_merge_matches_full_refresh(self, tmp_path) -> None:
-        result = df_compile(_BOARD_INC)
         cache_inc = TrivialDuckDBCache(db_path=tmp_path / "inc.duckdb")
 
         initial = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        _executor(result, _adapter(initial), cache_inc).execute_query("q")
+        _executor(_BOARD_INC, _adapter(initial), cache_inc).execute_query("q")
 
         # Tail rows: ts=2 is re-fetched (>= watermark 2), ts=3 is new
         tail = [{"ts": 2, "val": 20}, {"ts": 3, "val": 30}]
-        merged = _executor(result, _adapter(tail), cache_inc).execute_query("q")
+        merged = _executor(_BOARD_INC, _adapter(tail), cache_inc).execute_query("q")
 
         # A fresh full refresh would return all three rows
         all_rows = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}, {"ts": 3, "val": 30}]
@@ -196,15 +206,14 @@ class TestPkDedupDropsSupersededRows:
     merged result keeps the tail (newer) version and drops the prior one."""
 
     def test_dedup_keeps_tail_row_for_restated_key(self, tmp_path) -> None:
-        result = df_compile(_BOARD_INC)
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
 
         initial = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_INC, _adapter(initial), cache).execute_query("q")
 
         # ts=2 is corrected (restated), ts=3 is new
         tail = [{"ts": 2, "val": 99}, {"ts": 3, "val": 30}]
-        merged = _executor(result, _adapter(tail), cache).execute_query("q")
+        merged = _executor(_BOARD_INC, _adapter(tail), cache).execute_query("q")
 
         by_ts = {r["ts"]: r["val"] for r in merged}
         assert by_ts == {1: 10, 2: 99, 3: 30}  # ts=2 has the corrected value
@@ -219,15 +228,14 @@ class TestIncrementalFalseBypassesTailPath:
     any additional adapter call — byte-identical to the non-incremental path."""
 
     def test_false_serves_from_cache_no_tail_call(self, tmp_path) -> None:
-        result = df_compile(_BOARD_NO_INC)
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
 
         rows = [{"ts": 1, "val": 10}]
-        _executor(result, _adapter(rows), cache).execute_query("q")
+        _executor(_BOARD_NO_INC, _adapter(rows), cache).execute_query("q")
 
         # Second render: cache is warm, no adapter call expected
         ad2 = _adapter()  # no results — call would fail
-        data = _executor(result, ad2, cache).execute_query("q")
+        data = _executor(_BOARD_NO_INC, ad2, cache).execute_query("q")
         backend_of(ad2).execute.assert_not_called()
         assert data == rows
 
@@ -275,14 +283,12 @@ rows:
   - c
 """
         rows_v1 = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        result_v1 = df_compile(board_v1)
-        _executor(result_v1, _adapter(rows_v1), cache).execute_query("q")
+        _executor(board_v1, _adapter(rows_v1), cache).execute_query("q")
 
         # Second render with modified SQL — full query must be re-executed
         rows_v2 = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}, {"ts": 3, "val": 30}]
-        result_v2 = df_compile(board_v2)
         ad2 = _adapter(rows_v2)
-        data = _executor(result_v2, ad2, cache).execute_query("q")
+        data = _executor(board_v2, ad2, cache).execute_query("q")
         # Adapter must have been called (not served from cache or incremental)
         backend_of(ad2).execute.assert_called_once()
         assert sorted(data, key=lambda r: r["ts"]) == rows_v2
@@ -313,14 +319,11 @@ charts:
 rows:
   - c
 """
-        result = df_compile(board_yaml)
-        assert not result.success
-        assert any("watermark column" in str(e) for e in result.errors)
+        assert "watermark column" in _refusal(board_yaml)
 
     def test_board_incremental_cascades_to_query(self) -> None:
         """A board-level watermark column applies to a query that sets none."""
-        result = df_compile(_BOARD_INC)
-        assert result.board.queries["q"].incremental == "ts"
+        assert _incremental_of(_BOARD_INC) == "ts"
 
     def test_query_level_incremental_without_board_setting(self) -> None:
         """A query can enable incremental refresh even when its board hasn't."""
@@ -340,9 +343,7 @@ charts:
 rows:
   - c
 """
-        # Should not raise
-        result = df_compile(board_yaml)
-        assert result.board.queries["q"].incremental == "ts"
+        assert _incremental_of(board_yaml) == "ts"
 
     def test_query_level_incremental_overrides_board_with_false(self) -> None:
         """A query can opt out of a board-level incremental column."""
@@ -363,8 +364,7 @@ charts:
 rows:
   - c
 """
-        result = df_compile(board_yaml)
-        assert result.board.queries["q"].incremental is None
+        assert _incremental_of(board_yaml) is None
 
     def test_query_level_incremental_overrides_board_with_other_column(self) -> None:
         """A query can override the board's watermark column with its own."""
@@ -385,8 +385,7 @@ charts:
 rows:
   - c
 """
-        result = df_compile(board_yaml)
-        assert result.board.queries["q"].incremental == "updated_at"
+        assert _incremental_of(board_yaml) == "updated_at"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -419,14 +418,13 @@ class TestDatetimeWatermark:
 
     def test_datetime_key_sql_is_not_python_repr(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_TS_INC)
 
         initial = [{"ts": datetime(2026, 8, 22, 12, 0), "val": 10}]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
 
         tail = [{"ts": datetime(2026, 8, 22, 13, 0), "val": 20}]
         ad2 = _adapter(tail)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(_BOARD_TS_INC, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -436,14 +434,13 @@ class TestDatetimeWatermark:
 
     def test_date_key_sql_is_not_python_repr(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_TS_INC)
 
         initial = [{"ts": date(2026, 8, 22), "val": 10}]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
 
         tail = [{"ts": date(2026, 8, 23), "val": 20}]
         ad2 = _adapter(tail)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(_BOARD_TS_INC, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -463,14 +460,13 @@ class TestDatetimeWatermark:
 
     def test_decimal_key_sql_is_not_python_repr(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_TS_INC)
 
         initial = [{"ts": Decimal("3.5"), "val": 10}]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
 
         tail = [{"ts": Decimal("4.0"), "val": 20}]
         ad2 = _adapter(tail)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(_BOARD_TS_INC, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -480,14 +476,13 @@ class TestDatetimeWatermark:
     def test_string_with_apostrophe_key_is_properly_escaped(self, tmp_path) -> None:
         """A string value with an apostrophe must be SQL-escaped, not repr'd."""
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_TS_INC)
 
         initial = [{"ts": "a'b", "val": 10}]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
 
         tail = [{"ts": "a'c", "val": 20}]
         ad2 = _adapter(tail)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(_BOARD_TS_INC, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -527,18 +522,17 @@ class TestTailUsesResolvedSql:
 
     def test_tail_does_not_contain_jinja_ref(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_QUERY_REF_INC)
 
         # Both base and main are called on first render
         initial_base = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
         initial_main = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
         ad1 = _adapter(initial_base, initial_main)
-        _executor(result, ad1, cache).execute_query("main")
+        _executor(_BOARD_QUERY_REF_INC, ad1, cache).execute_query("main")
 
         tail_main = [{"ts": 3, "val": 30}]
         # On second render, main has a cache hit → tail path; base is not re-executed
         ad2 = _adapter(tail_main)
-        _executor(result, ad2, cache).execute_query("main")
+        _executor(_BOARD_QUERY_REF_INC, ad2, cache).execute_query("main")
 
         backend_of(ad2).execute.assert_called_once()
         sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -570,15 +564,14 @@ rows:
   - c
 """
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(board_yaml)
 
         rows = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        _executor(result, _adapter(rows), cache).execute_query("q")
+        _executor(board_yaml, _adapter(rows), cache).execute_query("q")
 
         # Second render: full refresh (adapter called with original SQL, not tail)
         rows2 = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}, {"ts": 3, "val": 30}]
         ad2 = _adapter(rows2)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(board_yaml, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         # Full refresh SQL must equal the original, not a tail-wrapped one
@@ -603,10 +596,9 @@ rows:
   - c
 """
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(board_yaml)
 
         rows = [{"ts": 1, "running": 10}, {"ts": 2, "running": 30}]
-        _executor(result, _adapter(rows), cache).execute_query("q")
+        _executor(board_yaml, _adapter(rows), cache).execute_query("q")
 
         rows2 = [
             {"ts": 1, "running": 10},
@@ -614,7 +606,7 @@ rows:
             {"ts": 3, "running": 60},
         ]
         ad2 = _adapter(rows2)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(board_yaml, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         call_sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -638,14 +630,13 @@ rows:
   - c
 """
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(board_yaml)
 
         rows = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        _executor(result, _adapter(rows), cache).execute_query("q")
+        _executor(board_yaml, _adapter(rows), cache).execute_query("q")
 
         rows2 = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}, {"ts": 3, "val": 30}]
         ad2 = _adapter(rows2)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(board_yaml, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         call_sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -680,13 +671,12 @@ rows:
         from dbt_charts.core.diagnostics.execution import QueryError
 
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(board_yaml)
 
         rows = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        _executor(result, _adapter(rows), cache).execute_query("q")
+        _executor(board_yaml, _adapter(rows), cache).execute_query("q")
 
         ad2 = _adapter([{"ts": 3, "val": 30}])
-        executor = _executor(result, ad2, cache)
+        executor = _executor(board_yaml, ad2, cache)
         # Every direct call fails afresh: the failure is not recorded, so the
         # unusable watermark is reported each time and the warehouse never runs.
         for _ in range(2):
@@ -721,9 +711,7 @@ rows:
         rows:
           - c
 """
-        result = df_compile(board_yaml)
-        assert result.success
-        assert result.query_registry["q"].incremental is None
+        assert _incremental_of(board_yaml) is None
 
 
 # ─── HIGH-3b: Non-SQL query with incremental: <column> → compile error ───────
@@ -750,9 +738,7 @@ charts:
 rows:
   - c
 """
-        result = df_compile(board_yaml)
-        assert not result.success
-        assert any("only supported for SQL queries" in str(e) for e in result.errors)
+        assert "only supported for SQL queries" in _refusal(board_yaml)
 
 
 # ─── HIGH-4: incremental flag is part of the cache key ───────────────────────
@@ -796,15 +782,13 @@ rows:
   - c
 """
         rows = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        result_inc = df_compile(board_inc)
-        _executor(result_inc, _adapter(rows), cache).execute_query("q")
+        _executor(board_inc, _adapter(rows), cache).execute_query("q")
 
         # Second render with incremental: false — must NOT serve the incremental
         # merged rows from cache; adapter must be called for a fresh read.
         rows2 = [{"ts": 1, "val": 10}]
-        result_no_inc = df_compile(board_no_inc)
         ad2 = _adapter(rows2)
-        data = _executor(result_no_inc, ad2, cache).execute_query("q")
+        data = _executor(board_no_inc, ad2, cache).execute_query("q")
         backend_of(ad2).execute.assert_called_once()
         assert data == rows2
 
@@ -819,20 +803,19 @@ class TestTruncationKeepsNewest:
         from unittest.mock import patch as _patch
 
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_INC)
 
         # First render: rows ts=1..4
         initial = [{"ts": i, "val": i * 10} for i in range(1, 5)]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_INC, _adapter(initial), cache).execute_query("q")
 
         # Second render: tail returns ts=4,5,6 (ts=4 is restated)
         tail = [{"ts": 4, "val": 99}, {"ts": 5, "val": 50}, {"ts": 6, "val": 60}]
         ad2 = _adapter(tail)
         with _patch(
-            "dbt_charts.core.compile.config.resolve_max_rows",
+            "dbt_charts.core.config.resolve_max_rows",
             return_value=5,
         ):
-            merged = _executor(result, ad2, cache).execute_query("q")
+            merged = _executor(_BOARD_INC, ad2, cache).execute_query("q")
 
         # After dedup: ts=1,2,3 (from prior) + ts=4,5,6 (tail) = 6 rows,
         # truncated to 5 newest. Newest = ts=2,3,4,5,6 (ts=1 is dropped).
@@ -850,8 +833,9 @@ class TestByteStoppedTailKeepsItsTruncation:
         from dbt_charts.core.column_types import ColumnType, TypedRows
 
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_INC)
-        _executor(result, _adapter([{"ts": 1, "val": 10}]), cache).execute_query("q")
+        _executor(_BOARD_INC, _adapter([{"ts": 1, "val": 10}]), cache).execute_query(
+            "q"
+        )
 
         stopped = TypedRows(
             ["ts", "val"],
@@ -860,7 +844,7 @@ class TestByteStoppedTailKeepsItsTruncation:
             truncated_reason="max_result_bytes",
         )
         tail_env = _adapter(stopped)
-        run = _executor(result, tail_env, cache)
+        run = _executor(_BOARD_INC, tail_env, cache)
         run.execute_query("q")
 
         tail_sql = backend_of(tail_env).execute.call_args[0][1].sql
@@ -894,15 +878,14 @@ class TestByteStoppedTailKeepsItsTruncation:
 
         env = scripted_env(ScriptedBackend(side_effect=answer))
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_INC)
-        _executor(result, env, cache).execute_query("q")
+        _executor(_BOARD_INC, env, cache).execute_query("q")
 
         warehouse["rows"] = [(3, 30), (2, 20), (1, 10)]
         warehouse["stop_after"] = 1
-        _executor(result, env, cache).execute_query("q")
+        _executor(_BOARD_INC, env, cache).execute_query("q")
 
         warehouse["stop_after"] = None
-        rows = _executor(result, env, cache).execute_query("q")
+        rows = _executor(_BOARD_INC, env, cache).execute_query("q")
         assert sorted(row["ts"] for row in rows) == [1, 2, 3]
 
     def test_a_byte_cut_of_the_merged_set_outranks_the_tails_row_cut(
@@ -916,7 +899,7 @@ class TestByteStoppedTailKeepsItsTruncation:
 
         # Each row serializes to 20 bytes: the merged set of three keeps two.
         monkeypatch.setattr(
-            "dbt_charts.core.compile.config.resolve_max_result_bytes", lambda: 40
+            "dbt_charts.core.config.resolve_max_result_bytes", lambda: 40
         )
         integer = ColumnType(kind="integer")
         tail_rows = [{"ts": 3, "val": 30}, {"ts": 2, "val": 20}]
@@ -975,19 +958,16 @@ class TestFileSourceIncrementalDoesNotIntercept:
             )
         )
         project = FilesystemProject(tmp_path)
-        board = df_compile(
-            yaml.dump(
-                {
-                    "title": "T",
-                    "incremental": "ts",
-                    "queries": {
-                        "q": {"sql": "SELECT ts, val FROM events", "source": "events"}
-                    },
-                    "charts": {"c": {"query": "q", "type": "table"}},
-                }
-            )
-        ).board
-        assert board is not None
+        board = yaml.dump(
+            {
+                "title": "T",
+                "incremental": "ts",
+                "queries": {
+                    "q": {"sql": "SELECT ts, val FROM events", "source": "events"}
+                },
+                "charts": {"c": {"query": "q", "type": "table"}},
+            }
+        )
         result_cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
 
         class _CountingMaterializer(FileSourceMaterializer):
@@ -1038,14 +1018,13 @@ class TestDialectAwareTailPredicate:
         self, tmp_path, dialect_name
     ) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_INC)
 
         initial = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
         ad1 = _adapter(initial, dialect=dialect_name)
-        _executor(result, ad1, cache).execute_query("q")
+        _executor(_BOARD_INC, ad1, cache).execute_query("q")
 
         ad2 = _adapter([{"ts": 3, "val": 30}], dialect=dialect_name)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(_BOARD_INC, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -1087,15 +1066,14 @@ rows:
   - c
 """
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(board_yaml)
 
         rows = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
         ad1 = _adapter(rows, dialect="mssql")
-        _executor(result, ad1, cache).execute_query("q")
+        _executor(board_yaml, ad1, cache).execute_query("q")
 
         rows2 = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}, {"ts": 3, "val": 30}]
         ad2 = _adapter(rows2, dialect="mssql")
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(board_yaml, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         call_sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -1119,14 +1097,13 @@ rows:
   - c
 """
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(board_yaml)
 
         rows = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        _executor(result, _adapter(rows), cache).execute_query("q")
+        _executor(board_yaml, _adapter(rows), cache).execute_query("q")
 
         rows2 = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}, {"ts": 3, "val": 30}]
         ad2 = _adapter(rows2)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(board_yaml, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         call_sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -1148,14 +1125,13 @@ rows:
   - c
 """
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(board_yaml)
 
         rows = [{"n": 100, "ts": 5}]
-        _executor(result, _adapter(rows), cache).execute_query("q")
+        _executor(board_yaml, _adapter(rows), cache).execute_query("q")
 
         rows2 = [{"n": 150, "ts": 9}]
         ad2 = _adapter(rows2)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(board_yaml, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         call_sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -1183,14 +1159,13 @@ rows:
   - c
 """
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(board_yaml)
 
         rows = [{"ts": 1, "val": 10}, {"ts": 2, "val": 20}]
-        _executor(result, _adapter(rows), cache).execute_query("q")
+        _executor(board_yaml, _adapter(rows), cache).execute_query("q")
 
         rows2 = [{"ts": 3, "val": 30}, {"ts": 4, "val": 40}]
         ad2 = _adapter(rows2)
-        _executor(result, ad2, cache).execute_query("q")
+        _executor(board_yaml, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         call_sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -1207,21 +1182,20 @@ class TestDateWatermarkThroughRealCache:
 
     def test_merge_is_correctly_ordered_and_deduped(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_TS_INC)
 
         initial = [
             {"ts": date(2026, 8, 20), "val": 20},
             {"ts": date(2026, 8, 21), "val": 21},
             {"ts": date(2026, 8, 22), "val": 22},
         ]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
 
         # ts=2026-08-21 is restated; 2026-08-23 is new.
         tail = [
             {"ts": date(2026, 8, 21), "val": 210},
             {"ts": date(2026, 8, 23), "val": 23},
         ]
-        merged = _executor(result, _adapter(tail), cache).execute_query("q")
+        merged = _executor(_BOARD_TS_INC, _adapter(tail), cache).execute_query("q")
 
         # Descending by key so head-truncation keeps the newest — no
         # TypeError-suppressed unsorted fallback.
@@ -1248,18 +1222,17 @@ class TestDecimalWatermarkThroughRealCache:
 
     def test_four_renders_do_not_duplicate_the_boundary_row(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_TS_INC)
 
         initial = [
             {"ts": Decimal("100.10"), "val": 1},
             {"ts": Decimal("101.20"), "val": 2},
         ]
-        merged = _executor(result, _adapter(initial), cache).execute_query("q")
+        merged = _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
         assert len(merged) == 2
 
         for _ in range(3):
             tail = [{"ts": Decimal("101.20"), "val": 2}]
-            merged = _executor(result, _adapter(tail), cache).execute_query("q")
+            merged = _executor(_BOARD_TS_INC, _adapter(tail), cache).execute_query("q")
             assert len(merged) == 2, [r["ts"] for r in merged]
 
     def test_large_integral_decimal_watermark_survives_full_precision(
@@ -1269,15 +1242,14 @@ class TestDecimalWatermarkThroughRealCache:
         trip through the cache — a lossy watermark understates MAX(key_col)
         and re-fetches (and re-duplicates) rows already cached."""
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_TS_INC)
 
         big = Decimal("12345678901234567890")
         initial = [{"ts": big, "val": 1}]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
 
         tail = [{"ts": big + 1, "val": 2}]
         ad2 = _adapter(tail)
-        merged = _executor(result, ad2, cache).execute_query("q")
+        merged = _executor(_BOARD_TS_INC, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -1384,40 +1356,38 @@ class TestTemporalKeyThroughStringCoercingCache:
         from dbt_charts.core.diagnostics.execution import QueryError
 
         cache = _StringCoercingStubCache()
-        result = df_compile(_BOARD_TS_INC)
 
         initial = [
             {"ts": datetime(2026, 8, 20, 1, 0), "val": 20},
             {"ts": datetime(2026, 8, 21, 1, 0), "val": 21},
         ]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
 
         tail = [
             {"ts": datetime(2026, 8, 21, 1, 0), "val": 210},
             {"ts": datetime(2026, 8, 22, 1, 0), "val": 22},
         ]
         with pytest.raises(QueryError, match="not.*orderable"):
-            _executor(result, _adapter(tail), cache).execute_query("q")
+            _executor(_BOARD_TS_INC, _adapter(tail), cache).execute_query("q")
 
     def test_date_key_warm_render_raises_on_type_disagreement(self, tmp_path) -> None:
         del tmp_path
         from dbt_charts.core.diagnostics.execution import QueryError
 
         cache = _StringCoercingStubCache()
-        result = df_compile(_BOARD_TS_INC)
 
         initial = [
             {"ts": date(2026, 8, 20), "val": 20},
             {"ts": date(2026, 8, 21), "val": 21},
         ]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
 
         tail = [
             {"ts": date(2026, 8, 21), "val": 210},
             {"ts": date(2026, 8, 22), "val": 22},
         ]
         with pytest.raises(QueryError, match="not.*orderable"):
-            _executor(result, _adapter(tail), cache).execute_query("q")
+            _executor(_BOARD_TS_INC, _adapter(tail), cache).execute_query("q")
 
 
 class TestTzAwareDatetimeWatermark:
@@ -1430,15 +1400,14 @@ class TestTzAwareDatetimeWatermark:
         self, tmp_path
     ) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
-        result = df_compile(_BOARD_TS_INC)
         tz = UTC
 
         initial = [{"ts": datetime(2026, 8, 20, 1, 0, tzinfo=tz), "val": 20}]
-        _executor(result, _adapter(initial), cache).execute_query("q")
+        _executor(_BOARD_TS_INC, _adapter(initial), cache).execute_query("q")
 
         tail = [{"ts": datetime(2026, 8, 22, 1, 0, tzinfo=tz), "val": 22}]
         ad2 = _adapter(tail)
-        merged = _executor(result, ad2, cache).execute_query("q")
+        merged = _executor(_BOARD_TS_INC, ad2, cache).execute_query("q")
 
         backend_of(ad2).execute.assert_called_once()
         sql = backend_of(ad2).execute.call_args[0][1].sql
@@ -1508,13 +1477,11 @@ def _varchar_events_project(tmp_path: Path, initial_values: list[str]):
     )
 
     project = FilesystemProject(tmp_path)
-    compiled = df_compile(_BOARD_TS_INC)
-    assert compiled.board is not None, compiled.errors
     spy = _SqlSpyBackend(DuckDBBackend(data_dir=tmp_path, read_only=True))
     registry = build_exec_env(
         project, profile_type="duckdb", extra_routes={"duckdb": spy}
     )
-    return db_path, compiled, registry, spy
+    return db_path, registry, spy
 
 
 def _insert_event(db_path: Path, value: str, val: int) -> None:
@@ -1556,14 +1523,12 @@ class TestVarcharIncrementalKeySurvivesRealCache:
     def test_four_renders_succeed_with_string_literal_predicate(
         self, tmp_path, initial_values, new_values
     ) -> None:
-        db_path, compiled, registry, spy = _varchar_events_project(
-            tmp_path, initial_values
-        )
+        db_path, registry, spy = _varchar_events_project(tmp_path, initial_values)
         cache = TrivialDuckDBCache(db_path=tmp_path / "cache.duckdb")
 
         def _render() -> list[dict]:
             executor = Run(
-                compiled.board,
+                _BOARD_TS_INC,
                 env=registry,
                 result_cache=cache,
             )
@@ -1607,11 +1572,7 @@ rows:
 """
 
     def test_empty_string_incremental_is_a_compile_error(self) -> None:
-        result = df_compile(self._board(""))
-        assert not result.success
-        assert any("watermark column" in str(e) for e in result.errors)
+        assert "watermark column" in _refusal(self._board(""))
 
     def test_whitespace_incremental_is_a_compile_error(self) -> None:
-        result = df_compile(self._board("  "))
-        assert not result.success
-        assert any("watermark column" in str(e) for e in result.errors)
+        assert "watermark column" in _refusal(self._board("  "))

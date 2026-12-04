@@ -1,4 +1,4 @@
-//! A chart card's chrome, as `chart/rendering.py::_wrap_rendered_chart_svg` lays it around the card's
+//! A chart card's chrome, as laid around the card's
 //! content: the board's drop shadow under the card (`svg_utils.shadow_rect`), the content clipped to
 //! the card's corner radius (`round_clipped`), and the card's border over it (`border_rect`).
 
@@ -15,7 +15,7 @@ pub struct Shadow<'a> {
     pub radius: f64,
 }
 
-/// `primitives.py::parse_box_shadow`: `<x> <y> [<blur>] <color>`, with blur 0 when omitted. The
+/// `parse_box_shadow`: `<x> <y> [<blur>] <color>`, with blur 0 when omitted. The
 /// facet already matched `BOX_SHADOW_PATTERN`, and no color it names starts with a digit.
 fn parts(shadow: &BoxShadow) -> Result<(f64, f64, f64, &str), Diagnostic> {
     let length = |token: &str| token.trim_end_matches("px").parse::<f64>().ok();
@@ -31,7 +31,7 @@ fn parts(shadow: &BoxShadow) -> Result<(f64, f64, f64, &str), Diagnostic> {
     }
 }
 
-/// `svg_utils.format_svg_numeric`: an integer bare, else the float's repr.
+/// An integer bare, else the float's repr.
 pub(crate) fn numeric(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e12 {
         format!("{}", value as i64)

@@ -12,7 +12,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from dbt_charts.core.compile.schema.renderers.yaml_schema_catalog import (
+from dbt_charts.core.diagnostics import REGISTRY
+from dbt_charts.core.schema_catalog import (
     YamlSchemaEntry,
     canonical_schema_bytes,
     compute_current_schema,
@@ -22,7 +23,6 @@ from dbt_charts.core.compile.schema.renderers.yaml_schema_catalog import (
     structural_schema_bytes,
     warnings_file_name,
 )
-from dbt_charts.core.diagnostics import REGISTRY
 
 
 def freeze_yaml_schema(

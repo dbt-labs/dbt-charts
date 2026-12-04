@@ -30,22 +30,21 @@ These are every tool a board needs.
 
 `board (root or nested)`:
 - `title`: Heading shown at the top of the board
-- `text`: A Markdown block, as Jinja over query results: `{{ queries.totals.one.revenue }}` for a one-row query, `{{ queries.top.rows[0].name }}` for row N. A value prints raw; format it with the `format` filter, `{{ queries.totals.one.revenue | format('currency_whole') }}`, which takes a built-in format name or a `style.formats` alias. Titles and subtitles read the same way
+- `text`: A Markdown block, as Jinja over query results
 - `source`: Default source name for all queries in this board
 - `variables` (map of mapping|text): Named inputs that parameterize queries
-- `queries` (map of text|{}): Named result sets the charts draw from
+- `queries` (map of mapping|text): Named result sets the charts draw from
 - `charts` (map of mapping|text): Named chart definitions
-- `rows` (list of text|mapping|map of mapping): Vertical stack layout: list of chart names or inline chart/board definitions
-- `cols` (list of text|mapping|map of mapping): Horizontal layout: list of chart names or inline chart/board definitions
+- `rows` (list of mapping|text|map of mapping): Vertical stack of charts and nested boards
+- `cols` (list of mapping|text|map of mapping): Horizontal arrangement of charts and nested boards
 - `grid` ({columns, items}): CSS-grid style layout with explicit row/column placement
-- `tabs` (map of mapping): Tabs: each tab's label, in display order, to the board it shows
-- `width` (text|int): Width when nested (e.g., '50%', '400px', or an integer in pixels)
-- `height` (text|int): Height when nested (e.g., '300px' or an integer in pixels)
+- `tabs` (map of mapping): Each tab's label, in display order, to the board it shows
+- `width` (number|text): The board's own exact width in pixels, even past `style.frame.max_width`
 - `style` (mapping): Appearance overrides for this board (background, border, and more)
-- `extends` (text|clarity|neon|paper|stark|vivid): Themes or board files to inherit; the last one wins
-Also exist: `notes`, `tags`, `aliases`, `html_policy`, `cache`, `incremental`, `card_gap`, `chart_focus`, `details`, `id`, `visible`, `links`, `regional`.
-- Board can only have one layout type (rows, cols, grid, or tabs)
-- Board must have at least one layout type, text, title, or chart
+- `extends` (text|list of text): Themes or board files to inherit; the last one wins
+Also exist: `tags`, `aliases`, `chart_focus`, `links`, `regional`, `notes`, `html_policy`, `cache`, `incremental`, `card_gap`, `details`, `id`.
+- Only one of `rows`, `cols`, `grid`, `tabs` may be set.
+- Board must have at least one layout type, text, title, or chart.
 - Quote text that holds `: `, is all digits, or is `yes`/`no`/`on`/`off`/`1:30` (YAML 1.1), keys too: `title: "Mix: 2006 vs 2015"`, `label: "2009"`, `"no": category[4]`.
 - Anchors, aliases and `<<:` merge keys work within one file; anchor on first use (no `anchors:` key).
 
@@ -53,22 +52,23 @@ Also exist: `notes`, `tags`, `aliases`, `html_policy`, `cache`, `incremental`, `
 
 `queries.<name>`:
 - `sql`: The SQL to run, as Jinja2. `{{ queries.base }}` inlines another query of the same source as a subquery already aliased to its name (add no `AS`), so base reruns inside every query that reads it; a bare `FROM base` fails. `{{ queries.base.cache }}` runs base once and composes over its cached rows in DuckDB (write DuckDB SQL or set `dialect:`): use it when several charts read one expensive base. Variables go in through `filter()`, `filter_date_range()` or `{{ name }}`
-- `source` (text|map of any): Source name reference, or an inline file path (e.g. `./data/sales.csv`)
+- `source`: Source name reference, or an inline file path (e.g. `./data/sales.csv`)
 - `notes`: What this query returns; handed to tooling with its results, never drawn
-- `formats` (map of name|text): A column's format, set once on its query, only where the default would misread (currency, percent, a unit); counts and plain numbers need none. Every chart showing the column follows it; a chart sets its own only to differ. A d3 spec needs a `style.formats` name
-Also exist: `ignore`, `cache`, `incremental`, `type`, `setup_sql`, `dialect`.
-Other query types: `values` (inline data authored as a list of row mappings, or inline data authored as column names plus positional row values), `schema` (dbt source schema query).
+- `formats` (map of name|text): A column's format, set once on its query, only where the default would misread (currency, percent, a unit); counts and plain numbers need none. Every chart showing the column follows it; a chart sets its own only to differ. A d3 spec needs a `style.formats` name. No entry leaves the column on the default for its kind
+Also exist: `ignore`, `cache`, `incremental`, `setup_sql`, `dialect`, `type`.
+Other query types: `values` (inline data: rows as mappings, or `columns` plus positional `values`), `schema` (dbt source schema query).
 
 Jinja helpers in query SQL:
 - `filter(column: str, value: Any, operator: str = '=', unset: str = 'allow')`: Filter clause `{{ filter('col', var) }}`; when the variable is All or unset it is no constraint, so never wrap it in `{% if %}`. A date value compares the column by its calendar date, so pass a timestamp column bare (no DATE() or wrapping subquery). `unset`: Fallback when value is null/empty/_NullValue. 'allow' (default) returns '1=1' (no constraint, show all rows). 'deny' returns '1=0' (zero rows).
 - `filter_date_range(column: str, date_range: Any, is_naive_utc: bool = False)`: Date range filter `{{ filter_date_range('col', range_var) }}`. The column may be a date or a timestamp and compares by its calendar date, so pass it bare (no DATE(), CAST or wrapping subquery). The range may be a preset name literal such as 'last_30_days'. Pass `is_naive_utc=true` only for a naive timestamp column that stores UTC, to compare by its date in the board's `regional.time_zone`. `date_range`: `[start, end]` dates, or a preset name
+- `identifier(variable)`: Write a variable's value as a quoted SQL name, only if it is one of its options. `variable`: The board variable, passed by name. It must be a select or radio over text options (a static list, or an `options.query` with no `data_type`), so only a name its own options list reaches SQL.
 
 ## Charts
 
 `charts.<name>`:
-- `query` (text|{}): Where this chart reads its data
-- `title`: Heading naming what the chart shows, in Title Case like every heading. Rejected on type: kpi
-- `subtitle`: Supporting text beneath the chart title; a KPI uses `support.label` instead
+- `query` ({}|text): Where this chart reads its data
+- `title`: Heading naming what the chart shows, in Title Case like every heading
+- `subtitle`: Supporting text beneath the chart title
 - `x`: X-axis column name from the query result
 - `y` (text|list of text): Y-axis column name(s)
 - `color`: Column that splits the marks into colored series; on heatmap, the measure its cells are shaded by. Bare column name only; a literal color goes on the chart's mark, e.g. `style.marks.bar.color`
@@ -81,7 +81,7 @@ Jinja helpers in query SQL:
 - `width` (int|number): Chart width in pixels
 - `height` (int|number): Explicit chart height in pixels
 - `style` (mapping): Appearance overrides for this chart alone
-Also exist: `tooltip`, `id`, `notes`, `link`, `visible`, `type`, `warnings_ignore`, `support_table`, `pattern`, `y_start`, `annotations`.
+Also exist: `tooltip`, `id`, `notes`, `link`, `visible`, `warnings_ignore`, `support_table`, `pattern`, `y_start`, `group`, `annotations`, `type`.
 
 Name the SQL column as it should read (`AS weight_lbs` reads "Weight (lb)", in the axis unit) or rename it with `field_labels`. Bar, line and area draw an axis title only from `x_label` or `y_label`; `style.axis_y.title.visible`: `false` hides a drawn one.
 
@@ -111,7 +111,7 @@ Every chart needs `type:`, one of those below.
   - `values` (list of text): Measure fields that fill pivot cells
 - `callout`: requires `message`; takes `title`; rejects `query`, `subtitle`, `x`, `y`, `color`, `sort`, `x_label`, `y_label`, `field_labels`, `layers`, `multiples`, `width`, `height`
   - `message`: Body text the callout displays
-Also exist: `funnel`, `pie`, `donut`, `point_map`, `bubble_map`, `map`, `geoshape`, `spark_bar`, `custom`.
+Also exist: `bubble_map`, `custom`, `donut`, `funnel`, `geoshape`, `map`, `pie`, `point_map`, `spark_bar`.
 For a shape no built-in type draws, read the custom-chart-build skill.
 - A table is as tall as its rows and takes no `height`: `style.pagination.page_rows` caps the rows shown; a `height` on the layout row around it caps its slot.
 
@@ -119,18 +119,18 @@ For a shape no built-in type draws, read the custom-chart-build skill.
 - `hide_underscore_columns` (bool): Hide query columns whose names start with an underscore, such as a `_flag` computed for a conditional rule or `_fivetran_synced`. A hidden column's values still feed rules and links, and a column with its own `style.columns` entry always shows. Set false to show them
 
 `layers[]`:
-- `type` (bar): Selects the layer's mark
+- `type` (bar): One of: bar
 - `y`: Y-axis column name for this layer
 - `x`: X-axis column name for this layer
-- `query`: Query name for this layer's data (overrides chart-level query)
+- `query`: Query for this layer's data (overrides the chart-level query)
 - `label`: Name for this layer's measure wherever the layer is identified
 - `color`: Column whose values split this layer into colored series
-- `style` ({marks: {}}): Only `marks`: a line layer's color is `marks: {line: {stroke: {color: '#hex'}}}`, a scatter's `marks: {point: {color: '#hex'}}`
+- `style` ({marks: {}}): Only `marks`: a bar layer's color is `marks: {bar: {fill: {color: '#hex'}}}`
 Also exist: `axis_y`, `key`, `y_start`.
 Layer types: `bar`, `line`, `area`, `scatter`.
 Several measures with the same mark on one axis are one `y:` list (`y: [a, b]`), each a series of the base chart. A layer is an overlay, named in the legend: use one for a different mark, another query, a reference such as a target, or a second axis.
 
-- y_start sets each bar's start, so it can't be stacked; remove style.stack or y_start.
+- `y_start` sets each bar's start, so it can't be stacked; remove `style.stack` or `y_start`.
 - A bar `x` reads up to 50 values: draw 120 months as a `line`, or roll them up in SQL.
 
 Derived series (rolling averages, running totals, YoY) are window functions or extra columns, plotted as another column in the `y:` list. The delivered page is static: never caption anything as available "on hover".
@@ -138,12 +138,12 @@ Derived series (rolling averages, running totals, YoY) are window functions or e
 `annotations:` (bar, line, area, scatter) are `type: rule` (a line at `y: 25`, `y: avg()`, `x: <date>`), `band` (`from`/`to`), `note` (at `x` and `y`) or `trend` (`fit: linear()`), each with `text`. One target value is a rule; a target per bar or period is the targets recipe. Peak note: `y: max()`, no `x`; never paste a result.
 
 `annotations[type=note]`:
-- `x` (number|int|date|text): Where on the x axis
-- `y` (number|int|date|text): Where on the y axis
+- `x` (number|int|text): Where on the x axis
+- `y` (number|int|text): Where on the y axis
 - `text`: Text drawn with the annotation
 - `series` (each|total): Which series a computed anchor or trend is computed for
 - `style` ({marks: {text: {}, line: {}, circle: {}, rect: {}}}): Appearance overrides for this annotation's marks
-Also exist: `plane`, `y_column`, `type`, `connector`, `enclose`.
+Also exist: `plane`, `y_column`, `connector`, `enclose`, `type`.
 
 `annotations[type=note].style.marks.text`:
 - `position` ({edge, align, overlay}): Which side of the anchor the text sits on, and where along it
@@ -174,7 +174,7 @@ Also exist: `notes`, `presets`, `placeholder`, `visible`, `enabled`, `query`, `o
 
 `options`:
 - `static` (list of text|list of int|number): Option values that are not in the data, written out
-- `query`: Query name whose result rows provide option values
+- `query`: Query name or SQL text whose result rows provide option values
 - `column`: Column in the query result to use as option values
 Also exist: `count_column`.
 
@@ -203,6 +203,9 @@ Built-in names, on 1234567.891 and 0.2534: `currency` $1.23M, `currency_whole` $
 `text:` and titles take these names through `format`:
 
 ```yaml
+queries:
+  totals:
+    sql: SELECT SUM(revenue) AS revenue FROM orders
 title: "{{ queries.totals.one.revenue | format('currency_whole') }}"
 ```
 
@@ -229,7 +232,7 @@ Keep canvas and ink colors out of the base board, and make the variant a second 
 | `stark` | white | sans-serif | `vivid-10` | grayscale, black ink |
 
 `board root or nested board`:
-- `extends` (text|clarity|neon|paper|stark|vivid): Themes or board files to inherit; the last one wins. A bare name is a built-in theme; write `./` before a file path (`./_brand.yml`). One name or a list: `extends: neon`, `extends: [./base.yml, neon]`. The board's own explicit style, a background included, beats every extended theme, so a dark variant of a base that sets a background restates that background in the variant
+- `extends` (text|list of text): Themes or board files to inherit; the last one wins. A bare name is a built-in theme; write `./` before a file path (`./_brand.yml`). One name or a list
 
 ## Finish
 

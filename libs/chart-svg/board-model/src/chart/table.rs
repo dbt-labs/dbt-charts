@@ -1,4 +1,4 @@
-//! `chart/authored/table.py`: a flat table, or a pivot cross-tab.
+//! A flat table, or a pivot cross-tab.
 
 use super::SharedChartFields;
 use crate::facet::Channel;
@@ -48,7 +48,7 @@ pub struct TableChart {
     #[flatten]
     pub shared: SharedChartFields,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: TableChartStyle,
     /// Fields whose distinct values form the row dimension of a pivot cross-tab. Each string is a column name from the query result. Omit for flat (non-pivot) tables.
     #[model(absent = "a flat table")]

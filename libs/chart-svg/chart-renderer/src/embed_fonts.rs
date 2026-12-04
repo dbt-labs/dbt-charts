@@ -1,21 +1,18 @@
 //! Item (d) of R1: `--embed-fonts` embeds the fonts a rendered board actually
 //! paints with as standalone `@font-face` rules (base64 `data:` URIs, no
-//! external references) so the SVG carries its own type — a byte-parity
-//! port of production's embed contract (HIGH 3):
+//! external references) so the SVG carries its own type, following
+//! the embed contract (HIGH 3):
 //! `font_selection.py::board_font_face_css(embed=True)` ->
 //! `board_font_faces()` + `fonts.py::render_embedded_font_face_css()`.
 //! REPLACES the URL `@font-face` roster the composed SVG already carries
-//! (`BoardPayload.font_face_css`), never additive to it — production's own
+//! (`BoardPayload.font_face_css`), never additive to it:
 //! `board_font_face_css` returns ONE OR THE OTHER, gated on `embed`, never
 //! both.
 //!
-//! `FONT_REGISTRY`'s own data (family/style/web_file/weight_range/
-//! unicode_range) is forwarded from `fonts.py::FONT_REGISTRY` by
-//! `build_board_payload` (Core C1; `board_sweep.py::_board_payload` stands in
-//! for it today) rather than duplicated as Rust literals — the emoji face's
-//! own `unicode_range` is DERIVED at Python import time from
-//! `EMOJI_CODEPOINTS`, so a hand-copied Rust literal would silently drift
-//! the moment that codepoint set changes.
+//! `FONT_REGISTRY`'s own data (family/style/web_file/weight_range/ unicode_range) is forwarded from
+//! `fonts.py::FONT_REGISTRY` by `build_board_payload` rather than duplicated as Rust literals — the
+//! emoji face's own `unicode_range` is DERIVED at Python import time from `EMOJI_CODEPOINTS`, so a
+//! hand-copied Rust literal would silently drift the moment that codepoint set changes.
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -45,13 +42,11 @@ pub struct FontRegistryEntry {
 /// parameter on the layout arms.
 pub type PaintedItalics = RefCell<HashSet<String>>;
 
-/// The sink-recording function at `font_selection.py:88-104`: record one mdsvg
-/// render's consumed fonts against the family it was laid out in. Only italic
-/// is kept — the roman row already covers regular and bold (one variable file
-/// at two weights), and the mono family is named by the CSS class rule mdsvg
-/// emits for code. `sink` is `None` for a render that only measures (sizing),
-/// which paints nothing and so must not credit a family; `used` is
-/// `SVGRenderer::used_fonts`.
+/// The sink-recording function: record one mdsvg render's consumed fonts against the family it was
+/// laid out in. Only italic is kept — the roman row already covers regular and bold (one variable
+/// file at two weights), and the mono family is named by the CSS class rule mdsvg emits for code.
+/// `sink` is `None` for a render that only measures (sizing), which paints nothing and so must not
+/// credit a family; `used` is `SVGRenderer::used_fonts`.
 pub fn record_painted_italics(
     sink: Option<&PaintedItalics>,
     font_family: &str,
@@ -156,19 +151,15 @@ fn render_embedded_font_face_css(
     Ok(blocks.join("\n") + "\n")
 }
 
-/// `--embed-fonts`: swap the composed board SVG's own URL-mode
-/// `@font-face` roster (`url_roster`, the exact `defs_styles_block` slice
-/// `board_sweep.py`'s `font_face_css` also computed it from) for a
-/// standalone `@font-face` block naming only the families this board
-/// actually painted with, as base64 `data:` URIs — production's own
-/// `board_font_face_css(embed=True)` REPLACES the URL roster, it never
-/// grows the block additively.
+/// `--embed-fonts`: swap the composed board SVG's own URL-mode `@font-face` roster (`url_roster`,
+/// the exact `defs_styles_block` slice) for a standalone `@font-face` block naming only the
+/// families this board actually painted with, as base64 `data:` URIs — the engine's own
+/// `board_font_face_css(embed=True)` REPLACES the URL roster, it never grows the block additively.
 ///
-/// `painted_markup` (`board::render_board`'s second return value) is the
-/// face-SELECTION scan input — content only, never `svg` itself: `svg`
-/// still carries the URL roster `painted_markup` deliberately excludes
-/// (`boards.py:1265`'s own `content_items` scope), and scanning it would
-/// falsely credit every family the roster merely OFFERS as "painted."
+/// `painted_markup` (`board::render_board`'s second return value) is the face-SELECTION scan input
+/// — content only, never `svg` itself: `svg` still carries the URL roster `painted_markup`
+/// deliberately excludes, and scanning it would falsely credit every family the roster merely
+/// OFFERS as "painted."
 ///
 /// `painted_italics` is what the paint sites recorded through
 /// `record_painted_italics`; a family whose italic was only consumed, never
@@ -386,7 +377,7 @@ mod tests {
     }
 
     /// MEDIUM (a), R2 review round: face selection must scan `painted_markup`
-    /// (production's `content_items` join), never `svg` — the roster names
+    /// (the `content_items` join), never `svg` — the roster names
     /// every REGISTERED family regardless of what actually painted, so
     /// scanning `svg` credits a family that never appears in the board's own
     /// content as "used," embedding a face nothing needs.

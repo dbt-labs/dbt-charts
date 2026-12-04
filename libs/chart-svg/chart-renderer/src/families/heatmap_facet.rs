@@ -1,7 +1,7 @@
 //! Heatmap small multiples: one band x band panel per baked partition cell,
 //! composed by the shared facet composer.
 //!
-//! Production compiles a `multiples` heatmap to a Vega-Lite `facet` over one
+//! The engine draws a `multiples` heatmap as a Vega-Lite `facet` over one
 //! `rect` unit. What the composite draws is decided by three facts:
 //!
 //! * **The color scale is shared** — the gradient ladder is read off every
@@ -10,13 +10,11 @@
 //! * **The x band scale is shared** — its domain is the whole chart's, in
 //!   query order (`sort: null`), so a panel missing a month keeps the empty
 //!   band. The axis is drawn once per column under the last row.
-//! * **The y band scale is shared unless narrowed** — `FacetFeature` frees
-//!   it (`resolve.scale.y: independent`) only when a panel holds a proper
-//!   subset of the y domain (`_domain_subset_narrowing_candidates`) and
-//!   either no columns facet exists or the extra per-column axis is
-//!   affordable (`extra_axis_is_affordable`). A narrowed row draws its own
-//!   y axis inside its cell; a shared one is a single `row_header` axis at
-//!   the left of every grid row.
+//! * **The y band scale is shared unless narrowed** — `FacetFeature` frees it (`resolve.scale.y:
+//!   independent`) only when a panel holds a proper subset of the y domain and either no columns
+//!   facet exists or the extra per-column axis is affordable (`extra_axis_is_affordable`). A
+//!   narrowed row draws its own y axis inside its cell; a shared one is a single `row_header` axis
+//!   at the left of every grid row.
 
 use diagnostic::Diagnostic;
 use std::collections::HashSet;
@@ -106,7 +104,7 @@ pub(crate) struct HeatmapXAxis {
     /// The rotation of the labels, normalized to `[0, 360)`.
     angle: f64,
     /// Vega's `labelOverlap: parity` over the drawn labels, at `labelSeparation`
-    /// (`_generic_layout` asked for it): label text only, never ticks.
+    /// (generic layout asked for it): label text only, never ticks.
     parity_separation: Option<f64>,
     /// The axis title's text; drawn only when the style makes it visible.
     title: String,
@@ -133,7 +131,7 @@ impl HeatmapXAxis {
             return Self::dates(domain, domain, data_tu, ax_x, naive_panel_w, usable_ratio, fonts);
         }
         // `resolve_axis_x_overlap`'s ordinal branch: a category axis whose
-        // labels do not fit flat tilts, which production measures on the raw
+        // labels do not fit flat tilts, which the engine measures on the raw
         // bands even where an authored `labels.expr` rewrites what paints.
         let labels_cfg = &ax_x.labels;
         let angle = vega_fit::normalize_angle(match labels_cfg.angle {
@@ -340,7 +338,7 @@ impl HeatmapXAxis {
         Some(reach + self.title_extra)
     }
 
-    /// The chart-wide ladder narrowed to the bands one panel holds: production
+    /// The chart-wide ladder narrowed to the bands one panel holds: the engine
     /// resolves the cadence once over the whole chart (`resolve_axis_x_overlap`),
     /// so a panel keeps only the labels that ladder drew on its own bands.
     pub(crate) fn restricted_to(&self, domain: &[String]) -> Self {
@@ -519,10 +517,9 @@ impl HeatmapXAxis {
     }
 }
 
-/// The width one extra per-column-panel y axis would cost
-/// (`facet_extra_axis_width_px`, `_cartesian.py:1081-1156`): the chrome plus the
-/// widest band label, clamped to the label limit. The labels are measured at the
-/// weight they paint at (`:1151`), so a bold axis costs more than a regular one.
+/// The width one extra per-column-panel y axis would cost: the chrome plus the widest band label,
+/// clamped to the label limit. The labels are measured at the weight they paint at (`:1151`), so a
+/// bold axis costs more than a regular one.
 pub(crate) fn facet_extra_axis_px(labels: &AxisLabels, bands: &[String], fonts: &FontBook) -> Result<f64, String> {
     let size = labels.font.size_or(11.0);
     let limit = labels.max_width.unwrap_or(vega_fit::DEFAULT_VL_LABEL_LIMIT);
@@ -917,8 +914,7 @@ fn render_facet(
     if x_domain.is_empty() || y_shared.is_empty() {
         return Err("heatmap: multiples with no x or y values".into());
     }
-    // `_domain_subset_narrowing_candidates`: a columns-only facet narrows x
-    // per panel, and Vega then draws the x axis in every cell.
+    // A columns-only facet narrows x per panel, and Vega then draws the x axis in every cell.
     let x_narrowed = mc.rows.is_none() && panel_domain_is_proper_subset(&authored_panels, axes, &r.x);
     let naive_panel_w = budget::facet_panel_width(payload.width, panel_cols_n, false, 0.0);
     let y_label_family = ax_y.labels.font.family_or("sans-serif");
@@ -1288,8 +1284,8 @@ mod tests {
         assert_eq!(narrowed_domain(&rows, "x", Some(&sort(::bind::rows::SortDir::Desc))).unwrap(), ["c", "a", "b"]);
     }
 
-    /// `facet_extra_axis_width_px` (`_cartesian.py:1151`) sizes the extra axis
-    /// with the labels' painted weight, and clamps the widest at the label limit.
+    /// `facet_extra_axis_width_px` sizes the extra axis with the labels' painted weight, and clamps
+    /// the widest at the label limit.
     #[test]
     fn the_extra_axis_costs_more_when_its_labels_paint_bold() {
         let fonts = shipped_fonts();

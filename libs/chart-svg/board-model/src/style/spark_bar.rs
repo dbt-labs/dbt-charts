@@ -1,4 +1,4 @@
-//! `style/theme/spark_bar.py`: the standalone spark_bar chart family.
+//! The standalone spark_bar chart family.
 
 use crate::facet::Color;
 use crate::primitives::CornerStyle;

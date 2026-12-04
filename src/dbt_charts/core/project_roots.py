@@ -310,10 +310,10 @@ def implicit_dbt_source(
         profile = parse_dbt_project_profile(dbt_project_yaml)
     except ValueError as exc:
         # Lazy: the compile package is heavy; `dct` startup imports this module.
-        from dbt_charts.core.compile.errors import CompilationError
         from dbt_charts.core.diagnostics.codes_compile import (
             ERR_SOURCE_CONFIG_INVALID,
         )
+        from dbt_charts.core.errors import CompilationError
 
         raise CompilationError.from_code(
             ERR_SOURCE_CONFIG_INVALID,

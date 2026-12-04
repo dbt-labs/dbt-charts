@@ -1,4 +1,4 @@
-//! `style/theme/_chart_base.py`: the base every chart family's style builds on.
+//! The base every chart family's style builds on.
 //!
 //! A private Python base is a model of its own and a subclass is `#[flatten]`
 //! composition, in Python's field order. `_GeoChartStyle` overrides `color`, which

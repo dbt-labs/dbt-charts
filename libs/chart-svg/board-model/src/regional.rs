@@ -301,8 +301,11 @@ time_pattern!(
 /// A d3 timeFormatLocale definition.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct TimeLocale {
+    /// The strftime pattern of a date and time together (`%c`).
     pub date_time: DateTimePattern,
+    /// The strftime pattern of a date (`%x`).
     pub date: DatePattern,
+    /// The strftime pattern of a time of day (`%X`).
     pub time: TimePattern,
     /// The AM and PM names.
     pub periods: Affixes,
@@ -316,6 +319,41 @@ pub struct TimeLocale {
     pub short_months: Months,
     /// The first day of the calendar week.
     pub week_start: WeekdayName,
+}
+
+fn need<'a, T>(field: &'a Option<T>, name: &str) -> Result<&'a T, String> {
+    field.as_ref().ok_or_else(|| format!("a defined time locale reaches the engine with no `{name}`"))
+}
+
+impl TimeLocaleAuthored {
+    /// The definition's first weekday, 0 = Sunday; a field missing here is one validation already refused.
+    pub fn first_weekday(&self) -> Result<u8, String> {
+        Ok(match need(&self.week_start, "week_start")? {
+            WeekdayName::Sunday => 0,
+            WeekdayName::Monday => 1,
+            WeekdayName::Tuesday => 2,
+            WeekdayName::Wednesday => 3,
+            WeekdayName::Thursday => 4,
+            WeekdayName::Friday => 5,
+            WeekdayName::Saturday => 6,
+        })
+    }
+
+    /// The d3 `timeFormatLocale` JSON the definition states and its first weekday.
+    pub fn d3_wire(&self) -> Result<(serde_json::Value, u8), String> {
+        let week_start = self.first_weekday()?;
+        let wire = serde_json::json!({
+            "dateTime": need(&self.date_time, "date_time")?.0,
+            "date": need(&self.date, "date")?.0,
+            "time": need(&self.time, "time")?.0,
+            "periods": need(&self.periods, "periods")?.0,
+            "days": need(&self.days, "days")?.0,
+            "shortDays": need(&self.short_days, "short_days")?.0,
+            "months": need(&self.months, "months")?.0,
+            "shortMonths": need(&self.short_months, "short_months")?.0,
+        });
+        Ok((wire, week_start))
+    }
 }
 
 macro_rules! locale_choice {

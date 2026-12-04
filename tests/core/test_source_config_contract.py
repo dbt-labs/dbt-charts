@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.sources.models import (
     BigQuerySourceConfig,
     CsvSourceConfig,
     DatabricksSourceConfig,

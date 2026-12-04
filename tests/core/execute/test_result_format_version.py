@@ -9,8 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile as df_compile
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.execute import cache_keys
 from dbt_charts.core.execute.cache_keys import stored_query_hash
 from dbt_charts.core.execute.duckdb_cache import (
@@ -20,6 +18,7 @@ from dbt_charts.core.execute.duckdb_cache import (
     compute_variables_hash,
 )
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.query.normalized import SqlQuery
 from dbt_charts.core.text.time_zones import UTC
 
 from ..._run import Run
@@ -52,12 +51,11 @@ def test_a_local_cache_entry_written_under_one_version_misses_under_the_next(
 ) -> None:
     cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
     try:
-        result = df_compile(_board_yaml(""))
         adapter = _ok_adapter()
 
         def run() -> None:
             Run(
-                result.board,
+                _board_yaml(""),
                 env=adapter,
                 result_cache=cache,
             ).execute_query("q")

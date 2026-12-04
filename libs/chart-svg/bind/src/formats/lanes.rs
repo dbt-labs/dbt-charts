@@ -1,4 +1,4 @@
-//! A value cut into the lanes it draws in (`compile/format_value.py`'s `format_kpi_parts`): the prefix, the
+//! A value cut into the lanes it draws in (`core/format_value.py`'s `format_kpi_parts`): the prefix, the
 //! number, and the suffix (the magnitude word, a percent sign, an authored suffix). The one copy of the lane
 //! law: the KPI, the table, the custom filters and the chart-renderer all paint through it.
 
@@ -39,7 +39,7 @@ impl ColumnScale {
 /// Python's `str.strip()` / `.lstrip()` / `.rstrip()`: the whitespace set is
 /// `str.isspace`, not Rust's `trim`. `format_kpi_parts` merges an affix lane
 /// with `.lstrip()` (prefix) and `.rstrip()` (suffix) under `keep_affix_gaps`
-/// (`compile/format_value.py:379-382`) and with `.strip()` otherwise; the KPI
+/// (`core/format_value.py`) and with `.strip()` otherwise; the KPI
 /// and the table share these.
 pub fn py_strip(s: &str) -> &str {
     s.trim_matches(d3rs::py_str::is_py_space)
@@ -53,7 +53,7 @@ pub fn py_rstrip(s: &str) -> &str {
     s.trim_end_matches(d3rs::py_str::is_py_space)
 }
 
-/// The affix step of `format_kpi_parts` (`compile/format_value.py:379-390`):
+/// The affix step of `format_kpi_parts` (`core/format_value.py`):
 /// the `(prefix, suffix)` lanes of a numeric cell from its authored and
 /// d3-embedded pieces. Under `keep_affix_gaps` only the far edge of each lane
 /// is stripped (`.lstrip()` / `.rstrip()`), so an authored gap against the
@@ -84,7 +84,7 @@ pub fn merge_affix_lanes(
     (prefix, suffix)
 }
 
-/// The affix step of a native formatter (`format_value.py:272-275`): the
+/// The affix step of a native formatter (`format_value.py`): the
 /// authored prefix is `.lstrip()`ped under `keep_affix_gaps` (`.strip()`ped
 /// otherwise) and the suffix is the unit followed by the `.rstrip()`ped
 /// authored suffix.
@@ -113,8 +113,8 @@ pub struct FormatParts<'a> {
 }
 
 /// A table column's shared magnitude as one row sees it
-/// (`ResolvedColumnSharedScale`). Production's authored
-/// `notation` overrides the scale's register (`format_value.py:319-323`):
+/// (`ResolvedColumnSharedScale`). An authored
+/// `notation` overrides the scale's register:
 /// `FormatParts.notation` picks the word's register over the mode's.
 pub struct ScaledColumn<'a> {
     pub exponent: i32,
@@ -140,7 +140,7 @@ pub struct PartsOptions<'a> {
     /// (`board_style.sub_unit_specs`); a member without an entry refuses. None
     /// reads the engine's predefined siblings.
     pub sub_unit_specs: Option<&'a std::collections::BTreeMap<String, String>>,
-    /// The cell's own JSON number, for a caller whose production twin keeps an
+    /// The cell's own JSON number, for a caller whose recorded twin keeps an
     /// integer cell an `int` (the table; the KPI coerces to float first). A
     /// refusal quotes it as that type's `repr`.
     pub cell: Option<&'a serde_json::Number>,
@@ -161,22 +161,22 @@ pub struct KpiParts {
 
 /// Format a numeric cell into its `(prefix, number, suffix)` lanes.
 ///
-/// Mirrors `format_kpi_parts` (`compile/format_value.py:194-391`), the one
-/// reading of the lane law for the KPI (`kpi.py:364-371`: no shared scale, no
+/// Mirrors `format_kpi_parts` (`core/format_value.py`), the one
+/// reading of the lane law for the KPI (no shared scale, no
 /// anchor, the sign placed into the prefix) and the table's numeric lanes
-/// (`table.py:2618-2626`: `keep_affix_gaps`, `anchored`, the column's shared
+/// (`keep_affix_gaps`, `anchored`, the column's shared
 /// scale). The currency and percent affixes are the active locale's: d3 never
 /// sees the `$`, so a suffix currency (`1.235 €`) and a percent with a gap
 /// (`50,0 %`) land in the suffix lane with their gap.
 pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result<KpiParts, Diagnostic> {
     let (explicit_prefix, explicit_suffix) = (f.prefix, f.suffix);
     // The spec is resolved; the house rules key on the predefined name it was
-    // resolved from (`parts.raw` / `is_house`, format_value.py:255-256).
+    // resolved from (`parts.raw` / `is_house`).
     let is_house = f.raw.is_some_and(d3rs::format_spec::is_number_name);
     let mut format_spec = f.spec.unwrap_or("").to_string();
 
     // A shared scale has baked the column's one magnitude, so a per-row
-    // decision would second-guess that vote (format_value.py:258-262).
+    // decision would second-guess that vote.
     if o.shared_scale.is_none() {
         if let Some((raw, fallback)) = f.raw.and_then(|raw| Some((raw, d3rs::format::sub_unit_fallback(raw)?))) {
             let sibling = match o.sub_unit_specs {
@@ -190,7 +190,7 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
         }
     }
 
-    // format_value.py:264-275: a native formatter knows its own unit; the
+    // A native formatter knows its own unit; the
     // authored affix rides around number-and-unit.
     if let Some((number, unit)) = d3rs::native::predefined_native(&format_spec, value).map_err(Diagnostic::refused)? {
         let (prefix, number) = if o.sign_in_prefix {
@@ -218,7 +218,7 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
     let mut d3_suffix = String::new();
     let mut number_str;
     if format_spec.is_empty() {
-        // format_value.py:363-372: no spec is exact digits, an integral value
+        // No spec is exact digits, an integral value
         // below 1e15 through d3's `,d` (a negative zero is `0`) and every
         // other float through `,.2f`, under the board's locale; d3 supplies
         // the house minus.
@@ -242,7 +242,7 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
         });
         if let Some(scale) = &o.shared_scale {
             // The column's one baked magnitude, never the value's own SI
-            // letter (format_value.py:300-331).
+            // letter.
             number_str = locale::d3_format(scale.digit_spec, value / 10_f64.powi(scale.exponent))?;
             if value != 0.0 && !number_str.chars().any(|c| ('1'..='9').contains(&c)) {
                 // Too small for the column's decimals: the grid's smallest
@@ -273,7 +273,7 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
             number_str = num_part.to_string();
             if !MAGNITUDE_CHARS.contains(&si_char) {
                 // Not a recognized magnitude prefix (e.g. milli/micro) — stays
-                // glued to the number string, matching production's loop that
+                // glued to the number string, as the loop that
                 // only substitutes for a key it has a table entry for
                 // (the locale's `magnitudes`). Checked before the
                 // native/notation branch below: an unrecognized char must stay
@@ -300,7 +300,6 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
     let magnitude_suffix = py_strip(&magnitude_word);
     let measured_prefix = format!("{explicit_prefix}{d3_prefix}");
     let measured_suffix = format!("{magnitude_word}{d3_suffix}{explicit_suffix}");
-    // format_value.py:374-391.
     let (explicit_prefix, d3_prefix, number) = if o.sign_in_prefix {
         sign_into_prefix(explicit_prefix, &d3_prefix, py_strip(&number_str), f.placement)
     } else {
@@ -317,16 +316,16 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
     Ok(KpiParts { prefix, number, suffix, measured_prefix, measured_suffix })
 }
 
-// SI prefixes production splits out of a magnitude suffix (format_d3.py's
-// _D3_TO_ANALYTIC/_D3_TO_NARRATIVE keys). Anything else stays glued to the
-// number string, unstripped — matches the production loop, which only
+// SI prefixes the engine splits out of a magnitude suffix (format_d3.py's
+// analytic and narrative keys). Anything else stays glued to the
+// number string, unstripped — matches the engine loop, which only
 // recognizes these characters.
 const MAGNITUDE_CHARS: [&str; 8] = ["k", "M", "G", "T", "P", "E", "Z", "Y"];
 
-/// `_check_percent_range` (`format_value.py:78-93`): a `%` spec that does not
+/// `_check_percent_range` (`format_value.py`): a `%` spec that does not
 /// open with `+` (the delta formats) is fed ratios, so a value of 10 or more
 /// is a forgotten division by 100 and refuses; a negative value is a real loss ratio and never does. The refusal quotes the value
-/// as production holds it (`{value!r}`): the cell's own number when the caller
+/// as Python's `repr` prints it (`{value!r}`): the cell's own number when the caller
 /// kept it, else the float compared.
 pub fn check_percent_range(
     value: f64,
@@ -341,8 +340,8 @@ pub fn check_percent_range(
     Err(Diagnostic::new(&codes::ERR_PERCENT_RANGE, [("format_spec", serde_json::json!(format_spec)), ("value", quoted)]))
 }
 
-/// `_sign_into_prefix` (`format_value.py:178-191`): the number's leading sign
-/// (`split_leading_sign`, `text/format_d3.py:539-543`: `−`, `+` or `-`) moves
+/// `_sign_into_prefix` (`format_value.py`): the number's leading sign
+/// (`split_leading_sign`, `text/format_d3.py`: `−`, `+` or `-`) moves
 /// ahead of both prefixes, or, `after_prefix` with an authored prefix, sits
 /// between it and d3's `$`, which joins the number lane. No prefix: untouched.
 fn sign_into_prefix(
@@ -365,7 +364,7 @@ fn sign_into_prefix(
 }
 
 /// The magnitude word for a shared-scale exponent at a register
-/// (`numeral_scale.py::suffix_at_register`): the active locale's word, which
+/// (`suffix_at_register`): the active locale's word, which
 /// carries its own gap, none for en-US (analytic `"K"`, narrative `"k"`). An
 /// exponent outside the four tiers a shared scale can land on is refused by
 /// name.

@@ -13,11 +13,10 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.execute.env import ExecEnv, build_exec_env, close_env
 from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.query.normalized import SqlQuery
 
 from ..._run import Run
 
@@ -48,11 +47,7 @@ def _project(tmp_path: Path) -> FilesystemProject:
 
 
 def _executor(registry: ExecEnv, board_yaml: str = _BOARD_YAML) -> Run:
-    result = compile_board(board_yaml)
-    assert result.success, result.errors
-    board = result.board
-    assert board is not None
-    return Run(board, env=registry)
+    return Run(board_yaml, env=registry)
 
 
 def test_injected_materializer_serves_executor_and_registry(tmp_path: Path) -> None:
@@ -96,7 +91,7 @@ def test_executor_honors_the_row_ceiling_on_a_file_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = _project(tmp_path)
-    monkeypatch.setattr("dbt_charts.core.compile.config.resolve_max_rows", lambda: 1)
+    monkeypatch.setattr("dbt_charts.core.config.resolve_max_rows", lambda: 1)
     executor = _executor(build_exec_env(project))
 
     rows = executor.execute_query("q")

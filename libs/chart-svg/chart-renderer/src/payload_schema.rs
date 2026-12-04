@@ -134,7 +134,7 @@ pub fn rows_by_query(datasets: &QueryDatasets) -> HashMap<String, SharedRows> {
 
 /// The types a unit test's inline rows would be declared with: a unit test
 /// writes its rows as JSON, where a date is text, so ISO dates and timestamps
-/// are declared as the dates they stand for. Production never reads a type off
+/// are declared as the dates they stand for. The engine never reads a type off
 /// a cell; a column of mixed or nested cells is `json`.
 #[cfg(test)]
 pub(crate) fn test_schema_json(rows: &[Map<String, Value>]) -> Value {
@@ -187,7 +187,7 @@ pub(crate) fn test_payload_schema_json(
 
 /// `payload`'s schema as `with_test_schema` infers it, with `columns` declared
 /// as the given kinds: a column that is null in every inline row has no cell to
-/// read a type from, as production's declared result would have.
+/// read a type from, as a declared result would.
 #[cfg(test)]
 pub(crate) fn test_declare(payload: &mut Value, columns: &[(&str, &str)]) {
     let mut schema = crate::with_test_schema(payload.clone())["schema"].clone();

@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render.renderer import render
 
@@ -30,10 +29,8 @@ Legend = Callable[[str], list[tuple[str, str]]]
 @pytest.fixture
 def legend(local_project: Callable[..., object]) -> Legend:
     def _legend(text: str) -> list[tuple[str, str]]:
-        result = compile(text)
-        assert result.success and result.board is not None, result.errors
-        run = Run(result.board, env=build_exec_env(local_project(Path.cwd())))
-        svg = render(result.board, run.ctx, run.ledger, format="svg").output
+        run = Run(text, env=build_exec_env(local_project(Path.cwd())))
+        svg = render(run.ctx, run.ledger, format="svg").output
         assert isinstance(svg, str)
         return [(label, fill) for fill, label in _SWATCH.findall(svg)]
 

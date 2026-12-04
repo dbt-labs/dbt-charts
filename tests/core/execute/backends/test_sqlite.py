@@ -16,8 +16,8 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.query.normalized import SqlQuery
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -75,7 +75,7 @@ class TestSqliteBackendExecutes:
 
     def test_sqlite_adapter_direct_execute(self, tmp_path: Path) -> None:
         """SqliteBackend._execute returns data for a valid sqlite source_config."""
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -93,7 +93,7 @@ class TestSqliteBackendExecutes:
         self, tmp_path: Path
     ) -> None:
         """Relative sqlite path is resolved via data_dir, not raw cwd."""
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -109,7 +109,7 @@ class TestSqliteBackendExecutes:
 
     def test_select_from_sqlite_file_returns_rows(self, tmp_path: Path) -> None:
         """SELECT against a .sqlite file returns expected rows."""
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -126,10 +126,10 @@ class TestSqliteBackendExecutes:
     def test_missing_table_is_an_unknown_relation(self, tmp_path: Path) -> None:
         """SQLite's "no such table" carries ERR-BINDER-UNKNOWN-RELATION, not a
         generic runtime fault, so it gets the missing-relation guidance."""
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
         from dbt_charts.core.diagnostics.codes_execute import (
             ERR_BINDER_UNKNOWN_RELATION,
         )
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -143,8 +143,8 @@ class TestSqliteBackendExecutes:
         assert "no such table: nonexistent_table_xyz" in str(result.error)
 
     def test_other_sqlite_errors_stay_runtime_faults(self, tmp_path: Path) -> None:
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
         from dbt_charts.core.diagnostics.codes_execute import ERR_WAREHOUSE_RUNTIME
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -162,8 +162,8 @@ class TestSqliteBackendExecutes:
         query defect under --warehouse, so a missing file carrying it would
         report every query in the board as invalid SQL.
         """
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
         from dbt_charts.core.diagnostics.codes_execute import ERR_WAREHOUSE_CONNECTION
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -179,7 +179,7 @@ class TestSqliteBackendExecutes:
         """A datetime.date parameter executes without DATE literal syntax errors."""
         from datetime import date
 
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -199,7 +199,7 @@ class TestSqliteBackendExecutes:
         """A datetime.datetime parameter executes without TIMESTAMP literal syntax errors."""
         from datetime import datetime
 
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -225,7 +225,7 @@ class TestSqliteBackendExecutes:
         always false there. The helper must spell the "compare as a date"
         comparison differently per dialect (DATE(col) on SQLite).
         """
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -259,7 +259,7 @@ class TestSqliteBackendExecutes:
         conn.commit()
         conn.close()
 
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -277,7 +277,7 @@ class TestSqliteBackendExecutes:
         self, tmp_path: Path
     ) -> None:
         """A variable referenced more than once executes correctly with ? placeholders."""
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -294,7 +294,7 @@ class TestSqliteBackendExecutes:
 
     def test_quoted_variable_in_query_executes_correctly(self, tmp_path: Path) -> None:
         """A quoted string variable '{{ var }}' executes without binding errors."""
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -346,7 +346,7 @@ class TestSqliteBackendMaxRowsCeiling:
     def test_ceiling_bounds_fetch_and_truncates(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -368,7 +368,7 @@ class TestSqliteBackendMaxRowsCeiling:
         assert result.truncated_reason == "max_rows"
 
     def test_no_truncation_when_under_ceiling(self, tmp_path: Path) -> None:
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -388,7 +388,7 @@ class TestSqliteBackendMaxRowsCeiling:
         """A statement shape that could never be SQL-LIMIT-wrapped under the
         old mechanism (EXPLAIN) needs no special-casing now — fetchmany()
         bounds any cursor's result uniformly, regardless of statement type."""
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -407,7 +407,7 @@ class TestSqliteBackendMaxRowsCeiling:
 def test_a_row_past_the_authors_limit_does_not_type_the_result(tmp_path: Path) -> None:
     """A row past the author's own limit is never read, so its 2.5 cannot turn
     the returned integers into floats."""
-    from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+    from dbt_charts.core.sources.models import SQLiteSourceConfig
 
     from ...._backend_runner import SqliteRunner
 
@@ -482,7 +482,7 @@ class TestSqliteBackendFetchmanyNotFetchall:
     def test_fetchmany_called_with_ceiling_plus_one(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -503,7 +503,7 @@ class TestSqliteBackendFetchmanyNotFetchall:
     def test_no_fetchall_when_author_limit_below_ceiling(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -528,7 +528,7 @@ class TestSqliteBackendDataDir:
     FilesystemProject required."""
 
     def test_relative_path_resolves_against_data_dir(self, tmp_path: Path) -> None:
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -543,7 +543,7 @@ class TestSqliteBackendDataDir:
         assert result.data == [{"n": 2}]
 
     def test_relative_path_without_data_dir_raises(self) -> None:
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -567,10 +567,10 @@ class TestSqliteBackendDataDir:
         path that was already absolute. Drive with a literal string, not a
         real ``Path``, so the regression reproduces on any host.
         """
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
         from dbt_charts.core.diagnostics.codes_execute import (
             ERR_ADAPTER_RELATIVE_PATH_NO_DATA_DIR,
         )
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
 
@@ -706,7 +706,7 @@ class TestSqliteRoUri:
 class TestSQLiteSourceConfig:
     def test_valid_sqlite_config_parses(self) -> None:
         """SQLiteSourceConfig accepts type='sqlite' and a path field."""
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         cfg = SQLiteSourceConfig(type="sqlite", path="./data/bird.sqlite")
         assert cfg.type == "sqlite"
@@ -714,7 +714,7 @@ class TestSQLiteSourceConfig:
 
     def test_parse_source_config_returns_sqlite_instance(self) -> None:
         """parse_source_config dispatches to SQLiteSourceConfig for type='sqlite'."""
-        from dbt_charts.core.compile.models.source import (
+        from dbt_charts.core.sources.models import (
             SQLiteSourceConfig,
             parse_source_config,
         )
@@ -725,32 +725,22 @@ class TestSQLiteSourceConfig:
 
     def test_sqlite_in_valid_source_types(self) -> None:
         """'sqlite' is in VALID_SOURCE_TYPES."""
-        from dbt_charts.core.compile.models.source import VALID_SOURCE_TYPES
+        from dbt_charts.core.sources.models import VALID_SOURCE_TYPES
 
         assert "sqlite" in VALID_SOURCE_TYPES
-
-    def test_sqlite_is_database_source(self) -> None:
-        """is_database_source returns True for sqlite."""
-        from dbt_charts.core.compile.models.source import (
-            SQLiteSourceConfig,
-            is_database_source,
-        )
-
-        cfg = SQLiteSourceConfig(type="sqlite", path=":memory:")
-        assert is_database_source(cfg) is True
 
     def test_sqlite_config_requires_path(self) -> None:
         """SQLiteSourceConfig requires the path field (no default)."""
         import pydantic
 
-        from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+        from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         with pytest.raises((pydantic.ValidationError, TypeError)):
             SQLiteSourceConfig(type="sqlite")  # type: ignore[call-arg]
 
     def test_parse_source_config_unknown_type_still_errors(self) -> None:
         """Unknown type still raises; sqlite does not widen the error path."""
-        from dbt_charts.core.compile.models.source import parse_source_config
+        from dbt_charts.core.sources.models import parse_source_config
 
         with pytest.raises(ValueError, match="Unknown source type"):
             parse_source_config({"type": "oracle_nonexistent"})

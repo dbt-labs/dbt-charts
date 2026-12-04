@@ -13,7 +13,7 @@ from dbt_charts.agent_api.migrate import (
     MigrateSummary,
     migrate_paths,
 )
-from dbt_charts.core.compile.errors import ParseError
+from dbt_charts.core.errors import ParseError
 from dbt_charts.core.project import Project
 
 
@@ -46,12 +46,10 @@ def test_migrate_paths_does_not_leak_a_warning_for_a_pending_boundary_construct(
     on the pending (unreleased) boundary -- `description:`, still unmigrated
     after the frozen-capped rewrite. The frozen change is what makes
     migrate_paths write the file at all (_schema_version is only stamped
-    alongside a real change); the leftover `description:` is what re-triggers
-    the in-memory migration path when migrate_paths re-parses the result to
-    verify it. That path's own SchemaMigrationWarning must be caught here,
-    not leaked to the default warning handler, and must not show up as a
-    MigrateNote (it is not a removed-field reason, and dct migrate already
-    ran)."""
+    alongside a real change). The leftover `description:` must not leak a
+    SchemaMigrationWarning to the default warning handler, and must not show
+    up as a MigrateNote (it is not a removed-field reason, and dct migrate
+    already ran)."""
     project = in_memory_project(
         tmp_path,
         {
@@ -113,7 +111,7 @@ def test_migrates_a_project_backed_board_without_a_filesystem_path(
 ) -> None:
     project = in_memory_project(tmp_path, {"charts/remote.yaml": "title: Remote\n"})
 
-    from dbt_charts.core.compile import migrations
+    from dbt_charts.core import migrations
 
     def migrate_text(
         text: str, *, locked_schema_version: str | None
@@ -162,7 +160,7 @@ def test_migrate_paths_surfaces_deletion_reason_for_a_real_board(
     """The real dct migrate file-rewrite path, end to end: the engine plans the
     rewrite, the writer strikes the retired key and stamps the file, and the
     deletion's reason reaches the summary."""
-    from dbt_charts.core.compile.migrations.migrations import package_schemas
+    from dbt_charts.core.migrations.migrations import package_schemas
 
     project = in_memory_project(tmp_path, {"charts/bar.yaml": _BAR_FONT_BOARD})
 
@@ -185,7 +183,7 @@ def test_migrate_paths_dry_run_lists_each_change_and_the_diff(
     tmp_path: Path,
     in_memory_project: Callable[[Path, dict[str, str]], Project],
 ) -> None:
-    from dbt_charts.core.compile.migrations.migrations import package_schemas
+    from dbt_charts.core.migrations.migrations import package_schemas
 
     project = in_memory_project(tmp_path, {"charts/bar.yaml": _BAR_FONT_BOARD})
 
@@ -257,7 +255,7 @@ def test_migrate_paths_records_parse_error_as_migrate_error(
     """
     project = in_memory_project(tmp_path, {"charts/meta.yml": "style:\n  color: red\n"})
 
-    from dbt_charts.core.compile import migrations
+    from dbt_charts.core import migrations
 
     def migrate_text(
         text: str, *, locked_schema_version: str | None

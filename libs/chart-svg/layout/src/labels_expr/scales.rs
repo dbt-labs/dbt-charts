@@ -226,7 +226,7 @@ impl Scale {
     }
 
     /// `String(scale.copy())`: the source of the closure d3 builds, as the minifier left it in the bundle that
-    /// renders production's charts.
+    /// renders charts.
     pub fn copy_source(&self) -> String {
         match self.kind {
             Kind::Band { .. } | Kind::Point { .. } | Kind::Ordinal => {

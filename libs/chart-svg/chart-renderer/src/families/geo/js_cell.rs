@@ -1,5 +1,5 @@
-//! A query cell as Vega reads it. Production hands Vega-Lite the cells after Python's
-//! `normalize_data_types`, which keeps a list and stringifies a mapping with `str()`; Vega
+//! A query cell as Vega reads it. The engine hands Vega-Lite the cells after
+//! data-type normalization, which keeps a list and stringifies a mapping with `str()`; Vega
 //! then coerces and orders them with JavaScript's rules.
 
 use serde_json::{Map, Value};
@@ -55,7 +55,7 @@ fn python_string_repr(s: &str) -> String {
     out
 }
 
-/// Production's `chart_has_nonzero_measure` for one cell: a measure that is not `None` or `0`.
+/// Whether one cell carries ink: a measure that is not `None` or `0`.
 pub(super) fn has_ink(cell: Option<&Value>) -> bool {
     match cell {
         None | Some(Value::Null) | Some(Value::Bool(false)) => false,

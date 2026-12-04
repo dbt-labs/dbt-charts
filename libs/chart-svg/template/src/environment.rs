@@ -1,6 +1,6 @@
 //! The one environment definition for every user-authored text: board SQL,
 //! display text, labels, `where:`, annotation text, custom chart SVG and
-//! markdown. Mirrors `compile/template/environment.py`: no site builds its own.
+//! markdown. Mirrors `core/template/environment.py`: no site builds its own.
 //!
 //! minijinja has no attribute reflection to escape from, so the sandbox is the
 //! absence of unsafe `Object` implementations plus the instruction fuel below,

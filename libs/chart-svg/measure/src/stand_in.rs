@@ -5,7 +5,7 @@
 /// Tabular, but gutters are sized with Inter advances).
 pub fn stand_in_family(family: &str) -> &str {
     if family.contains("Source Serif") {
-        // The `Web` alias is a paint-time CSS font name; production measures the
+        // The `Web` alias is a paint-time CSS font name; Python measures the
         // bundled file under the authored family.
         family.strip_prefix("'Source Serif 4 Web', ").unwrap_or(family)
     } else {

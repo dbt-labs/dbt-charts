@@ -8,16 +8,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import ProjectSourcesConfig
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
 from .._run import Run
-
-_MEMORY_DUCKDB_SOURCES = ProjectSourcesConfig(
-    sources={"test_profile": {"type": "duckdb", "path": ":memory:"}}
-)
 
 
 def _control_tag(svg: str) -> str:
@@ -68,17 +62,11 @@ charts:
 rows:
   - chart1
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
 
         # The server draws the control into the board, so it is in the SVG —
@@ -95,7 +83,7 @@ rows:
         # Asking for controls draws nothing new — the control was already there.
         # It attaches the options a runtime needs to open the menu over it.
         with_controls = render(
-            result.board, executor.ctx, executor.ledger, format="svg", controls=True
+            executor.ctx, executor.ledger, format="svg", controls=True
         )
         assert isinstance(with_controls.output, str)
         assert 'data-dbt-variable="region"' in with_controls.output
@@ -115,7 +103,7 @@ rows:
 
         Variables defined in a nested row item (inline nested board) must render
         as controls INSIDE that board, not hoisted to the root variable bar.
-        The root board.variables is empty; the nested board.variables has the var.
+        The root board declares no variables; the nested board has the var.
         """
         yaml_content = """
 title: Nested Variables
@@ -140,22 +128,11 @@ rows:
     rows:
       - chart1
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-        # variable_registry should contain the nested variable
-        assert result.board.variable_registry is not None
-        assert "region" in result.board.variable_registry
-        # root board.variables must be empty — controls live in the nested board
-        assert "region" not in result.board.variables
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
 
         # The nested board renders its own strip, so its anchor box is the one
@@ -201,14 +178,11 @@ rows:
     rows:
       - chart1
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render(result.board, executor.ctx, executor.ledger, format="svg").output
+        svg = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg, str)
 
         assert 'data-dbt-variables-static="true"' in svg
@@ -233,16 +207,13 @@ variables:
       static: [North, South]
 text: Exported region
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        png = render(result.board, executor.ctx, executor.ledger, format="png").output
-        pdf = render(result.board, executor.ctx, executor.ledger, format="pdf").output
+        png = render(executor.ctx, executor.ledger, format="png").output
+        pdf = render(executor.ctx, executor.ledger, format="pdf").output
 
         assert isinstance(png, bytes) and png.startswith(b"\x89PNG")
         assert isinstance(pdf, bytes) and pdf.startswith(b"%PDF")
@@ -275,23 +246,16 @@ charts:
 rows:
   - chart1
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "2023" in svg_output
 
         svg_output_custom = render(
-            result.board,
             executor.under({"year": 2024}),
             executor.ledger,
             format="svg",
@@ -322,12 +286,8 @@ charts:
 rows:
   - chart1
 """
-        result = compile(yaml_content, project_sources=_MEMORY_DUCKDB_SOURCES)
-        assert result.success
-        assert result.board is not None
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
@@ -367,24 +327,17 @@ charts:
 rows:
   - chart1
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "2023" in svg_output
         assert "Q1" in svg_output or "Q 1" in svg_output
 
         svg_output_custom = render(
-            result.board,
             executor.under({"year": 2024, "quarter": 2}),
             executor.ledger,
             format="svg",
@@ -420,22 +373,12 @@ charts:
 rows:
   - chart1
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-
-        # Check defaults are set
-        assert result.board.variable_defaults["year"] == 2023
-        assert result.board.variable_defaults["name"] == "Sales"
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "2023" in svg_output
         assert "Sales" in svg_output
@@ -467,18 +410,12 @@ rows:
     rows:
       - chart1
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "2023" in svg_output
 
@@ -504,34 +441,18 @@ rows:
       - text: |
           Hello, {{ name }}!
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-
-        # The compiled content must still contain the Jinja template, not the default
-        nested_board = result.board.layout.items[0].board
-        assert nested_board is not None
-        inner_board = nested_board.layout.items[0].board
-        assert inner_board is not None
-        assert "{{ name }}" in inner_board.text, (
-            f"Template was baked in at compile time: {inner_board.text!r}"
-        )
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
         # Default render
-        svg_default = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_default = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_default, str)
         assert "Hello, World" in svg_default
 
         # Changed variable
         svg_changed = render(
-            result.board,
             executor.under({"name": "Alice"}),
             executor.ledger,
             format="svg",
@@ -567,11 +488,8 @@ rows:
 """
 
     def _executor(self) -> Run:
-        result = compile(self._BOARD, project_sources=_MEMORY_DUCKDB_SOURCES)
-        assert result.success, result.errors
-        assert result.board is not None
         return Run(
-            result.board,
+            self._BOARD,
             env=build_exec_env(FilesystemProject(Path.cwd())),
         )
 

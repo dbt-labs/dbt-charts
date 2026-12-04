@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.duckdb_cache import (
     compute_query_hash,
     compute_source_hash,
@@ -105,10 +104,8 @@ def run(tmp_path: Path, local_project: Callable[..., FilesystemProject]) -> Run:
         "  dbfile:\n    type: duckdb\n    path: warehouse.duckdb\n"
         "  prod:\n    type: dbt_profile\n    profile: test_project\n    target: dev\n"
     )
-    compiled = compile_board(_BOARD)
-    assert compiled.board is not None, compiled.errors
     return Run(
-        compiled.board,
+        _BOARD,
         env=build_exec_env(local_project(tmp_path)),
     )
 

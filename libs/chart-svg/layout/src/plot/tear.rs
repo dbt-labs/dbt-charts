@@ -26,8 +26,8 @@ use crate::plot::value_axis::{fraction, pixel};
 /// Where a rule snaps: Vega's crisp half pixel (`AXIS_CRISP`).
 const CRISP: f64 = 0.5;
 
-/// How a family draws its tear; production's two paths disagree, and each shape is the one
-/// production draws.
+/// How a family draws its tear; the two paths disagree, and each shape is the one
+/// its family draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Law {
     /// A ranged bar: the edge sits at its exact scale position, the paper spans the plot from 0, a
@@ -294,7 +294,8 @@ pub fn scatter_x(plot: &Plane, size: Size) -> Result<Option<Tear>, Diagnostic> {
 /// The tear a ranged bar's value axis draws, `None` where it states none.
 pub(crate) fn of_bar(plot: &Plane) -> Option<&TornBaseline> {
     let baseline = plot.axis_styles().y.first()?.torn_baseline.as_ref().filter(|baseline| baseline.bar)?;
-    // A date span's value axis is a time scale to production, which never tears it, though the engine draws it over day numbers.
+    // A date span's value axis is a time scale, which is never torn, though the engine draws it
+    // over day numbers.
     let dates = matches!(&plot.y().first()?.kind, ScaleKind::Linear(value) if matches!(value.domain.ladder, Ladder::Dates { .. }));
     (!dates).then_some(baseline)
 }

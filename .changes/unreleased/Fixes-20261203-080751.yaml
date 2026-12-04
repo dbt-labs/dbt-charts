@@ -1,0 +1,3 @@
+kind: Fixes
+body: '`WARN-VALUE-LABELS-NO-MARKERS` no longer fires on a single labeled series whose labels moved to clear the chart; it warns only when several series are labeled.'
+time: 2026-12-03T08:07:51.471144-08:00

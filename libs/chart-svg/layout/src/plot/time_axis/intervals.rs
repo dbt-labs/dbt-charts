@@ -1,4 +1,4 @@
-//! The interval axis (production's `interval_axis` and `IntervalAxis::crowded`, `temporal.rs`): ticks on
+//! The interval axis (`interval_axis` and `IntervalAxis::crowded`, `temporal.rs`): ticks on
 //! the boundaries of a calendar period, each label centered on the slice of its period in view. The
 //! grained axis whose labels name a coarser period and the clock axis's day labels both read it.
 

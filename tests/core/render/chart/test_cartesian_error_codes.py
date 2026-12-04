@@ -5,11 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import yaml
 
 from dbt_charts.core.diagnostics import codes_render
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
+from dbt_charts.core.render import render
 
-from ...._results import rows_result
+from ...._run import Run
+from ...._scripted_env import ScriptedBackend, scripted_env
 
 _LAYER_X = {
     "chart_id": "c",
@@ -72,31 +75,21 @@ def _code(exc_info: pytest.ExceptionInfo[ChartDataError]) -> str:
 def test_a_heatmap_color_without_a_number_draws_no_results_instead_of_painting_nan() -> (
     None
 ):
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.models.chart.normalized import HeatmapChart
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
-    from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-    from dbt_charts.core.render.engine import render_native
-
-    board_style, context = resolve_style_and_context(get_theme_style())
-    chart = HeatmapChart(
-        id="h",
-        query=SqlQuery(sql="SELECT 1", source="test"),
-        query_name="q",
-        type="heatmap",
-        x="grp",
-        y="grp",
-        color="x",
-    )
+    board = {
+        "queries": {"q": {"sql": "SELECT * FROM t", "source": "test_source"}},
+        "charts": {
+            "c": {
+                "query": "q",
+                "type": "heatmap",
+                "x": "grp",
+                "y": "grp",
+                "color": "x",
+            }
+        },
+        "rows": ["c"],
+        "width": 600,
+    }
     data = [{"x": None, "grp": "a"}, {"x": None, "grp": "b"}]
-    resolved = resolve(chart, data, chart_style_context=context)
-    svg, _ = render_native(
-        resolved,
-        rows_result(data),
-        width=600.0,
-        height=300.0,
-        padding=None,
-        board_style=board_style,
-    )
-    assert ">No results</text>" in svg
+    run = Run(yaml.safe_dump(board), env=scripted_env(ScriptedBackend(data)))
+    rendered = render(run.ctx, run.ledger, format="svg")
+    assert ">No results</text>" in str(rendered.output)

@@ -49,7 +49,7 @@ pub fn pad_table_precision(spec: &str) -> Option<usize> {
     Some(parts.precision.unwrap_or(6)).filter(|&precision| precision > 0)
 }
 
-/// `fractional_digit_count` (`numeral_scale.py:431`): the digit characters
+/// The digit characters
 /// after the locale's `decimal` mark, so a trailing non-digit (an accounting
 /// `)`, a magnitude suffix letter) never inflates the depth.
 pub fn fractional_digit_count(num_str: &str, decimal: &str) -> usize {
@@ -58,7 +58,7 @@ pub fn fractional_digit_count(num_str: &str, decimal: &str) -> usize {
         .map_or(0, |(_, fraction)| fraction.chars().filter(|c| c.is_numeric()).count())
 }
 
-/// `_unscaled_decimal_pad`'s decision over a row's own printed cells: the
+/// The decision to pad over a row's own printed cells: the
 /// precision to pad to, the deepest fractional depth printed, when every
 /// finite non-zero cell shares one printed unit and the depths differ.
 pub fn unscaled_pad_precision(cells: &[(f64, String)], decimal: &str, trailing_currency: &str) -> Option<usize> {
@@ -69,7 +69,7 @@ pub fn unscaled_pad_precision(cells: &[(f64, String)], decimal: &str, trailing_c
     depths.iter().copied().max().filter(|_| depths.len() > 1)
 }
 
-/// `_printed_si_suffix`: the trailing SI magnitude-suffix letters a d3
+/// The trailing SI magnitude-suffix letters a d3
 /// `s`-type spec printed, or `""` for a value printed with none. A closing
 /// accounting `)` is stripped first, then the locale's currency a locale places after the digits (`"12,1k €"`).
 fn printed_si_suffix(formatted: &str, trailing_currency: &str) -> String {
@@ -147,5 +147,22 @@ mod tests {
         let euros = [(12.1e3, "12,1k\u{a0}€".to_string()), (3.5e3, "3,5k\u{a0}€".to_string()), (900.0, "900\u{a0}€".to_string())];
         assert!(!column_shares_one_printed_unit(&euros, "\u{a0}€"));
         assert!(column_shares_one_printed_unit(&euros[..2], "\u{a0}€"));
+    }
+
+    /// A column shares one printed unit when the SI suffixes its cells actually print agree: the text decides, not the raw value, so a
+    /// milli prefix, a value that rounds up across a tier edge, and the parens of an accounting sign are read as printed.
+    #[test]
+    fn a_column_shares_the_unit_its_cells_print_and_not_the_tier_its_values_have() {
+        let column = |cells: &[(f64, &str)]| column_shares_one_printed_unit(&cells.iter().map(|(v, t)| (*v, t.to_string())).collect::<Vec<_>>(), "");
+        assert!(column(&[(1.2e6, "1.2M"), (3e6, "3M"), (5e6, "5M")]), "one real tier");
+        assert!(column(&[(84.3, "84.3"), (88.0, "88"), (128.4, "128"), (42.0, "42")]), "all below the smallest tier");
+        assert!(column(&[(1200.0, "1.2k"), (3000.0, "3k"), (5600.0, "5.6k")]), "thousands, short of the compaction digits");
+        assert!(!column(&[(4.5e6, "4.5M"), (800_000.0, "800k")]), "two real tiers");
+        assert!(!column(&[(0.671, "671m"), (84.3, "84.3")]), "a milli prefix is a printed unit");
+        assert!(!column(&[(999.96, "1k"), (84.3, "84.3")]), "999.96 prints as 1k at three figures");
+        assert!(column(&[(4.5e6, "$4.5M"), (-4.5e6, "($4.5M)"), (5e6, "$5M")]), "an accounting paren carries no unit");
+        assert!(column(&[]) && column(&[(0.0, "0"), (0.0, "0")]), "an empty or zero column agrees with itself");
+        assert!(column(&[(30.0, "30"), (84.3, "84.3"), (128.0, "128"), (f64::INFINITY, "\u{221e}")]), "an infinite cell has no unit to disagree with");
+        assert!(column(&[(30.0, "30"), (84.3, "84.3"), (128.0, "128"), (f64::NAN, "NaN")]), "a NaN cell has no unit to disagree with");
     }
 }

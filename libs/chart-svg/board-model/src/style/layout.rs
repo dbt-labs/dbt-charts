@@ -1,4 +1,4 @@
-//! `style/theme/layout.py`: layout containers (rows, cols, grid, tabs, details).
+//! Layout containers (rows, cols, grid, tabs, details).
 
 use crate::primitives::BorderStyle;
 use crate::string_enum;
@@ -120,4 +120,7 @@ pub struct LayoutStyle {
     pub tabs: TabsStyle,
     /// Details (accordion) layout style.
     pub details: DetailsStyle,
+    /// Whether charts in a row or column share plot edges: plots stacked in a column share their left and right, plots side
+    /// by side share their top and bottom. Set false to keep each chart's own plot edges.
+    pub align_plots: bool,
 }

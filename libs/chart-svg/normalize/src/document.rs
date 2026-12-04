@@ -568,12 +568,12 @@ impl Structure {
 
 /// `T` or `null`, a field the wire always carries.
 #[cfg(feature = "schema")]
-fn nullable_of<T: schemars::JsonSchema>(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(crate) fn nullable_of<T: schemars::JsonSchema>(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"anyOf": [g.subschema_for::<T>(), {"type": "null"}]})
 }
 
 /// Any value, `null` included: a field the wire always carries.
 #[cfg(feature = "schema")]
-fn any_value(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(crate) fn any_value(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!(true)
 }

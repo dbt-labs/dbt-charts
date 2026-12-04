@@ -72,6 +72,26 @@ pub fn geometry(v: f64) -> String {
 
 fn geometry_into(out: &mut String, v: f64) {
     assert!(!v.is_infinite(), "a coordinate must not be infinite");
+    if let Some(cents) = hundredths(v.abs()) {
+        if cents == 0 {
+            out.push('0');
+            return;
+        }
+        if v < 0.0 {
+            out.push('-');
+        }
+        let _ = write!(out, "{}", cents / 100);
+        match cents % 100 {
+            0 => {}
+            c if c % 10 == 0 => {
+                let _ = write!(out, ".{}", c / 10);
+            }
+            c => {
+                let _ = write!(out, ".{c:02}");
+            }
+        }
+        return;
+    }
     let start = out.len();
     let _ = write!(out, "{v:.2}");
     let kept = out.get(start..).map_or(0, |fixed| fixed.trim_end_matches('0').trim_end_matches('.').len());
@@ -80,6 +100,30 @@ fn geometry_into(out: &mut String, v: f64) {
         out.truncate(start);
         out.push('0');
     }
+}
+
+/// `t` (not negative) rounded to whole hundredths by its exact binary value, an exact tie to even, as
+/// `{:.2}` rounds it; `None` past what a `u64` of hundredths holds, and for `NaN`.
+fn hundredths(t: f64) -> Option<u64> {
+    if t.is_nan() || t >= 1e16 {
+        return None;
+    }
+    // Below 0.004 the exact value is under the 0.005 tie: zero. At or above it the double is normal.
+    if t < 0.004 {
+        return Some(0);
+    }
+    let bits = t.to_bits();
+    let mantissa = (bits & ((1 << 52) - 1)) | (1 << 52);
+    let shift = 1075 - i64::try_from(bits >> 52).ok()?;
+    if shift <= 0 {
+        return Some((mantissa * 100) << -shift);
+    }
+    let scaled = u128::from(mantissa) * 100;
+    let whole = scaled >> shift;
+    let rest = scaled & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    let up = rest > half || (rest == half && whole % 2 == 1);
+    u64::try_from(whole + u128::from(up)).ok()
 }
 
 /// Any other number: shortest round-trip, with `-0` as `0`. A family that hashes a number into an
@@ -196,7 +240,7 @@ pub fn xml_escape(s: &str) -> Cow<'_, str> {
     escape_with(s, xml_reference)
 }
 
-/// Text content escaped the way production's bare `html.escape(text)` does:
+/// Text content escaped the way Python's bare `html.escape(text)` does:
 /// `xml_escape` plus both quote characters, and no whitespace references — a
 /// text node keeps its literal newline, an attribute value does not.
 pub fn html_escape(s: &str) -> Cow<'_, str> {
@@ -207,9 +251,8 @@ pub fn html_escape(s: &str) -> Cow<'_, str> {
     })
 }
 
-/// The one attribute-value escaper — production's `svg_utils.escape_attr`
-/// (`html.escape(s, quote=True)`, then newline, CR, and tab as numeric
-/// character references). Every authored string that lands in an attribute
+/// The one attribute-value escaper (`html.escape(s, quote=True)` semantics, then newline, CR, and
+/// tab as numeric character references). Every authored string that lands in an attribute
 /// value goes through it; character data never needs the quotes escaped, so it
 /// uses `xml_escape`.
 pub fn xml_escape_attr(s: &str) -> String {
@@ -607,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn attribute_escape_is_production_escape_attr() {
+    fn attribute_escape_quotes_and_numbers_whitespace() {
         assert_eq!(xml_escape_attr("x\" onmouseover=\"alert(1)"), "x&quot; onmouseover=&quot;alert(1)");
         assert_eq!(xml_escape_attr("'A' <b> & c"), "&#x27;A&#x27; &lt;b&gt; &amp; c");
         assert_eq!(xml_escape_attr("a\nb\rc\td"), "a&#10;b&#13;c&#9;d");
@@ -662,6 +705,32 @@ mod tests {
             // by 100 first would land on the tie and round up.
             assert_eq!(geometry(0.015), "0.01");
             assert_eq!(geometry(-0.045), "-0.04");
+            // An exact tie rounds to even, as `{:.2}` does.
+            assert_eq!((geometry(0.125), geometry(0.375)), ("0.12".into(), "0.38".into()));
+        }
+
+        #[test]
+        fn geometry_is_the_trimmed_fixed_two_place_formatting() {
+            let fixed = |v: f64| {
+                let s = format!("{v:.2}");
+                let s = s.trim_end_matches('0').trim_end_matches('.');
+                if matches!(s, "-0" | "") { "0".to_string() } else { s.to_string() }
+            };
+            let mut values = vec![0.0, 0.004, 0.0049999, 0.005, 0.00500001, 9.995, 99.995, 1e15, 9.999_999_999_999_998e15, 1e16, 1e17, 1e300, f64::MIN_POSITIVE, 5e-324];
+            values.extend((0..4000).map(|k| f64::from(k) / 8.0));
+            values.extend((0..4000).map(|k| f64::from(k) / 100.0 + 0.005));
+            let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+            for _ in 0..200_000 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let magnitude = f64::from(u32::try_from(x % 20).unwrap()) - 4.0;
+                values.push((x >> 11) as f64 / (1u64 << 53) as f64 * 10f64.powf(magnitude));
+            }
+            for v in values {
+                assert_eq!(geometry(v), fixed(v), "{v:e}");
+                assert_eq!(geometry(-v), fixed(-v), "{:e}", -v);
+            }
         }
 
         #[test]

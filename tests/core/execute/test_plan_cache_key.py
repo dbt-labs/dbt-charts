@@ -2,77 +2,42 @@
 
 import pytest
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.engine import engine_compile
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.engine.compile import engine_compile
+from dbt_charts.core.execute.env import ExecEnv
+from dbt_charts.core.execute.plan import cache_key, make_context
+from dbt_charts.core.execute.planned import Planned
+from dbt_charts.core.execute.query_plan import QueryPlan
+from dbt_charts.core.sources.models import (
     DatabricksSourceConfig,
     PostgresSourceConfig,
     RedshiftSourceConfig,
     SnowflakeSourceConfig,
 )
-from dbt_charts.core.execute.plan import cache_key, make_context
-from dbt_charts.core.execute.planned import Planned
-from dbt_charts.core.execute.query_plan import QueryPlan
 
+from ..._plans import plan_of, sql_entry
 from ..._scripted_env import ScriptedBackend, scripted_env
-
-BOARD = """
-queries:
-  q:
-    sql: SELECT 1 AS n
-    source: wh
-charts:
-  c:
-    query: q
-    type: kpi
-    value: n
-rows:
-  - c
-"""
 
 HTTP_PATH = "/sql/1.0/warehouses/abc123"
 
 
 def plan_with(declaration: dict[str, object]) -> QueryPlan:
-    return {
-        "version": 2,
-        "board_id": "b",
-        "time_zone": "UTC",
-        "today": "2026-11-10",
-        "week_start": 1,
-        "fiscal_year_start_month": 1,
-        "prefetch": [],
-        "default_view": [],
-        "queries": {
-            "q": {
-                "type": "sql",
-                "source": "wh",
-                "cache": {"enabled": True, "ttl": None, "prefetch": False},
-                "formats": {},
-                "depends_on": [],
-                "sql": "SELECT 1 AS n",
-                "setup_sql": None,
-                "dialect": None,
-                "variable_dependencies": [],
-                "incremental": None,
-            }
-        },
-        "variables": {"query": {}, "render": {}, "presets": {}},
-        "sources": {"project": {"wh": declaration}, "inline": {}},
-    }  # type: ignore[typeddict-item] — wire JSON built untyped by the test
+    return plan_of(
+        {"q": sql_entry("SELECT 1 AS n", source="wh")}, project={"wh": declaration}
+    )
 
 
 def key_of(declaration: dict[str, object]) -> tuple[str, str, str]:
-    board = compile(BOARD).board
-    assert board is not None
     env = scripted_env(ScriptedBackend())
+    return keyed_by(env, plan_with(declaration))
+
+
+def keyed_by(env: ExecEnv, plan: QueryPlan) -> tuple[str, str, str]:
     # The plan is hand-built, so the engine compiles an empty board beside it.
     planned = Planned(
         engine_compile(None, content="title: hand built\n", project=env.project),
-        plan_with(declaration),
+        plan,
     )
-    ctx = make_context(planned, env)
-    return cache_key(ctx, "q", lambda: None)
+    return cache_key(make_context(planned, env), "q", lambda: None)
 
 
 def declared(config: object, **secrets: str) -> dict[str, object]:
@@ -139,8 +104,6 @@ def test_an_identity_field_still_changes_a_key() -> None:
 def test_values_queries_differing_only_by_a_date_literal_key_apart() -> None:
     """A quoted and an unquoted date spell the same `spec` JSON; only the plan's
     declared schema tells them apart, so it is part of the key."""
-    board = compile(BOARD).board
-    assert board is not None
     env = scripted_env(ScriptedBackend())
 
     def key(kind: str) -> tuple[str, str, str]:
@@ -154,10 +117,6 @@ def test_values_queries_differing_only_by_a_date_literal_key_apart() -> None:
             "spec": {"columns": ["d"], "values": [["2026-04-10"]]},
             "schema": {"d": {"kind": kind, "element": None, "fields": None}},
         }
-        planned = Planned(
-            engine_compile(None, content="title: hand built\n", project=env.project),
-            plan,
-        )
-        return cache_key(make_context(planned, env), "q", lambda: None)
+        return keyed_by(env, plan)
 
     assert key("date") != key("string")

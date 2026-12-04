@@ -20,8 +20,8 @@ import dbt_charts
 from dbt_charts.core.project import BoardLabel, ProjectPath, read_board_text
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.engine import EngineIndex
-    from dbt_charts.core.compile.parse.board_text import BoardText
+    from dbt_charts.core.engine.compile import EngineIndex
+    from dbt_charts.core.parse.board_text import BoardText
     from dbt_charts.core.project import Project
 
 # Bump when a record's shape or meaning changes within one release.

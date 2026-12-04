@@ -1,5 +1,5 @@
 //! The magnitude ruler's label law: how a tick of a ladder that compacts is spelled
-//! (`vl_field_maps.py`'s ruler `labelExpr`, `ResolvedRulerAxis.suffix_string`). One function
+//! (the ruler `labelExpr`, `ResolvedRulerAxis.suffix_string`). One function
 //! for bind's rungs and layout's [`RulerConfig`] labels.
 
 use serde::Deserialize;
@@ -11,7 +11,7 @@ use super::{suffix_at_register, ResolvedFormat, SignPlacement};
 ///
 /// The anchor tick (last when anchor_at_start=false, first when true) gets the
 /// magnitude word at the ruler's register (`"K"` for exponent=3,
-/// `ResolvedRulerAxis.suffix_string`, `_base.py:161-163`). All others get the
+/// `ResolvedRulerAxis.suffix_string`). All others get the
 /// reservation padding string.
 #[derive(Deserialize, Clone, PartialEq)]
 pub struct RulerConfig {
@@ -23,7 +23,7 @@ pub struct RulerConfig {
     /// The measured pad a non-anchor tick reserves for the magnitude word; layout composes it
     /// (`compose_suffix_reservation`), bind never measures, so a bound ladder's rungs hold `""`.
     pub reservation: String,
-    /// Currency symbol to render on a tick (production's labelExpr:
+    /// Currency symbol to render on a tick (the engine's labelExpr:
     /// `datum.index === <anchor> ? format(v, "$<spec>") : ...`). Carried by
     /// the anchor tick alone or by every non-zero tick — see `prefix_repeats`
     /// below, which decides which. Required on `ResolvedRulerAxis` (a
@@ -31,17 +31,16 @@ pub struct RulerConfig {
     /// string means "no currency".
     pub prefix: String,
     /// Whether the currency `prefix` carries on EVERY non-zero tick
-    /// (`compile/resolve/style/scale.py`: `prefix_repeats=not
+    /// (Python's `prefix_repeats=not
     /// column_forming`) rather than the anchor tick alone — independent of
-    /// `mode`/`suffix_present` (`vl_field_maps.py`'s own `prefix_present`
+    /// `mode`/`suffix_present` (the `prefix_present`
     /// ternary, gated on `ruler.prefix_repeats`, never `ruler.mode`).
     /// `#[serde(default)]` (anchor-only, the pre-#8803 shape) so the many
     /// hand-built fixtures predating this field keep deserializing; a real
     /// resolved payload always bakes it explicitly.
     #[serde(default)]
     pub prefix_repeats: bool,
-    /// The register the magnitude word is spelled in (`_build_ruler`,
-    /// `scale.py:149-151`: the authored notation, else analytic for an
+    /// The register the magnitude word is spelled in (the authored notation, else analytic for an
     /// ANCHOR-mode scale and narrative for REPEAT), baked on every ruler.
     pub register: String,
 }
@@ -93,8 +92,7 @@ impl RulerConfig {
         } else {
             idx + 1 == total
         };
-        // Production's `digit_expr_combined` gates the currency symbol on
-        // `prefix_present` (`vl_field_maps.py:722-726`): `datum.value !== 0`
+        // The currency symbol is gated on `prefix_present`: `datum.value !== 0`
         // when `self.prefix_repeats`, else `datum.value !== 0 && datum.index
         // === anchor` — independent of `mode`/`suffix_present` (below), which
         // is what the OLD unconditional `is_anchor` gate here missed (#8803:

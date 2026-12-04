@@ -15,15 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.query.normalized import (
-    AnyQuery,
-    ValuesQuery,
-    is_sql_query,
-)
-from dbt_charts.core.compile.models.source import (
-    DbtProfileSourceConfig,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
 from dbt_charts.core.diagnostics.codes_execute import (
@@ -39,9 +31,17 @@ from dbt_charts.core.execute.source_resolver import (
 )
 from dbt_charts.core.project import Project
 from dbt_charts.core.project_data_files import unknown_source_advice
+from dbt_charts.core.query.normalized import (
+    AnyQuery,
+    ValuesQuery,
+    is_sql_query,
+)
+from dbt_charts.core.sources.models import (
+    DbtProfileSourceConfig,
+)
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 
 RawSource = dict[str, Any]  # type-state: explicit_any — authored source config

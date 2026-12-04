@@ -1,4 +1,4 @@
-//! The style scope of every nested board and tab: Python's `_propagate_resolved_style` walk.
+//! The style scope of every nested board and tab.
 //!
 //! Each nested board resolves over its theme the patch `nested::in_force` gives it from its
 //! parent's: the parent's authored style without its `nested = drop` fields, this board's own on
@@ -51,13 +51,13 @@ fn style_err(e: impl std::fmt::Display) -> ScopeError {
 
 /// Where a refused cascade's style was authored, which decides how a color refusal is worded.
 pub(crate) enum StyleAt<'a> {
-    /// A board's own `style:`, root or nested: production's `_resolve_tokens_on_patch` raises on
+    /// A board's own `style:`, root or nested: the walk raises on
     /// the first refusal in walk order, scoped by the leaf's path under `style` (a token's scope
     /// adds the token) with a bare reason. The engine's order is its color sites': across a keyed
-    /// collection it finishes one field over every entry before the next, where production
+    /// collection it finishes one field over every entry before the next, where the walk
     /// finishes each entry first. Any other refusal is scoped by this label.
     Board(&'a str),
-    /// A chart's style, under this scope: production's chart-local walk names an unknown word's
+    /// A chart's style, under this scope: the chart-local walk names an unknown word's
     /// field in the reason.
     Chart(&'a str),
 }
@@ -104,7 +104,7 @@ fn chart_local_font_path(why: &str, scope: &str, at: &str) -> String {
     why.replacen(&format!("style.{at}"), &format!("{chart}.{slot}"), 1)
 }
 
-/// A color refusal's reason as production's chart-local walk words it: an unknown word names its
+/// A color refusal's reason as the chart-local walk words it: an unknown word names its
 /// field (`color: 'nonsense' …`), a token's reason is its own.
 pub(crate) fn chart_reason(r: &Refused) -> String {
     match &r.why {
@@ -117,7 +117,7 @@ pub(crate) fn chart_reason(r: &Refused) -> String {
 }
 
 /// The theme a nested board declares: the last built-in name among its `extends:` entries and
-/// `theme:` (`_theme_from_extends`), `None` when it names none. A path entry is a board reference
+/// `theme:`, `None` when it names none. A path entry is a board reference
 /// nothing folds for a nested board; a plain name that is no authorable theme is refused, as
 /// `validate_theme_names` does.
 fn declared_theme(body: &BoardBodyAuthored) -> Result<Option<String>, ScopeError> {
@@ -405,6 +405,9 @@ impl Walk {
             return Err(style_err(format!("theme {theme} has no style")));
         };
         if let Some(own) = &own {
+            if let Some(d) = crate::palette_checks::rebind_error(own) {
+                return Err(ScopeError::Invalid(vec![d]));
+            }
             self.restated(own, plain_parent, &theme, base, at);
         }
         let canvas = match (&base.background, switched) {

@@ -9,10 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile, focus_on_chart
-from dbt_charts.core.compile.models.board.normalized import Board
+from dbt_charts import _engine
+from dbt_charts.core.board import plan_for_board
+from dbt_charts.core.engine.compile import refusal_diagnostics
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.project import Project
+from dbt_charts.core.execute.plan import utc_now
+from dbt_charts.core.execute.plan_reader import env_sources
+from dbt_charts.core.execute.planned import Planned
+from dbt_charts.core.project import InMemoryBoard, Project, ProjectDirectory
 from dbt_charts.core.render import render
 from dbt_charts.core.render.render_result import RenderResult
 
@@ -65,15 +69,33 @@ rows:
 
 
 def _executor(
-    yaml: str, local_project: Callable[..., Project], base_dir: object = None
+    yaml: str,
+    local_project: Callable[..., Project],
+    base_dir: ProjectDirectory | None = None,
 ) -> Run:
-    result = compile(yaml) if base_dir is None else compile(yaml, base_dir=base_dir)
-    assert result.success, result.errors
-    assert result.board is not None
     return Run(
-        result.board,
+        yaml,
         env=build_exec_env(local_project(Path.cwd())),
         clock=pinned_clock,
+        base_dir=base_dir,
+    )
+
+
+def _plan(
+    yaml: str, focus: _engine.Focus, local_project: Callable[..., Project]
+) -> Planned:
+    """The engine's plan of *yaml* narrowed to *focus*."""
+    env = build_exec_env(local_project(Path.cwd()))
+    return plan_for_board(
+        InMemoryBoard(yaml, path=None),
+        env.project,
+        None,
+        None,
+        utc_now(),
+        False,
+        False,
+        sources=env_sources(env),
+        focus=focus,
     )
 
 
@@ -81,7 +103,7 @@ def _render(
     yaml: str, local_project: Callable[..., Project], fmt: str = "svg"
 ) -> RenderResult:
     executor = _executor(yaml, local_project)
-    return render(executor.board, executor.ctx, executor.ledger, format=fmt)
+    return render(executor.ctx, executor.ledger, format=fmt)
 
 
 def _plain(output: object) -> str:
@@ -107,7 +129,7 @@ def test_every_surface_reads_query_results(
     local_project: Callable[..., Project],
 ) -> None:
     executor = _executor(_FULL, local_project)
-    result = render(executor.board, executor.ctx, executor.ledger, format="svg")
+    result = render(executor.ctx, executor.ledger, format="svg")
     assert result.board_error is None, result.board_error
     assert not result.chart_errors, result.chart_errors
     assert isinstance(result.output, str)
@@ -284,29 +306,6 @@ def test_board_title_error_is_the_board_error(
     assert result.board_error.code == code
 
 
-def test_unknown_query_in_a_title_names_the_surface() -> None:
-    result = compile(f"title: '{{{{ queries.nope.one.x }}}}'\ntext: body\n{_QUERIES}")
-    assert [e.code for e in result.errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
-    assert "Board title references unknown query 'nope'" in result.errors[0].message
-
-
-def test_unknown_query_in_chart_text_names_the_surface() -> None:
-    result = compile(
-        f"""{_QUERIES}
-charts:
-  c:
-    query: summary
-    type: kpi
-    value: net_revenue
-    label: '{{{{ queries.nope.one.x }}}}'
-rows:
-  - c
-"""
-    )
-    assert [e.code for e in result.errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
-    assert "Chart 'c' label references unknown query 'nope'" in result.errors[0].message
-
-
 def test_the_text_render_carries_resolved_titles(
     local_project: Callable[..., Project],
 ) -> None:
@@ -351,7 +350,9 @@ def test_the_text_render_carries_resolved_titles(
     ],
     ids=["kpi-label", "callout-message", "data-title-query-reads-variable"],
 )
-def test_chart_focus_keeps_variables_text_reads(chart_yaml: str, chart_id: str) -> None:
+def test_chart_focus_keeps_variables_text_reads(
+    chart_yaml: str, chart_id: str, local_project: Callable[..., Project]
+) -> None:
     yaml = (
         _QUERIES
         + """
@@ -368,22 +369,20 @@ charts:"""
         + chart_yaml
         + "rows:\n  - c\n"
     )
-    result = compile(yaml)
-    assert result.success, result.errors
-    assert result.board is not None
-    assert "region" in result.board.charts[chart_id].variable_dependencies
-    focused = focus_on_chart(result.board, chart_id)
-    assert "region" in focused.variables
+    planned = _plan(yaml, _engine.Focus.Chart(chart_id), local_project)
+    assert "region" in planned.plan["variables"]["render"]
 
 
-def test_chart_focus_with_a_formatted_board_title_compiles() -> None:
-    result = compile(
+def test_chart_focus_with_a_formatted_board_title_compiles(
+    local_project: Callable[..., Project],
+) -> None:
+    _executor(
         "title: \"{{ 3 | format('currency') }}\"\nchart_focus: c\n"
         + _QUERIES
         + "charts:\n  c:\n    query: summary\n    type: kpi\n    value: net_revenue\n"
-        "rows:\n  - c\n"
+        "rows:\n  - c\n",
+        local_project,
     )
-    assert result.success, result.errors
 
 
 def test_imported_callout_message_reads_the_source_files_query(
@@ -404,51 +403,22 @@ charts:
         encoding="utf-8",
     )
     project = local_project(root=tmp_path)
-    result = compile(
+    executor = Run(
         "charts:\n  note: src.yml.charts.note\nrows:\n  - note\n",
+        env=build_exec_env(project),
         base_dir=project.directory(),
     )
-    assert result.success, result.errors
-    assert result.board is not None
-    executor = Run(
-        result.board,
-        env=build_exec_env(project),
-    )
-    out = render(executor.board, executor.ctx, executor.ledger, format="svg")
+    out = render(executor.ctx, executor.ledger, format="svg")
     assert out.board_error is None, out.board_error
     assert not out.chart_errors, out.chart_errors
     assert "from source" in _plain(out.output)
-
-
-def test_hug_board_measures_a_data_title_at_the_prose_measure() -> None:
-    from dbt_charts.core.compile.resolve.style.markdown_style import (
-        prose_measure,
-        title_max_content_width,
-    )
-
-    result = compile(
-        "title: \"{{ queries.summary.one.net_revenue | format('currency') }}\"\n"
-        + _QUERIES
-        + "text: ' '\n"
-    )
-    assert result.board is not None
-    board: Board = result.board
-    style = board.resolved_style
-    assert title_max_content_width(
-        board.title,
-        board.level,
-        style,
-        {},
-        board.base_dir,
-        root=True,
-    ) == prose_measure(style)
 
 
 def test_chart_focus_width_ignores_a_data_title(
     local_project: Callable[..., Project],
 ) -> None:
     def focused_width(title: str) -> float:
-        board = compile(
+        executor = Run(
             f'title: "{title}"\nchart_focus: c\n'
             + _QUERIES
             + """
@@ -460,14 +430,10 @@ charts:
     y: revenue
 rows:
   - c
-"""
-        ).board
-        assert board is not None
-        executor = Run(
-            board,
+""",
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render(board, executor.ctx, executor.ledger, format="svg").output
+        svg = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg, str)
         return float(re.search(r'<svg[^>]* width="([\d.]+)"', svg).group(1))
 
@@ -565,23 +531,10 @@ variables:
 )
 
 
-def test_inline_chart_unknown_text_query_is_a_compile_error() -> None:
-    result = compile(
-        _INLINE
-        + """
-rows:
-  - type: kpi
-    query: summary
-    value: net_revenue
-    label: "{{ queries.nope.one.x }}"
-"""
-    )
-    assert [e.code for e in result.errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
-    assert "Chart 'rows.0' label" in result.errors[0].message
-
-
-def test_inline_chart_text_query_variables_join_its_dependencies() -> None:
-    result = compile(
+def test_inline_chart_text_query_variables_join_its_dependencies(
+    local_project: Callable[..., Project],
+) -> None:
+    planned = _plan(
         _INLINE
         + """
 rows:
@@ -589,12 +542,11 @@ rows:
     query: summary
     value: net_revenue
     label: "{{ queries.by_region_filtered.rows | length }}"
-"""
+""",
+        _engine.Focus.Item(0),
+        local_project,
     )
-    assert result.success, result.errors
-    assert result.board is not None
-    [chart] = result.board.charts.values()
-    assert "region" in chart.variable_dependencies
+    assert "region" in planned.plan["variables"]["render"]
 
 
 def _source_project(tmp_path: Path, chart_yaml: str) -> str:
@@ -620,11 +572,12 @@ def test_imported_chart_unknown_text_query_names_the_surface(
         tmp_path,
         '  c:\n    type: callout\n    message: "{{ queries.nope.one.label }}"\n',
     )
-    result = compile(board, base_dir=local_project(root=tmp_path).directory())
-    assert [e.code for e in result.errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
-    assert "Chart 'c' message references unknown query 'nope'" in (
-        result.errors[0].message
-    )
+    project = local_project(root=tmp_path)
+    with pytest.raises(_engine.CompileError) as raised:
+        Run(board, env=build_exec_env(project), base_dir=project.directory())
+    errors = refusal_diagnostics(raised.value)
+    assert [e.code for e in errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
+    assert "Chart 'c' message references unknown query 'nope'" in errors[0].message
 
 
 def test_imported_kpi_support_label_unknown_query_names_the_surface(
@@ -635,10 +588,13 @@ def test_imported_kpi_support_label_unknown_query_names_the_surface(
         "  c:\n    type: kpi\n    query: src_q\n    value: n\n"
         '    support:\n      label: "{{ queries.nope.one.label }}"\n',
     )
-    result = compile(board, base_dir=local_project(root=tmp_path).directory())
-    assert [e.code for e in result.errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
+    project = local_project(root=tmp_path)
+    with pytest.raises(_engine.CompileError) as raised:
+        Run(board, env=build_exec_env(project), base_dir=project.directory())
+    errors = refusal_diagnostics(raised.value)
+    assert [e.code for e in errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
     assert "Chart 'c' support.label references unknown query 'nope'" in (
-        result.errors[0].message
+        errors[0].message
     )
 
 
@@ -651,14 +607,12 @@ def test_imported_kpi_support_label_reads_the_source_files_query(
         '    support:\n      label: "{{ queries.src_q.one.label }}"\n',
     )
     project = local_project(root=tmp_path)
-    result = compile(board, base_dir=project.directory())
-    assert result.success, result.errors
-    assert result.board is not None
     executor = Run(
-        result.board,
+        board,
         env=build_exec_env(project),
+        base_dir=project.directory(),
     )
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    rendered = render(executor.ctx, executor.ledger, format="svg")
     assert "from source" in _plain(rendered.output)
 
 
@@ -671,26 +625,24 @@ def test_imported_chart_title_reads_the_source_files_query(
         '    title: "{{ queries.src_q.one.label }}"\n',
     )
     project = local_project(root=tmp_path)
-    result = compile(board, base_dir=project.directory())
-    assert result.success, result.errors
-    assert result.board is not None
     executor = Run(
-        result.board,
+        board,
         env=build_exec_env(project),
+        base_dir=project.directory(),
     )
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    rendered = render(executor.ctx, executor.ledger, format="svg")
     assert 'data-chart-title="from source"' in str(rendered.output)
 
 
-def test_plan_reads_title_and_subtitle_only_queries() -> None:
-    from ..._run import read_names
-
-    titled = compile(
-        "title: '{{ queries.summary.one.net_revenue }}'\ntext: x\n" + _QUERIES
+def test_plan_reads_title_and_subtitle_only_queries(
+    local_project: Callable[..., Project],
+) -> None:
+    titled = _executor(
+        "title: '{{ queries.summary.one.net_revenue }}'\ntext: x\n" + _QUERIES,
+        local_project,
     )
-    assert titled.board is not None
-    assert "summary" in read_names(titled.board)
-    subtitled = compile(
+    assert "summary" in titled.plan["reads"]
+    subtitled = _executor(
         _QUERIES
         + """
 charts:
@@ -702,10 +654,10 @@ charts:
     subtitle: "{{ queries.summary.one.vs_plan }}"
 rows:
   - c
-"""
+""",
+        local_project,
     )
-    assert subtitled.board is not None
-    assert "summary" in read_names(subtitled.board)
+    assert "summary" in subtitled.plan["reads"]
 
 
 def test_terminal_nested_board_uses_its_own_format_aliases(
@@ -747,17 +699,12 @@ charts:
         encoding="utf-8",
     )
     project = local_project(root=tmp_path)
-    result = compile(
+    executor = Run(
         "charts:\n  note: src.yml.charts.note\nrows:\n  - note\n",
+        env=build_exec_env(project),
         base_dir=project.directory(),
     )
-    assert result.success, result.errors
-    assert result.board is not None
-    executor = Run(
-        result.board,
-        env=build_exec_env(project),
-    )
-    out = render(executor.board, executor.ctx, executor.ledger, format="svg")
+    out = render(executor.ctx, executor.ledger, format="svg")
     assert out.board_error is None, out.board_error
     assert not out.chart_errors, out.chart_errors
     assert "from lib" in _plain(out.output)
@@ -818,42 +765,3 @@ rows:
     )
     assert "4.2% against plan" in text
     assert "{{" not in text
-
-
-def test_unknown_query_in_kpi_support_label_names_the_surface() -> None:
-    result = compile(
-        f"""{_QUERIES}
-charts:
-  c:
-    query: summary
-    type: kpi
-    value: net_revenue
-    label: Net revenue
-    support:
-      label: '{{{{ queries.nope.one.x }}}}'
-rows:
-  - c
-"""
-    )
-    assert [e.code for e in result.errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
-    assert (
-        "Chart 'c' support.label references unknown query 'nope'"
-        in result.errors[0].message
-    )
-
-
-def test_inline_chart_unknown_support_label_query_is_a_compile_error() -> None:
-    result = compile(
-        _INLINE
-        + """
-rows:
-  - type: kpi
-    query: summary
-    value: net_revenue
-    label: Net revenue
-    support:
-      label: "{{ queries.nope.one.x }}"
-"""
-    )
-    assert [e.code for e in result.errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
-    assert "Chart 'rows.0' support.label" in result.errors[0].message

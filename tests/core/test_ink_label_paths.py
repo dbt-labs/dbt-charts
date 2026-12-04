@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile.config import reset_config
+from dbt_charts.core.config import reset_config
 
 from ._svg_render import render_board_svg_result
 

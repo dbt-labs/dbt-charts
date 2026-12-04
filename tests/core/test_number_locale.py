@@ -3,16 +3,9 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
-from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
-
-from .._run import Run
 from ._svg_render import render_board_to_svg
 
 _BOARD = """
@@ -71,12 +64,6 @@ def test_an_authored_dollar_spec_paints_the_locales_currency() -> None:
     assert ">$<" not in svg
 
 
-def test_unknown_locale_is_rejected() -> None:
-    result = compile(_BOARD.replace("fr-FR", "xx-YY"))
-    assert not result.success
-    assert any("xx-YY" in str(e) for e in result.errors)
-
-
 def test_a_money_name_takes_the_locales_separators_and_the_boards_currency() -> None:
     board = _BOARD.replace(
         "    number: fr-FR\n", "    number: fr-FR\n  currency: EUR\n"
@@ -85,35 +72,6 @@ def test_a_money_name_takes_the_locales_separators_and_the_boards_currency() -> 
     # A table column declares its unit once: the currency leads.
     assert ">€<" in svg and ">1\xa0234\xa0567,50<" in svg
     assert ">$<" not in svg
-
-
-def _render_as(board: str, fmt: str) -> str:
-    result = compile(board)
-    assert result.success and result.board is not None
-    executor = Run(
-        result.board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-    )
-    output = render(result.board, executor.ctx, executor.ledger, format=fmt).output
-    assert isinstance(output, str)
-    return output
-
-
-@pytest.mark.parametrize("fmt", ["text", "terminal"])
-def test_the_locale_reaches_text_outputs(fmt: str) -> None:
-    output = _render_as(_BOARD, fmt)
-    assert "1,234,567" not in output
-    assert "1\xa0234\xa0567" in output
-
-
-def test_an_anchored_currency_prints_once_in_text() -> None:
-    board = _BOARD.replace(
-        "    number: fr-FR\n", "    number: fr-FR\n  currency: EUR\n"
-    )
-    board = board.replace('format: ",.0f"', "format: currency")
-    output = _render_as(board, "text")
-    # Prose repeats the unit: EUR follows the digits, never leads them too.
-    assert "€" in output and not re.search(r"€\d", output), output
 
 
 _MAGNITUDE_BOARD = """

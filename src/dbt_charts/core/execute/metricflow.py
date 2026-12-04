@@ -27,8 +27,6 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from dbt_charts.core.compile.models.source import MetricFlowConfig
-from dbt_charts.core.compile.sql_guard import sqlglot_dialect
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_METRICFLOW_BUNDLE_INVALID,
     ERR_METRICFLOW_COMPILE_FAILED,
@@ -46,6 +44,8 @@ from dbt_charts.core.execute.semantic_bundle import (
     SemanticRelationship,
 )
 from dbt_charts.core.project import Project
+from dbt_charts.core.query.sql_guard import sqlglot_dialect
+from dbt_charts.core.sources.models import MetricFlowConfig
 
 if TYPE_CHECKING:
     # Optional at runtime: imported inside the methods that need it.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -9,14 +10,14 @@ import duckdb
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.constants.fetch import FETCH_CHUNK_ROWS
 from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_INTERRUPTED
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.query_result import resolve_effective_row_limit
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 from dbt_charts.core.text.time_zones import TimeZoneName
 
 
@@ -1234,7 +1235,7 @@ class TestDuckDBBackendAttachConfig:
         local_project: Callable[..., FilesystemProject],
         yaml_field: str,
     ) -> None:
-        from dbt_charts.core.compile.errors import CompilationError
+        from dbt_charts.core.errors import CompilationError
         from dbt_charts.core.execute.env import (
             build_exec_env,
         )
@@ -1391,7 +1392,7 @@ class TestDuckDBBackendAttachConfig:
         """DbtTargetSourceConfig (extra='allow') is how a dbt_profile duckdb
         source reaches this adapter; model_dump(by_alias=True) must carry
         `attach` through untouched, same as a directly-authored DuckDBSourceConfig."""
-        from dbt_charts.core.compile.models.source import DbtTargetSourceConfig
+        from dbt_charts.core.sources.models import DbtTargetSourceConfig
 
         from ...._backend_runner import DuckDBRunner
 
@@ -1825,7 +1826,7 @@ class TestDuckDBSqlBuilders:
         both is a conflict."""
         from pydantic import ValidationError
 
-        from dbt_charts.core.compile.models.source import DuckDBAttachmentConfig
+        from dbt_charts.core.sources.models import DuckDBAttachmentConfig
 
         assert DuckDBAttachmentConfig(path="x").read_only is True
         assert DuckDBAttachmentConfig(path="x", read_only=False).read_only is False
@@ -1975,6 +1976,41 @@ class TestDuckDBSessionTimeZone:
             time_zone=TimeZoneName(time_zone),
         )
         return backend.execute(source, query).rows[0][0]
+
+    def test_memory_connection_is_shared_across_caller_threads(self) -> None:
+        """Each render runs its queries on a fresh pool of worker threads; a
+        `:memory:` connection opened per thread kept a DuckDB instance (and its
+        native threads) alive for every thread that ever ran a query."""
+        backend = DuckDBBackend()
+        source = DuckDBSourceConfig(type="duckdb", path=":memory:")
+
+        def query(sql: str, setup_sql: tuple[str, ...] = ()) -> ResolvedQuery:
+            return ResolvedQuery(
+                sql=sql,
+                params=(),
+                setup_sql=setup_sql,
+                limit=resolve_effective_row_limit(None),
+                time_zone=TimeZoneName("UTC"),
+            )
+
+        try:
+            backend.execute(source, query("SELECT 1", ("CREATE TABLE t AS SELECT 7",)))
+            seen: list[object] = []
+
+            def read() -> None:
+                try:
+                    seen.append(backend.execute(source, query("SELECT * FROM t")).rows)
+                except Exception as error:  # noqa: BLE001 — recorded for the assertion
+                    seen.append(error)
+
+            for _ in range(3):
+                worker = threading.Thread(target=read)
+                worker.start()
+                worker.join()
+            assert seen == [[(7,)]] * 3
+            assert len(backend._pooled) == 1
+        finally:
+            backend.close()
 
     def test_memory_connections_are_pooled_per_zone(self) -> None:
         backend = DuckDBBackend()

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
-from dbt_charts.core.compile import compile
+from dbt_charts import _engine
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -54,11 +54,9 @@ def _codes(domain: str, clip: str, position: str = "position: right") -> list:
 
 
 def _warnings(board_yaml: str) -> list:
-    result = compile(board_yaml)
-    assert result.success and result.board is not None, result.errors
     registry = scripted_env(ScriptedBackend(_ROWS))
-    executor = Run(result.board, env=registry)
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    executor = Run(board_yaml, env=registry)
+    rendered = render(executor.ctx, executor.ledger, format="svg")
     assert rendered.board_error is None and rendered.output
     return [w for w in rendered.warnings if w.code == _CODE]
 
@@ -97,11 +95,9 @@ def test_fires_on_unpinned_layer_when_a_sibling_pins_a_side() -> None:
 
 @pytest.mark.parametrize("domain", ["[]", "[230]", "[1, 2, 3]"])
 def test_domain_must_be_a_pair(domain: str) -> None:
-    result = compile(
-        _YAML.format(domain=domain, clip="true", position="position: right")
-    )
-    assert not result.success
-    assert any("domain" in str(e) for e in result.errors)
+    board_text = _YAML.format(domain=domain, clip="true", position="position: right")
+    with pytest.raises(_engine.CompileError, match="domain"):
+        Run(board_text, env=scripted_env(ScriptedBackend(_ROWS)))
 
 
 # The table below holds main's own Python detector output for each board (path, field, message, fix),
@@ -251,10 +247,9 @@ def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
         "rows": ["c"],
         "width": 700,
     }
-    result = compile(yaml.safe_dump(board))
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    board_text = yaml.safe_dump(board)
+    run = Run(board_text, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     got = [
         {
             "path": w.path,

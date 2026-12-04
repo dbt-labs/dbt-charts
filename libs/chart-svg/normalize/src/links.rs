@@ -1,4 +1,4 @@
-//! `validate/links.py`: an authored `link:` or `header_link:` has a board path, http, https or
+//! An authored `link:` or `header_link:` has a board path, http, https or
 //! mailto scheme, and a template whose literal prefix leaves the scheme to row data is anchored.
 
 use crate::chart_checks::Patch;
@@ -6,7 +6,7 @@ use crate::compile::CompileError;
 use crate::host_facts::link_slots;
 use diagnostic::{diag, Diagnostic};
 
-/// `links.py::link_scheme`: the scheme a browser navigates `href` with, `None` when relative.
+/// The scheme a browser navigates `href` with, `None` when relative.
 /// WHATWG parsing strips leading C0 controls and spaces and removes tab, LF and CR anywhere
 /// before the scheme is read, and folds case.
 fn link_scheme(href: &str) -> Option<String> {

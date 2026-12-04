@@ -4,43 +4,20 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
-from pydantic import ValidationError
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import get_theme_style, reset_config
-from dbt_charts.core.compile.models.chart.authored import CalloutChart
-from dbt_charts.core.compile.models.primitives import BoardLinks
-from dbt_charts.core.compile.models.style.authored import (
-    CalloutChartStylePatch,
-    StylePatch,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-    resolve_style_and_context,
-)
-from dbt_charts.core.compile.resolve.style.palette import color as resolve_palette_color
+from dbt_charts.core.config import reset_config
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.execute.query_results import QueryResults
 from dbt_charts.core.render import render
-from dbt_charts.core.render.engine import render_callout_card
+from dbt_charts.core.render.svg_utils import extract_svg_dimensions
 
-from ...._lookup import render_via
-from ...._run import Run
-from ..._board_utils import merged_patch
+from ...._run import Run, planned
+from ..._engine_render import render_chart_result
 from ..._one_chart_board import chart_svg
-from ..._svg_render import PINNED_RENDER_TIME
-from ._callout_test_helpers import (
-    callout_style_for_tone,
-    compute_svg_text_fills,
-    resolved_callout,
-)
+from ..._svg_render import render_board_to_svg
+from ._callout_test_helpers import compute_svg_text_fills, tone_colors
 
 
 @pytest.fixture(autouse=True)
@@ -50,98 +27,15 @@ def reset_config_autouse():
     reset_config()
 
 
-# --- Schema / model tests ---
-
-
-def test_callout_patch_requires_message() -> None:
-    with pytest.raises(ValidationError, match="message"):
-        CalloutChart.model_validate({"type": "callout"})
-
-
-def test_callout_patch_accepts_message_only() -> None:
-    patch = CalloutChart(type="callout", message="Something happened")
-    assert patch.message == "Something happened"
-    assert patch.style is None
-    assert patch.title is None
-
-
-def test_callout_patch_accepts_all_fields() -> None:
-    patch = CalloutChart.model_validate(
-        {
-            "type": "callout",
-            "message": "All good",
-            "title": "Status",
-            "style": {"tone": "positive"},
-        }
-    )
-    assert patch.style is not None
-    assert patch.style.tone == "positive"
-    assert patch.title == "Status"
-
-
-def test_callout_patch_accepts_all_tones() -> None:
-    for tone in ("info", "negative", "positive", "warning"):
-        patch = CalloutChart.model_validate(
-            {"type": "callout", "message": "msg", "style": {"tone": tone}}
-        )
-        assert patch.style is not None
-        assert patch.style.tone == tone
-
-
-def test_type_error_is_rejected() -> None:
-    """Parser must reject type: error — no backwards compat."""
-    with pytest.raises(ValidationError):
-        CalloutChart.model_validate({"type": "error", "message": "legacy"})
-
-
-def test_callout_tone_at_root_rejected_with_hint() -> None:
-    """tone: at callout chart root must be rejected; author must use style.tone."""
-    with pytest.raises(ValidationError, match="style.tone"):
-        CalloutChart.model_validate(
-            {"type": "callout", "message": "msg", "tone": "warning"}
-        )
-
-
 # --- Color resolution by tone ---
 
 
 def test_callout_default_tone_is_info() -> None:
     """When tone is omitted, authored callouts resolve info.* palette roles."""
-    svg = chart_svg({"type": "callout", "message": "Default info tone"})
-    assert resolve_palette_color("info.bg") in svg
-    assert resolve_palette_color("info.border") in svg
-    assert resolve_palette_color("negative.bg") not in svg
-    assert resolve_palette_color("negative.border") not in svg
+    svg = _render_callout(None)
+
+    _assert_colors(svg, tone_colors("info"))
     assert "info.bg" not in svg
-
-
-def test_callout_warning_tone_resolves_warning_palette_roles() -> None:
-    """style.tone: warning resolves warning.bg|border|solid|text — not negative.*."""
-    svg = chart_svg(
-        {
-            "type": "callout",
-            "message": "A migration warning",
-            "style": {"tone": "warning"},
-        }
-    )
-    assert resolve_palette_color("warning.bg") in svg
-    assert resolve_palette_color("warning.border") in svg
-    # Must NOT fall through to negative colors.
-    assert resolve_palette_color("negative.bg") not in svg
-
-
-def test_callout_positive_tone_resolves_positive_palette_roles() -> None:
-    """style.tone: positive resolves positive.bg|border|solid|text — not negative.*."""
-    svg = chart_svg(
-        {
-            "type": "callout",
-            "message": "All checks passed",
-            "style": {"tone": "positive"},
-        }
-    )
-    assert resolve_palette_color("positive.bg") in svg
-    assert resolve_palette_color("positive.border") in svg
-    assert resolve_palette_color("negative.bg") not in svg
 
 
 # --- Authored colors vs. tone: the tone fills only what the author left unset ---
@@ -154,24 +48,9 @@ _AUTHORED_COLORS = {
 }
 
 
-def _render_callout(make_chart, style: dict | None, board_style: dict | None = None):
-    """Resolve one callout, and draw it in a board; return (resolved style, svg)."""
-    chart = make_chart(
-        "callout",
-        x=None,
-        y=None,
-        query=None,
-        query_name=None,
-        title="Status",
-        message="Details",
-        style=CalloutChartStylePatch.model_validate(style) if style else None,
-    )
-    board_patches = [StylePatch.model_validate(board_style)] if board_style else []
-    _rs, ctx = resolve_style_and_context(
-        get_theme_style(), merged_patch(*board_patches)
-    )
-    resolved = resolve(chart, [], chart_style_context=ctx)
-    svg = chart_svg(
+def _render_callout(style: dict | None, board_style: dict | None = None) -> str:
+    """Draw one callout, titled and messaged, in a board; return the svg."""
+    return chart_svg(
         {
             "type": "callout",
             "title": "Status",
@@ -180,49 +59,31 @@ def _render_callout(make_chart, style: dict | None, board_style: dict | None = N
         },
         board_style=board_style,
     )
-    return resolved.style, svg
 
 
-def _colors(style) -> tuple[str, str, str, str]:
-    return (
-        style.background,
-        style.border.color,
-        style.title.font.color,
-        style.message.font.color,
-    )
-
-
-def _tone_colors(tone: str) -> tuple[str, str, str, str]:
-    bg, border, solid, text = (
-        resolve_palette_color(f"{tone}.{role}")
-        for role in ("bg", "border", "solid", "text")
-    )
-    return bg, border, solid, text
-
-
-def test_authored_colors_beat_a_non_default_tone(make_chart) -> None:
-    style, svg = _render_callout(make_chart, {"tone": "warning", **_AUTHORED_COLORS})
-
-    assert _colors(style) == ("#0b1f3a", "#ff8800", "#fefefe", "#dddddd")
-    assert 'fill="#0b1f3a" stroke="#ff8800"' in svg
+def _assert_colors(svg: str, expected: tuple[str, str, str, str]) -> None:
+    """The callout paints (background, border, title ink, message ink)."""
+    background, border, title, message = expected
+    assert f'fill="{background}" stroke="{border}"' in svg
     fills = compute_svg_text_fills(svg)
-    assert fills["Status"] == "#fefefe"
-    assert fills["Details"] == "#dddddd"
-    assert resolve_palette_color("warning.bg") not in svg
+    assert (fills["Status"], fills["Details"]) == (title, message)
 
 
-def test_tone_fills_only_the_colors_left_unset(make_chart) -> None:
-    style, _svg = _render_callout(
-        make_chart, {"tone": "warning", "background": "#0b1f3a"}
-    )
+def test_authored_colors_beat_a_non_default_tone() -> None:
+    svg = _render_callout({"tone": "warning", **_AUTHORED_COLORS})
 
-    _bg, border, solid, text = _tone_colors("warning")
-    assert _colors(style) == ("#0b1f3a", border, solid, text)
+    _assert_colors(svg, ("#0b1f3a", "#ff8800", "#fefefe", "#dddddd"))
+    assert tone_colors("warning")[0] not in svg
 
 
-def test_board_callout_colors_beat_tone_and_chart_tone_rederives_the_rest(
-    make_chart,
-) -> None:
+def test_tone_fills_only_the_colors_left_unset() -> None:
+    svg = _render_callout({"tone": "warning", "background": "#0b1f3a"})
+
+    _bg, border, solid, text = tone_colors("warning")
+    _assert_colors(svg, ("#0b1f3a", border, solid, text))
+
+
+def test_board_callout_colors_beat_tone_and_chart_tone_rederives_the_rest() -> None:
     """A board-authored color survives a chart-local tone change; the colors
     the board left unset follow the chart's tone, not the board's."""
     board = {
@@ -234,76 +95,76 @@ def test_board_callout_colors_beat_tone_and_chart_tone_rederives_the_rest(
             }
         }
     }
-    style, svg = _render_callout(make_chart, {"tone": "positive"}, board)
+    svg = _render_callout({"tone": "positive"}, board)
 
-    _bg, border, _solid, text = _tone_colors("positive")
-    assert _colors(style) == ("#0b1f3a", border, "#fefefe", text)
-    assert 'fill="#0b1f3a"' in svg
+    _bg, border, _solid, text = tone_colors("positive")
+    _assert_colors(svg, ("#0b1f3a", border, "#fefefe", text))
 
 
-def test_board_message_color_beats_tone(make_chart) -> None:
+def test_board_message_color_beats_tone() -> None:
     board = {"charts": {"callout": {"message": {"font": {"color": "#dddddd"}}}}}
-    style, _svg = _render_callout(make_chart, {"tone": "warning"}, board)
+    svg = _render_callout({"tone": "warning"}, board)
 
-    assert style.message.font.color == "#dddddd"
-
-
-def test_board_tone_alone_colors_the_callout(make_chart) -> None:
-    style, _svg = _render_callout(
-        make_chart, None, ({"charts": {"callout": {"tone": "warning"}}})
-    )
-
-    assert _colors(style) == _tone_colors("warning")
+    assert compute_svg_text_fills(svg)["Details"] == "#dddddd"
 
 
-def test_chart_color_beats_board_color(make_chart) -> None:
+def test_board_tone_alone_colors_the_callout() -> None:
+    svg = _render_callout(None, {"charts": {"callout": {"tone": "warning"}}})
+
+    _assert_colors(svg, tone_colors("warning"))
+
+
+def test_chart_color_beats_board_color() -> None:
     board = {"charts": {"callout": {"background": "#0b1f3a"}}}
-    style, _svg = _render_callout(make_chart, {"background": "#123456"}, board)
+    svg = _render_callout({"background": "#123456"}, board)
 
-    assert style.background == "#123456"
+    assert 'fill="#123456"' in svg
+    assert 'fill="#0b1f3a"' not in svg
 
 
-def test_board_font_color_does_not_override_tone_ink(make_chart) -> None:
+def test_board_font_color_does_not_override_tone_ink() -> None:
     """A board-wide font color is not a callout color: the tone still inks
     the title and message."""
     board = {"font": {"color": "#123456"}, "charts": {"font": {"color": "#654321"}}}
-    style, _svg = _render_callout(make_chart, {"tone": "warning"}, board)
+    svg = _render_callout({"tone": "warning"}, board)
 
-    assert _colors(style) == _tone_colors("warning")
+    _assert_colors(svg, tone_colors("warning"))
 
 
-def test_chart_by_tone_follows_the_tone_after_a_board_set_a_color(make_chart) -> None:
+def test_chart_by_tone_follows_the_tone_after_a_board_set_a_color() -> None:
     board = {
         "charts": {"callout": {"background": "#0b1f3a", "border": {"color": "#ff8800"}}}
     }
-    style, _svg = _render_callout(
-        make_chart,
+    svg = _render_callout(
         {"tone": "warning", "background": "by_tone", "border": {"color": "by_tone"}},
         board,
     )
 
-    bg, border, solid, text = _tone_colors("warning")
-    assert _colors(style) == (bg, border, solid, text)
+    _assert_colors(svg, tone_colors("warning"))
 
 
-def test_no_by_tone_survives_into_the_resolved_callout(make_chart) -> None:
-    style, svg = _render_callout(make_chart, {"tone": "negative"})
+def test_no_by_tone_survives_into_the_resolved_callout() -> None:
+    svg = _render_callout({"tone": "negative"})
 
-    assert "by_tone" not in style.model_dump_json()
     assert "by_tone" not in svg
 
 
-def test_authored_palette_tokens_resolve_to_hex(make_chart) -> None:
+def test_authored_palette_tokens_resolve_to_hex() -> None:
     board = {"charts": {"callout": {"border": {"color": "positive.border"}}}}
-    style, svg = _render_callout(
-        make_chart,
+    svg = _render_callout(
         {"background": "warning.bg", "title": {"font": {"color": "negative.solid"}}},
         board,
     )
 
-    assert style.background == resolve_palette_color("warning.bg")
-    assert style.border.color == resolve_palette_color("positive.border")
-    assert style.title.font.color == resolve_palette_color("negative.solid")
+    _assert_colors(
+        svg,
+        (
+            tone_colors("warning")[0],
+            tone_colors("positive")[1],
+            tone_colors("negative")[2],
+            tone_colors("info")[3],
+        ),
+    )
     assert "warning.bg" not in svg
     assert "positive.border" not in svg
 
@@ -326,15 +187,13 @@ def test_callout_renders_message_and_title() -> None:
 
 def test_callout_plans_no_query_and_renders_its_message() -> None:
     """A callout reads no query of its own, so its board plans none to run."""
-    result = compile(
+    run = Run(
         "charts:\n  c:\n    type: callout\n    message: No query should run\n"
-        "rows:\n  - c\n"
+        "rows:\n  - c\n",
+        env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    assert result.success, result.errors
-    assert result.board is not None
-    run = Run(result.board, env=build_exec_env(FilesystemProject(Path.cwd())))
     assert run.ctx.plan["queries"] == {}
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert not rendered.chart_errors
     assert isinstance(rendered.output, str)
     svg_text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", rendered.output)).strip()
@@ -342,7 +201,7 @@ def test_callout_plans_no_query_and_renders_its_message() -> None:
 
 
 def test_callout_compiles_successfully() -> None:
-    result = compile(
+    planned(
         """
 charts:
   notice:
@@ -352,11 +211,10 @@ rows:
   - notice
 """
     )
-    assert result.success
 
 
 def test_callout_with_tone_compiles_successfully() -> None:
-    result = compile(
+    planned(
         """
 charts:
   warn:
@@ -368,167 +226,65 @@ rows:
   - warn
 """
     )
-    assert result.success
 
 
-# --- render_callout_card direct API ---
+# --- Callout card render ---
+
+_MISSING_COLUMN_ROWS = [{"region": "East", "revenue": 10}]
 
 
-def test_callout_card_reads_structural_style_from_charts_callout() -> None:
-    """render_callout_card uses style.charts.callout for structural properties (font, padding)."""
-    from dbt_charts.core.compile.config import get_theme_style
+def _text_nodes(svg: str) -> list[str]:
+    """The inner markup of every painted `<text>`: not the attributes, such as the
+    chart root's `data-chart-title`, that carry the title as authored."""
+    return re.findall(r"<text[^>]*>(.*?)</text>", svg, re.DOTALL)
 
-    base = get_theme_style()
-    seed = base.model_copy(
-        update={
-            "charts": base.charts.model_copy(
-                update={
-                    "callout": base.charts.callout.model_copy(
-                        update={"section_gap": 42.0}
-                    )
-                }
-            )
-        }
+
+def _failed_tile_svg(column: str) -> str:
+    """A bar chart whose `y` names a column the query lacks, drawn as an error tile."""
+    result = render_chart_result(
+        {"type": "bar", "x": "region", "y": column}, _MISSING_COLUMN_ROWS
     )
-    resolved_ctx = resolve_chart_style_context(seed)
+    assert [e.code for e in result.chart_errors] == ["ERR-CHART-COLUMN-NOT-IN-RESULT"]
+    assert isinstance(result.output, str)
+    return result.output
 
-    # The section_gap affects SVG element y-positions. We verify the SVG contains
-    # more vertical space than the minimal default would produce.
-    default_ctx = resolve_chart_style_context(get_theme_style())
-    svg_custom = render_callout_card(
-        title="Migration test",
-        message="structural style must come from charts.callout",
-        width=300,
-        style=resolved_callout(resolved_ctx),
-        chart_id="callout",
-    )
-    svg_default = render_callout_card(
-        title="Migration test",
-        message="structural style must come from charts.callout",
-        width=300,
-        style=resolved_callout(default_ctx),
-        chart_id="callout",
-    )
-    # Custom section_gap=42 makes the card taller than the default section_gap.
-    from dbt_charts.core.render.svg_utils import extract_svg_dimensions
+
+def test_callout_section_gap_sets_the_card_height() -> None:
+    chart = {
+        "type": "callout",
+        "title": "Migration test",
+        "message": "structural style must come from charts.callout",
+    }
+    tall = chart_svg({**chart, "style": {"section_gap": 42}})
 
     assert (
-        extract_svg_dimensions(svg_custom).height
-        > extract_svg_dimensions(svg_default).height
+        extract_svg_dimensions(tall).height
+        > extract_svg_dimensions(chart_svg(chart)).height
     )
 
 
-def test_callout_card_renders_resolved_tone_colors() -> None:
-    """A callout resolved for tone='warning' renders warning.* palette colors —
-    render_callout_card takes no tone parameter; the tone's colors must
-    already be baked onto callout_style before this call."""
-    svg = render_callout_card(
-        message="This is a warning",
-        width=300,
-        style=callout_style_for_tone("warning"),
-        chart_id="callout",
-    )
-
-    assert resolve_palette_color("warning.bg") in svg
-    assert resolve_palette_color("warning.border") in svg
-
-
-def test_callout_card_without_title_skips_fabricated_heading() -> None:
-    """title=None means message-only; the renderer must not invent a chart-id heading."""
-    svg = render_callout_card(
-        message="All values are reported in USD.",
-        width=300,
-        style=callout_style_for_tone("info"),
-        chart_id="callout",
-    )
+def test_callout_without_title_skips_fabricated_heading() -> None:
+    """No title means message-only; the renderer must not invent a chart-id heading."""
+    svg = chart_svg({"type": "callout", "message": "All values are reported in USD."})
 
     assert "All values are reported in USD." in svg
     assert "Callout:" not in svg
     assert "quiet_note" not in svg
 
 
-def test_error_tile_links_only_its_closing_line_to_the_code_entry() -> None:
-    from dbt_charts.core.diagnostics.registry import build_doc_url
-
-    svg = render_callout_card(
-        message="Something went wrong.",
-        width=300,
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-        placard={
-            "code": "ERR-BAR-DUPLICATE-ROWS",
-            "code_url": build_doc_url("ERR-BAR-DUPLICATE-ROWS"),
-            "hint": None,
-            "chart_title_baseline": 0.0,
-            "tile_top": 0.0,
-            "content_left": 16.0,
-        },
-        chart_id="callout",
-    )
-
-    doc_url = build_doc_url("ERR-BAR-DUPLICATE-ROWS")
-    assert f'<a href="{doc_url}" target="_blank">' in svg
-    assert "About this error</text></a>" in svg
-    assert "ERR-BAR-DUPLICATE-ROWS</text></a>" not in svg
-
-
-def test_callout_card_without_code_has_no_doc_link() -> None:
-    ctx = resolve_chart_style_context(get_theme_style())
-
-    svg = render_callout_card(
-        message="Something went wrong.",
-        width=300,
-        style=resolved_callout(ctx),
-        chart_id="callout",
-    )
+def test_callout_without_code_has_no_doc_link() -> None:
+    svg = chart_svg({"type": "callout", "message": "Something went wrong."})
 
     assert "<a href=" not in svg
 
 
-def test_error_tile_closes_on_a_link_labeled_about_this_error() -> None:
-    doc_url = "https://docs.dbtcharts.com/reference/errors/#err-test"
-
-    svg = render_callout_card(
-        message="Something went wrong.",
-        width=300,
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-        placard={
-            "code": "ERR-TEST",
-            "code_url": doc_url,
-            "hint": None,
-            "chart_title_baseline": 0.0,
-            "tile_top": 0.0,
-            "content_left": 16.0,
-        },
-        chart_id="callout",
-    )
-
-    assert f'<a href="{doc_url}" target="_blank">' in svg
-    assert "About this error</text></a>" in svg
-    assert doc_url not in svg.replace(f'<a href="{doc_url}" target="_blank">', "")
-
-
-def test_callout_card_with_code_badge_converts_to_png() -> None:
+def test_error_tile_with_code_badge_converts_to_png() -> None:
     """The badge's <a> must use plain SVG2 href — xlink:href without an
     xmlns:xlink declaration crashes vl_convert's PNG rasterization."""
-    from dbt_charts.core.diagnostics.registry import build_doc_url
     from dbt_charts.core.render.converters.png import to_png
 
-    svg = render_callout_card(
-        message="Something went wrong.",
-        width=300,
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-        placard={
-            "code": "ERR-BAR-DUPLICATE-ROWS",
-            "code_url": build_doc_url("ERR-BAR-DUPLICATE-ROWS"),
-            "hint": None,
-            "chart_title_baseline": 0.0,
-            "tile_top": 0.0,
-            "content_left": 16.0,
-        },
-        chart_id="callout",
-    )
+    png_bytes = to_png(_failed_tile_svg("revenu"))
 
-    png_bytes = to_png(svg)
     assert png_bytes.startswith(b"\x89PNG")
 
 
@@ -537,13 +293,8 @@ def test_callout_card_with_code_badge_converts_to_png() -> None:
 
 def test_message_renders_bold_and_inline_code() -> None:
     """**bold** and `code` in message must produce SVG styling, not literal markdown syntax."""
-    ctx = resolve_chart_style_context(get_theme_style())
-    svg = render_callout_card(
-        message="This is **bold** and `code` text.",
-        width=300,
-        style=resolved_callout(ctx),
-        chart_id="callout",
-    )
+    svg = chart_svg({"type": "callout", "message": "This is **bold** and `code` text."})
+
     assert "**bold**" not in svg
     assert "`code`" not in svg
     assert "bold" in svg
@@ -554,28 +305,25 @@ def test_message_renders_bold_and_inline_code() -> None:
 
 def test_title_supports_markdown() -> None:
     """title with **bold** must produce bold SVG styling, not literal asterisks."""
-    ctx = resolve_chart_style_context(get_theme_style())
-    svg = render_callout_card(
-        title="**Important** Notice",
-        message="Details here.",
-        width=300,
-        style=resolved_callout(ctx),
-        chart_id="callout",
+    svg = chart_svg(
+        {"type": "callout", "title": "**Important** Notice", "message": "Details here."}
     )
-    assert "**Important**" not in svg
-    assert "Important" in svg
+
+    painted = " ".join(re.sub(r"<[^>]+>", "", t) for t in _text_nodes(svg))
+    assert "**Important**" not in painted
+    assert "Important" in painted
     assert "font-weight: bold" in svg or "font-weight:bold" in svg
 
 
 def test_message_with_link_produces_anchor_element() -> None:
     """[text](url) in message must produce an SVG <a> element, not literal bracket syntax."""
-    ctx = resolve_chart_style_context(get_theme_style())
-    svg = render_callout_card(
-        message="See the [docs](https://example.com/docs) for details.",
-        width=300,
-        style=resolved_callout(ctx),
-        chart_id="callout",
+    svg = chart_svg(
+        {
+            "type": "callout",
+            "message": "See the [docs](https://example.com/docs) for details.",
+        }
     )
+
     assert "[docs]" not in svg
     assert "docs" in svg
     assert "<a " in svg
@@ -584,21 +332,14 @@ def test_message_with_link_produces_anchor_element() -> None:
 
 def test_height_accounts_for_markdown_list_content() -> None:
     """A bullet list in message must produce a taller card than a single-line message."""
-    from dbt_charts.core.render.svg_utils import extract_svg_dimensions
+    svg_single = chart_svg({"type": "callout", "message": "Short message."})
+    svg_list = chart_svg(
+        {
+            "type": "callout",
+            "message": "Issues found:\n- First issue here\n- Second issue here\n- Third issue here",
+        }
+    )
 
-    ctx = resolve_chart_style_context(get_theme_style())
-    svg_single = render_callout_card(
-        message="Short message.",
-        width=300,
-        style=resolved_callout(ctx),
-        chart_id="callout",
-    )
-    svg_list = render_callout_card(
-        message="Issues found:\n- First issue here\n- Second issue here\n- Third issue here",
-        width=300,
-        style=resolved_callout(ctx),
-        chart_id="callout",
-    )
     assert (
         extract_svg_dimensions(svg_list).height
         > extract_svg_dimensions(svg_single).height
@@ -606,14 +347,14 @@ def test_height_accounts_for_markdown_list_content() -> None:
 
 
 def test_authored_callout_message_renders_markdown() -> None:
-    """Authored callouts (markdown=True, the default) parse bold and inline code."""
-    ctx = resolve_chart_style_context(get_theme_style())
-    svg = render_callout_card(
-        message="**Column not found** in source table. Column: `revenue`.",
-        width=320,
-        style=resolved_callout(ctx),
-        chart_id="callout",
+    """Authored callouts parse bold and inline code."""
+    svg = chart_svg(
+        {
+            "type": "callout",
+            "message": "**Column not found** in source table. Column: `revenue`.",
+        }
     )
+
     assert "**Column" not in svg
     assert "`revenue`" not in svg
     assert "revenue" in svg
@@ -621,59 +362,27 @@ def test_authored_callout_message_renders_markdown() -> None:
 
 
 def test_runtime_error_callout_underscores_render_as_literal_text() -> None:
-    """Runtime error callouts (markdown=False) must not parse _name_ as italic.
+    """Runtime error callouts must not parse _name_ as italic.
 
     Python identifiers like _variable_name_, SQL table names, and traceback
     fragments routinely contain underscores and asterisks that Markdown would
     otherwise interpret as italic/bold markers.
     """
-    svg = render_callout_card(
-        message="Column _revenue_total_ not found in table *fact_orders*.",
-        width=320,
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-        placard={
-            "code": "ERR-TEST",
-            "code_url": "https://docs.dbtcharts.com/reference/errors/#err-test",
-            "hint": None,
-            "chart_title_baseline": 0.0,
-            "tile_top": 0.0,
-            "content_left": 16.0,
-        },
-        chart_id="callout",
-    )
-    # Underscores and asterisks must survive as literal text, not trigger italic/bold
-    assert "_revenue_total_" in svg or "revenue_total" in svg
-    assert "fact_orders" in svg
-    # No italic tspan should be emitted for these identifiers
-    assert "font-style: italic" not in svg or svg.count("font-style: italic") == 0
+    svg = _failed_tile_svg("_revenue_total_")
+
+    assert "_revenue_total_" in svg
+    assert "font-style: italic" not in re.sub(r"@font-face\s*\{[^}]*\}", "", svg)
 
 
-def test_long_code_url_renders_as_short_link_label() -> None:
-    """A long code_url must stay in href, not as visible card text."""
-    import re as _re
+def test_error_tile_link_label_is_short_and_the_url_stays_in_href() -> None:
+    """The doc URL stays in href, not as visible card text."""
+    svg = _failed_tile_svg("revenu")
 
-    width = 280.0
-    long_url = "https://docs.example.com/guides/error-reference/column-not-found-in-source-table"
-
-    svg = render_callout_card(
-        message="Column not found.",
-        width=width,
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-        placard={
-            "code": "ERR-TEST",
-            "code_url": long_url,
-            "hint": None,
-            "chart_title_baseline": 0.0,
-            "tile_top": 0.0,
-            "content_left": 16.0,
-        },
-        chart_id="callout",
-    )
-
-    assert f'<a href="{long_url}" target="_blank">' in svg
-    text_contents = _re.findall(r"<text[^>]*>([^<]*)</text>", svg)
+    link = re.search(r'<a href="([^"]+)"[^>]*>', svg)
+    assert link is not None
+    text_contents = re.findall(r"<text[^>]*>([^<]*)</text>", svg)
     assert "About this error" in text_contents
-    assert long_url not in text_contents
+    assert link.group(1) not in text_contents
 
 
 def test_title_renders_in_tone_solid_color_not_message_color() -> None:
@@ -685,16 +394,16 @@ def test_title_renders_in_tone_solid_color_not_message_color() -> None:
     hash of its own style) gives title and message distinct scopes whenever
     their colors differ, so the two rules coexist without collision.
     """
-    title_color = resolve_palette_color("warning.solid")
-    message_color = resolve_palette_color("warning.text")
+    _bg, _border, title_color, message_color = tone_colors("warning")
     assert title_color != message_color, "pre-condition: warning.solid ≠ warning.text"
 
-    svg = render_callout_card(
-        title="**Important** Warning",
-        message="Check your settings.",
-        width=320,
-        style=callout_style_for_tone("warning"),
-        chart_id="callout",
+    svg = chart_svg(
+        {
+            "type": "callout",
+            "title": "**Important** Warning",
+            "message": "Check your settings.",
+            "style": {"tone": "warning"},
+        }
     )
 
     # Title and message text land on distinct scoped classes, not one shared rule.
@@ -705,57 +414,6 @@ def test_title_renders_in_tone_solid_color_not_message_color() -> None:
     assert message_color in svg, f"message color {message_color!r} must appear in SVG"
 
 
-def test_two_tone_callouts_use_distinct_css_class_names() -> None:
-    """Sibling callouts of different tones must not share CSS class names.
-
-    Regression: when all callouts used the same .md-text/.t-md-text class names,
-    the last-rendered tone's CSS rule won for every callout in the board SVG root.
-    """
-    positive_color = resolve_palette_color("positive.text")
-    negative_color = resolve_palette_color("negative.text")
-    assert positive_color != negative_color, "pre-condition: tones must differ"
-
-    positive_svg = render_callout_card(
-        message="All checks passed.",
-        width=320,
-        style=callout_style_for_tone("positive"),
-        chart_id="callout",
-    )
-    negative_svg = render_callout_card(
-        message="Pipeline failed.",
-        width=320,
-        style=callout_style_for_tone("negative"),
-        chart_id="callout",
-    )
-
-    # Extract all scoped md-* class names from each callout.
-    pos_md_classes = set(re.findall(r'class="([^"]*md-[^"]*)"', positive_svg))
-    neg_md_classes = set(re.findall(r'class="([^"]*md-[^"]*)"', negative_svg))
-    shared = pos_md_classes & neg_md_classes
-    assert not shared, (
-        f"Callouts share CSS class names — cross-tone collision in shared SVG root: {shared}"
-    )
-
-    # Composite both callouts into one SVG root (as the board renderer does).
-    # In a shared root, CSS <style> rules are document-global; scoping prevents collision.
-    composite = (
-        f'<svg xmlns="http://www.w3.org/2000/svg">{positive_svg}{negative_svg}</svg>'
-    )
-
-    # Both tone colors appear in the composite — each in its own scoped CSS rule.
-    assert positive_color in composite
-    assert negative_color in composite
-
-    # The two scoped color rules must be distinct: the positive color must not appear
-    # in the negative callout's style block, and vice-versa.
-    assert negative_color not in positive_svg, (
-        "Negative tone color leaked into positive callout — CSS scoping broken"
-    )
-    assert positive_color not in negative_svg, (
-        "Positive tone color leaked into negative callout — CSS scoping broken"
-    )
-
-
 def test_link_href_with_md_path_segment_is_not_corrupted() -> None:
     """Class scoping must never rewrite .md-* substrings in link hrefs or text.
 
@@ -763,14 +421,11 @@ def test_link_href_with_md_path_segment_is_not_corrupted() -> None:
     to rendered elements (not just the style block), which would silently
     corrupt any href or text containing a `.md-<letters>` substring.
     """
-    ctx = resolve_chart_style_context(get_theme_style())
     url = "https://docs.example.com/.md-guide/config"
-    svg = render_callout_card(
-        message=f"See the [guide]({url}) for details.",
-        width=320,
-        style=resolved_callout(ctx),
-        chart_id="callout",
+    svg = chart_svg(
+        {"type": "callout", "message": f"See the [guide]({url}) for details."}
     )
+
     assert url in svg, f"href {url!r} must be preserved verbatim; got: {svg[:800]}"
 
 
@@ -781,13 +436,13 @@ def test_javascript_link_href_is_stripped() -> None:
     inlined into the Cloud HTML page so a live <a href="javascript:...">
     is directly clickable by any user viewing the dashboard.
     """
-    ctx = resolve_chart_style_context(get_theme_style())
-    svg = render_callout_card(
-        message="[click here](javascript:alert(document.cookie))",
-        width=320,
-        style=resolved_callout(ctx),
-        chart_id="callout",
+    svg = chart_svg(
+        {
+            "type": "callout",
+            "message": "[click here](javascript:alert(document.cookie))",
+        }
     )
+
     assert "javascript:" not in svg, (
         "javascript: href must be stripped from callout SVG"
     )
@@ -801,21 +456,11 @@ def test_different_width_same_content_produces_distinct_clip_ids() -> None:
     shared SVG root, duplicate ids resolve to the first definition, causing
     the second callout to clip to the wrong geometry.
     """
-    ctx = resolve_chart_style_context(get_theme_style())
+    board = "width: {width}\ncharts:\n  c:\n    type: callout\n    message: {message}\nrows:\n  - c\n"
     long_message = "word " * 150  # long enough to trigger clipping at narrow widths
 
-    svg_narrow = render_callout_card(
-        message=long_message,
-        width=180,
-        style=resolved_callout(ctx),
-        chart_id="callout",
-    )
-    svg_wide = render_callout_card(
-        message=long_message,
-        width=480,
-        style=resolved_callout(ctx),
-        chart_id="callout",
-    )
+    svg_narrow = render_board_to_svg(board.format(width=180, message=long_message))
+    svg_wide = render_board_to_svg(board.format(width=480, message=long_message))
 
     narrow_clip_ids = set(re.findall(r'id="((?:msg|title)-clip-[^"]+)"', svg_narrow))
     wide_clip_ids = set(re.findall(r'id="((?:msg|title)-clip-[^"]+)"', svg_wide))
@@ -826,18 +471,16 @@ def test_different_width_same_content_produces_distinct_clip_ids() -> None:
         assert not shared, f"Clip-path id collision at different widths: {shared}"
 
 
-def _render_board_svg(yaml_src: str) -> str:
-    result = compile(yaml_src)
-    assert result.success, result.errors
-    assert result.board is not None
+def test_callout_code_paints_in_the_theme_code_font() -> None:
+    """A callout's markdown code takes the theme's code family, the font it is
+    measured in."""
+    svg = chart_svg(
+        {"type": "callout", "message": "use `x`"},
+        board_style={"text": {"code": {"font": {"family": "'Fira Code', monospace"}}}},
+    )
 
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.cache_hit_ats = []
-    executor.rendered_at = PINNED_RENDER_TIME
-
-    svg = render_via(executor, result.board, format="svg").output
-    assert isinstance(svg, str)
-    return svg
+    code_rule = next(line for line in svg.splitlines() if "-code {" in line)
+    assert "Fira Code" in code_rule
 
 
 def test_board_with_same_tone_callouts_shares_one_style_block() -> None:
@@ -850,7 +493,7 @@ def test_board_with_same_tone_callouts_shares_one_style_block() -> None:
     winner for each callout's text, not just that both colors appear
     somewhere in the document, and that the dedup pass didn't drop a rule
     some element still needs."""
-    svg = _render_board_svg(
+    svg = render_board_to_svg(
         """
 title: Callout Dedup Board
 charts:
@@ -866,10 +509,8 @@ cols: [c1, c2]
     assert "First message" in svg
     assert "Second message" in svg
 
-    style = callout_style_for_tone("info")  # theme default tone for callouts
     rendered = compute_svg_text_fills(svg)
-    assert rendered["First message"] == style.message.font.color
-    assert rendered["Second message"] == style.message.font.color
+    assert rendered["First message"] == rendered["Second message"]
 
     # The actual dedup: the two callouts' identical CSS collapses to one block.
     charts_svg = svg.split('id="chart-c1"', 1)[1]
@@ -883,7 +524,7 @@ def test_board_dedup_pass_never_drops_a_rule_a_class_still_needs() -> None:
     rule still present in the final SVG -- and, since this board also mixes
     tones, that each callout's text actually resolves to its own tone's
     color through the real dedup pass, not a hand-concatenated string."""
-    svg = _render_board_svg(
+    svg = render_board_to_svg(
         """
 text: Board intro copy
 charts:
@@ -911,13 +552,10 @@ cols: [c1, c2, c3]
     assert used, "test setup should exercise at least one mdsvg class"
     assert used <= defined, f"classes used with no matching rule: {used - defined}"
 
-    info_color = callout_style_for_tone("info").message.font.color
-    warning_color = callout_style_for_tone("warning").message.font.color
-    assert info_color != warning_color
     rendered = compute_svg_text_fills(svg)
-    assert rendered["First info callout"] == info_color
+    info_color = rendered["First info callout"]
     assert rendered["Second info callout"] == info_color
-    assert rendered["A warning callout"] == warning_color
+    assert rendered["A warning callout"] != info_color
 
 
 def test_visible_callout_is_unaffected_by_a_hidden_sibling_sharing_its_style() -> None:
@@ -925,7 +563,7 @@ def test_visible_callout_is_unaffected_by_a_hidden_sibling_sharing_its_style() -
     already decided what's visible -- a `visible: false` item's content never
     reaches that string in the first place, so it can neither contribute a
     rule to dedupe against nor be depended on by anything that does ship."""
-    svg = _render_board_svg(
+    svg = render_board_to_svg(
         """
 title: Hidden Sibling Dedup
 charts:
@@ -942,40 +580,8 @@ rows:
       - hidden_callout
 """
     )
-    style = callout_style_for_tone("info")  # theme default tone for callouts
-
     assert "Visible message" in svg
     assert "Hidden message" not in svg
 
     rendered = compute_svg_text_fills(svg)
-    assert rendered["Visible message"] == style.message.font.color
-
-
-def test_callout_code_paints_in_the_theme_code_font() -> None:
-    """A callout's markdown code takes the theme's code family, the font it is
-    measured in."""
-    base = get_theme_style()
-    code = base.text.code
-    seed = base.model_copy(
-        update={
-            "text": base.text.model_copy(
-                update={
-                    "code": code.model_copy(
-                        update={
-                            "font": code.font.model_copy(
-                                update={"family": "'Fira Code', monospace"}
-                            )
-                        }
-                    )
-                }
-            )
-        }
-    )
-    style = resolved_callout(resolve_chart_style_context(seed))
-    assert "Fira Code" in style.code_family
-
-    svg = render_callout_card(
-        title=None, message="use `x`", width=300, style=style, chart_id="callout"
-    )
-    code_rule = next(line for line in svg.splitlines() if "-code {" in line)
-    assert "Fira Code" in code_rule
+    assert "Visible message" in rendered

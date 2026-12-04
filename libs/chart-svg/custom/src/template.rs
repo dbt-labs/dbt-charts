@@ -295,7 +295,7 @@ pub struct Rendered {
 }
 
 /// Why a template render failed: its output outgrew the budget left to it (whose accounting belongs to the
-/// host: production's is per Python pass), or anything else, as the reason the chart's error states.
+/// host: the Python host's is per pass), or anything else, as the reason the chart's error states.
 #[derive(Debug)]
 pub enum RenderError {
     Budget(String),
@@ -426,10 +426,10 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
     let budget = job.budget;
     let (width, height) = (job.width, job.height);
     // `text_width()` is a width the template bakes into its own output, so it sums raw advances
-    // (production's mdsvg measurer), never Vega's shaped ones. Axis numerals are drawn tabular, so
+    // (the mdsvg measurer), never Vega's shaped ones. Axis numerals are drawn tabular, so
     // digits measure in the numeric face.
-    let font_file = book.production_file(job.family).clone();
-    let digit_file = book.production_file(measure::weighted::font_file(job.family, false, true)).clone();
+    let font_file = book.stack_file(job.family).clone();
+    let digit_file = book.stack_file(measure::weighted::font_file(job.family, false, true)).clone();
 
     let text_width = Value::from_function(
         move |text: Value, size: Value, rest: Rest<Value>| -> Result<Value, Error> {

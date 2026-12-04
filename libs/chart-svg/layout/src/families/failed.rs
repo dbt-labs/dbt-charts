@@ -7,14 +7,14 @@
 //! emitted here. Text is plain wrapped `<text>` (identifiers and tracebacks are not markdown) and
 //! records no truncation warning, having no authored YAML line to point at.
 //!
-//! The constants and rules below are production's, each cited at its source
+//! The constants and rules below are each cited at their source
 //! (the placard and callout of `chart-renderer`'s retired `families/callout`, still cited as `placard.rs:N` and `callout.rs:N` below): the card is pinned byte for byte
-//! to recorded production output (`tests/it/placard_production.json`).
+//! to the recorded output (`tests/it/placard_recording.json`).
 //!
 //! `plan` is the lines at a width and the natural height; `draw` the nodes. [`ErrorTile::of`] reads the
 //! theme's `panel` and `stripe` roles and the chart title's ink;
 //! `tests/it/error_tile.rs` pins each law on edited styles, and `tests/it/failed_card.rs` replays
-//! `placard_production.json`, recorded by `record_placard.py`.
+//! `placard_recording.json`.
 
 use bind::failed::FailedText;
 use board_model::facet::FontWeightValue;
@@ -132,8 +132,7 @@ pub struct Padding {
 }
 
 /// The resolved error tile (`ResolvedErrorTileStyle`). `tone`, the padding but its bottom, the
-/// section gap and `title` paint nothing here; they only key the stripe pattern's id, as production's
-/// callout hash does.
+/// section gap and `title` paint nothing here; they only key the stripe pattern's id (through the callout hash).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErrorTile {
     pub tone: String,
@@ -174,8 +173,8 @@ pub(crate) fn code_family(style: &Style) -> Result<String, Diagnostic> {
 }
 
 impl ErrorTile {
-    /// The tile a failed chart draws on `style`, the board scope's total style
-    /// (`_build_resolved_error_tile`): the callout's structure on the theme's `panel` fill with
+    /// The tile a failed chart draws on `style`, the board scope's total style:
+    /// the callout's structure on the theme's `panel` fill with
     /// `stripe` hairlines, no border width, all text in the chart title's ink. No tone color: a
     /// failed chart is unavailable, not an alarm.
     pub fn of(style: &Style) -> Result<Self, Diagnostic> {
@@ -226,7 +225,7 @@ pub struct ChartTitle {
 const VEGA_TITLE_OFFSET: f64 = 4.0;
 
 impl ChartTitle {
-    /// A failed chart's title band (`title_band.py::failed_title_metrics`): the first baseline under
+    /// A failed chart's title band (`failed_title_metrics`): the first baseline under
     /// the card's padding and the tile's top under the baseline, in the `title` face a card of `width` gives
     /// it, with Vega's title offset.
     pub fn metrics(style: &Style, title: &ChartTitleStyle, width: f64, card_padding: f64) -> Result<TitleMetrics, Diagnostic> {
@@ -235,7 +234,7 @@ impl ChartTitle {
         Ok(TitleMetrics { ascent: card_padding + ascent, tail: size + VEGA_TITLE_OFFSET - ascent })
     }
 
-    /// The title `text` on the band `metrics` gives it, moved by the row's `shift` (`_failed_title`).
+    /// The title `text` on the band `metrics` gives it, moved by the row's `shift`.
     pub fn of(text: &str, style: &Style, title: &ChartTitleStyle, width: f64, metrics: TitleMetrics, shift: TitleShift) -> Result<Self, Diagnostic> {
         let (size, weight, family) = chart_title_spec(style, title, width)?;
         let font = &title.font;
@@ -294,8 +293,8 @@ fn wrap_code(code: &str, max_width: f64, width_of: impl Fn(&str) -> f64) -> Vec<
 
 /// The card's lines at `width` (floored at the minimum card width). `book` holds the served
 /// faces; the body face is the one `measure::font_files::font_file` picks for the message family, the
-/// code's always Source Code Pro, as production measures them. The widths are the faces' raw
-/// advances, not `measure::shaped`: production bakes the card's wraps from raw widths, and who
+/// code's always Source Code Pro. The widths are the faces' raw
+/// advances, not `measure::shaped`: the card's wraps are baked from raw widths, and who
 /// measures decides the measurer (the font measurement policy).
 pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagnostic> {
     let tile = &card.tile;

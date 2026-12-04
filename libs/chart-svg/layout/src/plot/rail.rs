@@ -1,6 +1,6 @@
 //! The endpoint rail's labels: the pane's width, each label's layouts (one line, wrapped, name only, cut), the
 //! cascade that spreads them clear of one another along the y scale, and the step the whole rail reads at. Line, area
-//! and bar share this one law (`_endpoint_rail.py`, `features/endpoint_labels.py`).
+//! and bar share this one law.
 
 use crate::contract::{more_series_attrs, MoreSeries};
 use crate::plot::constants::{ENDPOINT_LABEL_MAX_WIDTH_FRACTION, ENDPOINT_LABEL_VALUE_MAX_WIDTH_FRACTION};
@@ -12,7 +12,8 @@ use serde_json::json;
 use std::collections::HashMap;
 
 
-/// The two measurements the rail's laws take of a name: what production bakes at the painted weight, and the raw
+/// The two measurements the rail's laws take of a name: what is baked at the painted weight, and
+/// the raw
 /// advance sum its truncation reads. The engine's book and chart-renderer's measure alike.
 pub trait RailFonts {
     /// `text` at the painted CSS weight (`get_weighted_font_measurer`).
@@ -41,14 +42,14 @@ impl RailFonts for measure::shaped::FontBook {
     }
 }
 
-/// Production's endpoint-rail label pane measurement, shared by the line
-/// and bar rail arms: the widest series name plus the 4px edge gap
-/// (`_endpoint_rail._LABEL_GAP_PX`), capped at a third of the chart width
+/// The endpoint-rail label pane measurement, shared by the line
+/// and bar rail arms: the widest series name plus the 4px edge gap,
+/// capped at a third of the chart width
 /// (`ENDPOINT_LABEL_MAX_WIDTH_FRACTION`).
 ///
 /// The names are measured at `font_weight` (`series_label.font_weight`, the
 /// weight the labels paint at): `measure_label_pane_width` instances the font
-/// at it (`_endpoint_rail.py:106`), so a bold name is not under-counted.
+/// at it, so a bold name is not under-counted.
 pub fn rail_pane_width(
     series: &[String],
     font_family: &str,
@@ -308,7 +309,7 @@ pub fn warn_rail_labels_cut(chart_id: &str, authored_field: &str, series: &[Stri
     if series.is_empty() {
         return;
     }
-    // Production lists the cut names in sorted order.
+    // The cut names are listed in sorted order.
     let mut cut: Vec<&str> = series.iter().map(String::as_str).collect();
     cut.sort_unstable();
     let many = cut.len() != 1;
@@ -334,8 +335,7 @@ pub fn warn_rail_labels_cut(chart_id: &str, authored_field: &str, series: &[Stri
 }
 
 /// Bidirectional greedy collision-avoidance over a set of rail anchors, in
-/// data-space y units. Mirrors production's `_apply_label_cascade`
-/// (`render/chart/features/endpoint_labels.py`): every anchor is
+/// data-space y units. Every anchor is
 /// clamped into the caller's y-domain first — an anchor outside
 /// `[y_domain_min, y_domain_max]` is off-domain, not a collision — then the
 /// branch is chosen by comparing the anchor mean to the *domain* midpoint
@@ -380,7 +380,7 @@ pub fn cascade_rail_anchors(
     if up_wins || (!down_wins && mean < domain_mid) { up } else { down }
 }
 
-/// `_pack_against_bound`: greedy-pack extremity-first `items` against a bound.
+/// Greedy-pack extremity-first `items` against a bound.
 /// An item that would cross the bound evicts placed items off the top of the
 /// stack, but only ones that were themselves pushed off their own anchor, so a
 /// label with real room is never dropped for a neighbor's crowding.
@@ -409,7 +409,7 @@ fn pack_against_bound(
     (stack.into_iter().map(|(name, y, _)| (name, y)).collect(), dropped)
 }
 
-/// `_distribute_evenly`: the labels spread evenly across the domain in anchor
+/// The labels spread evenly across the domain in anchor
 /// order, top first. Needs no slope.
 fn spread_evenly(anchors: &[(String, f64)], y_domain_min: f64, y_domain_max: f64) -> Vec<(String, f64)> {
     let step = (y_domain_max - y_domain_min) / (anchors.len() - 1) as f64;
@@ -545,7 +545,7 @@ fn fold_rail(
 }
 
 /// `recascade_endpoint_labels` for a rail whose labels all have room: the cascade's placement `room`, or, on a y scale
-/// with no slope, the labels spread evenly across the domain with the warning production records.
+/// with no slope, the labels spread evenly across the domain with the warning that is recorded.
 fn cascade_all(chart_id: &str, anchors: &[(String, f64)], pixel_gap: f64, room: RailRoom, (lo, hi): (f64, f64)) -> Vec<(String, f64)> {
     if anchors.len() <= 1 {
         return cascade_rail_anchors(anchors, 0.0, &one_line_extras(anchors), lo, hi).0;
@@ -673,7 +673,8 @@ pub fn rail_more_label(face: &RailFace, fold: &RailFold, at: f64, fill: &str, hi
     Ok((node, (first_y - face.size, first_y + 0.3 * face.size)))
 }
 
-/// The data range the rail cascade clamps into: `_y_domain`, the authored domain when ascending, else the raw data
+/// The data range the rail cascade clamps into: the authored domain when ascending, else the raw
+/// data
 /// extent, never the niced rendered one (a descending pair would also make `f64::clamp` panic).
 pub fn cascade_bounds(authored: Option<(f64, f64)>, data: (f64, f64)) -> (f64, f64) {
     match authored {
@@ -1064,7 +1065,7 @@ pub fn pane0_right(pane_w: f64, right_reach: f64, stub_x2: f64, title_x2: Option
 /// What the rail concat is laid out from, in canvas pixels.
 #[derive(Debug, Clone, Copy)]
 pub struct RailConcatSpec {
-    /// The width the concat shrinks pane 0 to fit: production's `payload.width`.
+    /// The width the concat shrinks pane 0 to fit.
     pub target_w: f64,
     /// Pane 0's width before the correction, which the probe measures it at.
     pub uncorrected_w: f64,
@@ -1079,7 +1080,7 @@ pub struct RailConcatSpec {
     pub dash_legend_w: Option<f64>,
 }
 
-/// The rail concat's grid after `_correct_concat_overshoot`.
+/// The rail concat's grid after the overshoot correction.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RailConcat {
     /// Pane 0's corrected plot width, as far as a cap leaves it.
@@ -1115,7 +1116,7 @@ pub fn overshoot_error(plot_w: f64, canvas_w: f64, target_w: f64) -> Diagnostic 
     )
 }
 
-/// Production's probe-shrink concat (`_wrap_hconcat_label_pane` + `_correct_concat_overshoot`) in closed form.
+/// The probe-shrink concat in closed form.
 /// `pane_x2(w)` is pane 0's right bound at width `w` ([`pane0_right`]). Vega's `gridLayout` CEILS pane 0's own
 /// bound and adds `spacing` raw (never one rounded sum); the canvas CEILs the whole row once. The correction
 /// shrinks pane 0 by what the concat overshoots the target, then re-runs the same layout on it, so the canvas

@@ -3,8 +3,7 @@ chart's query result was truncated by execution.max_rows/max_result_bytes,
 and never affects BoardRenderResult.status.
 
 Proves the full seam — compile -> render() -> RenderResult.warnings, and
-compile -> ProjectSession.render_board() -> BoardRenderResult.status — not a
-hand-built WarningContext.
+compile -> ProjectSession.render_board() -> BoardRenderResult.status.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.core.column_types import ColumnType, TypedRows
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.cache_backend import TruncationInfo
 from dbt_charts.core.render import render
 
@@ -38,68 +36,6 @@ queries:
 rows:
   - c
 """
-
-
-def _make_executor(
-    board: object,
-    query_registry: object,
-    monkeypatch: pytest.MonkeyPatch,
-    truncated: bool,
-):
-    """A run over three rows; *truncated* lowers the row ceiling below that."""
-    monkeypatch.setenv("DCT_MAX_ROWS_CEILING", "2" if truncated else "100")
-    mock_registry = scripted_env(ScriptedBackend([{"x": 1}, {"x": 2}, {"x": 3}]))
-    return Run(board, env=mock_registry)
-
-
-def test_fires_when_query_result_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
-    result = compile(_BOARD_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, monkeypatch, True)
-
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
-    warnings = list(render_result.warnings)
-
-    codes = {w.code for w in warnings}
-    assert _CODE in codes, codes
-    w = next(w for w in warnings if w.code == _CODE)
-    assert w.chart == "c"
-    assert w.level == "warning"
-    assert "max_rows" in w.message
-    assert "2" in w.message
-    assert w.fix
-
-
-def test_fires_when_the_fetch_stopped_at_the_byte_budget() -> None:
-    """A fetch that stopped at max_result_bytes kept only rows under the budget,
-    so nothing downstream re-cuts them: the reason itself must reach the warning."""
-    result = compile(_BOARD_YAML)
-    assert result.success and result.board is not None, result.errors
-    stopped = TypedRows(
-        ["x"],
-        [(1,), (2,)],
-        [ColumnType(kind="integer")],
-        truncated_reason="max_result_bytes",
-    )
-    executor = Run(
-        result.board, env=scripted_env(ScriptedBackend(side_effect=lambda *_: stopped))
-    )
-
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
-
-    w = next(w for w in render_result.warnings if w.code == _CODE)
-    assert w.chart == "c"
-    assert "max_result_bytes" in w.message
-
-
-def test_silent_when_not_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
-    result = compile(_BOARD_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, monkeypatch, False)
-
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
-    codes = {w.code for w in render_result.warnings}
-    assert _CODE not in codes
 
 
 class TestBoardStatusUnaffected:
@@ -159,6 +95,64 @@ sources:
         assert _CODE in codes, codes
 
 
+def _make_executor(
+    board: str,
+    monkeypatch: pytest.MonkeyPatch,
+    truncated: bool,
+):
+    """A run over three rows; *truncated* lowers the row ceiling below that."""
+    monkeypatch.setenv("DCT_MAX_ROWS_CEILING", "2" if truncated else "100")
+    mock_registry = scripted_env(ScriptedBackend([{"x": 1}, {"x": 2}, {"x": 3}]))
+    return Run(board, env=mock_registry)
+
+
+def test_fires_when_query_result_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = _BOARD_YAML
+    executor = _make_executor(text, monkeypatch, True)
+
+    render_result = render(executor.ctx, executor.ledger, format="svg")
+    warnings = list(render_result.warnings)
+
+    codes = {w.code for w in warnings}
+    assert _CODE in codes, codes
+    w = next(w for w in warnings if w.code == _CODE)
+    assert w.chart == "c"
+    assert w.level == "warning"
+    assert "max_rows" in w.message
+    assert "2" in w.message
+    assert w.fix
+
+
+def test_fires_when_the_fetch_stopped_at_the_byte_budget() -> None:
+    """A fetch that stopped at max_result_bytes kept only rows under the budget,
+    so nothing downstream re-cuts them: the reason itself must reach the warning."""
+    text = _BOARD_YAML
+    stopped = TypedRows(
+        ["x"],
+        [(1,), (2,)],
+        [ColumnType(kind="integer")],
+        truncated_reason="max_result_bytes",
+    )
+    executor = Run(
+        text, env=scripted_env(ScriptedBackend(side_effect=lambda *_: stopped))
+    )
+
+    render_result = render(executor.ctx, executor.ledger, format="svg")
+
+    w = next(w for w in render_result.warnings if w.code == _CODE)
+    assert w.chart == "c"
+    assert "max_result_bytes" in w.message
+
+
+def test_silent_when_not_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = _BOARD_YAML
+    executor = _make_executor(text, monkeypatch, False)
+
+    render_result = render(executor.ctx, executor.ledger, format="svg")
+    codes = {w.code for w in render_result.warnings}
+    assert _CODE not in codes
+
+
 class TestUnattributedTruncation:
     """A truncated upstream query demand-executed by a cache-ref composed query
     must surface WARN-QUERY-RESULT-TRUNCATED even though no chart owns the
@@ -206,18 +200,15 @@ rows:
             "sources:\n  db:\n    type: duckdb\n", encoding="utf-8"
         )
         registry = build_exec_env(project)
-        result = compile(board_yaml)
-        assert result.success and result.board is not None, result.errors
+        text = board_yaml
         cache = TrivialDuckDBCache(db_path=tmp_path / "cache.duckdb")
         try:
             executor = Run(
-                result.board,
+                text,
                 env=registry,
                 result_cache=cache,
             )
-            render_result = render(
-                result.board, executor.ctx, executor.ledger, format="svg"
-            )
+            render_result = render(executor.ctx, executor.ledger, format="svg")
         finally:
             cache.close()
 
@@ -281,19 +272,16 @@ charts:
 rows:
   - c
 """
-        result = compile(board_yaml)
-        assert result.success and result.board is not None, result.errors
+        text = board_yaml
         _, registry = self._project_and_registry(tmp_path)
         cache = TrivialDuckDBCache(db_path=tmp_path / "cache.duckdb")
         try:
             executor1 = Run(
-                result.board,
+                text,
                 env=registry,
                 result_cache=cache,
             )
-            fresh_render = render(
-                result.board, executor1.ctx, executor1.ledger, format="svg"
-            )
+            fresh_render = render(executor1.ctx, executor1.ledger, format="svg")
             fresh_codes = {w.code for w in fresh_render.warnings}
             assert _CODE in fresh_codes, fresh_codes
 
@@ -301,14 +289,12 @@ rows:
             # in-memory memo is empty, so this must warm from the persistent
             # entry — not re-run the query — and still carry the warning.
             executor2 = Run(
-                result.board,
+                text,
                 env=registry,
                 result_cache=cache,
             )
             assert "q" in executor2.lookup(["q"]).hits
-            warm_render = render(
-                result.board, executor2.ctx, executor2.ledger, format="svg"
-            )
+            warm_render = render(executor2.ctx, executor2.ledger, format="svg")
             warm_codes = {w.code for w in warm_render.warnings}
             assert _CODE in warm_codes, (
                 "a persistent-cache warm hit must still surface the "
@@ -346,16 +332,13 @@ charts:
 rows:
   - c
 """
-        result = compile(board_yaml)
-        assert result.success and result.board is not None, result.errors
+        text = board_yaml
         _, registry = self._project_and_registry(tmp_path)
         cache = TrivialDuckDBCache(db_path=tmp_path / "cache.duckdb")
         try:
             for _ in range(2):
-                executor = Run(result.board, env=registry, result_cache=cache)
-                rendered = render(
-                    result.board, executor.ctx, executor.ledger, format="svg"
-                )
+                executor = Run(text, env=registry, result_cache=cache)
+                rendered = render(executor.ctx, executor.ledger, format="svg")
                 chart_w = [
                     w for w in rendered.warnings if w.code == _CODE and w.chart == "c"
                 ]
@@ -365,7 +348,7 @@ rows:
                 assert "truncated to" not in chart_w[0].message
             assert (
                 "row_count"
-                in Run(result.board, env=registry, result_cache=cache)
+                in Run(text, env=registry, result_cache=cache)
                 .lookup(["row_count"])
                 .hits
             )
@@ -401,15 +384,14 @@ charts:
 rows:
   - c
 """
-        result = compile(board_yaml)
-        assert result.success and result.board is not None, result.errors
+        text = board_yaml
         _, registry = self._project_and_registry(tmp_path)
         cache = TrivialDuckDBCache(db_path=tmp_path / "cache.duckdb")
         try:
             # Write under a loose ceiling: all 10 rows fit, no truncation.
             monkeypatch.setenv("DCT_MAX_ROWS_CEILING", "100")
             executor1 = Run(
-                result.board,
+                text,
                 env=registry,
                 result_cache=cache,
             )
@@ -422,7 +404,7 @@ rows:
             # full 10 rows the earlier write cached.
             monkeypatch.setenv("DCT_MAX_ROWS_CEILING", "3")
             executor2 = Run(
-                result.board,
+                text,
                 env=registry,
                 result_cache=cache,
             )
@@ -441,15 +423,12 @@ def test_a_drawn_chart_reports_its_cut() -> None:
     yaml = _BOARD_YAML.replace(
         "type: table\n    columns:\n      - x", "type: bar\n    x: x\n    y: x"
     )
-    result = compile(yaml)
-    assert result.success and result.board is not None, result.errors
-    executor = Run(
-        result.board, env=scripted_env(ScriptedBackend([{"x": 1}, {"x": 2}]))
-    )
+    text = yaml
+    executor = Run(text, env=scripted_env(ScriptedBackend([{"x": 1}, {"x": 2}])))
     executor.ledger.truncations["q"] = TruncationInfo(
         query_name="q", kept_row_count=2, reason="max_rows"
     )
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    rendered = render(executor.ctx, executor.ledger, format="svg")
     [found] = [w for w in rendered.warnings if w.code == _CODE]
     assert (found.chart, found.path, found.message) == (
         "c",

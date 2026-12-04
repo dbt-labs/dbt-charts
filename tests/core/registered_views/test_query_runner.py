@@ -18,9 +18,6 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import literal_schema
-from dbt_charts.core.compile.template.query_result import (
-    QueryResult as TemplateQueryResult,
-)
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.cache_backend import (
     CachedQueryFailure,
@@ -36,6 +33,9 @@ from dbt_charts.core.registered_views.query_runner import (
     RegistryQueryError,
     materialize_path_params,
     run_registry_queries,
+)
+from dbt_charts.core.template.query_result import (
+    QueryResult as TemplateQueryResult,
 )
 
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -439,7 +439,7 @@ class TestSchemaQueryAsRegistryQuery:
             # Call schema_rows directly to bypass source-resolution;
             # source resolution raises for unknown source names without a dbt project.
             # The schema route does not use source_config — it calls build_resolver.
-            from dbt_charts.core.compile.models.query.normalized import SchemaQuery
+            from dbt_charts.core.query.normalized import SchemaQuery
 
             query = SchemaQuery(source="warehouse", schema="analytics", table="orders")
             qr = schema_rows(registry, query)

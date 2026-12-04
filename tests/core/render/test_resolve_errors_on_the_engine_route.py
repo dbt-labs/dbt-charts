@@ -6,7 +6,6 @@ import re
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -55,10 +54,8 @@ def _board(chart: str, extra: str = "") -> str:
 
 
 def _errors(yaml: str) -> list[str]:
-    result = compile(yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(yaml, env=scripted_env(ScriptedBackend(_ROWS)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     return [e.code for e in rendered.chart_errors]
 
 
@@ -192,10 +189,8 @@ _HEATMAP_TEXT_RULE = (
 
 
 def _cell_fills(yaml: str) -> list[str]:
-    result = compile(yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(yaml, env=scripted_env(ScriptedBackend(_ROWS)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert rendered.chart_errors == [] and isinstance(rendered.output, str)
     return sorted(
         re.findall(

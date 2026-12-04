@@ -1,6 +1,6 @@
 """``type: custom`` — a chart drawn by a sandboxed Jinja SVG template.
 
-Compile-side contract (authored → normalized), render-side contract (template
+Compile-side contract (the engine's refusals), render-side contract (template
 context, wrapping, errors).
 """
 
@@ -13,14 +13,14 @@ from xml.etree import ElementTree
 
 import pytest
 
+from dbt_charts._engine import CompileError
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import raise_on_dashboard_failure  # noqa: F401
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.template.output_budget import (
+from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.render.render_result import RenderResult
+from dbt_charts.core.template.output_budget import (
     template_output_budget,
 )
-from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
 
 from .._run import Run
 
@@ -77,90 +77,85 @@ def _board_yaml(**chart_overrides: str) -> str:
     return BOARD.format(template_line=chart_overrides.get("line", "template: flow"))
 
 
-def _compile(project: FilesystemProject, yaml_text: str) -> Any:
-    return compile(yaml_text, base_dir=project.directory())
-
-
-def _errors(result: Any) -> list[str]:
-    return [d.code for d in result.errors]
-
-
-def _render(project: FilesystemProject, yaml_text: str) -> Any:
-    result = _compile(project, yaml_text)
-    assert result.success, [d.message for d in result.errors]
-    executor = Run(
-        result.board,
+def _run(project: FilesystemProject, yaml_text: str, **options: Any) -> Run:
+    """The board planned by the engine over `project`; a refusal raises."""
+    return Run(
+        yaml_text,
         env=build_exec_env(project),
+        base_dir=project.directory(),
+        **options,
     )
-    return render(result.board, executor.ctx, executor.ledger, format="svg")
+
+
+def _refusal(project: FilesystemProject, yaml_text: str) -> CompileError:
+    with pytest.raises(CompileError) as raised:
+        _run(project, yaml_text)
+    return raised.value
+
+
+def _codes(refusal: CompileError) -> list[str]:
+    return [d["code"] for d in refusal.diagnostics]
+
+
+def _render(project: FilesystemProject, yaml_text: str) -> RenderResult:
+    return _run(project, yaml_text).render(format="svg")
 
 
 class TestCompile:
-    def test_template_file_compiles_and_carries_source_and_header(
-        self, tmp_path: Path
-    ) -> None:
-        project = _project(tmp_path)
-        result = _compile(project, _board_yaml())
-        assert result.success, [d.message for d in result.errors]
-        chart = result.board.charts["flow"]
-        assert chart.type == "custom"
-        assert "{{ uid }}" in chart.template_source
-        assert chart.template_header.description == "Flow list."
-        assert chart.channels == {"x": "from_stage", "y": "visitors", "color": None}
-        assert chart.options == {"label_size": 11, "note": None}
-
     def test_inline_svg_compiles(self, tmp_path: Path) -> None:
         yaml_text = BOARD.format(template_line="svg: '<rect width=\"1\"/>'").replace(
             "    x: from_stage\n    y: visitors\n", ""
         )
-        result = _compile(FilesystemProject(tmp_path), yaml_text)
-        assert result.success, [d.message for d in result.errors]
+        _run(FilesystemProject(tmp_path), yaml_text)
 
     @pytest.mark.parametrize(
-        "line",
+        ("line", "needle"),
         [
-            "template: flow\n    svg: '<g/>'",
-            "title: x",
+            ("template: flow\n    svg: '<g/>'", "not both"),
+            ("", "needs `template:`"),
         ],
     )
-    def test_exactly_one_of_template_or_svg(self, tmp_path: Path, line: str) -> None:
-        result = _compile(_project(tmp_path), _board_yaml(line=line))
-        assert not result.success
+    def test_exactly_one_of_template_or_svg(
+        self, tmp_path: Path, line: str, needle: str
+    ) -> None:
+        refusal = _refusal(_project(tmp_path), _board_yaml(line=line))
+        assert needle in str(refusal)
 
     def test_missing_template_file_is_err_custom_template(self, tmp_path: Path) -> None:
-        result = _compile(_project(tmp_path), _board_yaml(line="template: nope"))
-        assert _errors(result) == ["ERR-CUSTOM-TEMPLATE"]
-        assert "templates/nope.svg.j2" in result.errors[0].message
+        refusal = _refusal(_project(tmp_path), _board_yaml(line="template: nope"))
+        assert _codes(refusal) == ["ERR-CUSTOM-TEMPLATE"]
+        assert "templates/nope.svg.j2" in str(refusal)
 
     def test_missing_template_lists_the_available_ones(self, tmp_path: Path) -> None:
         project = _project(tmp_path)
         (tmp_path / "templates" / "gauge.svg.j2").write_text("<g/>")
-        result = _compile(project, _board_yaml(line="template: nope"))
-        assert "available: flow, gauge" in result.errors[0].message
+        refusal = _refusal(project, _board_yaml(line="template: nope"))
+        assert "available: flow, gauge" in str(refusal)
 
     def test_missing_template_in_an_empty_folder_says_so(self, tmp_path: Path) -> None:
         project = FilesystemProject(tmp_path)
-        result = _compile(project, _board_yaml(line="template: nope"))
-        assert "templates/ has no templates" in result.errors[0].message
+        refusal = _refusal(project, _board_yaml(line="template: nope"))
+        assert "templates/ has no templates" in str(refusal)
 
     def test_template_without_project_is_err_custom_template(self) -> None:
-        result = compile(_board_yaml())
-        assert _errors(result) == ["ERR-CUSTOM-TEMPLATE"]
+        with pytest.raises(CompileError) as raised:
+            Run(_board_yaml(), env=build_exec_env(FilesystemProject(Path.cwd())))
+        assert _codes(raised.value) == ["ERR-CUSTOM-TEMPLATE"]
 
     def test_jinja_syntax_error_is_err_custom_template(self, tmp_path: Path) -> None:
         project = _project(tmp_path, HEADER + "{% for r in rows %}")
-        assert _errors(_compile(project, _board_yaml())) == ["ERR-CUSTOM-TEMPLATE"]
+        assert _codes(_refusal(project, _board_yaml())) == ["ERR-CUSTOM-TEMPLATE"]
 
     def test_bad_header_is_err_custom_template(self, tmp_path: Path) -> None:
         project = _project(tmp_path, "{#---\nchannels: [not, a, mapping]\n---#}<g/>")
-        assert _errors(_compile(project, _board_yaml())) == ["ERR-CUSTOM-TEMPLATE"]
+        assert _codes(_refusal(project, _board_yaml())) == ["ERR-CUSTOM-TEMPLATE"]
 
     def test_unknown_param_type_in_header_is_err_custom_template(
         self, tmp_path: Path
     ) -> None:
         header = "{#---\noptions:\n  a:\n    type: vector\n---#}<g/>"
         project = _project(tmp_path, header)
-        assert _errors(_compile(project, _board_yaml())) == ["ERR-CUSTOM-TEMPLATE"]
+        assert _codes(_refusal(project, _board_yaml())) == ["ERR-CUSTOM-TEMPLATE"]
 
     @pytest.mark.parametrize(
         ("fields", "needle"),
@@ -179,9 +174,9 @@ class TestCompile:
         yaml_text = _board_yaml().replace(
             "    x: from_stage\n    y: visitors\n", f"    {fields}\n"
         )
-        result = _compile(_project(tmp_path), yaml_text)
-        assert _errors(result) == ["ERR-CUSTOM-FIELDS"]
-        assert needle in result.errors[0].message
+        refusal = _refusal(_project(tmp_path), yaml_text)
+        assert _codes(refusal) == ["ERR-CUSTOM-FIELDS"]
+        assert needle in str(refusal)
 
     @pytest.mark.parametrize("value", ["[]", '[""]'])
     def test_empty_multiple_channel_is_err_custom_fields(
@@ -189,18 +184,18 @@ class TestCompile:
     ) -> None:
         header = "{#---\nchannels:\n  x: {}\n  y:\n    multiple: true\n---#}<g/>"
         yaml_text = _board_yaml().replace("    y: visitors\n", f"    y: {value}\n")
-        result = _compile(_project(tmp_path, header), yaml_text)
-        assert _errors(result) == ["ERR-CUSTOM-FIELDS"]
-        assert "must name column" in result.errors[0].message
+        refusal = _refusal(_project(tmp_path, header), yaml_text)
+        assert _codes(refusal) == ["ERR-CUSTOM-FIELDS"]
+        assert "must name column" in str(refusal)
 
     def test_missing_required_option_is_err_custom_fields(self, tmp_path: Path) -> None:
         header = (
             "{#---\nchannels:\n  x: {}\n  y: {}\n"
             "options:\n  max:\n    type: number\n---#}<g/>"
         )
-        result = _compile(_project(tmp_path, header), _board_yaml())
-        assert _errors(result) == ["ERR-CUSTOM-FIELDS"]
-        assert "missing required option 'max'" in result.errors[0].message
+        refusal = _refusal(_project(tmp_path, header), _board_yaml())
+        assert _codes(refusal) == ["ERR-CUSTOM-FIELDS"]
+        assert "missing required option 'max'" in str(refusal)
 
     @pytest.mark.parametrize(
         ("channel", "needle"),
@@ -214,21 +209,21 @@ class TestCompile:
         self, tmp_path: Path, channel: str, needle: str
     ) -> None:
         project = _project(tmp_path, "{#---\nchannels:\n  " + channel + "\n---#}<g/>")
-        result = _compile(project, _board_yaml())
-        assert _errors(result) == ["ERR-CUSTOM-TEMPLATE"]
-        assert needle in result.errors[0].message
+        refusal = _refusal(project, _board_yaml())
+        assert _codes(refusal) == ["ERR-CUSTOM-TEMPLATE"]
+        assert needle in str(refusal)
 
     def test_headerless_template_rejects_channels_and_options(
         self, tmp_path: Path
     ) -> None:
         project = _project(tmp_path, BODY)
-        assert _errors(_compile(project, _board_yaml())) == ["ERR-CUSTOM-FIELDS"]
+        assert _codes(_refusal(project, _board_yaml())) == ["ERR-CUSTOM-FIELDS"]
         inline = BOARD.format(template_line="svg: '<g/>'")
-        assert _errors(_compile(project, inline)) == ["ERR-CUSTOM-FIELDS"]
+        assert _codes(_refusal(project, inline)) == ["ERR-CUSTOM-FIELDS"]
         options = BOARD.format(template_line="svg: '<g/>'").replace(
             "    x: from_stage\n    y: visitors\n", "    options:\n      a: 1\n"
         )
-        assert _errors(_compile(project, options)) == ["ERR-CUSTOM-FIELDS"]
+        assert _codes(_refusal(project, options)) == ["ERR-CUSTOM-FIELDS"]
 
     def test_params_is_no_longer_a_chart_key_or_header_key(
         self, tmp_path: Path
@@ -236,14 +231,14 @@ class TestCompile:
         chart = _board_yaml().replace(
             "    x: from_stage\n    y: visitors\n", "    params:\n      a: 1\n"
         )
-        assert not _compile(_project(tmp_path), chart).success
+        _refusal(_project(tmp_path), chart)
         header = "{#---\nparams:\n  a:\n    type: number\n---#}<g/>"
         root = tmp_path / "h"
         root.mkdir()
         yaml_text = re.sub(
             r"    x: from_stage\n    y: visitors\nrows:", "rows:", _board_yaml()
         )
-        assert _errors(_compile(_project(root, header), yaml_text)) == [
+        assert _codes(_refusal(_project(root, header), yaml_text)) == [
             "ERR-CUSTOM-TEMPLATE"
         ]
 
@@ -252,7 +247,7 @@ class TestCompile:
         yaml_text = re.sub(
             r"    x: from_stage\n    y: visitors\nrows:", "rows:", _board_yaml()
         )
-        assert _errors(_compile(_project(tmp_path, header), yaml_text)) == [
+        assert _codes(_refusal(_project(tmp_path, header), yaml_text)) == [
             "ERR-CUSTOM-TEMPLATE"
         ]
 
@@ -265,8 +260,6 @@ class TestCompile:
             ("[visitors, to_stage]", "visitors+to_stage"),
         ):
             yaml_text = _board_yaml().replace("y: visitors", f"y: {given}")
-            chart = _compile(project, yaml_text).board.charts["flow"]
-            assert isinstance(chart.channels["y"], list)
             svg = _render(project, yaml_text).output
             assert f">{expected}<" in svg
 
@@ -282,12 +275,12 @@ class TestCompile:
         ok = _board_yaml().replace(
             "    title: Where", "    style:\n      aspect_ratio: 2\n    title: Where"
         )
-        assert _compile(project, ok).success
+        _run(project, ok)
         bad = _board_yaml().replace(
             "    title: Where",
             "    style:\n      marks:\n        bar:\n          color: red\n    title: Where",
         )
-        assert not _compile(project, bad).success
+        _refusal(project, bad)
 
 
 class TestRender:
@@ -563,16 +556,14 @@ class TestTemplateName:
     def test_path_like_name_is_a_validation_error(
         self, tmp_path: Path, name: str
     ) -> None:
-        result = _compile(_project(tmp_path), _board_yaml(line=f"template: {name!r}"))
-        assert not result.success
-        assert "template" in result.errors[0].message
+        refusal = _refusal(_project(tmp_path), _board_yaml(line=f"template: {name!r}"))
+        assert "template" in str(refusal)
 
     def test_subfolder_name_is_allowed(self, tmp_path: Path) -> None:
         project = _project(tmp_path)
         (tmp_path / "templates" / "charts").mkdir()
         (tmp_path / "templates" / "charts" / "flow.svg.j2").write_text(HEADER + BODY)
-        result = _compile(project, _board_yaml(line="template: charts/flow"))
-        assert result.success, [d.message for d in result.errors]
+        _run(project, _board_yaml(line="template: charts/flow"))
 
 
 COLOR_HEADER = "{#---\noptions:\n  tint:\n    type: color\n---#}"
@@ -632,8 +623,9 @@ class TestUntestedBranches:
             _board_yaml(),
             flags=re.S,
         )
-        result = _compile(_project(tmp_path, header), yaml_text)
-        assert _errors(result) == ["ERR-CUSTOM-TEMPLATE"]
+        assert _codes(_refusal(_project(tmp_path, header), yaml_text)) == [
+            "ERR-CUSTOM-TEMPLATE"
+        ]
 
     def test_required_key_in_header_is_rejected(self, tmp_path: Path) -> None:
         header = (
@@ -645,7 +637,7 @@ class TestUntestedBranches:
             _board_yaml(),
             flags=re.S,
         )
-        assert _errors(_compile(_project(tmp_path, header), yaml_text)) == [
+        assert _codes(_refusal(_project(tmp_path, header), yaml_text)) == [
             "ERR-CUSTOM-TEMPLATE"
         ]
 
@@ -658,13 +650,12 @@ class TestUntestedBranches:
             flags=re.S,
         )
         project = _project(tmp_path, template)
-        result = _compile(project, yaml_text)
-        executor = Run(
-            result.board,
-            env=build_exec_env(project),
+        executor = _run(
+            project,
+            yaml_text,
         )
         with template_output_budget(1000):
-            out = render(result.board, executor.ctx, executor.ledger, format="svg")
+            out = executor.render(format="svg")
         assert [d.code for d in out.chart_errors] == ["ERR-CUSTOM-RENDER"]
         assert "exceeded" in out.chart_errors[0].message
 
@@ -917,17 +908,12 @@ class TestVariablesAndFonts:
             + "<text>{{ variables.stage }}:{{ rows | length }}:"
             + "{{ rows[0][channels.x] }}</text>",
         )
-        result = _compile(project, yaml_text)
-        assert result.success, [d.message for d in result.errors]
-        executor = Run(
-            result.board,
-            env=build_exec_env(project),
+        executor = _run(
+            project,
+            yaml_text,
             variables={"stage": "signup"},
         )
-        svg = render(
-            result.board,
-            executor.ctx,
-            executor.ledger,
+        svg = executor.render(
             format="svg",
             variables={"stage": "signup"},
         ).output
@@ -940,15 +926,11 @@ class TestVariablesAndFonts:
     ) -> None:
         template = HEADER + '<text font-family="{{ style.font.family }}">x</text>'
         project = _project(tmp_path, template)
-        result = _compile(project, _board_yaml())
-        assert result.success
-        executor = Run(
-            result.board,
-            env=build_exec_env(project),
+        executor = _run(
+            project,
+            _board_yaml(),
         )
-        html = render(
-            result.board, executor.ctx, executor.ledger, format="html", standalone=True
-        ).output
+        html = executor.render(format="html", standalone=True).output
         assert isinstance(html, str)
         painted = re.search(r'<text font-family="([^"]+)">x</text>', html)
         assert painted, "the template paints the board font"
@@ -1015,25 +997,23 @@ class TestReviewRegressions:
             "    x: from_stage\n    y: visitors\nrows:\n  - flow\n  - flow2\n",
         )
         project = _project(tmp_path, template)
-        result = _compile(project, yaml_text)
-        assert result.success, [d.message for d in result.errors]
-        executor = Run(
-            result.board,
-            env=build_exec_env(project),
+        executor = _run(
+            project,
+            yaml_text,
         )
         with template_output_budget(1000):
-            out = render(result.board, executor.ctx, executor.ledger, format="svg")
+            out = executor.render(format="svg")
         assert [d.code for d in out.chart_errors] == ["ERR-CUSTOM-RENDER"]
         assert "exceeded" in out.chart_errors[0].message
 
     def test_a_header_that_opens_but_does_not_close_is_an_error(
         self, tmp_path: Path
     ) -> None:
-        result = _compile(
+        refusal = _refusal(
             _project(tmp_path, "{#--- description: x\n<g/>"), _board_yaml()
         )
-        assert _errors(result) == ["ERR-CUSTOM-TEMPLATE"]
-        assert "close with `---#}`" in result.errors[0].message
+        assert _codes(refusal) == ["ERR-CUSTOM-TEMPLATE"]
+        assert "close with `---#}`" in str(refusal)
 
     @pytest.mark.parametrize(
         "board",
@@ -1061,8 +1041,7 @@ class TestReviewRegressions:
 
     def test_a_crlf_template_header_parses(self, tmp_path: Path) -> None:
         template = HEADER.replace("\n", "\r\n") + "<g/>"
-        result = _compile(_project(tmp_path, template), _board_yaml())
-        assert result.success, [d.message for d in result.errors]
+        _run(_project(tmp_path, template), _board_yaml())
 
     def test_the_framing_crossing_the_budget_is_the_charts_error(
         self, tmp_path: Path
@@ -1071,24 +1050,19 @@ class TestReviewRegressions:
         template = HEADER + "<text>{{ 'x' * 480 }}</text>"
         yaml_text = _board_yaml().replace("    title: Where visitors go\n", "")
         project = _project(tmp_path, template)
-        result = _compile(project, yaml_text)
-        assert result.success, [d.message for d in result.errors]
-        executor = Run(
-            result.board,
-            env=build_exec_env(project),
+        executor = _run(
+            project,
+            yaml_text,
         )
         with template_output_budget(500):
-            out = render(result.board, executor.ctx, executor.ledger, format="svg")
+            out = executor.render(format="svg")
         assert [d.code for d in out.chart_errors] == ["ERR-CUSTOM-RENDER"]
         assert "exceeded 500 bytes" in out.chart_errors[0].message
 
     def test_the_schema_states_the_template_or_svg_rule(self) -> None:
-        from dbt_charts.core.compile.schema.introspection import introspect
-        from dbt_charts.core.compile.schema.renderers.json_schema import (
-            render_yaml_schema,
-        )
+        from dbt_charts.core.board_grammar import board_json_schema
 
-        schema = render_yaml_schema(introspect())
+        schema = board_json_schema()
         custom = schema["$defs"]["CustomChart"]
         rules = [r for r in custom["allOf"] if "x-dbt-charts-cross-field-rule" in r]
         one_of_them, not_both = rules
@@ -1137,26 +1111,6 @@ def _labels(tmp_path: Path, header: str = "") -> dict[str, str]:
 
 
 class TestQueryFormats:
-    def test_resolved_payload_carries_every_returned_column_format(
-        self, tmp_path: Path
-    ) -> None:
-        from dbt_charts.core.compile.config import get_theme_style
-        from dbt_charts.core.compile.resolve import resolve
-        from dbt_charts.core.compile.resolve.style.board import (
-            resolve_style_and_context,
-        )
-
-        project = _project(tmp_path, FORMAT_BY_COLUMN)
-        board = _compile(project, FORMATS_BOARD.format(header="")).board
-        assert board is not None
-        _, context = resolve_style_and_context(get_theme_style())
-        rows = [{"from_stage": "visit", "visitors": 5}]
-        resolved = resolve(board.charts["flow"], rows, context, width=600)
-        formats = resolved.column_formats
-        assert set(formats) == {"from_stage", "visitors"}
-        assert formats["visitors"].raw == "currency"
-        assert formats["from_stage"].raw == "number"
-
     def test_query_formats_change_the_label(self, tmp_path: Path) -> None:
         assert _labels(tmp_path)["visit"].startswith("$")
 

@@ -87,11 +87,11 @@ def _read_lakecompute_target(
     is discarded: this only raises early, and the caller receives the same kind
     of dict every other type returns.
     """
-    from dbt_charts.core.compile.models.source import (
+    from dbt_charts.core.sources.dbt_jinja import render_dbt_jinja_in_dict
+    from dbt_charts.core.sources.models import (
         LAKECOMPUTE_ADAPTER,
         reject_retired_source_type,
     )
-    from dbt_charts.core.compile.sources.dbt_jinja import render_dbt_jinja_in_dict
 
     reject_retired_source_type(str(target["type"]).lower())
     if "path" in target:
@@ -141,8 +141,8 @@ def _read_trino_target(
     """
     from pydantic import ValidationError
 
-    from dbt_charts.core.compile.models.source import TrinoSourceConfig
-    from dbt_charts.core.compile.sources.dbt_jinja import render_dbt_jinja_in_dict
+    from dbt_charts.core.sources.dbt_jinja import render_dbt_jinja_in_dict
+    from dbt_charts.core.sources.models import TrinoSourceConfig
 
     connection = {k: v for k, v in target.items() if k not in {"threads", "type"}}
     if connection.get("method") == "none":
@@ -277,7 +277,7 @@ def _read_target_dict(
     from dbt_common.exceptions import DbtRuntimeError
     from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
-    from dbt_charts.core.compile.sources.dbt_jinja import render_dbt_jinja_in_dict
+    from dbt_charts.core.sources.dbt_jinja import render_dbt_jinja_in_dict
 
     target = dict(target)
     if "type" not in target:

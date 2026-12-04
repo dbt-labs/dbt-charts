@@ -73,25 +73,26 @@ impl GeoInput {
 }
 
 /// The host's geo inputs, `{geo source: GeoInput}` as JSON text, each keyed by the source a chart
-/// names. A field the host got wrong is an error naming its source; nothing is defaulted.
+/// names. A field the host got wrong is an error naming its source; nothing is defaulted. The registered
+/// projection is read where a chart that authors none draws with it; one the grammar rejects is then no
+/// projection at all, which is `ERR-GEO-PROJECTION-REQUIRED` for that chart.
 pub fn geo_inputs(text: &str) -> Result<IndexMap<String, GeoInput>, String> {
     let Value::Object(entries) = serde_json::from_str(text).map_err(|e| format!("geo: {e}"))? else {
         return Err("geo is not a JSON object".to_string());
     };
-    entries
-        .into_iter()
-        .map(|(source, entry)| {
-            if entry.get("document").is_some_and(|document| !document.is_string()) {
-                return Err(format!("geo source {source}: document is not text"));
-            }
-            let input = GeoInput::deserialize(entry).map_err(|e| format!("geo source {source}: {e}"))?;
-            if !matches!(input.format_type.as_str(), "topojson" | "geojson" | "json") {
-                return Err(format!("geo source {source}: format_type {:?} is not topojson, geojson or json", input.format_type));
-            }
-            input.registry_projection().map_err(|e| format!("geo source {source}: projection: {e}"))?;
-            Ok((source, input))
-        })
-        .collect()
+    entries.into_iter().map(|(source, entry)| geo_input_of(source, entry)).collect()
+}
+
+/// One entry of [`geo_inputs`]: the source a chart names and its descriptor, checked.
+pub fn geo_input_of(source: String, entry: Value) -> Result<(String, GeoInput), String> {
+    if entry.get("document").is_some_and(|document| !document.is_string()) {
+        return Err(format!("geo source {source}: document is not text"));
+    }
+    let input = GeoInput::deserialize(entry).map_err(|e| format!("geo source {source}: {e}"))?;
+    if !matches!(input.format_type.as_str(), "topojson" | "geojson" | "json") {
+        return Err(format!("geo source {source}: format_type {:?} is not topojson, geojson or json", input.format_type));
+    }
+    Ok((source, input))
 }
 
 /// A geo source as Vega's data reader is told it: the document under `url` in
@@ -193,7 +194,7 @@ fn decode_text(source: &GeoSource, text: &str) -> Result<Decoded, Diagnostic> {
     let (role, url) = (source.role, source.url);
     if !matches!(source.format_type, "topojson" | "json") {
         let other = source.format_type;
-        return Err(diagnostic::refuse!("production errors too with \"Unknown data format type\": geo_format_type {other:?} is not supported").into());
+        return Err(diagnostic::refuse!("the engine refuses with \"Unknown data format type\": geo_format_type {other:?} is not supported").into());
     }
     if source.format_type == "topojson" {
         let name = source.feature.ok_or_else(|| format!("{role}: a topojson source names no geo_feature"))?;

@@ -11,13 +11,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.models.board.normalized import Board
-from dbt_charts.core.compile.models.query.normalized import AnyQuery
 from dbt_charts.core.diagnostics import ERR_CHART_PAINTED_NO_MARKS
 from dbt_charts.core.diagnostics.codes_render import WARN_TABLE_HEADER_EXTRA_WRAP
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
 from dbt_charts.core.render.render_result import RenderResult
 
 from ..._run import Run
@@ -75,17 +71,6 @@ def _no_marks_board() -> str:
     )
 
 
-def _build_executor(
-    board: Board,
-    query_registry: dict[str, AnyQuery],
-    project: FilesystemProject,
-) -> Run:
-    return Run(
-        board,
-        env=build_exec_env(project),
-    )
-
-
 def test_measurement_warnings_have_parity_across_formats(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:
@@ -93,15 +78,11 @@ def test_measurement_warnings_have_parity_across_formats(
     code — not just the set of codes present (WARN-CHART-TITLE-TRUNCATED was
     partially suppressed: present on both sides, but fewer instances on data).
     """
-    result = compile_board(_header_wrap_table_board())
-    assert result.success, result.errors
-    board = result.board
-    assert board is not None
+    board = _header_wrap_table_board()
     project = local_project(tmp_path)
 
     def _codes(format: str) -> Counter[str]:
-        executor = _build_executor(board, result.query_registry, project)
-        output = render(board, executor.ctx, executor.ledger, format=format)
+        output = Run(board, env=build_exec_env(project)).render(format=format)
         return Counter(w.code for w in output.warnings)
 
     svg_codes = _codes("svg")
@@ -128,15 +109,11 @@ def test_painted_no_marks_error_reported_on_data_format_same_as_svg(
     regardless of output format — the data path must not report success on a
     chart the svg path treats as a genuine rendering failure.
     """
-    result = compile_board(_no_marks_board())
-    assert result.success, result.errors
-    board = result.board
-    assert board is not None
+    board = _no_marks_board()
     project = local_project(tmp_path)
 
     def _render(format: str) -> RenderResult:
-        executor = _build_executor(board, result.query_registry, project)
-        return render(board, executor.ctx, executor.ledger, format=format)
+        return Run(board, env=build_exec_env(project)).render(format=format)
 
     svg_result = _render("svg")
     svg_errors = {e.code for e in svg_result.chart_errors}

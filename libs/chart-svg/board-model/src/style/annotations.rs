@@ -1,4 +1,4 @@
-//! `style/theme/annotations.py`: the theme defaults for rules, bands, notes and trends.
+//! The theme defaults for rules, bands, notes and trends.
 //!
 //! Python models "not set at this tier" as `None`; the spine is the total
 //! normalized shape, so those leaves are plain `T` (the authored twin is
@@ -9,10 +9,10 @@
 //! A Python subclass that overrides a field cannot be `#[flatten]` composition
 //! (the key would repeat), so those subclasses are models of their own and share
 //! the unchanged fields through [`FontSlot`], [`TextMarkLook`] and [`TextMarkNudge`], which have
-//! no Python counterpart. The text mark's two are split where production's field order puts a
+//! no Python counterpart. The text mark's two are split where the Python model's field order puts a
 //! subclass's own `position` between them. `FontSlot` stays whole: it is the unit a named font
-//! expands into, so an annotation font's `color` comes after its other fields, where production's
-//! comes second.
+//! expands into, so an annotation font's `color` comes after its other fields, where the Python
+//! model's comes second.
 
 use crate::facet::{Color, Facet, FontFamily};
 use crate::rule::Auto;

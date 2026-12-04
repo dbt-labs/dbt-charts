@@ -206,7 +206,7 @@ def test_runtime_paths_do_not_import_pyarrow(tmp_path: Path) -> None:
         sys.meta_path.insert(0, _Hide())
 
         from dbt_charts.cli.filesystem_project import FilesystemProject
-        from dbt_charts.core.compile.models.source import (
+        from dbt_charts.core.sources.models import (
             CsvSourceConfig, JsonSourceConfig, ParquetSourceConfig,
         )
         from dbt_charts.core.column_types import ColumnType

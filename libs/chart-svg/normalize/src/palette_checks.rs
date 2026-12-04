@@ -1,4 +1,4 @@
-//! Python's `validate/palettes.py` and `validate/roles.py`: a palette field a board or chart
+//! Python's `palettes` and `roles` checks: a palette field a board or chart
 //! `style:` leaves as a name no shipped palette answers to (a theme role included, which only the
 //! theme's own `palettes:` may use), and a `style.roles` address no palette satisfies.
 
@@ -79,7 +79,7 @@ fn palette_fault(why: &str, field_path: String, site: Site) -> Option<Diagnostic
 /// The color pass runs over an empty palette context, so a theme role is as unknown as a typo.
 fn faults(style: &StylePatch, site: Site, path: impl Fn(&str) -> String) -> Vec<Diagnostic> {
     let mut style = style.clone();
-    let Err(refused) = (cascade::TABLES.resolve_colors)(&mut style, &StylePatch::default(), None, "", None) else {
+    let Err(refused) = (cascade::TABLES.resolve_colors)(&mut style, Some(&StylePatch::default()), None, "", None) else {
         return Vec::new();
     };
     refused
@@ -201,6 +201,28 @@ pub fn palette_checks(
         .cloned()
 }
 
+/// The family each role's palette must be of, on every theme alike: the theme reads `category` as a
+/// categorical stop list and `sequence` and `diverge` as ramps, and `fill_category` patterns a chart's series.
+const ROLE_FAMILIES: [(&str, &str); 4] = [
+    ("category", "categorical"),
+    ("sequence", "sequential"),
+    ("diverge", "diverging"),
+    ("fill_category", "pattern"),
+];
+
+/// The first role a scope's own `palettes:` binds to a palette of the wrong family, checked before the
+/// theme loads so no theme accepts a binding another refuses. A name no palette answers to is the
+/// palette pass's to refuse.
+pub fn rebind_error(own: &StylePatch) -> Option<Diagnostic> {
+    ROLE_FAMILIES.iter().find_map(|(role, required)| {
+        let bound = own.palettes.get(*role)?.as_ref()?.as_str();
+        let family = board_model::palette::palette_family(bound).ok().filter(|f| f != required)?;
+        let field_path = format!("style.palettes.{role}");
+        let at = ModelPath(field_path.split('.').map(str::to_string).collect());
+        Some(diag::err_palette_rebind_unsatisfied(field_path, bound, family, *required).at_path(at))
+    })
+}
+
 /// The first `style.roles` address of a scope that resolves to no color, as `ERR-COLOR-TOKEN`.
 fn role_error(style: &Style) -> Option<Diagnostic> {
     let palettes = style
@@ -238,9 +260,15 @@ fn role_error(style: &Style) -> Option<Diagnostic> {
         category: category.as_deref(),
     };
     style.roles.iter().find_map(|(name, address)| {
-        let why = color_from_theme(name, &theme).err()?;
+        let why = match address.starts_with("single_series[") {
+            true => format!(
+                "{} is a chart-level token and cannot be bound in a theme role; bind a palette address such as category[N], chrome[N], diverge[N], info[N], negative[N], positive[N], sequence[N] or warning[N]",
+                diagnostic::py_str_repr(address)
+            ),
+            false => color_from_theme(name, &theme).err()?.0,
+        };
         Some(
-            diag::err_color_token(format!("style.roles.{name} ({address})"), why.0).at_path(
+            diag::err_color_token(format!("style.roles.{name} ({address})"), why).at_path(
                 ModelPath(vec!["style".into(), "roles".into(), name.clone()]),
             ),
         )

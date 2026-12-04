@@ -1,4 +1,4 @@
-// Ported from dbt-charts/src/dbt_charts/core/numeric.py — nice_tick_values.
+// Ported from the retired Python `nice_tick_values`.
 // Same nice-step selection and inclusive-bounds behavior as the Python original.
 
 use crate::js_math::{js_max, js_round, pow};
@@ -70,7 +70,7 @@ const E2: f64 = std::f64::consts::SQRT_2;
 
 /// d3-array `ticks(start, stop, count)` — the exact algorithm Vega runs for
 /// an axis with no baked tick ladder: every tick lies INSIDE the domain
-/// (unlike `nice_tick_values`, production's cover-ladder, whose ticks
+/// (unlike `nice_tick_values`, the cover-ladder, whose ticks
 /// extend to enclose it).
 pub fn d3_ticks(start: f64, stop: f64, count: usize) -> Vec<f64> {
     d3_ticks_fractional(start, stop, count as f64)
@@ -280,7 +280,7 @@ mod tests {
         ));
     }
 
-    // Values from `nice_tick_values(..., min_step=...)` in numeric.py.
+    // Values from `nice_tick_values(..., min_step=...)`.
     #[test]
     fn test_min_step_floors_the_step_when_a_rung_lands_inside() {
         assert!(approx_eq(

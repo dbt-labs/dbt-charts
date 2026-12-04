@@ -266,7 +266,7 @@ facet!(
 );
 
 impl Dasharray {
-    /// The compiled form: single-space separated, as production stores it.
+    /// The compiled form: single-space separated.
     pub fn normalized(&self) -> String {
         d3rs::py_str::dash_pattern_separated(self.as_str())
     }
@@ -315,7 +315,7 @@ pub struct CornerStyle {
 /// Four-sided spacing (margin or padding) in pixels. A bare number is every side, and a string is
 /// one to four CSS lengths (`16px`, `8px 16px`, `8px 16px 12px`, `8px 16px 12px 4px`).
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(shorthand_with = spacing_css, string_pattern = SPACING_STRING_PATTERN)]
+#[model(shorthand_with = spacing_css, string_pattern = SPACING_STRING_PATTERN, bare_number)]
 pub struct SpacingValues {
     /// Top spacing in pixels.
     #[model(fill = 0.0)]
@@ -334,8 +334,8 @@ pub struct SpacingValues {
 const SPACING_STRING_PATTERN: &str =
     r"^[0-9]+(?:\.[0-9]+)?(?:px)?(?: [0-9]+(?:\.[0-9]+)?(?:px)?){0,3}$";
 
-/// `padding: 30` and `padding: 8px 16px`: Python's `_parse_spacing` and `SpacingValues.from_css`,
-/// which widen a number or a string into the four sides it stands for.
+/// `padding: 30` and `padding: 8px 16px`: a number or a string
+/// widens into the four sides it stands for.
 fn spacing_css(node: &model_core::Node, cx: &mut model_core::Cx) -> model_core::Shorthand {
     use model_core::{map_node, scalar_node, Kind, Shorthand};
     use yaml::Value;
@@ -518,6 +518,79 @@ union_leaf!(
     TypeExpr::Either(
         &<SchemeName as Leaf>::EXPR,
         &TypeExpr::List(&TypeExpr::Scalar(Scalar::Str)),
+    )
+);
+
+string_enum!(
+    /// How a fill between series takes its color from the series: one neutral tint, or each series' own color.
+    FillBetweenInk { Neutral = "neutral", Series = "series" }
+);
+
+/// The color of a fill between series: a keyword, one color for every stretch, or two, the first series' and the second's.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FillBetweenColor {
+    Ink(FillBetweenInk),
+    One(Color),
+    Two(Color, Color),
+}
+
+impl ReadScalar for FillBetweenColor {
+    fn read(node: &Node, cx: &mut Cx) -> Option<Self> {
+        if matches!(node.to_json(), serde_json::Value::Array(_)) {
+            return match <Vec<Color>>::whole(node, cx)?.as_slice() {
+                [first, second] => Some(Self::Two(first.clone(), second.clone())),
+                other => {
+                    cx.invalid(node.span, format!("fill_between color takes one color or two, one per series; got a list of {}", other.len()));
+                    None
+                }
+            };
+        }
+        if let Ok(Some(ink)) = cx.attempt(|cx| FillBetweenInk::read(node, cx)) {
+            return Some(Self::Ink(ink));
+        }
+        Color::read(node, cx).map(Self::One)
+    }
+}
+impl Spell for FillBetweenColor {
+    fn spell(&self) -> Value {
+        match self {
+            Self::Ink(ink) => ink.spell(),
+            Self::One(color) => color.spell(),
+            Self::Two(first, second) => vec![first.clone(), second.clone()].spell(),
+        }
+    }
+}
+
+/// The colors a fill between series names resolve as any color slot's do: a palette token becomes its color.
+impl model_core::TokenBlock for FillBetweenColor {
+    fn resolve_block(&mut self, f: &mut model_core::Resolve<'_>) -> Result<(), model_core::ColorRefusal> {
+        match self {
+            Self::Ink(_) => Ok(()),
+            Self::One(color) => {
+                let mut slot = Some(color.clone());
+                model_core::TokenSlot::resolve_tokens(&mut slot, f)?;
+                if let Some(resolved) = slot {
+                    *color = resolved;
+                }
+                Ok(())
+            }
+            Self::Two(first, second) => {
+                let mut list = Some(vec![first.clone(), second.clone()]);
+                model_core::TokenListSlot::resolve_tokens(&mut list, f)?;
+                if let Some([a, b]) = list.as_deref() {
+                    (*first, *second) = (a.clone(), b.clone());
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+union_leaf!(
+    FillBetweenColor,
+    TypeExpr::Either(
+        &TypeExpr::Either(&<FillBetweenInk as Leaf>::EXPR, &<Color as Leaf>::EXPR),
+        &TypeExpr::Keyed(&model_core::Keywords::exactly_items(2), &TypeExpr::List(&<Color as Leaf>::EXPR)),
     )
 );
 
@@ -961,7 +1034,7 @@ string_enum!(
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(shorthand = "spec")]
 pub struct FormatConfig {
-    /// D3 format string (`,.0f`; `.2s` writes 1.2M), preset name (e.g., 'currency'), or Excel pattern. A format is this string alone, or a mapping with `spec`. A date also takes strftime (`%b '%y`).
+    /// D3 format string (`,.0f`; `.2s` writes 1.2M), or preset name (e.g., 'currency'). A format is this string alone, or a mapping with `spec`. A date also takes strftime (`%b '%y`).
     #[model(absent = "no spec")]
     pub spec: Option<String>,
     /// Text placed before the formatted value (e.g., '$').

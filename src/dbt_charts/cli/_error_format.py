@@ -167,9 +167,9 @@ def _restated_block(warnings: list[Diagnostic], path: str | None) -> list[str]:
         where = (
             _display_path(w.range.file, w.range.start_line) if w.range else path or ""
         )
-        rows.append((where, f"{w.path}: {w.fields['value']}", w.fields["why"]))
-    width = max(len(where) for where, _, _ in rows)
-    lines += [f"  {where:<{width}}  {shown}  ({why})" for where, shown, why in rows]
+        rows.append((where, w.message))
+    width = max(len(where) for where, _ in rows)
+    lines += [f"  {where:<{width}}  {message}" for where, message in rows]
     return lines
 
 

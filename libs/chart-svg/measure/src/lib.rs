@@ -1,10 +1,10 @@
 //! Text measurement from the shipped dbt charts TTFs via ttf-parser —
-//! the production equivalent of what `font_measure.py` does with mdsvg.
+//! the Rust equivalent of what `font_measure.py` does with mdsvg.
 //! Family resolution is by normalized-name substring against the font
 //! filenames, the first entry of the CSS family list names the face (the body
 //! face when nothing matches). A codepoint the face has no glyph for books
 //! the advance `crate::fonts::FontMeasurer::measure` books (an emoji cluster
-//! at one emoji advance, otherwise `unmapped_advance_em`), as in production.
+//! at one emoji advance, otherwise `unmapped_advance_em`), as in Python.
 //!
 //! `bind` never receives a [`Measure`]; only `layout`, `intrinsic` and
 //! `height_for_width` do. Each family's `measure_*` helpers move here when it
@@ -68,7 +68,7 @@ pub struct Face {
     norm_name: String,
 }
 
-/// `font_measure.py::centered_baseline_offset`: how far below a container's
+/// `centered_baseline_offset`: how far below a container's
 /// vertical center a centered line's baseline sits.
 pub fn centered_baseline_offset(measurer: &crate::fonts::FontMeasurer, font_size: f64) -> f64 {
     centered_baseline(measurer.ascent_em(), measurer.descent_em(), font_size)
@@ -83,7 +83,7 @@ pub fn centered_baseline(ascent_em: f64, descent_em: f64, font_size: f64) -> f64
 /// `codepoints[i]`, the glyph it reads (a mapped glyph only), and how many
 /// codepoints it spans. A mapped glyph is its
 /// own advance; an emoji cluster or an unmapped codepoint books what
-/// `crate::fonts::FontMeasurer::measure` books, never an `Err` — production
+/// `crate::fonts::FontMeasurer::measure` books, never an `Err` — Python
 /// does not fail a chart over one rare character.
 pub(crate) fn cluster_advance(
     face: &ttf_parser::Face<'_>,
@@ -220,7 +220,7 @@ impl FontBook {
     ///
     /// Only the first entry names the face, and a primary that no shipped face
     /// matches — an unvendored family, a generic keyword, an authored string
-    /// — measures with the body face, as production's `get_font_path` does. A
+    /// — measures with the body face, as Python's `get_font_path` does. A
     /// later entry never stands in: the emoji face the stack appends has no
     /// glyph for a space.
     ///
@@ -323,14 +323,14 @@ impl FontBook {
     /// 11px for "dbt Charts", which `weighted_measure.rs` pins.
     ///
     /// A weighted run adds each glyph's HVAR delta unrounded
-    /// ([`fonts::weighted_advance_deltas`]), exactly as production's
+    /// ([`fonts::weighted_advance_deltas`]), exactly as
     /// `font_measure.get_weighted_font_measurer` does. `ttf_parser`'s own
     /// `set_variation` + `glyph_hor_advance` rounds every advance to a whole
     /// font unit, which lands ~0.004px off — enough to snap a footer run to
     /// the other side of a half pixel.
     ///
     /// A face with no `fvar` table returns `Err` rather than silently
-    /// measuring at its default instance: production raises there
+    /// measuring at its default instance: Python raises there
     /// (`mdsvg/fonts.py`), and a silent default would put the preceding run
     /// on top of the brand.
     pub fn measure_at_weight(
@@ -393,7 +393,7 @@ impl FontBook {
         let mut pos = 0;
         while pos < codepoints.len() {
             let (advance, glyph, len) = cluster_advance(face, &codepoints, pos);
-            // Two adds, not `advance + delta`: production sums them as two
+            // Two adds, not `advance + delta`: Python sums them as two
             // statements, and float addition is not associative.
             units += advance;
             if let (Some(deltas), Some(g)) = (&deltas, glyph) {

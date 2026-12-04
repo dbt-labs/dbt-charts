@@ -31,26 +31,6 @@ def test_inspect_templates_have_no_document_jinja() -> None:
         )
 
 
-def test_inspect_model_yml_compiles_without_resolve_jinja(
-    tmp_path: Path,
-) -> None:
-    """model.yml compiles with only string {{ }} vars — no Jinja pre-pass needed."""
-    from dbt_charts.core.compile import compile
-
-    template_yaml = _template_text("model")
-    # Substitute the string vars manually to simulate what the renderer does
-    # after M2 (direct Jinja string-var substitution only, no block-tag expansion).
-    rendered = (
-        template_yaml.replace("{{ model }}", "orders")
-        .replace("{{ connection }}", ":memory:")
-        .replace("{{ source_name }}", "warehouse")
-        .replace("{{ schema_name }}", "main")
-    )
-    result = compile(rendered)
-    assert not result.errors, f"model.yml failed to compile: {result.errors}"
-    assert result.board is not None
-
-
 def test_render_inspect_dashboard_does_not_call_resolve_jinja(
     tmp_path: Path,
     local_project: Callable[..., FilesystemProject],

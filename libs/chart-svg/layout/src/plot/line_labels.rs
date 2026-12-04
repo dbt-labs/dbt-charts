@@ -1,4 +1,4 @@
-//! A line's value labels as production places them (`line/layout.rs`: the value-label text layer).
+//! A line's value labels (`line/layout.rs`: the value-label text layer).
 //! Where they sit depends on what the plot drew, the y axis' text included, so [`Late`] is placed by `plot_body`
 //! once the axis exists; the ink of each label at its preferred spot grows the plot's margins ([`reach_inks`]). A layer's
 //! captions (`layer_labels`) sit at the same spots, never moved.
@@ -15,9 +15,9 @@ use crate::contract::{linked, value_label_group};
 use crate::geom::Size;
 use crate::plot::bar_labels::{crowded_worst, label_node, weight_value, LabelFace, LabelSpot};
 use crate::plot::placement::{
-    grid_rows, obstacles, pair_sides, pair_spot, place_value_labels, priority_order, repeats_axis, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, warn_value_labels_thinned, CaptionSpot, Field, LabelReq,
+    grid_rows, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, warn_value_labels_thinned, CaptionSpot, Field, LabelReq, Priority,
 };
-use crate::text_ink::text_ink;
+use crate::text_ink::{numeral_shift, text_ink};
 use crate::vega_bounds::Bounds;
 
 /// How near the plot's edge a datum stands to read in the label gutter of the axis there.
@@ -52,6 +52,8 @@ fn axis_channel(ticks: &[Tick]) -> Option<(f64, &'static str, f64)> {
 struct Site {
     anchor: (f64, f64),
     width: f64,
+    /// How far a centered spot slides so the anchor stands inside the label's digits.
+    shift: f64,
     text: Option<String>,
     aria: String,
     value: f64,
@@ -75,7 +77,7 @@ struct Site {
 #[derive(Clone)]
 pub enum Law {
     /// A line's: its datums' series clusters, the axis' label channel, one path per series. `named` is per series whether it has a name:
-    /// production keys a lone uncolored line by "", and a tick never tells the value of a series so keyed.
+    /// a lone uncolored line is keyed by "", and a tick never tells the value of a series so keyed.
     Line { named: Vec<bool> },
     /// A scatter's: every point owns its label and its path, and a pair of nearby points splits to either side
     /// (`pair_sides`). The labels' text group is named `group` (`layer_{fired rules + 1}_marks`).
@@ -145,7 +147,8 @@ pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl
     };
     let locale = bind::formats::locale::active_number_locale();
     let spot = CaptionSpot::of(&labels.position, (labels.dx, labels.dy), None).map_err(diag::err_internal)?;
-    // Production's first x: every datum's, including one with no value, whose row still starts a series there.
+    // The first x: every datum's, including one with no value, whose row still starts a series
+    // there.
     let mut first_x: Option<f64> = None;
     for datum in datums {
         let x = at(datum)?.0;
@@ -155,13 +158,22 @@ pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl
     let mut sites = Vec::with_capacity(labels.sites.len());
     for site in labels.sites.iter().filter(|site| site.panel == panel) {
         let datum = &datums[site.datum];
-        let text = match &run {
-            Some(format) => Some(format.paint_house(&locale, site.value)?),
-            None => site.text.clone(),
+        let (text, digits) = match &run {
+            Some(format) => {
+                let text = format.paint_house(&locale, site.value)?;
+                let digits = bind::formats::DigitRun::of(&text);
+                (Some(text), digits)
+            }
+            None => (site.text.clone(), site.digits),
         };
-        let width = book.shaped_width(text.as_deref().unwrap_or(""), &labels.family, labels.size).map_err(diag::err_internal)?;
+        let measure = |text: &str| book.shaped_width(text, &labels.family, labels.size);
+        let width = measure(text.as_deref().unwrap_or("")).map_err(diag::err_internal)?;
+        let shift = match (&text, digits) {
+            (Some(text), Some(digits)) => numeral_shift(text, digits, width, measure).map_err(diag::err_internal)?,
+            _ => 0.0,
+        };
         let anchor = at(datum)?;
-        sites.push(Site { anchor, width, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None });
+        sites.push(Site { anchor, width, shift, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None });
     }
     let mut last_x: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
     for site in &sites {
@@ -370,7 +382,7 @@ impl Late {
                 });
                 paths[owner].push(site.anchor);
                 let outside = self.auto && line && self.right && self.several_starts && site.first;
-                LabelReq { anchor: site.anchor, width: site.width, preferred, movable: self.auto, owner, group: if line { owner } else { 0 }, own_radius: site.radius, outside, gutter: if self.auto { gutter_at(site) } else { None } }
+                LabelReq { anchor: site.anchor, width: site.width, preferred, movable: self.auto, owner, group: if line { owner } else { 0 }, own_radius: site.radius, outside, gutter: if self.auto { gutter_at(site) } else { None }, shift: site.shift }
             })
             .collect();
         let beside: Vec<crate::plot::placement::Frame<'_>> = rail.into_iter().collect();
@@ -378,8 +390,9 @@ impl Late {
         let values: Vec<f64> = kept.iter().map(|site| site.value).collect();
         let series_ix: Vec<usize> = reqs.iter().map(|req| req.owner).collect();
         // A scatter places its labels in point order.
-        let order = if line { priority_order(&series_ix, &values) } else { (0..reqs.len()).collect() };
-        let spots = place_value_labels(&reqs, &order, self.font_size, &mut field);
+        let priority = if line { priority_order(&series_ix, &values) } else { Priority::in_order(reqs.len()) };
+        let placed = place_slid(&reqs, &priority, self.font_size, &mut field);
+        let spots: Vec<Option<CaptionSpot>> = placed.iter().map(|p| p.map(slid_spot)).collect();
         let face = LabelFace { family: &self.family, size: self.font_size, weight: &self.weight, slant: self.slant };
         let mut nodes = Vec::new();
         let mut inks = Vec::new();
@@ -404,8 +417,7 @@ impl Late {
         let total = reqs.iter().filter(|req| req.movable).count();
         let dropped = reqs.iter().zip(&spots).filter(|(req, spot)| req.movable && spot.is_none()).count();
         let thinned = self.auto && warn_value_labels_thinned(&self.chart_id, dropped, total);
-        let left_default = reqs.iter().zip(&spots).any(|(req, spot)| spot.is_some_and(|s| req.movable && (s.dx, s.dy, s.align, s.baseline) != (req.preferred.dx, req.preferred.dy, req.preferred.align, req.preferred.baseline)));
-        if line && self.auto && !self.has_points && (left_default || owners.len() > 1) {
+        if line && self.auto && !self.has_points && owners.len() > 1 {
             warn_value_labels_no_markers(&self.chart_id);
         }
         // A thinned chart already says its labels are too many; the crowd check would repeat it.
@@ -427,7 +439,7 @@ mod tests {
     use super::*;
 
     fn late(anchors: &[(f64, f64)], auto: bool) -> Late {
-        let sites = anchors.iter().map(|&anchor| Site { anchor, width: 20.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None }).collect();
+        let sites = anchors.iter().map(|&anchor| Site { anchor, width: 20.0, shift: 0.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None }).collect();
         Late {
             sites,
             spot: CaptionSpot::top(),

@@ -10,12 +10,6 @@ from pydantic import ValidationError
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    DbtTargetSourceConfig,
-    DuckDBSourceConfig,
-    ResolvedSourceConfig,
-)
 from dbt_charts.core.diagnostics.codes_execute import ERR_UNPARSEABLE_SQL
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.backends.typed_fetch import TypedRows
@@ -23,6 +17,12 @@ from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.run import execute_on_backend
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    DbtTargetSourceConfig,
+    DuckDBSourceConfig,
+    ResolvedSourceConfig,
+)
 
 from .._backend_runner import DuckDBRunner
 from .._compose import compose_query_fields
@@ -400,7 +400,7 @@ class TestLimitFetchDialects:
         query was sent with, its ``limit`` the caps the fetch was handed."""
         from unittest.mock import MagicMock, patch
 
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
+        from dbt_charts.core.query.normalized import SqlQuery
 
         captured: list[tuple[str, dict]] = []
 
@@ -770,7 +770,7 @@ class TestRuntimeMutatingSqlGuard:
         """
         from unittest.mock import MagicMock, patch
 
-        from dbt_charts.core.compile.models.source import PostgresSourceConfig
+        from dbt_charts.core.sources.models import PostgresSourceConfig
 
         adapter = _sql(local_project, profile_type="postgres")
         try:
@@ -1002,7 +1002,7 @@ class TestPlaceholderShapedLiterals:
         return result, (captured[-1] if captured else "")
 
     def _postgres(self) -> object:
-        from dbt_charts.core.compile.models.source import PostgresSourceConfig
+        from dbt_charts.core.sources.models import PostgresSourceConfig
 
         return PostgresSourceConfig(
             type="postgres", host="h", dbname="db", user="u", password="p"
@@ -1036,7 +1036,7 @@ class TestPlaceholderShapedLiterals:
     def test_qmark_literal_survives_on_snowflake(
         self, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from dbt_charts.core.compile.models.source import SnowflakeSourceConfig
+        from dbt_charts.core.sources.models import SnowflakeSourceConfig
 
         result, sql = self._execute_with_capture(
             local_project,
@@ -1092,7 +1092,7 @@ class TestPlaceholderShapedLiterals:
         # BigQuery treats backslash as an escape inside string literals; the
         # inline round trip must escape for the warehouse, never for the
         # internal placeholder style.
-        from dbt_charts.core.compile.models.source import BigQuerySourceConfig
+        from dbt_charts.core.sources.models import BigQuerySourceConfig
 
         result, sql = self._execute_with_capture(
             local_project,
@@ -1126,7 +1126,7 @@ class TestPlaceholderShapedLiterals:
         # Regression: same compose-path empty-params bug on snowflake.
         # `SELECT 'Ready?' AS q` must not raise "1 ? placeholder(s) in SQL
         # but 0 param(s)" when params=[] arrives from composition.
-        from dbt_charts.core.compile.models.source import SnowflakeSourceConfig
+        from dbt_charts.core.sources.models import SnowflakeSourceConfig
 
         result, sql = self._execute_with_capture(
             local_project,
@@ -1222,7 +1222,7 @@ class TestDbtProfileSourceCallsiteUsesDbpProjectPath:
     ) -> None:
         import textwrap
 
-        from dbt_charts.core.compile.config import ProjectSourcesConfig
+        from dbt_charts.core.config import ProjectSourcesConfig
         from dbt_charts.core.execute.source_resolver import (  # noqa: I001
             DbtContext,
             DefaultSourceResolver,
@@ -1275,7 +1275,7 @@ class TestExecuteResolved:
         rendered or guarded a second time."""
         from unittest.mock import MagicMock, patch
 
-        from dbt_charts.core.compile.models.source import DbtTargetSourceConfig
+        from dbt_charts.core.sources.models import DbtTargetSourceConfig
 
         adapter = _sql(local_project, profile_type="sqlserver")
         source = DbtTargetSourceConfig(type="sqlserver", host="h")

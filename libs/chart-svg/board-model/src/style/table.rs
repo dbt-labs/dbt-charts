@@ -1,5 +1,5 @@
-//! `style/theme/table.py`: the table chart family and the attached support table,
-//! with the authored column types it embeds (`style/authored/table.py`):
+//! The table chart family and the attached support table,
+//! with the authored column types it embeds:
 //! `PaginationConfig`, `TableColumnDefaultsConfig`, `TableColumnConfig` and what
 //! they hold. A theme style and its authored form are one concept (D-02), so
 //! there is one model each.
@@ -198,8 +198,8 @@ pub enum SparkSpec {
 
 /// A block's colors are its `color` and the plain-string colors beside it: the `thresholds` values
 /// and the `background`. `color` resolves as a token slot does. The plain strings are `str` in
-/// production, whose walk resolves one only when it has a color token's shape: no bare role, and
-/// an unknown word stays rather than refusing.
+/// the Python model, whose walk resolves one only when it has a color token's shape: no bare role,
+/// and an unknown word stays rather than refusing.
 impl model_core::TokenBlock for SparkSpec {
     fn resolve_block(
         &mut self,
@@ -1175,7 +1175,7 @@ fn format_kind(spec: &str) -> Option<&'static str> {
 }
 
 impl TableColumnConfig {
-    /// `TableColumnConfig._format_matches_type`: the message of a column whose own `format:`
+    /// The message of a column whose own `format:`
     /// writes another kind than its `type:` prints. Hand-written: no `constraint` kind reads what a
     /// spec means.
     pub fn format_conflict(column: &Authored<TableColumnConfig>) -> Option<String> {
@@ -1343,7 +1343,10 @@ pub struct SupportTableRowStyle {
 pub struct SupportTableLabelStyle {
     /// Row label font style overrides. An 'auto' color follows the table's own
     /// font color, or `neutral_color` when that is also 'auto'.
-    #[model(inherit_slot = "Style.charts.support_table.font")]
+    #[model(
+        inherit_slot = "Style.charts.support_table.font",
+        color_keywords_at(to = "color", with = "crate::palette::is_auto_keyword")
+    )]
     pub font: FontStyle,
 }
 

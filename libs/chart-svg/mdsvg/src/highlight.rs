@@ -7,7 +7,7 @@
 //! ports: YAML (`pygments_yaml.rs`), JSON (`pygments_json.rs`), the `RegexLexer`s SQL, Python,
 //! Bash and diff (`pygments_lexer.rs`), and plain `text`. An alias Pygments resolves to a lexer that is
 //! not ported, and a theme that is not ported, refuse by name, since
-//! production would have colored the block; an alias Pygments does not know
+//! Python would have colored the block; an alias Pygments does not know
 //! is `Ok(None)`, the plain block, as in Python.
 
 use d3rs::invariant::{broken, Invariant};

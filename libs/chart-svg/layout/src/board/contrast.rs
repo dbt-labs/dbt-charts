@@ -1,4 +1,4 @@
-//! `render/contrast_warning.py`: the check that a board's text paints legibly on the canvas under it, and the walk
+//! `contrast_warning`: the check that a board's text paints legibly on the canvas under it, and the walk
 //! that gives each text block that canvas. A block's heading and body ink are each held to the WCAG floor
 //! ([`check_markdown_contrast`]); a canvas no color parser can read (a pattern, a gradient, a `url()`) makes the
 //! result unknown from that layer down, and an unknown canvas is never warned on ([`composite_over_canvas`]).
@@ -28,7 +28,7 @@ pub fn composite_over_canvas(background: &str, parent: Option<&str>) -> Option<S
     Some(rgb01_to_hex(r, g, b))
 }
 
-/// The canvas a layout's items paint on: its own background over the canvas it sits on, `parent` (`_build_board_content_items`),
+/// The canvas a layout's items paint on: its own background over the canvas it sits on, `parent`,
 /// which is that canvas itself when the background is empty.
 pub fn items_canvas(background: &str, parent: Option<&str>) -> Option<String> {
     if background.is_empty() {

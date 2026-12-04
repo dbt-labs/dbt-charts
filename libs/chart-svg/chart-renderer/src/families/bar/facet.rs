@@ -21,7 +21,7 @@ use super::layout::{XScale, warn_vertical_density};
 use super::vertical::{BarFacetPanelOpts, render_vertical_panel};
 use super::{BarResolved, x_resolution};
 
-/// `_is_color_1to1_with_x` over the chart's data: pooled for a single chart,
+/// is color 1to1 with x over the chart's data: pooled for a single chart,
 /// folded per panel under small multiples.
 pub(super) fn color_one_to_one(r: &BarResolved, payload: &Payload, color: &str) -> Result<bool, String> {
     if r.multiples.is_none() {
@@ -49,9 +49,8 @@ pub(super) fn facet_panels(r: &BarResolved, rows: &[serde_json::Map<String, Valu
     Ok(panels)
 }
 
-/// `emitters/bar.py::_is_color_1to1_with_x` folded per panel: every panel
-/// holding both fields must be 1:1 on its own, and at least one must (a
-/// panel with neither field abstains, like `is_1to1`'s `None`).
+/// Color 1:1 with x, folded per panel: every panel holding both fields must be 1:1 on its own, and
+/// at least one must (a panel with neither field abstains, like `is_1to1`'s `None`).
 pub(super) fn color_1to1_across_panels(panels: &[::bind::multiples::Panel], cat_field: &str, color_field: &str) -> bool {
     let mut checked = false;
     for panel in panels {
@@ -66,17 +65,12 @@ pub(super) fn color_1to1_across_panels(panels: &[::bind::multiples::Panel], cat_
     checked
 }
 
-/// Production's `_is_color_1to1_with_x` (emitters/bar.py): true when every
-/// category maps to exactly one color value (each band a single segment).
-/// When it holds, #8118's palette assignment keys slots off the alphabetical
-/// color domain — VL's own default — instead of the baseline-first stack
-/// order (`palette_order = series if _is_color_1to1_with_x else order`).
-/// Values compare by JSON encoding: numeric `2019` stays distinct from
-/// `"2019"`, like production's raw-value sets, but numerically-equal
-/// spellings (`10` vs `10.0`) stay distinct here where Python pools them —
-/// a dataset spelling one x value two ways with two colors reads 1:1 here
-/// and not in production. Rows missing either field are skipped, and an
-/// all-missing dataset is not 1:1.
+/// True when every category maps to exactly one color value
+/// (each band a single segment). When it holds, #8118's palette assignment keys slots off the
+/// alphabetical color domain — VL's own default — instead of the baseline-first stack order
+/// (series order when it holds, else the stack order). Values compare by JSON encoding:
+/// numeric `2019` stays distinct from `"2019"`, and numerically-equal spellings (`10` vs `10.0`)
+/// stay distinct too. Rows missing either field are skipped, and an all-missing dataset is not 1:1.
 pub(super) fn color_1to1_with_cat(
     rows: &[serde_json::Map<String, Value>],
     cat_field: &str,
@@ -99,14 +93,11 @@ pub(super) fn color_1to1_with_cat(
 /// Small-multiples composite entry point for bar — `render`'s own gate calls
 /// this instead of `render_vertical` whenever `r.multiples` is set.
 ///
-/// Composes N `render_vertical_panel` calls (one per `::bind::multiples::
-/// regroup` panel) into one faceted card via `layout::facet::grid::grid_layout`
-/// (Vega's own `gridLayout`, `layout/src/facet/grid.rs`), mirroring
-/// `vega_lite.py::_apply_facet_layout` (per-panel width/height budget) and
-/// `converters/chart.py::_correct_facet_overshoot` (single-pass shrink to
-/// absorb decoration overshoot) — but measured from a REAL per-panel render
-/// (this crate has no scenegraph to probe), not vl-convert's own probe
-/// render.
+/// Composes N `render_vertical_panel` calls (one per `::bind::multiples::regroup` panel) into one
+/// faceted card via `layout::facet::grid::grid_layout` (Vega's own `gridLayout`,
+/// `layout/src/facet/grid.rs`), with a per-panel width/height budget and a single-pass shrink to
+/// absorb decoration overshoot — but measured from a REAL per-panel render (this crate has no
+/// scenegraph to probe), not vl-convert's own probe render.
 ///
 /// A horizontal bar composes `render_horizontal_panel` panels instead: cell ink
 /// only, with the category axis in the composer's `row_header` (or `row_footer`)
@@ -117,7 +108,7 @@ pub(super) fn color_1to1_with_cat(
 /// after Vega's empty ones, `::bind::multiples::empty_leading_cells`), a color channel
 /// only with the legend on top (`BarFacetPanelOpts`: one chart-level legend,
 /// palette, category domain and `xOffset` verdict), no support_table
-/// (production's `FacetFeature` refuses it alongside `multiples`), layers over
+/// (the engine's `FacetFeature` refuses it alongside `multiples`), layers over
 /// the base query (no dual axis, none on a continuous x), no
 /// `axis_y.position: "left"` on a vertical
 /// multi-column facet (`paint_value_axis` hardcodes the right-side "last
@@ -130,10 +121,10 @@ pub(super) fn color_1to1_with_cat(
 /// per-edge relabel; the ghost here repaints the primary's own labels
 /// verbatim, never re-formatted) or a `ruler` that differs from the primary's
 /// (`AxisStyle::mirror_requested`, the one reader of the request; a ruler
-/// equal to the primary's is what production bakes for a ruled right-edge
+/// equal to the primary's is what the engine bakes for a ruled right-edge
 /// primary, and the verbatim repaint is already correct for it).
 /// `multiples.scale: "independent"` paints and folds every panel's own value
-/// axis; a mirror under it is production's resolve error.
+/// axis; a mirror under it is a resolve error.
 pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> Result<String, Diagnostic> {
     let super::bind::Bound { payload, mut r, wide_series, .. } = bound;
     let payload: &Payload = &payload;
@@ -141,7 +132,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
     let horizontal = r.orientation == "horizontal";
     let mc = r.multiples.clone().expect("render's own gate checked r.multiples.is_some()");
     // A facet's color legend sits once beside or above the grid
-    // (`_multiples_wants_top_legend` moves it to the top by default).
+    // (multiples wants top legend moves it to the top by default).
     let legend_edge = if (r.color.is_some() || !r.layers.is_empty()) && r.legend.visible {
         facet_compose::facet_legend_edge(&r.legend.position)
     } else {
@@ -190,15 +181,14 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
         r.style.axis_y.title.visible = Some(false);
     }
     let ghost_only = left_primary && !has_mirror;
-    // The ghost loop anchors at the composite's LEFT edge (`mirror_axis.py:
-    // 151-159` puts it opposite the primary); a left primary never reaches
-    // it because every left-axis facet refuses above.
+    // The ghost loop anchors at the composite's LEFT edge; a left primary never reaches it because
+    // every left-axis facet refuses above.
     //
     // `multiples.scale: "independent"`: real Vega drops the shared
     // `row_footer` role entirely and paints each cell's own value axis
     // INSIDE the cell (`fixtures/multiples/05-independent-scale`), so every
     // panel paints and folds its own axis, whatever the column count. A
-    // mirror is a production resolve error under it.
+    // mirror is a resolve error under it.
     let independent = mc.scale == "independent";
     if independent && has_mirror {
         return Err(budget::independent_mirror_error(payload.chart_id()?));
@@ -238,10 +228,9 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
     r.title = None;
     r.subtitle = None;
 
-    // `_domain_subset_narrowing_candidates`: x narrows per panel under a
-    // columns-only facet (a rows or grid facet never narrows x), and Vega then
-    // draws the x axis inside each cell. Only a discrete scale narrows
-    // (`_discrete_facet_channels`): a continuous time scale stays shared.
+    // X narrows per panel under a columns-only facet (a rows or grid facet never narrows x), and
+    // Vega then draws the x axis inside each cell. Only a discrete scale narrows: a continuous time
+    // scale stays shared.
     let x_discrete = matches!(
         x_resolution(&r, &payload.rows)?.resolution.vl_type,
         ::bind::temporal::VegaType::Ordinal | ::bind::temporal::VegaType::Nominal
@@ -259,11 +248,10 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
     let whole_chart = CenterStack::over(panels.iter().map(|p| super::domain::cat_values(p.rows.as_slice(), &r.x, &r.y)), false);
     let center_stack = (r.stack == "center" && !layered).then_some(whole_chart);
     let series = Cell::new(1);
-    // `_domain_subset_narrowing_candidates`: a horizontal bar's category rides VL
-    // `y`, which narrows when some panel holds a proper subset of the categories
-    // (never under a mirror or a layer), and Vega then draws the category axis
-    // inside each cell. A columns facet pays for that extra axis in panel width
-    // and narrows only while the panel stays legible (`extra_axis_is_affordable`).
+    // A horizontal bar's category rides VL `y`, which narrows when some panel holds a proper subset
+    // of the categories (never under a mirror or a layer), and Vega then draws the category axis
+    // inside each cell. A columns facet pays for that extra axis in panel width and narrows only
+    // while the panel stays legible (`extra_axis_is_affordable`).
     let cat_axis_px = if horizontal && mc.columns.is_some() {
         heatmap_facet::facet_extra_axis_px(
             &r.style.axis_x.labels,
@@ -313,7 +301,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
     let title_boxes = budget::facet_title_boxes((payload.width, payload.height), (panel_cols_n, panel_rows_n), has_mirror, extra_axis_px);
     let row_axis_placement: RefCell<Option<RowAxisPlacement>> = RefCell::new(None);
     let layers = validate_layers(&r, payload)?;
-    // Production's own compile fails on a pinned layer inside small multiples
+    // The engine's own compile fails on a pinned layer inside small multiples
     // (vl-convert: unrecognized scale `child_layer_0_y`).
     if YSides::of(&layers).is_some() {
         return Err(diagnostic::refuse!("bar: multiples with a dual-axis layer not supported").into());
@@ -491,7 +479,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
             .collect()
     };
 
-    // Production's facet header reads the theme's base `font_sans` cascade
+    // The facet header reads the theme's base `font_sans` cascade
     // (`r.legend.label.font.family`), not either channel axis' own — see
     // `facet_compose::compose_facet`'s own doc comment for the full
     // derivation (probed against `fixtures/facet-panel-axis-title` and

@@ -16,8 +16,8 @@ pub struct TitleStyle {
     /// Resolved subtitle slot (`title_style.subtitle`).
     #[serde(default)]
     pub subtitle: Option<SubtitleStyle>,
-    /// Line limit for the title text (`title_style.max_lines`; production defaults
-    /// to two lines — title_overflow.py `DEFAULT_TITLE_OVERFLOW`).
+    /// Line limit for the title text (`title_style.max_lines`; defaults
+    /// to two lines, `DEFAULT_TITLE_OVERFLOW`).
     #[serde(default)]
     pub max_lines: Option<LineLimit>,
 }
@@ -40,9 +40,9 @@ pub struct TitlePosition {
 ///
 /// An OBJECT title is sized by the width of its own card, never by board
 /// nesting — a 342px card titles at 11px/600 Inter where the un-tiered
-/// `title_style.font` still reads 18px serif, and `_NARROW_MAX` switches
-/// the FAMILY too (`resolve_title_font` returns the body family below it).
-/// Production resolves all of that (`chart_title_spec`) and hands the answer
+/// `title_style.font` still reads 18px serif, and a narrow card switches
+/// the FAMILY too (the body family below the cutoff).
+/// The resolver decides all of that and hands the answer
 /// over in `style.title_font`; everything else — position, subtitle,
 /// overflow — stays with `title_style`.
 ///

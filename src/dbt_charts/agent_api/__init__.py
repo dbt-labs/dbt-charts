@@ -132,7 +132,7 @@ if TYPE_CHECKING:
         RenderFormat as RenderFormat,
         render_dashboard as render_dashboard,
     )
-    from dbt_charts.core.compile.config import (
+    from dbt_charts.core.config import (
         ProjectSourcesConfig as ProjectSourcesConfig,
     )
     from dbt_charts.core.dbt_ref_check import (
@@ -323,7 +323,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "extract_ref_calls": ("dbt_charts.core.dbt_ref_check", "extract_ref_calls"),
     "attribute": ("dbt_charts.core.attribution", "attribute"),
     "set_surface": ("dbt_charts.core.attribution", "set_surface"),
-    "ProjectSourcesConfig": ("dbt_charts.core.compile.config", "ProjectSourcesConfig"),
+    "ProjectSourcesConfig": ("dbt_charts.core.config", "ProjectSourcesConfig"),
     "BoardRenderResult": ("dbt_charts.core.board", "BoardRenderResult"),
     "RenderFormat": ("dbt_charts.core.render_format", "RenderFormat"),
     "RenderOutputFormat": ("dbt_charts.core.render_format", "RenderOutputFormat"),

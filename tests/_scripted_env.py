@@ -16,18 +16,18 @@ from weakref import WeakKeyDictionary
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType, TypedRows, literal_schema
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.source import (
-    DuckDBSourceConfig,
-    ResolvedSourceConfig,
-    SourceConfig,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.dialects import SQLDialect, get_dialect
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.query_result import QueryResult, take
 from dbt_charts.core.execute.source_resolver import DbtContext
 from dbt_charts.core.project import Project
+from dbt_charts.core.sources.models import (
+    DuckDBSourceConfig,
+    ResolvedSourceConfig,
+    SourceConfig,
+)
 
 Rows = list[dict[str, Any]]  # type-state: explicit_any — test rows
 

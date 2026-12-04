@@ -1,5 +1,5 @@
 //! A histogram layer's marks in plot-local coordinates: one stack per populated bin, a segment per series, as
-//! production paints them (`histogram/layout.rs`: `bar_edges`, `stack_segment`). A bin spans its edges on the
+//! laid out in `histogram/layout.rs` (`bar_edges`, `stack_segment`). A bin spans its edges on the
 //! linear x scale and its stack fills `band_width` of that span (`bucket_bar_extent`); the stack's top corners
 //! take the authored radius, held to a quarter of its width and half its height (`bar_corner_radius`), and a
 //! segment that reaches into the curve follows it. A null color's segment is unfilled (Vega leaves it under its
@@ -86,7 +86,7 @@ fn stack_segment(role: Role, (x, w): (f64, f64), (top, bottom): (f64, f64), (sta
 
 /// The datums of `marks`, the plot's layer `layer`, in one panel on a plot of `size`, under the plot's bin
 /// style: each bin's segments are contiguous, base first. `group` is the mark group's name. A mirrored count
-/// axis adds the invisible rule layer production's mirror draws after the marks: a rule per segment at the bin's
+/// axis adds the invisible rule layer a mirror draws after the marks: a rule per segment at the bin's
 /// center and the segment's own count (the rules do not stack), described as its bar, stroked in the segment's
 /// fill on a colored chart and in the count labels' ink otherwise.
 pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], size: Size, group: &str) -> Result<Vec<Node>, Diagnostic> {

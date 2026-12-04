@@ -34,7 +34,7 @@ from dbt_charts.ai.mcp.server import (
     create_server,
 )
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.document import DOCUMENT_VERSION
+from dbt_charts.core.engine.document import DOCUMENT_VERSION
 from dbt_charts.core.project import Project
 
 from ..._paths import DBT_CHARTS_DIR

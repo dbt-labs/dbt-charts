@@ -19,8 +19,8 @@ from dbt_charts.cloud_client.published_to import (
     resolve_published_to,
     set_published_to,
 )
-from dbt_charts.core.compile.config import get_config
-from dbt_charts.core.compile.models.config import Config
+from dbt_charts.core.config import get_config
+from dbt_charts.core.models.config import Config
 
 
 class TestPublishedToUrl:

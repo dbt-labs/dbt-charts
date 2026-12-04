@@ -13,7 +13,6 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.plan import plan
 from dbt_charts.core.execute.source_resolver import (
@@ -38,18 +37,15 @@ def _build(
     (tmp_path / "dbt_charts.yml").write_text(
         yaml.dump({"name": "p", "sources": {"x": project_source}})
     )
-    compiled = compile_board(
-        yaml.dump(
-            {
-                "queries": {"q": {"sql": "SELECT 1 AS n", "source": "x"}},
-                "charts": {"c": {"query": "q", "type": "table"}},
-            }
-        )
+    board = yaml.dump(
+        {
+            "queries": {"q": {"sql": "SELECT 1 AS n", "source": "x"}},
+            "charts": {"c": {"query": "q", "type": "table"}},
+        }
     )
-    assert compiled.board is not None, compiled.errors
     project = local_project(tmp_path)
     return Run(
-        compiled.board,
+        board,
         env=build_exec_env(project, resolver=resolver(project)),
     )
 

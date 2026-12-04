@@ -141,13 +141,14 @@ class TestExecutorProvenance:
 
     def test_provenance_after_execute(self, routes: Mock) -> None:
         """After executing a query, provenance is accessible."""
-        from dbt_charts.core.compile import compile
+        from dbt_charts.core.execute.plan import query_keys
+        from dbt_charts.core.execute.plan_names import plan_key
+        from dbt_charts.core.execute.query_results import execute
 
         from .._run import Run
         from .._scripted_env import ScriptedBackend, scripted_env
 
-        board = compile(
-            """
+        board = """
 queries:
   orders:
     sql: SELECT * FROM orders
@@ -159,18 +160,19 @@ charts:
 rows:
   - c
 """
-        ).board
-
         rel = ResolvedRelation(ref_name="orders", schema="dev_dave")
-        mock_result = QueryResult(
+        routes.return_value = QueryResult(
             data=[{"id": 1}],
             resolved_relations=[rel],
             schema=literal_schema([{"id": 1}]),
         )
 
-        routes.return_value = mock_result
-
         executor = Run(board, env=scripted_env(ScriptedBackend()))
-        provenance = executor.results(["orders"], {}).provenance["orders"]
+        ctx = executor.under({})
+        key = plan_key(ctx.plan, query_keys(ctx), "orders") or "orders"
+        provenance = execute(ctx, [key], {}, ledger=executor.ledger).provenance[
+            "orders"
+        ]
+
         assert len(provenance) == 1
         assert provenance[0].schema == "dev_dave"

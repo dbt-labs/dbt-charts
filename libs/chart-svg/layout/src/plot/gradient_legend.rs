@@ -184,7 +184,8 @@ impl GradientLegend {
     }
 
     fn assemble((placement, across): (Placement, bool), base: &LegendStyleBase, id: &str, stops: Vec<(f64, String)>, range: (f64, f64), (values, labels): (Vec<f64>, Vec<String>), (label_ink, offset): (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
-        // Production shapes every run of the bar at the face's default weight, a bold title included (`measure_shaped`).
+        // Every run of the bar is shaped at the face's default weight, a bold title included
+        // (`measure_shaped`).
         let advance = |text: &str, ink: &Ink| book.run(text, &Font { weight: Some(400.0), italic: false, ..ink.font() }).map(|run| run.advance).map_err(diag::err_internal);
         let label_widths = labels.iter().map(|label| advance(label, &label_ink)).collect::<Result<Vec<_>, _>>()?;
         let widest = label_widths.iter().copied().fold(0.0_f64, f64::max);
@@ -197,7 +198,8 @@ impl GradientLegend {
         Ok(Self { placement, across, id: id.to_string(), stops, length, range, values, labels, label_widths, label_ink, offset, title, title_width, width, pad: inset(base, placement.overlay), backdrop: Backdrop::of(base, placement.overlay) })
     }
 
-    /// A horizontal bar whose box holds no labels: production draws a date bar's ladder at paint, by length, so the box
+    /// A horizontal bar whose box holds no labels: a date bar's ladder is drawn at paint, by
+    /// length, so the box
     /// it slides and fits is the bar's own width (or its title's), not the labels' reach.
     pub fn labels_outside_block(mut self) -> Self {
         if self.across {
@@ -435,7 +437,8 @@ mod tests {
 
     /// Oracle: `chart-renderer`'s `gradient_legend_markup_is_pinned` over the same scales and styles, its bars in the vertical
     /// orientation: a titled blues bar with characters that need escaping, a one-value domain, two labels too close to
-    /// draw (`parity`) and a `NaN` label, which Vega draws at the bar's origin. The golden is production's, each text also
+    /// draw (`parity`) and a `NaN` label, which Vega draws at the bar's origin. The golden is
+    /// recorded, each text also
     /// carrying the `font-style` the walked style spells.
     #[test]
     fn gradient_legend_markup_is_pinned() {

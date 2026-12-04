@@ -56,6 +56,7 @@ from markdown import Markdown
 from markdown.extensions import Extension
 from markdown.preprocessors import Preprocessor
 
+from dbt_charts import _engine
 from dbt_charts.agent_api import ProjectSession, hover_runtime_source
 from dbt_charts.agent_api.cache import project_cache_ctx
 from dbt_charts.agent_api.markdown import (
@@ -69,20 +70,12 @@ from dbt_charts.core.board import (
     raise_on_dashboard_failure,
     render_dashboard,
 )
-from dbt_charts.core.compile.parse.markdown import (
-    has_chart_fence,
-    is_markdown_board_content,
-    markdown_to_yaml,
-)
-from dbt_charts.core.compile.template.markdown_fence import (
-    MASKED_FENCE_RE,
-    mask_fenced_code,
-)
 from dbt_charts.core.diagnostics.codes_compile import (
     ERR_MARKDOWN_NOT_BOARD,
     ERR_UNRESOLVED_REFERENCE,
 )
 from dbt_charts.core.execute.env import build_exec_env, close_env
+from dbt_charts.core.parse.markdown_board import markdown_board_yaml
 from dbt_charts.core.project import (
     CHARTS_SUBDIR,
     InMemoryBoard,
@@ -93,6 +86,10 @@ from dbt_charts.core.project_roots import find_dct_root, find_repo_root
 from dbt_charts.core.render.dir_context import lazy_dir_context
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.font_selection import hoist_embedded_font_faces
+from dbt_charts.core.template.markdown_fence import (
+    MASKED_FENCE_RE,
+    mask_fenced_code,
+)
 from dbt_charts.core.utils import YAML_LOADER
 from dbt_charts.integrations.highlighting import highlight_board_yaml
 
@@ -303,9 +300,9 @@ def _render_file_with_fallback(
         # "In charts" is a charts/ dir within the project (the file's project-relative
         # path), not the project's own on-disk location.
         in_boards = CHARTS_SUBDIR in PurePosixPath(board_path.relpath).parts
-        if not is_markdown_board_content(yaml_content, in_boards=in_boards, named=True):
+        if not _engine.is_markdown_board_content(yaml_content, in_boards, True):
             raise ValueError(ERR_MARKDOWN_NOT_BOARD.message_template)
-        yaml_content = markdown_to_yaml(yaml_content)
+        yaml_content = markdown_board_yaml(yaml_content)
     return _render_with_fallback(
         yaml_content,
         _file_render_contexts(board_path.parent),
@@ -584,11 +581,11 @@ class _ChartFencePreprocessor(Preprocessor):
     def run(self, lines: list[str]) -> list[str]:
         text = "\n".join(lines)
         examples = _example_fences(text)
-        if not examples and not has_chart_fence(text):
+        if not examples and not _engine.has_chart_fence(text):
             return lines
         project_dir = _resolve_project_dir(self.project_dir)
         spans: list[tuple[int, int, str]] = []
-        if has_chart_fence(text):
+        if _engine.has_chart_fence(text):
             project = FilesystemProject(project_dir)
             with (
                 project_cache_ctx(project, cache_path=_env_cache_path()) as cache,

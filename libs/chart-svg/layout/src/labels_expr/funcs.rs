@@ -572,7 +572,7 @@ fn sequence_too_long() -> EvalError {
     EvalError::Limit(format!("labels.expr building a sequence of more than {MAX_SEQUENCE} items"))
 }
 
-/// The board's time vocabulary, which production stamps into the Vega config `timeFormat` and `timeParse` read.
+/// The board's time vocabulary, which the board stamps into the Vega config `timeFormat` and `timeParse` read.
 fn time_locale() -> Res<std::rc::Rc<d3rs::time_format::Locale>> {
     ::bind::time_locale::active_time_locale().map_err(EvalError::Unknown)
 }

@@ -15,15 +15,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    LakeComputeApiKeySource,
-    LakeComputeFivetranSource,
-    LakeComputeOktaSource,
-    LakeComputeTokenSource,
-    ResolvedSourceConfig,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.backends.dbt_profile import (
     _read_target_dict,
@@ -32,6 +24,14 @@ from dbt_charts.core.execute.backends.dbt_profile import (
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.plan_sources import resolve_query_source
 from dbt_charts.core.execute.source_resolver import DbtContext, DefaultSourceResolver
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    LakeComputeApiKeySource,
+    LakeComputeFivetranSource,
+    LakeComputeOktaSource,
+    LakeComputeTokenSource,
+    ResolvedSourceConfig,
+)
 
 _MULTI_CONNECTION = (
     "uses dbt v2's multi-connection shape, which dbt Charts does not read yet. "

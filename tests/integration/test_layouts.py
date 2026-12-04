@@ -9,15 +9,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile, compile_file
-from dbt_charts.core.compile.config import (
-    get_default_theme_name,
-    get_theme_style,
-)
+from dbt_charts.core.engine.style_facts import theme_style
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
-from .._compile import remember
 from .._paths import DBT_CHARTS_DIR
 from .._run import Run
 
@@ -50,25 +45,16 @@ rows:
   - chart1
   - chart2
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-        assert result.board.layout.type == "rows"
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "<svg" in svg_output
 
-        html_output = render(
-            result.board, executor.ctx, executor.ledger, format="html"
-        ).output
+        html_output = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html_output, str)
         # HTML format now wraps SVG output in minimal HTML document
         assert "<!DOCTYPE html>" in html_output
@@ -111,25 +97,16 @@ cols:
   - chart1
   - chart2
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-        assert result.board.layout.type == "cols"
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "<svg" in svg_output
 
-        html_output = render(
-            result.board, executor.ctx, executor.ledger, format="html"
-        ).output
+        html_output = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html_output, str)
         # HTML format now wraps SVG output in minimal HTML document
         assert "<!DOCTYPE html>" in html_output
@@ -174,57 +151,20 @@ grid:
       col_span: 12
       row_span: 2
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-        assert result.board.layout.type == "grid"
-        assert result.board.layout.columns == 24
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "<svg" in svg_output
 
-        html_output = render(
-            result.board, executor.ctx, executor.ledger, format="html"
-        ).output
+        html_output = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html_output, str)
         # HTML format now wraps SVG output in minimal HTML document
         assert "<!DOCTYPE html>" in html_output
         assert "<svg" in html_output
-
-    def test_grid_default_columns_is_set(self):
-        """Grid layout without explicit columns should supply a non-None integer default."""
-        yaml_content = """
-title: Default Grid Test
-queries:
-  sales:
-    type: values
-    rows:
-      - {month: Jan, revenue: 100}
-      - {month: Feb, revenue: 150}
-charts:
-  chart1:
-    query: sales
-    type: bar
-    x: month
-    y: revenue
-grid:
-  items:
-    - item: chart1
-"""
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-        assert result.board.layout.type == "grid"
-        assert result.board.layout.columns is not None
-        assert isinstance(result.board.layout.columns, int)
 
 
 class TestTabsLayout:
@@ -259,28 +199,17 @@ tabs:
     rows:
       - chart2
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-        assert result.board.layout.type == "tabs"
-        assert result.board.layout.tab_titles is not None
-        assert "Bar Chart" in result.board.layout.tab_titles
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "<svg" in svg_output
         assert "Bar Chart" in svg_output or "Tab 1" in svg_output
 
-        html_output = render(
-            result.board, executor.ctx, executor.ledger, format="html"
-        ).output
+        html_output = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html_output, str)
         # HTML format now wraps SVG output in minimal HTML document
         assert "<!DOCTYPE html>" in html_output
@@ -320,19 +249,12 @@ rows:
       - chart2
   - chart1
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-        assert result.board.layout.type == "rows"
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "<svg" in svg_output
 
@@ -344,19 +266,11 @@ rows:
         board_file = project.path(
             "examples/playground/charts/cards/nested-layouts.yml"
         ).read_board()
-        result = compile_file(board_file)
-        assert result.success
-        assert result.board is not None
-        # compile_file bypasses the recorder; Run plans the board from its text.
-        remember(result.board, board_file.content)
-
         executor = Run(
-            result.board,
+            board_file.content,
             env=build_exec_env(project),
         )
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
 
         assert "50% width" in svg_output
@@ -376,21 +290,15 @@ rows:
     text: |
       Root layout children should render inside the padded content box.
 """
-        result = compile(yaml_content)
-        assert result.success
-        assert result.board is not None
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
-        expected_content_width = get_theme_style(
-            get_default_theme_name()
-        ).frame.max_width - (2 * get_theme_style().frame.margin)
+        expected_content_width = theme_style(None)["frame"]["max_width"] - (
+            2 * theme_style(None)["frame"]["margin"]
+        )
         root = ET.fromstring(svg_output)
         ns = {"svg": "http://www.w3.org/2000/svg"}
         nested_widths: list[float] = []
@@ -398,8 +306,8 @@ rows:
         # The margin translate emits as an integer ("translate(24,") even when the
         # margin value is a float (24.0), with or without a space after the comma.
         margin_prefixes = (
-            rf"translate\({re.escape(str(get_theme_style().frame.margin))},",
-            rf"translate\({int(round(get_theme_style().frame.margin))},",
+            rf"translate\({re.escape(str(theme_style(None)['frame']['margin']))},",
+            rf"translate\({int(round(theme_style(None)['frame']['margin']))},",
         )
         for group in root.findall(".//svg:g", ns):
             transform = group.attrib.get("transform", "")
@@ -418,4 +326,4 @@ rows:
         # Prose hugs its own width, so it sits inside the content box, never wider.
         assert nested_widths
         assert max(nested_widths) <= expected_content_width
-        assert get_theme_style().frame.max_width not in nested_widths
+        assert theme_style(None)["frame"]["max_width"] not in nested_widths

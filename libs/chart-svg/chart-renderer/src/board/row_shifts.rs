@@ -1,8 +1,8 @@
 //! The row title band's derivation: the shift every layout item of a `cols`
 //! row carries so its titled cells share one first baseline and one body top.
 //!
-//! Production computes it once per sized board, from each cell's resolved
-//! title (`layout_sizing.py::_assign_title_shifts_in_tree`, after the item
+//! The engine computes it once per sized board, from each cell's resolved
+//! title (after the item
 //! boxes are sized and before cols alignment), and stores it on the layout item
 //! (`LayoutItem.title_shift`). The compile stage never sets one; the shift is a
 //! render-time sizing product because it needs the resolved title fonts. Here
@@ -12,7 +12,7 @@
 //! `chart_title_metrics`) lives in `title_shift.rs` beside the application.
 //!
 //! A payload that already carries a non-zero shift (the sweep harness hands over
-//! production's) is a check, never an input: it must equal the derived value.
+//! the engine's) is a check, never an input: it must equal the derived value.
 
 use std::collections::BTreeMap;
 
@@ -49,15 +49,14 @@ impl RowShift {
     }
 
     fn agrees(&self) -> bool {
-        // A serialized float round-trips exactly, so anything wider than rounding
-        // noise is a different shift; 1e-9 is the slack `normalized.py:59` allows
-        // between `body_dy` and `title_dy`.
+        // A serialized float round-trips exactly, so anything wider than rounding noise is a
+        // different shift; 1e-9 is the slack allowed between `body_dy` and `title_dy`.
         (self.supplied.title_dy - self.derived.title_dy).abs() <= 1e-9
             && (self.supplied.body_dy - self.derived.body_dy).abs() <= 1e-9
     }
 }
 
-/// `sizing.py:1223` `active_layout_items`: the items a layout draws.
+/// `active_layout_items`: the items a layout draws.
 pub(super) fn drawn_indices(layout: &LayoutDoc, payload: &BoardPayload) -> Result<Vec<usize>, String> {
     let active = active_tab_index(layout, payload)?;
     let mut drawn = Vec::new();
@@ -90,7 +89,7 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// `layout_sizing.py::_assign_title_shifts_in_tree`. `boxes` is
+    /// Assigns the shifts down one layout. `boxes` is
     /// `size_board_items_json`'s boxes for this layout's items, nested boxes
     /// under `"nested"`.
     fn walk_layout(
@@ -140,7 +139,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// `layout_sizing.py::_title_band_targets`: the layout items that draw a cols
+    /// The layout items that draw a cols
     /// cell's titles, with their title geometry. An untitled board that only wraps a
     /// stack (the way a `width:` is authored) draws its first item's title, and an
     /// untitled board that only wraps a `cols` draws one title per item, so those are
@@ -189,7 +188,7 @@ impl Walk<'_> {
             )?;
             return Ok(metrics.map(|metrics| Target { path, metrics }).into_iter().collect());
         }
-        // A `chart_error` item resolved no chart (`_require_resolved` returns
+        // A `chart_error` item resolved no chart (require resolved returns
         // None) but still draws its authored title above its error tile, in
         // the font its card width gives a chart, so the band covers it.
         if let Some(failure) = &item.chart_error {
@@ -270,8 +269,8 @@ impl Walk<'_> {
         let content_width = nested_content_width(&nested, width);
         let child_gap = nested_child_gap(&nested);
         let fonts_dir = super::fonts_dir_str(self.payload);
-        // The title shares a band with its variable controls: that layout sizes
-        // itself and is not aligned (`title_band.py:183`).
+        // The title shares a band with its variable controls: that layout sizes itself and is not
+        // aligned.
         if crate::variables::should_use_title_inline_band(
             &nested.title,
             &visible_variables,
@@ -294,7 +293,6 @@ impl Walk<'_> {
             .title_fonts
             .clone()
             .ok_or("nested board has a title but payload carries no title_fonts")?;
-        // `title_band.py:173-215` `board_title_metrics`.
         let inner = (content_width - 2.0 * nested_pad).max(1.0);
         let block = title::get_title_height(
             &nested.title,

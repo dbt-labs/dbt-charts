@@ -6,11 +6,10 @@
 //! `datum.value`, `datum.label` and `datum.index` (`i / (n - 1 || 1)`), and paints `(line + '').trim()` for each
 //! line of the result: `null` and `undefined` paint nothing, an array paints one line per element.
 //!
-//! Four failures exist. [`EvalError::Unknown`]: Vega's compiler rejects the expression (production reports
+//! Four failures exist. [`EvalError::Unknown`]: Vega's compiler rejects the expression (the engine reports
 //! `ERR-INTERNAL`). [`EvalError::Throws`]: the generated code throws while painting (a bar paints no marks,
 //! `ERR-CHART-PAINTED-NO-MARKS`; a line, area or scatter is `ERR-LABELS-EXPR-LIMIT`). [`EvalError::Limit`]: a cap of this
-//! evaluator, or view state it does not carry (`item.bounds`, `item.mark.items`, an axis no family laid out), which production's
-//! own evaluator reaches the same way: `ERR-LABELS-EXPR-LIMIT`; the view it does carry is [`view`]. [`EvalError::Unmodeled`]: a
+//! evaluator, or view state it does not carry (`item.bounds`, `item.mark.items`, an axis no family laid out): `ERR-LABELS-EXPR-LIMIT`; the view it does carry is [`view`]. [`EvalError::Unmodeled`]: a
 //! failure of the board zone's clock, refused by name.
 //!
 //! `d3rs::js_date` is the interpreter's JavaScript `Date`. chart-renderer's `labels_expr.rs` keeps only the
@@ -156,7 +155,7 @@ pub const LIMIT_MARK: &str = "labels.expr limit: ";
 const EXPR_SEP: char = '\u{1f}';
 
 /// A human reading of a failure of the expression `src`, naming where it happened. [`recode`] turns a throw, a rejection and a limit back into the
-/// diagnostics production raises for them.
+/// diagnostics raised for them.
 pub fn describe(e: &EvalError, at: &str, src: &str) -> String {
     match e {
         EvalError::Throws(what) => format!("{THROWS_MARK}{at}: {what}"),
@@ -183,7 +182,7 @@ pub fn speak_value(scale: &'static str, src: &str, value: f64, label: &str, inde
     expr.eval(&Tick::at(index, count, Val::Num(value), label), env).map_err(|e| describe(&e, &format!("the tick {value}"), src))
 }
 
-/// A value tick's text under the authored expression `src`, as production's `AxisLabels::apply_expr_uncased` speaks
+/// A value tick's text under the authored expression `src`, as `AxisLabels::apply_expr_uncased` speaks
 /// it: the expression wins over the composed label, so an authored format (`spec`) keeps only its d3 digits as
 /// `datum.label` (`compose_axis_format`) and its affix is dropped.
 pub fn speak_tick(scale: &'static str, src: &str, spec: Option<&str>, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
@@ -204,8 +203,7 @@ pub fn rejected(expr: &str, reason: &str) -> Diagnostic {
     diag::err_axis_labels_expr_rejected(expr, reason)
 }
 
-/// `ERR-CHART-PAINTED-NO-MARKS`: production's guard for a chart whose every mark drew with zero width or height
-/// (`rendering.py`).
+/// `ERR-CHART-PAINTED-NO-MARKS`: the guard for a chart whose every mark drew with zero width or height.
 pub fn painted_no_marks(card_width: f64, chart_id: serde_json::Value, row_count: usize) -> Diagnostic {
     diag::err_chart_painted_no_marks(chart_id, row_count, d3rs::py_float::format_g(card_width))
 }
@@ -238,7 +236,7 @@ pub fn raised(described: String) -> Diagnostic {
     }
 }
 
-/// The diagnostic production raises for a refusal that carries a [`describe`]d failure: a throw while painting is
+/// The diagnostic for a refusal that carries a [`describe`]d failure: a throw while painting is
 /// whatever the chart's family makes of it (`throws`), a rejected expression is [`rejected`].
 pub fn recode(d: Diagnostic, throws: impl FnOnce() -> Diagnostic) -> Diagnostic {
     let text = d.to_string();
@@ -588,14 +586,10 @@ thread_local! {
     static ENV: std::cell::RefCell<std::rc::Rc<EvalEnv>> = std::cell::RefCell::new(std::rc::Rc::new(wall_clock_env()));
 }
 
-// legacy: production's payload carries no render instant for a chart (the board's `render_time_iso` is a
-// string stamped by the Python reference render), so a render's `now()` and `random()` read the wall clock, as
-// Vega's do. Deleted at cutover: the engine passes `rendered_at`.
+// legacy: a chart's payload carries no render instant (the board's `render_time_iso` is stamped by the host),
+// so a render's `now()` and `random()` read the wall clock, as Vega's do. Deleted at cutover: the engine passes `rendered_at`.
 fn wall_clock_env() -> EvalEnv {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_millis() as f64);
-    EvalEnv::new(now_ms)
+    EvalEnv::new(jiff::Timestamp::now().as_millisecond() as f64)
 }
 
 /// The env the render's label expressions evaluate in; [`fresh_env`] starts a fresh one for every render, as a new Vega view has its own clock and stream.

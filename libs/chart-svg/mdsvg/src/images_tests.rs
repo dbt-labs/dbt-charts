@@ -389,7 +389,7 @@ fn header_parameters_are_trimmed_and_case_folded() {
 }
 
 #[test]
-fn malformed_payloads_raise_with_production_s_message() {
+fn malformed_payloads_raise_with_pythons_message() {
     let cases = [
         ("data:image/png;base64", "Malformed data: URI \u{2014} no ',' separating header from payload"),
         ("data:image/png;base64,QQ=\n=", "Malformed base64 payload in data:image/png URI: Only base64 data is allowed"),

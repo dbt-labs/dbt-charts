@@ -133,13 +133,11 @@ pub(crate) struct BarStripGeometry {
     /// Every rung's tick-mark y in the same frame (`PanelGeometry.val_tick_marks`).
     pub(crate) val_tick_marks: Vec<f64>,
     /// The primary value axis's own resolved label paint attributes
-    /// (`val_font_size`/`val_weight`/`val_color`/`val_family`) — a facet's
-    /// `axis_y.mirror` ghost copy paints with these EXACT values, never a
-    /// second, independent read of `axis_y.labels.font` (which would drift
-    /// from the primary the moment a theme or board sets a non-default
-    /// label style; `mirror_axis.py`'s own contract is `dict(primary_axis)`
-    /// verbatim except `orient`/`grid`/`title`). The single-chart path
-    /// never reads these.
+    /// (`val_font_size`/`val_weight`/`val_color`/`val_family`) — a facet's `axis_y.mirror` ghost
+    /// copy paints with these EXACT values, never a second, independent read of
+    /// `axis_y.labels.font` (which would drift from the primary the moment a theme or board sets a
+    /// non-default label style; the mirror is the primary axis verbatim except
+    /// `orient`/`grid`/`title`). The single-chart path never reads these.
     pub(crate) val_font_size: f64,
     pub(crate) val_weight: String,
     pub(crate) val_style: Option<String>,
@@ -234,13 +232,12 @@ pub(crate) enum StripOutcome {
 /// before any measurement, by whether an endpoint rail is active.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Shape {
-    /// The endpoint-rail hconcat (`_wrap_hconcat_label_pane`): a stacked
-    /// rail on a left value axis, its legend (any edge but a floating one)
-    /// inside pane 0.
+    /// The endpoint-rail hconcat: a stacked rail on a left value axis, its legend (any edge but a
+    /// floating one) inside pane 0.
     RailConcat,
     /// Vega's own margin algebra — `vega_fit::fit_plot` for the single-chart
     /// card, `vega_fit::pad_plot` for a facet panel and for a support_table
-    /// chart (production's `autosize: pad`: the plot IS the payload view, the
+    /// chart (the engine's `autosize: pad`: the plot IS the payload view, the
     /// strip floats around it, the canvas grows around the ink): no rail.
     Fit,
 }
@@ -390,13 +387,11 @@ pub(crate) struct BarFacetPanelOpts<'a> {
     /// Vega-Lite drops a bar's constant `stroke` from the legend swatches of a vertical
     /// columns or grid facet whose scales are shared, so each swatch is stroked in its own color.
     pub(crate) legend_swatch_stroke_is_fill: bool,
-    /// The whole chart's rows, before the panel split. The color scale, the
-    /// stack order and the legend are chart-level: Vega-Lite resolves a
-    /// facet's `color` (and `xOffset`) scale shared across every panel, so a
-    /// panel holding one series still paints it in that series' own palette
-    /// slot, and a stack orders its segments by chart-wide totals
-    /// (`emitters/bar.py`: `distinct_series_values(data, ...)`,
-    /// `_stacked_series_order(series, data, ...)`, `data` = every row).
+    /// The whole chart's rows, before the panel split. The color scale, the stack order and the
+    /// legend are chart-level: Vega-Lite resolves a facet's `color` (and `xOffset`) scale shared
+    /// across every panel, so a panel holding one series still paints it in that series' own
+    /// palette slot, and a stack orders its segments by chart-wide totals (computed over every
+    /// row).
     pub(crate) chart_rows: &'a [serde_json::Map<String, Value>],
     /// A `center` stack's tallest pile across every panel, which each panel
     /// floats its categories against. Only a bar that is a single unit stacks
@@ -407,16 +402,14 @@ pub(crate) struct BarFacetPanelOpts<'a> {
     /// on: its explicit `stack` transform is not lifted into a panel.
     pub(crate) center_label_stack: CenterStack,
     /// Where the category domain comes from. A rows or grid facet shares one category scale across
-    /// every panel (VL narrows `x` per panel only under a columns-only facet,
-    /// `_domain_subset_narrowing_candidates`), so its rows are the union over `chart_rows`; a
-    /// columns-only facet's are the panel's own. Either way they include rows dropped for a null
-    /// numeric color.
+    /// every panel (VL narrows `x` per panel only under a columns-only facet), so its rows are the
+    /// union over `chart_rows`; a columns-only facet's are the panel's own. Either way they include
+    /// rows dropped for a null numeric color.
     pub(crate) cat_rows: &'a [serde_json::Map<String, Value>],
-    /// `emitters/bar.py::_is_color_1to1_with_x`, folded per panel: `true`
-    /// only when EVERY panel with data maps each category to one color, the
-    /// verdict that suppresses `xOffset` and keys the palette off the
-    /// alphabetical domain. A single panel's rows can be 1:1 while a sibling
-    /// is genuinely grouped, so the panel cannot decide it alone.
+    /// Color 1:1 with x, folded per panel: `true` only when EVERY panel with data maps each
+    /// category to one color, the verdict that suppresses `xOffset` and keys the palette off the
+    /// alphabetical domain. A single panel's rows can be 1:1 while a sibling is genuinely grouped,
+    /// so the panel cannot decide it alone.
     pub(crate) color_one_to_one: bool,
     /// `axis_y.mirror`: each panel carries the invisible ghost rule layer that
     /// the mirrored right-edge axis rides.
@@ -442,7 +435,7 @@ pub(crate) struct BarFacetPanelOpts<'a> {
 /// `r`/`composed_strip`/`wide_series`/`layer`/`bar_layer`/`scatter_layer`
 /// stay whole-chart (support_table, layers, and wide-measure folding are not
 /// modeled inside a facet panel yet — `FacetFeature` already refuses a
-/// `support_table` alongside `multiples` in production, and this module's
+/// `support_table` alongside `multiples`, and this module's
 /// own `multiples` gate refuses before any of this is reachable per-panel).
 pub(crate) fn render_vertical_panel(
     rows: &[serde_json::Map<String, Value>],
@@ -480,7 +473,7 @@ pub(crate) fn render_vertical_panel(
     let ghost_only = facet.is_some_and(|f| f.ghost_only);
     let paint_value_axis = facet.map_or(true, |f| f.paint_value_axis) && !ghost_only;
     let fold_axis_gutter = facet.map_or(true, |f| f.fold_axis_gutter);
-    // Production's emitter rewrites a labeled or year-shaped x to ISO dates
+    // The engine's emitter rewrites a labeled or year-shaped x to ISO dates
     // before anything reads it; a layer reading its own query is rewritten
     // the same way below.
     let x_axis = r.style.axis_x.x_axis();
@@ -522,18 +515,15 @@ pub(crate) fn render_vertical_panel(
     let normalize = r.stack == "normalize";
 
     // Vertical bars: an authored sort, else query order (`CatOrder` —
-    // production pins `sort: null`) — overridden below to chronological for a
+    // the engine pins `sort: null`) — overridden below to chronological for a
     // temporal domain.
     let order = cat_order(r.sort.as_ref(), r.sorts_by_value_by_default(), val_field, &r.stack);
     let mut cat_domain = build_cat_domain(cat_rows, cat_field, val_field, order)?;
-    // Each bar-type layer's own rows, mirroring the line layer's own
-    // divergence signal below — `validate_layers` already confirmed every
-    // dataset exists. Parallel to `bar_layers`.
-    // A cross-query layer's own rows (`validate_layers` already confirmed
-    // the dataset exists whenever `query_name` diverges), labeled and year x
-    // values rewritten like the base's; every other layer shares the base's
-    // own already-normalized rows, mirroring `_overlay.py::_resolve_layer_rows`'s
-    // one divergence signal.
+    // Each bar-type layer's own rows, mirroring the line layer's own divergence signal below —
+    // `validate_layers` already confirmed every dataset exists. Parallel to `bar_layers`. A
+    // cross-query layer's own rows (`validate_layers` already confirmed the dataset exists whenever
+    // `query_name` diverges), labeled and year x values rewritten like the base's; every other
+    // layer shares the base's own already-normalized rows.
     let own_layer_rows = |query_name: Option<&str>, x: Option<&str>| -> Result<Cow<'_, [serde_json::Map<String, Value>]>, String> {
         if query_name == r.query_name.as_deref() && r.wide_measures.is_empty() {
             return Ok(Cow::Borrowed(rows));
@@ -610,11 +600,10 @@ pub(crate) fn render_vertical_panel(
     }
     let line_band_step: Vec<bool> = line_layers.iter().map(|l| band_x && l.curve_name() == Some("step")).collect();
     let layer_band_step = line_band_step.contains(&true);
-    // The union domain feeds the SAME band scale every bar (base or
-    // layer) reads — `overlay_x_domain_values`/`_reconcile_x_domain`
-    // (`_overlay.py`) pin this on the shared x scale before any axis
-    // ticks or band positions are computed. Every layer contributes its
-    // own x column in authored order.
+    // The union domain feeds the SAME band scale every bar (base or layer) reads —
+    // `overlay_x_domain_values`/reconcile x domain pin this on the shared x scale before any
+    // axis ticks or band positions are computed. Every layer contributes its own x column in
+    // authored order.
     let layer_x_columns: Vec<(&[serde_json::Map<String, Value>], &str)> =
         layers.iter().zip(&layer_rows).map(|(l, rows)| (*rows, l.x().unwrap_or(cat_field))).collect();
     let x_union = union_x_domain(&cat_domain, &layer_x_columns, r.sort.is_some());
@@ -683,13 +672,10 @@ pub(crate) fn render_vertical_panel(
     let category_scale: Option<&crate::common::CategoryColorScale> =
         color_field.and_then(|cf| crate::common::category_scale_for(&r.category_colors, cf));
 
-    // Front-end contract: computed here (ahead of `legend_entries_typed`
-    // below) since the legend's own `data-dbt-series` stamp gate needs it.
-    // See the module doc above `tooltip_header_text` for the full law.
-    // A ranged bar under scatter layers describes one category in a single
-    // combined block (`structured_tooltip.py:_span_values`, swatched rows) —
-    // unported, so neither the bar nor its dots carry a label, as on the
-    // horizontal arm.
+    // Front-end contract: computed here (ahead of `legend_entries_typed` below) since the legend's
+    // own `data-dbt-series` stamp gate needs it. See the module doc above `tooltip_header_text` for
+    // the full law. A ranged bar under scatter layers describes one category in a single combined
+    // block — unported, so neither the bar nor its dots carry a label, as on the horizontal arm.
     let tooltip_labels = !r.style.tooltip_format.spec.is_empty();
     // A wide fold names its series by the measure's display label.
     let wide_labels = display_text::wide_measure_labels(&r.wide_measures, &r.field_labels)?.labels;
@@ -699,40 +685,31 @@ pub(crate) fn render_vertical_panel(
     };
     let order_domain =
         tooltip_order_domain(is_stacked, is_grouped, true, &series_order, &color_domain, &r.legend, category_scale);
-    // A layer joins the base's color field to one shared scale with an explicit
-    // domain, which the series rank reads back (`_series_order_role`).
+    // A layer joins the base's color field to one shared scale with an explicit domain, which the
+    // series rank reads back.
     let order_domain = order_domain
         .or_else(|| (is_grouped && (!line_layers.is_empty() || !bar_layers.is_empty() || !r.wide_measures.is_empty())).then(|| color_domain.clone()));
-    // `_stamp_series_keys` (converters/chart.py:367-385): a promoted series
-    // row with NO `ROLE_ORDER` rank baked alongside it. Stacked always
-    // ranks (`order_domain` is `Some`), so this reduces to "grouped, no
-    // board category-color scale". A combo's legend names its series too: the
-    // base's literal label and the layer's own (`combo_series`) are series rows
-    // with no rank.
+    // A promoted series row with NO `ROLE_ORDER` rank baked alongside it. Stacked always ranks
+    // (`order_domain` is `Some`), so this reduces to "grouped, no board category-color scale". A
+    // combo's legend names its series too: the base's literal label and the layer's own
+    // (`combo_series`) are series rows with no rank.
     let stamp_legend_series =
         tooltip_labels
             && (is_grouped || !layers.is_empty())
             && order_domain.is_none();
 
-    // support_table per_series: row order + label ink for a `per_series:`
-    // entry — `_series_order_strip`'s stacked-bar branch
-    // (support_table_attachment.py:2668-2679) is `sorted_series_by_stack_
-    // order`, exactly this file's own `series_order` (already the rail's own
-    // row order, `stacked_rail_anchors(&cat_domain, &series_order, ...)`);
-    // ink is `common::series_ink` on `palette_domain` — the SAME lookup the
-    // rail's own label ink uses (bar.rs's other `series_ink` calls).
-    // Computed only when a per_series entry is actually present —
-    // `series_ink` hard-errors past a too-small board category-color scale,
-    // which a chart with no per_series entry must never pay for. Empty
-    // (harmless) on a non-stacked/grouped bar, where `series_order` is never
-    // built — production's own single-column law for that shape
-    // (`_per_series_column_header`) isn't ported, and `build_rows_composed`
-    // refuses a per_series entry with an empty `series_order` by name.
-    // Computed here (ahead of `legend_shown` below) because a normal
-    // per_series entry also suppresses an otherwise-shown legend
-    // (`_endpoint_labels_visible_default`'s own effect plus
-    // `apply_chart_support_table_post_pass`'s `suppress_legend` —
-    // support_table_attachment.py:161-169/4315).
+    // support_table per_series: row order + label ink for a `per_series:` entry —
+    // series order strip's stacked-bar branch is `sorted_series_by_stack_order`, exactly this
+    // file's own `series_order` (already the rail's own row order,
+    // `stacked_rail_anchors(&cat_domain, &series_order, ...)`); ink is `common::series_ink` on
+    // `palette_domain` — the SAME lookup the rail's own label ink uses (bar.rs's other `series_ink`
+    // calls). Computed only when a per_series entry is actually present — `series_ink` hard-errors
+    // past a too-small board category-color scale, which a chart with no per_series entry must
+    // never pay for. Empty (harmless) on a non-stacked/grouped bar, where `series_order` is never
+    // built — no single-column law exists for that shape, and
+    // `build_rows_composed` refuses a per_series entry with an empty `series_order` by name.
+    // Computed here (ahead of `legend_shown` below) because a normal per_series entry also
+    // suppresses an otherwise-shown legend.
     let has_per_series =
         composed_strip.is_some_and(|c| c.entries.iter().any(|e| e.per_series.is_some()));
     let per_series_order: Vec<String> = if has_per_series { series_order.clone() } else { Vec::new() };
@@ -768,12 +745,10 @@ pub(crate) fn render_vertical_panel(
         }
         None => return Err("bar: axis_y.position absent (theme required)".into()),
     };
-    // Dual axis: a pinned layer forces the BASE to the complementary side
-    // regardless of its own baked position (`_resolved_layer_y_orients`,
-    // `_overlay.py`) — the vertical bar family's own unlayered default is
-    // "right", so an un-pinned base often needs this re-pin once a layer
-    // claims a side. `axis_y.mirror` cannot combine with this — refused
-    // earlier in `render()`.
+    // Dual axis: a pinned layer forces the BASE to the complementary side regardless of its own
+    // baked position — the vertical bar family's own unlayered default is "right", so an un-pinned
+    // base often needs this re-pin once a layer claims a side. `axis_y.mirror` cannot combine with
+    // this — refused earlier in `render()`.
     let y_sides = YSides::of(layers);
     let independent_y = y_sides.is_some();
     let bar_clip = |bl: &OverlayBarLayer, rows: &[serde_json::Map<String, Value>]| {
@@ -786,23 +761,20 @@ pub(crate) fn render_vertical_panel(
         crate::families::layers::layer_clip(l.layer_type(), &l.y, rows, ax_y, normalize, independent_y)
     };
     let val_on_right = y_sides.as_ref().map_or(baked_on_right, |s| s.base == LayerSide::Right);
-    // `axis_y.mirror`: a ghost axis repeating the labels on the opposite edge
-    // (`mirror_axis.py`). A facet's composer paints its own, once.
+    // `axis_y.mirror`: a ghost axis repeating the labels on the opposite edge. A facet's composer
+    // paints its own, once.
     let ghost = ax_y.mirror_ghost("bar")?;
     let mirror_active = facet.is_none() && ghost.is_some();
     let left_flip = facet.is_some_and(|f| f.left_primary);
-    // `_overlay.py`'s dual-axis re-pin (`:1086-1099`) pops the base axis's
-    // own `labelAlign`/`labelPadding` from its VL dict whenever the orient
-    // actually changes — "a house-format alias may have forced labelAlign
-    // 'right' and computed a right-side labelPadding — those values are
-    // wrong on the opposite side" — leaving NO `labelPadding` key at all,
-    // not the themed `axis_y.labels.padding` (6.0). Vega's own compiled
-    // default for an axis with no `labelPadding` is 2.0 (probed: stripping
-    // both keys from `dual-y-axis-lab/revenue_vs_conversion`'s base axis —
-    // already re-pinned by production — and re-rendering still draws the
-    // first label at `x=-2`, `layout_facts`/`render_chart_artifact`
-    // end-to-end, not a spec guess). The themed `ax_y.labels.padding` is
-    // ONLY valid for the base's own un-re-pinned side.
+    // The dual-axis re-pin pops the base axis's own `labelAlign`/`labelPadding` from its VL dict
+    // whenever the orient actually changes — "a house-format alias may have forced labelAlign
+    // 'right' and computed a right-side labelPadding — those values are wrong on the opposite side"
+    // — leaving NO `labelPadding` key at all, not the themed `axis_y.labels.padding` (6.0). Vega's
+    // own compiled default for an axis with no `labelPadding` is 2.0 (probed: stripping both keys
+    // from `dual-y-axis-lab/revenue_vs_conversion`'s base axis — already re-pinned —
+    // and re-rendering still draws the first label at `x=-2`,
+    // `layout_facts`/`render_chart_artifact` end-to-end, not a spec guess). The themed
+    // `ax_y.labels.padding` is ONLY valid for the base's own un-re-pinned side.
     let base_label_pad = if val_labels_hidden {
         0.0
     } else if val_on_right != baked_on_right { MOVED_BASE_LABEL_PAD } else { ax_y.labels.padding.unwrap_or(6.0) };
@@ -829,15 +801,13 @@ pub(crate) fn render_vertical_panel(
     if let Some(t) = &time {
         cat_domain = t.cats.clone();
     }
-    // A right-orient axis whose labels author no `align` keeps Vega-Lite's
-    // default: `labelAlign: left` at the themed `labelPadding`, the ink
-    // growing away from the plot. Production flip-aligns them and bakes the
-    // measured gutter into `labelPadding` only when `align == orient`
-    // (`measure_axis_to_vl`), which a house-format alias forces, so an
-    // authored d3 `axis_y.labels.format` (`$,.0f`) reaches this arm. With no
-    // number, authored domain or authored ticks to measure the labels from it
-    // drops that `labelAlign` again (`_fallback_reversed_label_align`).
-    // A date measure's rows carry day numbers here, but production measures date strings: nothing to read.
+    // A right-orient axis whose labels author no `align` keeps Vega-Lite's default: `labelAlign:
+    // left` at the themed `labelPadding`, the ink growing away from the plot. The engine
+    // flip-aligns them and bakes the measured gutter into `labelPadding` only when `align ==
+    // orient` (`measure_axis_to_vl`), which a house-format alias forces, so an authored d3
+    // `axis_y.labels.format` (`$,.0f`) reaches this arm. With no number, authored domain or
+    // authored ticks to measure the labels from it drops that `labelAlign` again. A date measure's
+    // rows carry day numbers here, but the engine measures date strings: nothing to read.
     let date_measure = r.measure_type.as_deref() == Some("temporal") && r.y_start.is_some();
     let gutter_unmeasurable = ax_y.tick_values.is_empty()
         && ax_y.authored_continuous_domain().is_none()
@@ -871,7 +841,7 @@ pub(crate) fn render_vertical_panel(
         Some(unit) => AuthoredTimeFormat::parse("bar", axis_time_format(ax_x.labels.spec(), &ax_x.grain_formats, unit.grain()))?,
         None => None,
     };
-    // Production's tooltip detects its own grain over the rows' dates, not the axis's.
+    // The engine's tooltip detects its own grain over the rows' dates, not the axis's.
     let tooltip_tu = time.as_ref().map_or(detected_data_tu, |t| t.tooltip_grain);
     let grain_header_format = AuthoredTimeFormat::parse("bar", grain_format(&ax_x.grain_formats, tooltip_tu))?;
     // Timed rows within two days head their tooltip with the time of day instead (`subday_header_for`).
@@ -900,14 +870,16 @@ pub(crate) fn render_vertical_panel(
         x_axis.sort_by_instant(&mut dates);
         categories.sort();
         cat_domain = dates.into_iter().chain(categories).collect();
-        // Production's ordinal scaffold (`gap_fill_ordinal_time` →
+        // The ordinal scaffold (`gap_fill_ordinal_time` →
         // `complete_ordinal_time_series`): every calendar bucket in the
         // span gets a band, the missing ones empty. The scaffold spans the grain
         // the fill ran at, which the filled domain may detect as a finer one
         // (yearly April starts read as quarters).
         if let Some(fill_tu) = filled_x.filled {
             let mut widened = x_axis.dates(&cat_domain);
-            widened.extend(::bind::time_axis::dates_outside(&cat_domain.iter().filter_map(|date| x_axis.get(date).map(|instant| instant.at)).collect::<Vec<_>>(), r.annotations.iter().flat_map(::layout::plot::annotation::model::Annotation::x_covered_days)));
+            let data_days: Vec<f64> = cat_domain.iter().filter_map(|date| x_axis.get(date).map(|instant| instant.at)).collect();
+            let data = ::bind::annotation::extent_of(&data_days);
+            widened.extend(::bind::time_axis::dates_outside(&data_days, r.annotations.iter().flat_map(|a| a.x_pin_days(data))));
             cat_domain = complete_buckets(&widened, fill_tu, ax_x.fiscal_year_start_month).text;
             // The axis answers the date texts of every band; one it cannot place keeps the date its text names.
             for bucket in &cat_domain {
@@ -1016,7 +988,7 @@ pub(crate) fn render_vertical_panel(
     // baked `domainMax` renders EXACT, never rounded) to `true`, which then
     // extends the baked domain past its own headroom pin at render time
     // (`nest_zero_rule`'s own docstring names the identical VL quirk for
-    // its dual-axis zero-rule nesting; production does not counter it here
+    // its dual-axis zero-rule nesting; the engine does not counter it here
     // the way it does there, so the shared-scale case actually renders the
     // extended domain — probed: `column_line_combo_review`'s baked
     // `domainMax` 165240 renders as `d3_nice(0, 165240, 10) == (0, 180000)`,
@@ -1053,12 +1025,10 @@ pub(crate) fn render_vertical_panel(
         linear_domain_max = niced_max;
     }
     let zero_text = zero_label(r, rows, &Continuous::linear([v_domain_min, linear_domain_max], [h, 0.0]))?;
-    // A zoomed (`zero: false`) floor above 0 leaves the columns' zero baseline
-    // below the plot. A chart of nothing but such bars paints no mark at all and
-    // production raises it (`rendering.py`: every mark degenerate while some
-    // measure is nonzero); beside a layer or in a facet the bars draw past the
-    // plot edge, unclipped. A ranged bar's fitted floor sits above 0 by design, and
-    // an authored pair keeps its bars (they hang past the edge, unclipped).
+    // A zoomed (`zero: false`) floor above 0 leaves the columns' zero baseline below the plot. A
+    // chart of nothing but such bars paints no mark at all and the engine raises it; beside a layer
+    // or in a facet the bars draw past the plot edge, unclipped. A ranged bar's fitted floor sits
+    // above 0 by design, and an authored pair keeps its bars (they hang past the edge, unclipped).
     if v_domain_min > 0.0 && r.y_start.is_none() && ax_y.authored_continuous_domain().is_none() {
         let bar_only = layers.is_empty() && facet.is_none();
         let nonzero = rows.iter().any(|row| row_num(row, val_field).is_some_and(|v| v != 0.0));
@@ -1071,38 +1041,28 @@ pub(crate) fn render_vertical_panel(
         None => format_tick_labels(&tick_values, ax_y, normalize, "y", fonts)?,
     };
 
-    // ── Layout geometry ────────────────────────────────────────────────────
-    // See render_horizontal: r.legend.visible already is production's final
-    // legend-vs-endpoint-labels decision — trust it, don't re-derive it.
-    // ONE exception: a normal per_series entry suppresses an otherwise-shown
-    // legend at RENDER time, not resolve time (`_suppress_series_legend`,
-    // called from `apply_chart_support_table_post_pass` only after the base
-    // spec — legend included — is already built,
-    // support_table_attachment.py:4315/1955-1959) — so `resolved.legend.
-    // visible` alone is stale here and must be re-derived, the one
-    // documented departure from "trust it". A layer forces the legend on
-    // even off a colorless single-series base — production's own
-    // `force_legend_visible` bakes `legend.visible: true` for exactly this
-    // shape (probed: `column_line_combo_review`'s base has no `color` field
-    // yet `resolved.legend.visible` is already `true`), so `!color_domain.
+    // ── Layout geometry ──────────────────────────────────────────────────── See
+    // render_horizontal: r.legend.visible already is the final legend-vs-endpoint-labels decision —
+    // trust it, don't re-derive it. ONE exception: a normal per_series entry suppresses an
+    // otherwise-shown legend at RENDER time, not resolve time — so `resolved.legend. visible`
+    // alone is stale here and must be re-derived, the one documented departure from "trust it". A
+    // layer forces the legend on even off a colorless single-series base — resolve bakes
+    // `legend.visible: true` for exactly this shape (probed: `column_line_combo_review`'s base has
+    // no `color` field yet `resolved.legend.visible` is already `true`), so `!color_domain.
     // is_empty()` alone would wrongly suppress it here.
     let legend_shown = r.legend.visible
         && (!color_domain.is_empty() || !layers.is_empty())
         && !composed_strip.is_some_and(|c| c.retires_series_legend());
     let legend_top = legend_shown && r.legend.position.edge == ::board_model::style::legend::LegendEdge::Top;
-    // A layered chart's legend is the label-scale legend
-    // (`_mixed_mark_legend_symbols`, `_overlay.py:649`), never the color-
-    // field legend `stacked_legend_entries` builds: one entry per painted
-    // series — the base's own single fill under its axis title text, then
-    // each layer's own color under its own title text — each carrying its
-    // OWN mark's symbol so a bar base and a line layer never share one
-    // glyph. `axis_title_text` mirrors production's `label or
-    // default_axis_title(y_field)` (an authored `y_label` on the base,
-    // `layer.label` on the layer, else the field's own slug).
-    // Computed whenever the base has its own color domain, layer or not:
-    // a layer over a grouped base keeps the grouped legend's OWN entries
-    // (see `legend_entries_typed` below), it does not fall back to the
-    // layer-only 2-entry shape.
+    // A layered chart's legend is the label-scale legend, never the color- field legend
+    // `stacked_legend_entries` builds: one entry per painted series — the base's own single fill
+    // under its axis title text, then each layer's own color under its own title text — each
+    // carrying its OWN mark's symbol so a bar base and a line layer never share one glyph.
+    // `axis_title_text` is `label or default_axis_title(y_field)` (an authored
+    // `y_label` on the base, `layer.label` on the layer, else the field's own slug). Computed
+    // whenever the base has its own color domain, layer or not: a layer over a grouped base keeps
+    // the grouped legend's OWN entries (see `legend_entries_typed` below), it does not fall back to
+    // the layer-only 2-entry shape.
     let legend_entries: Vec<(String, String)> = if legend_shown && !color_domain.is_empty() && r.numeric_color.is_none() {
         if is_stacked {
             // A linked legend lists its variable's options in their order, not the stack's.
@@ -1129,13 +1089,11 @@ pub(crate) fn render_vertical_panel(
     );
     // The base series is named by its field label; `y_label` titles only the axis.
     let base_legend_label = crate::common::axis_title_text(val_field, None, &r.field_labels)?;
-    // `_overlay.py`: every layer claims its color on the base's shared
-    // `color:{datum}` scale in authored order — the base's own entries (one per
-    // grouped/color-split series, or the one labeled fill of a colorless base)
-    // come first, then each unauthored layer takes the first palette color
-    // neither the board nor the scale has taken (probed:
-    // `grouped-bar-with-layer`'s reference line uses `palette[2]`, the base's
-    // 2-entry color domain's next free color).
+    // Every layer claims its color on the base's shared `color:{datum}` scale in authored order —
+    // the base's own entries (one per grouped/color-split series, or the one labeled fill of a
+    // colorless base) come first, then each unauthored layer takes the first palette color neither
+    // the board nor the scale has taken (probed: `grouped-bar-with-layer`'s reference line uses
+    // `palette[2]`, the base's 2-entry color domain's next free color).
     let numeric_base = r.numeric_color.is_some();
     let base_scale_entries: Vec<(String, String)> = if numeric_base {
         // The base paints on its own continuous scale; only the layers claim the shared one.
@@ -1214,7 +1172,7 @@ pub(crate) fn render_vertical_panel(
         ax_y.labels.padding.unwrap_or(6.0)
     };
     // Vega anchors an axis label at `sign * ((tickSize if ticks visible else
-    // 0) + labelPadding)` (`utils.py:853-860`, `measured_label_padding`), so a
+    // 0) + labelPadding)` (`measured_label_padding`), so a
     // value axis's labels and ink sit `val_tick_size` past the gutter's own
     // origin, on either side; `facet_compose` reserves the same term for the
     // ghost axis, and the dual-axis layer's own axis reads the same tick style.
@@ -1280,7 +1238,7 @@ pub(crate) fn render_vertical_panel(
     } else {
         (0.0, HashMap::new())
     };
-    // Production crowds the rail concat's pane, so the time axis resolves at its width.
+    // The engine crowds the rail concat's pane, so the time axis resolves at its width.
     let rail_span = if show_rail_v { rail_pane_w + el.label_offset } else { 0.0 };
     let time_axis_w = w - rail_span;
     // The plot a card of `card_w` leaves: the card less its padding and the value axis, before the fit settles it.
@@ -1306,8 +1264,8 @@ pub(crate) fn render_vertical_panel(
     let avail_w = w - pad_l - pad_r;
     // See render_horizontal's matching comment: stacked bars never get the
     // grouped-bar outer band padding.
-    // A color 1:1 with the category is not grouped either: production's
-    // `_is_color_1to1_with_x` suppresses the offset channel, so the band
+    // A color 1:1 with the category is not grouped either: the engine's
+    // is color 1to1 with x suppresses the offset channel, so the band
     // stays plain and each category's one bar takes its own color.
     let one_to_one = is_grouped
         && !is_stacked
@@ -1335,7 +1293,6 @@ pub(crate) fn render_vertical_panel(
                     n_series: layout_domain.len(),
                     lead,
                     width_steps: (1.0 + overlap).max(0.05),
-                    layered: !layers.is_empty(),
                     touching: r.patterns.is_active(),
                 })
             })
@@ -1417,11 +1374,9 @@ pub(crate) fn render_vertical_panel(
             }
             temporal_tilt = resolved.angle.unwrap_or(0.0);
             x_parity_separation = resolved.parity.then(|| ax_x.labels.min_gap.unwrap_or(0.0));
-            // A bucketed cadence that still does not clear flat is tilted (or
-            // parity-thinned) by production (`_temporal_layout`). The crowding
-            // width is the panel's own `chart_width * label_usable_ratio`; a
-            // tilt folds the two-row labels inline, parity thinning stays
-            // unmodeled.
+            // A bucketed cadence that still does not clear flat is tilted (or parity-thinned) by
+            // the engine. The crowding width is the panel's own `chart_width * label_usable_ratio`;
+            // a tilt folds the two-row labels inline, parity thinning stays unmodeled.
             let mut tls = resolved.labels;
             if ax_x.labels.angle.is_none()
                 && matches!(unit, LabelUnit::Calendar(_))
@@ -1430,7 +1385,7 @@ pub(crate) fn render_vertical_panel(
                     || (facet.is_some()
                         && matches!(data_tu, TimeUnit::Year | TimeUnit::YearQuarter | TimeUnit::YearMonth)))
             {
-                // Production lays the labels out at the card width less the endpoint
+                // The engine lays the labels out at the card width less the endpoint
                 // rail's span (`reserved_width`).
                 let layout_w = if show_rail_v {
                     slot_w - (rail_pane_w + r.style.endpoint_labels.label_offset)
@@ -1482,7 +1437,7 @@ pub(crate) fn render_vertical_panel(
     };
     // An authored angle wins before any type routing
     // (`resolve_axis_x_overlap`); then a date-valued axis (every value parses
-    // as a date, the temporal verdict) takes production's `_temporal_layout`,
+    // as a date, the temporal verdict) takes the temporal layout,
     // whose tilt after the cadence choice is modeled only on a facet's
     // bucketed axis or under a bottom strip (`temporal_tilt`).
     let all_dates = leading_dates(&cat_domain).len() == cat_domain.len();
@@ -1490,7 +1445,7 @@ pub(crate) fn render_vertical_panel(
         Some(angle) => angle,
         None if all_dates => temporal_tilt,
         None => {
-            // Production's tilt is picked in Python from the raw band values, before Vega runs any `labelExpr`.
+            // The tilt is picked from the raw band values, before Vega runs any `labelExpr`.
             let measured = if labels_expr.is_some() { &cat_domain } else { &cat_labels };
             category_label_layout(&ax_x.labels, measured, decision_w, r.style.label_usable_ratio, fonts, cat_font_size)?.angle
         }
@@ -1610,12 +1565,12 @@ pub(crate) fn render_vertical_panel(
     // Same split as render_horizontal: the vega_fit path runs Vega's own
     // autosize-fit algebra; the concat-compiled endpoint-label shape lays its
     // panes out the way the concat does.
-    // support_table charts run `autosize: pad` in production: the modeled
+    // support_table charts run `autosize: pad` in the engine: the modeled
     // sub-shape takes the composed arm below (plot = payload view, canvas
     // grown around the ink). `shape` names the arm once, below, after the
     // gates' own law comments.
 
-    // Composed support-table arm (production's autosize-pad shape): the plot
+    // Composed support-table arm (the engine's autosize-pad shape): the plot
     // IS the payload view verbatim, the strip floats above it at the ported
     // row offsets, and the canvas grows around the ink — title, strip, axis
     // gutters, stub labels — plus padding. Modeled on either axis side and
@@ -1626,7 +1581,7 @@ pub(crate) fn render_vertical_panel(
     // color field (`show_rail_v`'s own `el.visible` conjunct), so admitting
     // `color_field.is_some()` here only reaches a rail-disabled multi-series
     // bar — `weekly_bar_grouped`'s own per_series shape, right-axis with the
-    // legend suppressed by `has_per_series` (probed: `gs._prod_render` on the
+    // legend suppressed by `has_per_series` (probed against the recorded render of the
     // real corpus board, plot_top/plot_left/canvas match this arm's existing
     // formula verbatim once color_field is let through) — never a shape with
     // an active rail alongside it.
@@ -1640,7 +1595,7 @@ pub(crate) fn render_vertical_panel(
     let ax_off_x = ax_x.ticks.offset.unwrap_or(0.0);
     let ax_off_y = ax_y.ticks.offset.unwrap_or(0.0);
     let val_limit = ax_y.labels.max_width.unwrap_or(vega_fit::DEFAULT_VL_LABEL_LIMIT);
-    // Own-side (right) value labels are flip-aligned: production bakes the
+    // Own-side (right) value labels are flip-aligned: the engine bakes the
     // measured gutter into VL `labelPadding` — measured over the DRAWN
     // ladder (`axis.drawn_tick_values`, the baked rungs inside the domain;
     // a rung past the domain max is never drawn and never sizes the
@@ -1653,7 +1608,7 @@ pub(crate) fn render_vertical_panel(
     // labels only). The ladder is resolve's own (`common::drawn_tick_values`,
     // the baked rungs inside the baked domain), not the one this arm draws:
     // a layered bar's merged scale re-admits a niced rung Vega then draws,
-    // and a stacked arm's `stacked_domain_max` drops one, but production
+    // and a stacked arm's `stacked_domain_max` drops one, but the engine
     // sized the gutter before either happened.
     let drawn_gutter_labels: Vec<String> =
         format_tick_labels(&crate::common::drawn_tick_values(ax_y), ax_y, normalize, "y", fonts)?;
@@ -1671,27 +1626,29 @@ pub(crate) fn render_vertical_panel(
             Ok(base_label_pad + max_w.min(val_limit))
         }
     };
-    // Independent-scale facet: `ax_y.tick_values` is empty ONLY when the
-    // axis is genuinely UNBAKED — Python's `fold_panels` (`_chart_rows.py`)
-    // returns `None` ticks for `multiples.scale: "independent"`; a plain or
-    // shared-scale bar always bakes `tick_values` at compile time
-    // (`_resolve_cartesian_ticks`), so this gate reaches the independent-
-    // scale facet's own unbaked case, AND a single-chart unbaked right-axis
-    // bar whenever `ax_y.ticks.count` is `None` (matches production: both
-    // are the same "no baked ladder" condition, not an independent-scale-
-    // only path). Production's own `measure_axis_to_vl` (`vl_field_maps.
-    // py:298-401`) runs ONCE per chart, over the WHOLE dataset (`data`) —
-    // never re-run per panel, even though a facet's own per-panel SCALE
-    // may be independent — so its `estimated_quantitative_tick_labels`
-    // cover-ladder gutter (`_measured_label_padding.py:219-267`) is the
-    // SAME reserve every panel shares, sized off EVERY row's own value
-    // across every panel, not this panel's own smaller/larger subset — the
-    // real law behind `fixtures/multiples/05-independent-scale`'s own
-    // identical tick-label anchor x on both rows despite wildly different
-    // domains (East maxes at 2,400; West at 210,000). Candidate generation
-    // and measuring both live in `common::estimated_tick_label_gutter`,
-    // shared with `line.rs`'s own ladder-less axis.
+    // Independent-scale facet: `ax_y.tick_values` is empty ONLY when the axis is genuinely UNBAKED
+    // — Python's `fold_panels` returns `None` ticks for `multiples.scale: "independent"`; a plain
+    // or shared-scale bar always bakes `tick_values` at compile time, so this gate reaches the
+    // independent- scale facet's own unbaked case, AND a single-chart unbaked right-axis bar
+    // whenever `ax_y.ticks.count` is `None` (both are the same "no baked
+    // ladder" condition, not an independent-scale- only path). The engine's own
+    // `measure_axis_to_vl` (`vl_field_maps. py:298-401`) runs ONCE per chart, over the WHOLE
+    // dataset (`data`) — never re-run per panel, even though a facet's own per-panel SCALE may be
+    // independent — so its `estimated_quantitative_tick_labels` cover-ladder gutter is the SAME
+    // reserve every panel shares, sized off EVERY row's own value across every panel, not this
+    // panel's own smaller/larger subset — the real law behind
+    // `fixtures/multiples/05-independent-scale`'s own identical tick-label anchor x on both rows
+    // despite wildly different domains (East maxes at 2,400; West at 210,000). Candidate generation
+    // and measuring both live in `common::estimated_tick_label_gutter`, shared with `line.rs`'s own
+    // ladder-less axis.
     let estimated_val_gutter = || -> Result<f64, String> {
+        // A share axis is estimated over its quartile labels ("100%" the widest), not the raw values in their own format.
+        if normalize {
+            let measure_family = measure::stand_in_family(val_family);
+            let quartiles = format_tick_labels(&crate::families::bar::NORMALIZE_QUARTILE_TICKS, ax_y, normalize, "y", fonts)?;
+            let widest = quartiles.iter().try_fold(0.0_f64, |acc, label| fonts.measure(label, measure_family, val_font_size).map(|w| acc.max(w)))?;
+            return Ok(widest.min(val_limit) + crate::common::VALUE_AXIS_BREATHING_ROOM);
+        }
         let raw_max =
             payload.rows.iter().filter_map(|row| row_num(row, val_field)).fold(f64::NEG_INFINITY, f64::max);
         let raw_min =
@@ -1731,20 +1688,15 @@ pub(crate) fn render_vertical_panel(
     let legend_labels = limited_labels(&legend_entries_typed, numeric_legends.unlisted_line, &legend_title, &r.legend, fonts, legend_room(&r.legend, legend_span))?;
     let series_keys = crate::selected::series_keys(&legend_entries_typed, &bar_link_keys(r, &color_domain, &wide_labels));
     let legend_entries_typed = crate::selected::legend(&r.selection, r.legend_view.as_ref(), with_drawn_labels(&legend_entries_typed, &legend_labels), &series_keys);
-    // Dual axis: the layer's own INDEPENDENT y scale — probed law
-    // (docs/laws-layers.md "Dual axis"). Zero union then
-    // `d3_nice(_, _, 10)` (d3's own default nice count — NOT the axis's
-    // displayed tickCount) from the layer's OWN values only, never unioned
-    // with the base's; its ladder is `d3_ticks(0, niced_max, tickCount)`
-    // with the BASE's own `axis_y.ticks.count` (`_overlay.py:1059` — the
-    // layer inherits it when it authors none); its tick label font/format
-    // and gutter formula are the SAME ones the base's own right-side axis
-    // already uses (`axis_to_vl(axis_y)` builds the layer's fresh axis dict
-    // from the base chart's style, not the layer's own — which the
-    // resolved payload only carries authored overrides on). None of this
-    // depends on the negotiated plot size, so it is computed once, not
-    // re-derived inside the fit closure the way the base's own unbaked
-    // ladder is.
+    // Dual axis: the layer's own INDEPENDENT y scale — probed law (docs/laws-layers.md "Dual
+    // axis"). Zero union then `d3_nice(_, _, 10)` (d3's own default nice count — NOT the axis's
+    // displayed tickCount) from the layer's OWN values only, never unioned with the base's; its
+    // ladder is `d3_ticks(0, niced_max, tickCount)` with the BASE's own `axis_y.ticks.count`; its
+    // tick label font/format and gutter formula are the SAME ones the base's own right-side axis
+    // already uses (`axis_to_vl(axis_y)` builds the layer's fresh axis dict from the base chart's
+    // style, not the layer's own — which the resolved payload only carries authored overrides on).
+    // None of this depends on the negotiated plot size, so it is computed once, not re-derived
+    // inside the fit closure the way the base's own unbaked ladder is.
     let (scaled, layer_zero_rules) =
         y_sides.as_ref().map_or_else(Default::default, |sides| sides.scaled(layers, &layer_rows, cat_field, ax_y));
     // A bar layer's span per row: rows sharing a category stack in row order
@@ -1929,30 +1881,24 @@ pub(crate) fn render_vertical_panel(
         None => value_extent,
     };
 
-    // Zero-rule presence/width — shared by the fit branch's ink closure and
-    // the composed branch's own left/right ink (a rule's bounds expand by
-    // its FULL stroke width — the established boundStroke model).
-    // `independent_scale`: production's `BaselineFeature.apply` returns
-    // early for a chart under an independent multiples scale
-    // (`render/chart/features/baseline.py:318-321`, `multiples_scale_
-    // independent(chart)`) — the zero/unity verdict is computed ONCE off
-    // the pooled union of every panel's own rows, which would be wrong for
-    // a panel with its own domain, so the feature skips the whole chart
-    // rather than paint a rule from the wrong pool. No zero or threshold
-    // rule layer exists on an independent-scale panel at all.
-    // The unity verdict reads the pooled column (`_apply_unity`), never one panel's slice.
-    // A right-pinned layer likewise skips the feature (`resolve.scale.y ==
-    // "independent"`): `_overlay.py` re-adds the zero rule alone.
+    // Zero-rule presence/width — shared by the fit branch's ink closure and the composed branch's
+    // own left/right ink (a rule's bounds expand by its FULL stroke width — the established
+    // boundStroke model). `independent_scale`: the baseline returns early for a chart under an
+    // independent multiples scale — the zero/unity verdict is computed ONCE off the pooled union of
+    // every panel's own rows, which would be wrong for a panel with its own domain, so the feature
+    // skips the whole chart rather than paint a rule from the wrong pool. No zero or threshold rule
+    // layer exists on an independent-scale panel at all. The unity verdict reads the pooled column,
+    // never one panel's slice. A right-pinned layer likewise skips the feature (`resolve.scale.y ==
+    // "independent"`): the zero rule alone is re-added.
     let rules = if independent_scale {
         None
     } else {
         baseline_rules(ax_y, r.y_start.is_some(), unity_rule(&r, chart_rows) && !independent_y, !chart_rows.is_empty())
     };
 
-    // ── Endpoint-label rail (production's `right_pane` hconcat for a
-    //    vertical stacked bar with a series color — the same concat the
-    //    line/area rail port models; `endpoint_rail_layout`,
-    //    emitters/_endpoint_rail.py). Production resolves the value axis
+    // ── Endpoint-label rail (the `right_pane` hconcat for a vertical
+    //    stacked bar with a series color — the same concat the line/area
+    //    rail models; `endpoint_rail_layout`). The value axis resolves
     //    LEFT when the rail claims the right side.
     // Resolve raises this upstream; the rail arm reserves no gutter for a pinned layer's axis.
     if show_rail_v && independent_y {
@@ -1982,19 +1928,17 @@ pub(crate) fn render_vertical_panel(
         return Err("bar: a default-aligned right value axis is modeled on the fit arm only".into());
     }
 
-    // Production's `apply_title_overflow_to_spec` wraps a title or subtitle
+    // The title-overflow pass wraps a title or subtitle
     // wider than its own basis onto two measured lines, and Vega's title
     // group grows by `fontSize + 2` per extra line. Both Vega arms reserve
     // and draw that block; the composed and legacy arms keep `plain_title_node`'s
     // single unwrapped row.
     //
-    // The basis is the padded card on the fit arm, but NOT on the rail
-    // concat: production re-runs the whole pass there from the raw strings
-    // after `_correct_concat_overshoot`, against pane 0's own footprint
-    // (`converters/chart.py`: `target_width − pane1_width − spacing − pad_l
-    // − pad_r`) — the title spans the pane's gutter + plot, not the card.
-    // Family-agnostic in production: the re-run keys on `"hconcat" in spec`,
-    // which bar's `right_pane` rail compiles to exactly as line's does.
+    // The basis is the padded card on the fit arm, but NOT on the rail concat: the engine re-runs
+    // the whole pass there from the raw strings after correct concat overshoot, against pane 0's
+    // own footprint — the title spans the pane's gutter + plot, not the card. Family-agnostic in
+    // the re-run keys on `"hconcat" in spec`, which bar's `right_pane` rail compiles to
+    // exactly as line's does.
     let title_wrap_w =
         if shape == Shape::RailConcat { avail_w - rail_span } else { avail_w };
     let title = FrameTitle::new(
@@ -2023,13 +1967,13 @@ pub(crate) fn render_vertical_panel(
     };
     let title_fs = title.font_size;
     let mut rail_anchors: Vec<(String, f64)> = Vec::new();
-    // The cascade's packing bounds — production's raw stacked extent, not
+    // The cascade's packing bounds — the engine's raw stacked extent, not
     // the rendered domain (see `tallest_total`). Set by the rail arm.
     let mut rail_cascade_max: f64 = 0.0;
     let mut rail_cascade_min: f64 = 0.0;
 
     // Vega's parity overlap on the value labels (`labelSeparation` is the
-    // theme's min_gap; production forwards none when unset, Vega's 0).
+    // theme's min_gap; the engine forwards none when unset, Vega's 0).
     let val_separation = ax_y.labels.min_gap.unwrap_or(0.0);
     // Every stack segment's and grouped bar's span: what each bar is drawn
     // from and each value label anchors to.
@@ -2122,7 +2066,7 @@ pub(crate) fn render_vertical_panel(
     if let Some(max) = off_chart_max {
         OffChart::mute(max, &mut label_layers);
     }
-    // Vega-Lite refuses an `xOffset` over a continuous x: production's own grouped bar under a strip crashes there.
+    // Vega-Lite refuses an `xOffset` over a continuous x: a grouped bar under a strip crashes there.
     if time.as_ref().is_some_and(|t| !t.is_discrete()) && is_grouped && !is_stacked && r.support_table.is_some() {
         return Err(Diagnostic::new(&codes::ERR_BAR_GROUPED_TIME_SUPPORT_TABLE, [("chart_id", json!(r.id))]).into());
     }
@@ -2258,7 +2202,7 @@ pub(crate) fn render_vertical_panel(
         let carries: Vec<bool> = cat_domain.iter().map(|cat| rows.iter().any(|row| row_str(row, cat_field) == *cat)).collect();
         Ok(Some(support_table::keep_carrying(labeled, &carries)))
     };
-    // Production's autosize-pad support_table shape: the cells and stubs are
+    // The engine's autosize-pad support_table shape: the cells and stubs are
     // ink like any other mark, measured once at the payload's own width, a
     // pad layout never renegotiates the plot, so their x positions are final.
     // The composed arm's plot is the payload view verbatim, so a max thickness sets the width its strip is built at.
@@ -2275,15 +2219,13 @@ pub(crate) fn render_vertical_panel(
             let strip_h = support_table::strip_height(strip_style, n_rows);
             let band = BandScale::new(cat_domain.clone(), 0.0, strip_w, band_pi, band_po);
             let columns = strip_columns(&band, &cat_domain, time.as_ref().zip(time_axis.as_ref()), strip_period_centers.as_deref(), strip_w, fonts)?;
-            // Single-series band x (the gate) is production's `sort: null`
-            // data-order anchor; a temporal-detected domain is its ascending
-            // anchor; a sorted category x anchors on the first carrying cell of
-            // its pinned domain (`_pinned_domain_anchor`), which is the band
-            // order painted here, either way the strip anchors on the first
-            // carrying cell. Only an unpinnable sort (a `::date` category,
-            // `_is_json_scalar_domain`) stays `nowhere` in production; this arm
-            // does not model it. The per-entry provenance refusal, raw d3
-            // literals never anchor, lives in `build_rows_composed`.
+            // Single-series band x (the gate) is the engine's `sort: null` data-order anchor; a
+            // temporal-detected domain is its ascending anchor; a sorted category x anchors on the
+            // first carrying cell of its pinned domain, which is the band order painted here,
+            // either way the strip anchors on the first carrying cell. Only an unpinnable sort (a
+            // `::date` category) stays `nowhere` in the engine; this arm does not model it. The
+            // per-entry provenance refusal, raw d3 literals never anchor, lives in
+            // `build_rows_composed`.
             let strip_ordered = detected_data_tu.is_some() || time.is_some();
             let composed = support_table::build_rows_composed(
                 cfg,
@@ -2412,13 +2354,13 @@ pub(crate) fn render_vertical_panel(
         }
     };
     let plot = if shape == Shape::RailConcat {
-        // Single-pass port of production's probe-shrink concat layout,
+        // Single-pass probe-shrink concat layout,
         // mirroring line.rs's rail arm: pane0 gives up the chrome the probe
         // measures (padding + left-axis extent + unclipped right ink +
         // hconcat spacing + label pane); both panes give up the vertical
         // chrome (title/subtitle band + x-axis band); sums ceil'd the way
         // the probe's integer scenegraph dimensions are. Cadence re-derives
-        // against the rail-reduced width (production feeds
+        // against the rail-reduced width (the engine feeds
         // `box.width − resolve_endpoint_rail_span(...)` into the crowding
         // pass).
         let spacing = el.label_offset;
@@ -2440,7 +2382,7 @@ pub(crate) fn render_vertical_panel(
                     fonts,
                     cat_font_size,
                 )?;
-                // Production crowds the rail's pane, not the card: the tilt and
+                // The engine crowds the rail's pane, not the card: the tilt and
                 // parity the narrower width asks for are the ones drawn.
                 if let (None, Some(angle), true) = (ax_x.labels.angle, resolved.angle, band_intervals.is_none()) {
                     cat_angle = vega_fit::normalize_angle(angle);
@@ -2499,14 +2441,11 @@ pub(crate) fn render_vertical_panel(
                     Some((rows, strip_h, ink_ext))
                 }
             };
-        // Ports production's closed form (`support_table_attachment.py:4425`):
-        // the strip floats the title via a closed-form font-size correction,
-        // not `strip_h`
-        // — the strip's own ink extent (`ink_ext` below) already grows the
-        // view-bounds top margin under autosize:pad, same as the composed
-        // (non-concat) arm's own
-        // `plot_top` term.
-        // A bottom strip leaves the title where an unstripped pad chart has it.
+        // Closed form: the strip floats the title via a closed-form font-size
+        // correction, not `strip_h` — the strip's own ink extent (`ink_ext` below) already grows
+        // the view-bounds top margin under autosize:pad, same as the composed (non-concat) arm's
+        // own `plot_top` term. A bottom strip leaves the title where an unstripped pad chart has
+        // it.
         let rail_bottom_strip = rail_strip_rows.is_some()
             && r.effective_support_table_style.as_ref().is_some_and(|st| st.position == "bottom");
         let strip_title_offset: Option<f64> = rail_strip_rows.as_ref().filter(|_| !rail_bottom_strip).map(|_| {
@@ -2573,17 +2512,14 @@ pub(crate) fn render_vertical_panel(
         };
         // The ink above pane 0's plot: the x axis band over a top axis.
         let above = |top_ink: f64| top_ink.max(x_band_above);
-        // Only the block's vertical stack reaches this arm's chrome. UNPORTED
-        // GAP, not a law: Vega's gridLayout unions the title's ink into
-        // pane 0's bound and ceils the pane's own bound before adding
-        // `spacing` (line.rs's `pane0_x2`; AGENTS.md's rail paragraph), so
-        // this arm's title-free chrome and its `round(plot_w + right_ink +
-        // spacing)` below are both a pixel adrift wherever a bar rail's
-        // title outruns its mark reach. No swept bar case does.
-        // support_table (S3): the strip floats the title via
-        // `strip_title_offset`, porting production's closed-form correction
-        // (`support_table_attachment.py:4425`), same as the composed
-        // (non-concat) arm's own `plot_top` term.
+        // Only the block's vertical stack reaches this arm's chrome. UNPORTED GAP, not a law:
+        // Vega's gridLayout unions the title's ink into pane 0's bound and ceils the pane's own
+        // bound before adding `spacing` (line.rs's `pane0_x2`; AGENTS.md's rail paragraph), so this
+        // arm's title-free chrome and its `round(plot_w + right_ink + spacing)` below are both a
+        // pixel adrift wherever a bar rail's title outruns its mark reach. No swept bar case does.
+        // support_table (S3): the strip floats the title via `strip_title_offset`, porting
+        // the closed-form correction, same as the composed (non-concat) arm's own
+        // `plot_top` term.
         let title_stack = title
             .ink()
             .map(|ti| ti.ink_h + strip_title_offset.unwrap_or(ti.offset) - ti.dy_quirk)
@@ -2721,8 +2657,8 @@ pub(crate) fn render_vertical_panel(
             x_clear.set(clear);
             (x_band + clear).max(legend_y_reach(ph).1).max(label_ink_of(ph).y2 - ph)
         };
-        // `_correct_concat_overshoot`: a pane the chrome would shrink to nothing
-        // keeps its declared height, and the canvas grows to hold the chrome.
+        // A pane the chrome would shrink to nothing keeps its declared height, and the canvas grows
+        // to hold the chrome.
         let plot_h_of = |tick_values: &[f64]| -> f64 {
             if rail_strip_rows.is_some() {
                 h
@@ -2773,7 +2709,7 @@ pub(crate) fn render_vertical_panel(
         let mut y_extent = y_extent_ink.ceil();
         // support_table (S6, the left-hang half): the stub label is pane-0
         // ink on the LEFT too — it sits at `-val_pad` (S4), growing further
-        // left by its own (already `_LABEL_STUB_LIMIT_PX`-capped) shaped
+        // left by its own (already `LABEL_STUB_LIMIT_PX`-capped) shaped
         // width — so a stub wider than the axis-only gutter widens
         // `y_extent` itself, exactly the way the strip's right-reaching
         // cells widen `right_ink` above. `region_bar_grouped`'s "Top cat"
@@ -2783,7 +2719,7 @@ pub(crate) fn render_vertical_panel(
             y_extent = y_extent.max(stub_reach.ceil());
         }
         // Two-pass port of Vega's `gridLayout` (the bundled vega-view-
-        // transforms source; `line.rs`'s own `_correct_concat_overshoot`
+        // transforms source; `line.rs`'s own correct concat overshoot
         // carries the identical structure, copied here rather than
         // invented a third time): pane 0's own bound is CEIL'D on its own,
         // `spacing` added raw, never `round(plot_w + right_ink + spacing)`
@@ -2833,8 +2769,7 @@ pub(crate) fn render_vertical_panel(
             (pad_l + pad_r + y_extent + rail_offset_uncorrected + rail_pane_w).ceil();
         let natural_plot_w = 2.0 * w - canvas_w_uncorrected;
         let plot_w = capped_extent(natural_plot_w, plot_h);
-        // `_correct_concat_overshoot`: a pane the width overshoot leaves with no
-        // width is a bug signal, never a clamp.
+        // A pane the width overshoot leaves with no width is a bug signal, never a clamp.
         if natural_plot_w <= 0.0 {
             return Err(::layout::plot::rail::overshoot_error(natural_plot_w, canvas_w_uncorrected, w));
         }
@@ -2894,7 +2829,7 @@ pub(crate) fn render_vertical_panel(
             };
             let canvas_h = pad_t + top_margin + plot_h + bottom_margin + pad_b;
             // The strip is fitted once, at the pane it paints in, the FINAL (corrected)
-            // plot_w: production re-renders at the shrunk pane width, and the probe
+            // plot_w: the engine re-renders at the shrunk pane width, and the probe
             // above only sized the gutter. A strip that does not fit hides whole.
             let cfg = rail_strip_cfg.expect("rail_strip_rows implies its config");
             let strip_style = r
@@ -3021,18 +2956,15 @@ pub(crate) fn render_vertical_panel(
         // loop's iterations, and a stale call's overhang must not survive
         // into the next one's measurement.
         let top_overhang = std::cell::Cell::new(0.0_f64);
-        // A facet panel (`suppress_x_axis`) compiles under real Vega's
-        // `autosize: pad`: the plot rect is the composer's own declared
-        // `w`×`h` (`panel_w`×`child_height`) verbatim, and axis ink overflows
-        // outward, growing the panel's own ink past `h` — never the `fit`
-        // shrink the single-chart wrapper uses to keep ink inside a fixed
-        // card. Same `ink` closure either way (`vega_fit::pad_plot`'s doc
-        // comment): only which law resolves the margins differs.
-        // A top strip floats the title by the theme's own offset (never VL's
-        // 10.0 default) plus production's closed-form font-size correction
-        // (`support_table_attachment.py:4951-4962`); the strip's own ink
-        // extent clears separately, so the offset never carries `strip_h`. A
-        // bottom strip leaves the title as an unstripped pad chart has it.
+        // A facet panel (`suppress_x_axis`) compiles under real Vega's `autosize: pad`: the plot
+        // rect is the composer's own declared `w`×`h` (`panel_w`×`child_height`) verbatim, and axis
+        // ink overflows outward, growing the panel's own ink past `h` — never the `fit` shrink the
+        // single-chart wrapper uses to keep ink inside a fixed card. Same `ink` closure either way
+        // (`vega_fit::pad_plot`'s doc comment): only which law resolves the margins differs. A top
+        // strip floats the title by the theme's own offset (never VL's 10.0 default) plus
+        // the engine's closed-form font-size correction; the strip's own ink extent clears
+        // separately, so the offset never carries `strip_h`. A bottom strip leaves the title as an
+        // unstripped pad chart has it.
         let composed_title = composed.as_ref().and_then(|(_, _, strip_style)| {
             if strip_style.position == "bottom" {
                 return title.ink().cloned();
@@ -3612,8 +3544,7 @@ pub(crate) fn render_vertical_panel(
         if let Some(e) = fit_err.take() {
             return Err(e.into());
         }
-        // A layer's stroked marks keep a collapsed plot from reading as blank
-        // (`mark_extents.py`: a flat line still has a stroke), so it draws flat.
+        // A layer's stroked marks keep a collapsed plot from reading as blank, so it draws flat.
         let stroked_layer_marks = !line_layers.is_empty() || !scatter_layers.is_empty();
         ::layout::plot::bars::collapsed_bars(false, (m.plot_w, m.plot_h), stroked_layer_marks, (payload.chart_id()?, payload.width), rows.len(), rows.iter().any(|row| row_num(row, val_field).is_some_and(|v| v != 0.0)))?;
         // Autosize-pad: the canvas is the padded plot plus the ink that
@@ -3747,7 +3678,7 @@ pub(crate) fn render_vertical_panel(
         Ok((if aligns_to_card_plot { dx - centering } else { dx }, dy))
     };
     // A `position: top` strip splices at the plot's own top — below a
-    // `legend.position: top` legend, not above it (production anchors the
+    // `legend.position: top` legend, not above it (the engine anchors the
     // strip band to the plot, never between the title and the legend).
 
     let linear = Continuous::linear([v_domain_min, linear_domain_max], [plot_h, 0.0]);
@@ -4019,7 +3950,7 @@ pub(crate) fn render_vertical_panel(
     }
 
     // Dual axis: each layer's own independent scale draws its OWN grid —
-    // production's compiled scenegraph carries one `role-axis-grid` group per
+    // the engine's compiled scenegraph carries one `role-axis-grid` group per
     // axis (probed: `layered-charts_0`'s reference), all painted BEFORE any
     // mark, same as the base's. Same theme grid style (color/width — the
     // layer's `axis_y.grid` is unauthored on every probed row, inheriting the
@@ -4082,9 +4013,8 @@ pub(crate) fn render_vertical_panel(
     // What the bar loops below add to each row's label: its description and
     // inherited fill.
     let mut label_decors = LabelDecors::new();
-    // Layers over a ranged bar share its rows, so bar and layers all carry the
-    // one combined block (`_span_values`); a layer with its own query leaves
-    // the bar its own span label and the layer none.
+    // Layers over a ranged bar share its rows, so bar and layers all carry the one combined block;
+    // a layer with its own query leaves the bar its own span label and the layer none.
     let shares_rows = |query: &Option<String>| query.is_none() || *query == r.query_name;
     let layers_share_rows = !layers.is_empty() && layers.iter().all(|l| shares_rows(&l.query_name().map(str::to_string)));
     let span_block = match &ranged {
@@ -4115,9 +4045,8 @@ pub(crate) fn render_vertical_panel(
         }
         _ => None,
     };
-    // An ink wick has no color of its own; the series row is borrowed from
-    // the body layer's color split, keyed to that layer's paint
-    // (`_layer_series`).
+    // An ink wick has no color of its own; the series row is borrowed from the body layer's color
+    // split, keyed to that layer's paint.
     let layer_series = if color_field.is_none() && span_block.is_some() {
         layer_series_swatches(layers.iter().zip(&layer_rows).zip(&claims).map(|((layer, rows), claim)| (layer, *rows, claim)), &layer_scale, cat_field)
     } else {
@@ -4277,7 +4206,7 @@ pub(crate) fn render_vertical_panel(
     } else if is_grouped {
         // 1:1 color: one full-band bar per category (`one_to_one`) at the
         // theme's band_width. Otherwise `width: {band: 1 + f}` from
-        // production's overlap fraction (an overlapping band > 1 overflows
+        // the engine's overlap fraction (an overlapping band > 1 overflows
         // the sub-band), offset by `(1 − band)/2` of the CATEGORY scale's
         // bandwidth — Vega-Lite's band offset reads the outer scale.
 
@@ -4444,27 +4373,21 @@ pub(crate) fn render_vertical_panel(
         plot.extend(off.labels(val_corners.above, r, payload.board_style.as_ref(), fonts)?);
     }
 
-    // An overlay layer paints on the base's own `band` x scale but its OWN
-    // y scale (`scale` param): the base's `linear` for a shared-scale
-    // layer, or the layer's own independent `layer_linear` for a dual-axis
-    // one. Halo is always suppressed for an overlay line layer
-    // (`suppress_halo=True`, `_layers.py`) — a layer over a DIFFERENT base
-    // series must not paint a knockout mask over it.
-    // Production gives this layer no `x`/`xOffset`/`data` override of its
-    // own (`_overlay.py`'s shared-scale template), so Vega draws it
-    // straight through every ROW in order — never deduplicated to one
-    // point per category. On a single-series base that's the same thing
-    // (one row per category); on a grouped base it draws a coincident pair
-    // per category (both sub-series rows carry the same layer value at the
-    // outer band's own center, probed: `grouped-bar-with-layer`'s compiled
-    // `layer[1]` has no `data` key at all). `rows` is the base's own rows
-    // for a same-query layer, its own dataset for a cross-query one, and
-    // one color value's own subset for a color-grouped layer.
-    // The layer's own description of a datum (`_layer_tooltip_description`):
-    // the base's header, the layer's name as the series row (prefixed onto the
-    // color value when the layer splits by color), and one value row under that
-    // name in the layer's own tooltip format.
-    // A layer's x as the bars' own hover heads it (`bar_datum_aria`): a date through the x's header law.
+    // An overlay layer paints on the base's own `band` x scale but its OWN y scale (`scale` param):
+    // the base's `linear` for a shared-scale layer, or the layer's own independent `layer_linear`
+    // for a dual-axis one. Halo is always suppressed for an overlay line layer — a layer over a
+    // DIFFERENT base series must not paint a knockout mask over it. The engine gives this layer no
+    // `x`/`xOffset`/`data` override of its own, so Vega draws it straight through every ROW in
+    // order — never deduplicated to one point per category. On a single-series base that's the same
+    // thing (one row per category); on a grouped base it draws a coincident pair per category (both
+    // sub-series rows carry the same layer value at the outer band's own center, probed:
+    // `grouped-bar-with-layer`'s compiled `layer[1]` has no `data` key at all). `rows` is the
+    // base's own rows for a same-query layer, its own dataset for a cross-query one, and one color
+    // value's own subset for a color-grouped layer. The layer's own description of a datum: the
+    // base's header, the layer's name as the series row (prefixed onto the color value when the
+    // layer splits by color), and one value row under that name in the layer's own tooltip format.
+    // A layer's x as the bars' own hover heads it (`bar_datum_aria`): a date through the x's header
+    // law.
     let x_hover = |cat: String| -> Result<String, String> {
         let cat = header_date(cat);
         crate::contract::tooltip_header_text(&cat, x_axis.date(&cat), tooltip_tu, x_is_standard_date, grain_header_format)
@@ -4571,27 +4494,22 @@ under,
         }
     };
 
-    // A bar-type layer paints its own bars on the SAME band scale (the
-    // union domain built above), at its own palette slot — `emit_bar_layer`
-    // (`_overlay.py`), reusing the base's own single-series bar formula
-    // (`x_is_banded` width/pad law is identical; `_fix_bar_band_width`
-    // rewrites the degraded `{"band": f}` shorthand to an explicit
-    // `bandwidth('x')` expression under a layered spec, the SAME numeric
-    // result this port's own band-width formula already computes) since
-    // `validate_bar_layer` refuses a grouped/color-split base — no xOffset
-    // scale exists for this shape.
-    // A `type: "bar"` layer sharing the base's own `color` field over a
-    // `stack: "zero"` base paints its own fresh stacked segments — see
-    // `validate_bar_layer_over_stacked_base`'s doc comment. Same band
-    // position as the base (SAME `cat_domain`/`band`), same shared palette
-    // (`series_color` against the base's own `palette_domain`/
-    // `category_scale`, never a new slot), so a category the layer has no
-    // rows for draws nothing (a series with no entry in `layer_data_map`
-    // is skipped, an authored zero is drawn). Painted at the layer's OWN `bar_mark` (band width,
-    // border, corner radius) — `emit_bar_layer` (`_overlay.py`) is called
-    // with `bar_mark=layer.bar_mark`, never the base's — and its own value
-    // labels, when authored, same as any other bar-type layer.
-    // Each bar layer paints the color it claimed on the shared scale beside the legend.
+    // A bar-type layer paints its own bars on the SAME band scale (the union domain built above),
+    // at its own palette slot — `emit_bar_layer`, reusing the base's own single-series bar formula
+    // (`x_is_banded` width/pad law is identical; fix bar band width rewrites the degraded
+    // `{"band": f}` shorthand to an explicit `bandwidth('x')` expression under a layered spec, the
+    // SAME numeric result this port's own band-width formula already computes) since
+    // `validate_bar_layer` refuses a grouped/color-split base — no xOffset scale exists for this
+    // shape. A `type: "bar"` layer sharing the base's own `color` field over a `stack: "zero"` base
+    // paints its own fresh stacked segments — see `validate_bar_layer_over_stacked_base`'s doc
+    // comment. Same band position as the base (SAME `cat_domain`/`band`), same shared palette
+    // (`series_color` against the base's own `palette_domain`/ `category_scale`, never a new slot),
+    // so a category the layer has no rows for draws nothing (a series with no entry in
+    // `layer_data_map` is skipped, an authored zero is drawn). Painted at the layer's OWN
+    // `bar_mark` (band width, border, corner radius) — `emit_bar_layer` is called with
+    // `bar_mark=layer.bar_mark`, never the base's — and its own value labels, when authored, same
+    // as any other bar-type layer. Each bar layer paints the color it claimed on the shared scale
+    // beside the legend.
     let bar_layer_aria = |bl: &OverlayBarLayer,
                           row: &serde_json::Map<String, Value>,
                           val: f64,
@@ -4605,12 +4523,10 @@ under,
         let color_value = bl.color.as_deref().filter(|_| color_promoted).map(|cf| layer_color_text(row, cf));
         describe_layer(&bl.axis_y, bl.x.as_deref().unwrap_or(cat_field), &name, color_value.as_deref(), row, val)
     };
-    // A bar layer's OWN value labels (`_build_layer_label_specs` →
-    // `_build_bar_text_layer`): every bar-type layer alike, `is_stacked=False`
-    // ("An overlay bar layer never stacks"), so a label sits at the plain
-    // per-row value position, never a stack's cumulative midpoint. A value
-    // label is a text mark under Vega-Lite's own description: its x, then the
-    // layer's measure at its raw value.
+    // A bar layer's OWN value labels: every bar-type layer alike, `is_stacked=False` ("An overlay
+    // bar layer never stacks"), so a label sits at the plain per-row value position, never a
+    // stack's cumulative midpoint. A value label is a text mark under Vega-Lite's own description:
+    // its x, then the layer's measure at its raw value.
     let paint_layer_labels = |(layer, bl): (usize, &OverlayBarLayer),
                               bl_x: &str,
                               bar_layer_rows: &[serde_json::Map<String, Value>],
@@ -4754,9 +4670,8 @@ under,
             let spans = LayerStack::new(bar_layer_rows, bl_x, layer_color_field, &bl.y, &series_from_baseline)
                 .of_rows(bar_layer_rows);
             let bar_layer_promoted = layer_color_promoted(bar_layer_rows, layer_color_field);
-            // The layer's own mark style, not the base's — `emit_bar_layer`
-            // (`_overlay.py`) is called with `bar_mark=layer.bar_mark`, its
-            // OWN `band_width`/`border`, never the base's.
+            // The layer's own mark style, not the base's — `emit_bar_layer` is called with
+            // `bar_mark=layer.bar_mark`, its OWN `band_width`/`border`, never the base's.
             let bl_corner_r = layer_radius(bl);
             let bl_stroke_color = bl.bar_mark.border.color.as_deref().unwrap_or("none");
             let bl_stroke_w = bl.bar_mark.border.width.unwrap_or(0.0);
@@ -4820,9 +4735,8 @@ under,
                 bars.extend(bar_passes(layer_mark(1 + bar_layer_at[bl_index], bl, row, index), false, col_x, bar_top, mark_w, bar_h, bl_fill, None, bl.bar_mark.opacity, bl_stroke_color, bl_stroke_w, bl_corner_r, Rounded::by_sign(val), true, None, aria.as_deref(), crate::href::anchor_for(bl_link, &href))?);
             }
             out.extend(knock(bars));
-            // The layer's OWN value labels (`_build_layer_label_specs` →
-            // `_build_bar_text_layer`) paint right after its own bars, before
-            // the zero rule — the base's own labels paint last (see below).
+            // The layer's OWN value labels paint right after its own bars, before the zero rule —
+            // the base's own labels paint last (see below).
             let under = ::layout::plot::annotation::DataMark::plot_marks(out);
             out.extend(paint_layer_labels((bar_layer_at[bl_index], bl), bl_x, bar_layer_rows, linear, &|cat| bar_extent(band.position(cat).expect("a labeled category is on the band scale"), cat).1, &under, &::layout::plot::placement::strikes(out, r.canvas.as_str())?)?);
         }
@@ -4858,7 +4772,7 @@ under,
                     let cat = row_str(row, sl.x.as_deref().unwrap_or(cat_field));
                     return span_block.as_ref().map(|_| block_aria(row, layer_series.get(&cat).map(String::as_str), false)).transpose().map(Option::flatten);
                 }
-                // A right-pinned layer owns its measure: `_layer_tooltip_description`
+                // A right-pinned layer owns its measure: layer tooltip description
                 // names the layer and formats it in its own axis' tooltip format.
                 // Beside a base on another measure it names its own.
                 let name = crate::common::axis_title_text(&sl.y, sl.label.as_deref(), &r.field_labels)?;
@@ -4894,16 +4808,12 @@ under,
         .map_err(|e| format!("bar: {e}"))
     };
 
-    // Shared-scale paint order: base bar, then every layer in authored order,
-    // then the zero rule LAST — production's own `[base_spec, *layer_specs]`
-    // list, one entry per authored `chart.layers` item, base first
-    // (`_overlay.py:914`). The rule sits last because production appends it as
-    // an ordinary top-level sibling AFTER every data layer once a second layer
-    // exists (`_overlay.py`'s own dual-axis comment: nesting the rule inside
-    // layer 0 is needed only under `resolve.scale.y: independent`, to avoid a
-    // degenerate [0,0] scale — a shared scale has no such risk, so the rule is
-    // free to sit wherever authored-layer order plus "reference line always on
-    // top" puts it: last).
+    // Shared-scale paint order: base bar, then every layer in authored order, then the zero rule
+    // LAST — one entry per authored `chart.layers` item, base first. The rule sits last because it
+    // is an ordinary top-level sibling AFTER every data layer once a second layer exists (nesting
+    // the rule inside layer 0 is needed only under `resolve.scale.y: independent`, to avoid a
+    // degenerate [0,0] scale — a shared scale has no such risk, so the rule is free to sit wherever
+    // authored-layer order plus "reference line always on top" puts it: last).
     let mut within_kind = [0usize; 3];
     let layer_kind_index: Vec<usize> = layers
         .iter()
@@ -4937,7 +4847,7 @@ under,
     }
 
     // Zero line at the bottom of the plot (value = 0), painted OVER the
-    // columns: production compiles it as its own layer AFTER the bar layer
+    // columns: the engine compiles it as its own layer AFTER the bar layer
     // (`layer[0] = {mark: bar}`, `layer[1] = {mark: rule, y.datum: 0}`;
     // a normalize stack adds `y.datum: 1`), so Vega's rule covers the bars'
     // white stroke instead of sitting under it. Same gates as the margin
@@ -5055,7 +4965,7 @@ under,
         plot.push(crate::contract::ghost_layer(&rules, crate::contract::GhostRun::Down(plot_h))?);
     }
 
-    // Dual-axis paint order: base bar, THEN the zero rule (production nests
+    // Dual-axis paint order: base bar, THEN the zero rule (the engine nests
     // it inside the base's own `layer[0]` wrapper — see the shared-scale
     // comment above for why), THEN each layer on its own independent scale,
     // each followed by its own zero rule nested in its entry — probed against
@@ -5284,11 +5194,10 @@ under,
             &crate::common::thresholds(&val_rules),
         )?);
     }
-    // A facet's `axis_y.mirror` ghost copy paints the SAME labels at the
-    // SAME y positions on the opposite edge (`mirror_axis.py`'s own
-    // `dict(primary_axis)` — only `orient`/`grid`/`title` differ) — captured
-    // here, alongside the primary's own paint loop, so `render_facet` never
-    // re-derives tick visibility/positions a second time.
+    // A facet's `axis_y.mirror` ghost copy paints the SAME labels at the SAME y positions on the
+    // opposite edge (the ghost is the primary axis verbatim — only `orient`/`grid`/`title` differ)
+    // — captured here, alongside the primary's own paint loop, so `render_facet` never re-derives
+    // tick visibility/positions a second time.
     let mut val_ticks: Vec<(f64, String)> = Vec::new();
     let mut val_label_ys: Vec<f64> = Vec::new();
     let mut ghost_ticks: Vec<(f64, String)> = Vec::new();
@@ -5424,7 +5333,7 @@ under,
                 .then_some(crate::contract::LabelKey::Y),
         )?);
     }
-    // Rail labels (production's right pane): anchored at the cascaded
+    // Rail labels (the engine's right pane): anchored at the cascaded
     // stacked midpoints, painted in the companion ink of each series'
     // palette slot, positioned off the same linear scale the bars use.
     if show_rail_v {
@@ -5433,7 +5342,7 @@ under,
             .ok_or("bar: series_label.gap_px absent (theme required on the rail arm)")?;
         // The gap converts through the rendered scale's slope, but the
         // packing BOUNDS are the raw stacked extent (`tallest_total`) —
-        // production measures px-per-unit on the drawn scale while holding
+        // the engine measures px-per-unit on the drawn scale while holding
         // every nudged label inside the raw data extent, so none escapes
         // into the headroom and the branch midpoint is the data's own.
         let px_per_unit = (linear_domain_max > v_domain_min).then(|| (plot_h / (linear_domain_max - v_domain_min)).abs());
@@ -5577,12 +5486,10 @@ under,
         frame.svg(body)
     };
 
-    // Row-label gutter: the same column the y-axis tick labels themselves
-    // sit in (production: `support_table_attachment.py`'s `_label_stub_*`
-    // layers), derived from the resolved `axis_y.position`. The gutter pads by
-    // the themed `axis_y.labels.padding` (`stub_pad`), not `val_pad`: the two
-    // differ by `VALUE_AXIS_BREATHING_ROOM` vs the themed padding on the
-    // val-on-right default, and a hidden label column keeps the row label.
+    // Row-label gutter: the same column the y-axis tick labels themselves sit in, derived from the
+    // resolved `axis_y.position`. The gutter pads by the themed `axis_y.labels.padding`
+    // (`stub_pad`), not `val_pad`: the two differ by `VALUE_AXIS_BREATHING_ROOM` vs the themed
+    // padding on the val-on-right default, and a hidden label column keeps the row label.
     let strip_outcome = if strip_hidden.get() {
         StripOutcome::Hidden
     } else if composed_rows.is_some() {

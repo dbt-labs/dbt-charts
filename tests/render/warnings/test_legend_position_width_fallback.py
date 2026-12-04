@@ -1,57 +1,62 @@
-"""Tests for the LEGEND_POSITION_WIDTH_FALLBACK render-warning detector.
+"""WARN-LEGEND-POSITION-WIDTH-FALLBACK reaches RenderResult.warnings, at style.key.
 
-The engine decides the fallback where it lays the legend out (a card in the tiny
-width tier forces a non-top key to the top, or `key.type: direct` off the rail) and
-raises one warning per placement (``WarningContext.geometry_warnings``); the detector
-turns each into a Diagnostic at the chart's ``style.key``. Raising it from a real render
-is covered by ``tests/core/render/test_engine.py``.
+The engine decides the fallback where it lays the legend out: a card in the tiny
+width tier cannot hold a non-top key edge, so the legend moves and the warning
+names the authored key.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.diagnostics import WARN_LEGEND_POSITION_WIDTH_FALLBACK
-from dbt_charts.core.render.warnings import (
-    WarningContext,
-    legend_position_width_fallback as detector,
-)
+from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.render import render
+
+from ..._run import Run
+from ..._scripted_env import ScriptedBackend, scripted_env
+
+_CODE = "WARN-LEGEND-POSITION-WIDTH-FALLBACK"
+
+_BOARD = """
+queries:
+  q:
+    sql: SELECT * FROM t
+    source: test_source
+charts:
+  c1:
+    query: q
+    type: bar
+    x: cat
+    y: val
+    color: series
+    style:
+      key:
+        legend:
+          position:
+            edge: bottom
+rows:
+  - c1
+width: {width}
+"""
+
+_ROWS = [
+    {"cat": "a", "series": "s1", "val": 1},
+    {"cat": "a", "series": "s2", "val": 2},
+]
 
 
-def _params(authored: str, resolved: str = "top") -> dict[str, object]:
-    return {"chart_id": "c1", "authored_edge": authored, "resolved_edge": resolved}
+def _warnings(width: int) -> list[Diagnostic]:
+    run = Run(_BOARD.format(width=width), env=scripted_env(ScriptedBackend(_ROWS)))
+    rendered = render(run.ctx, run.ledger, format="svg")
+    return [w for w in rendered.warnings if w.code == _CODE]
 
 
-def _ctx(*found: dict[str, object]) -> WarningContext:
-    return WarningContext(
-        chart_results={},
-        geometry_warnings={
-            "c1": {WARN_LEGEND_POSITION_WIDTH_FALLBACK.code: list(found)}
-        },
-    )
-
-
-def test_an_authored_edge_the_card_cannot_hold_names_both_edges() -> None:
-    (warning,) = detector.detect(_ctx(_params("key.legend.position.edge: bottom")))
-    assert warning.code == WARN_LEGEND_POSITION_WIDTH_FALLBACK.code
+def test_an_authored_edge_the_card_cannot_hold_names_the_authored_key() -> None:
+    (warning,) = _warnings(200)
     assert warning.chart == "c1"
     assert warning.path == "charts.c1.style.key"
     assert warning.field == "key"
-    assert warning.message == (
-        "Chart 'c1' authored `key.legend.position.edge: bottom`, but a card this "
-        "narrow cannot hold that placement, so the legend was placed on the `top` "
-        "edge instead."
-    )
-    assert warning.fix is not None
+    assert "authored `key.legend.position.edge: bottom`" in warning.message
+    assert warning.fix
 
 
-def test_a_direct_key_names_the_key_type() -> None:
-    (warning,) = detector.detect(_ctx(_params("key.type: direct", "top")))
-    assert "authored `key.type: direct`" in warning.message
-
-
-def test_nothing_recorded_yields_nothing() -> None:
-    ctx = WarningContext(
-        chart_results={},
-        geometry_warnings={},
-        bound_diagnostics=[],
-    )
-    assert detector.detect(ctx) == []
+def test_a_card_that_holds_the_edge_is_silent() -> None:
+    assert _warnings(900) == []

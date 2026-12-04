@@ -1,12 +1,12 @@
 //! Whether a value axis's gridlines reach the plot's bottom edge, which decides the other axis's tick
-//! stubs (`axis_x.ticks.visible: auto`, `_y_gridline_caps_bottom`).
+//! stubs (`axis_x.ticks.visible: auto`).
 
 use crate::bound::{Ladder, ValueDomain, Zero};
 
-/// Whether the value axis's gridlines cap the plot's bottom edge (`_y_gridline_caps_bottom`). False when the grid is hidden; true when
+/// Whether the value axis's gridlines cap the plot's bottom edge. False when the grid is hidden; true when
 /// the floor is unknown; else whether the first rung of the baked ladder is the
 /// floor. A `BySize` ladder bakes none, so its floor
-/// is unknown and the verdict is true: production's, not the rung layout picks.
+/// is unknown and the verdict is true: the engine's, not the rung layout picks.
 /// `rail_may_discard_domain` skips a baked bottom bound (a line or area whose
 /// endpoint rail merges the scales).
 pub fn caps_bottom(

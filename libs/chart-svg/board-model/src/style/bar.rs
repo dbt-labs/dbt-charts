@@ -1,4 +1,4 @@
-//! `style/theme/bar.py`: the bar chart family.
+//! The bar chart family.
 
 use crate::board::{HorizontalCap, VerticalCap};
 use crate::chart::conditional_formatting::Predicate;

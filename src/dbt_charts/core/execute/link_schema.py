@@ -23,8 +23,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
 
-from dbt_charts.core.compile.models.query.normalized import SchemaQuery
-from dbt_charts.core.compile.sql_guard import sqlglot_dialect
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.dialects.identifier import result_column_name
@@ -32,6 +30,8 @@ from dbt_charts.core.execute.plan import ExecContext
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.schema_adapter import fetch_fk_edges
 from dbt_charts.core.execute.sql_translate import engine_dialect
+from dbt_charts.core.query.normalized import SchemaQuery
+from dbt_charts.core.query.sql_guard import sqlglot_dialect
 
 Loc = tuple[str, str, str]
 """``(source, schema, table)`` of the base table a link query reads."""

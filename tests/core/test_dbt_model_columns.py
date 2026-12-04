@@ -6,49 +6,15 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.compiler import CompileResult
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.engine import engine_compile
-from dbt_charts.core.compile.host_facts import parse_host_facts
 from dbt_charts.core.dbt_manifest import LoadedManifest, load_manifest
 from dbt_charts.core.dbt_model_columns import (
-    check_model_columns as _check_model_columns,
+    check_model_columns,
     resolve_model_output_columns,
 )
-from dbt_charts.core.project import Project
-
-# What each Python compile in this file compiled from, so the check reads the engine's host facts
-# of the same board.
-_COMPILED_FROM: dict[int, tuple[str, ProjectSourcesConfig | None]] = {}
-
-
-def _compile_board(
-    text: str, project_sources: ProjectSourcesConfig | None = None
-) -> CompileResult:
-    result = compile_board(text, project_sources=project_sources)
-    _COMPILED_FROM[id(result)] = (text, project_sources)
-    return result
-
-
-def check_model_columns(result: CompileResult, project: Project) -> None:
-    """Run the check on the host facts of a compile's board and file its findings as validate does."""
-    text, sources = _COMPILED_FROM[id(result)]
-    compiled = engine_compile(
-        None,
-        content=text,
-        project=project,
-        sources=sources or ProjectSourcesConfig(sources={"s": {"type": "duckdb"}}),
-    )
-    facts = parse_host_facts(compiled.host_facts_json())
-    for diagnostic in _check_model_columns(facts["queries"], project):
-        if diagnostic.level == "warning":
-            result.warnings.append(diagnostic)
-        elif diagnostic not in result.errors:
-            result.errors.append(diagnostic)
+from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.engine.host_facts import HostQuery
 
 
 def _project_with_manifest(
@@ -69,21 +35,6 @@ def _model(name: str, sql: str, resource_type: str = "model") -> dict:
         "schema": "main",
         "raw_code": sql,
     }
-
-
-def _compile(sql: str):
-    result = _compile_board(
-        yaml.dump(
-            {
-                "source": "s",
-                "queries": {"q": sql},
-                "charts": {"c": {"query": "q", "type": "table"}},
-                "rows": ["c"],
-            }
-        )
-    )
-    assert result.board is not None, result.errors
-    return result
 
 
 class TestResolveModelOutputColumns:
@@ -485,234 +436,6 @@ class TestResolveModelOutputColumns:
         assert resolved["s1"].unresolved is not None
 
 
-class TestCheckModelColumns:
-    def test_column_renamed_in_the_model_but_not_yet_built_fails(self, tmp_path):
-        """THE drift case: the model file now says user_id, the warehouse still
-        has customer_id, and a board referencing customer_id must fail at
-        validate time — today this passes green until `dbt run`."""
-        project = _project_with_manifest(
-            tmp_path,
-            {
-                "model.p.orders": _model(
-                    "orders", "SELECT id AS user_id, amount FROM raw"
-                )
-            },
-        )
-        result = _compile("SELECT customer_id FROM {{ ref('orders') }}")
-        check_model_columns(result, project)
-        codes = [e.code for e in result.errors]
-        assert "ERR-DBT-MODEL-COLUMN-MISSING" in codes
-        msg = next(e for e in result.errors if e.code == "ERR-DBT-MODEL-COLUMN-MISSING")
-        assert "customer_id" in msg.message
-        assert "orders" in msg.message
-        assert "user_id" in (msg.hint or "")
-
-    def test_typo_caught_through_trailing_select_star_final_cte(self, tmp_path):
-        """The exact dbt-labs/dbt-charts#40 repro: a model shaped by the dbt
-        style guide (`select * from final`) must still catch a board's typo'd
-        column reference instead of only warning that columns are unresolved."""
-        sql = (
-            "WITH final AS (\n"
-            "    SELECT customer_id, sales_channel FROM raw\n"
-            ")\n"
-            "SELECT * FROM final"
-        )
-        project = _project_with_manifest(
-            tmp_path, {"model.p.orders": _model("orders", sql)}
-        )
-        result = _compile("SELECT sales_chanel FROM {{ ref('orders') }}")
-        check_model_columns(result, project)
-        codes = [e.code for e in result.errors]
-        assert "ERR-DBT-MODEL-COLUMN-MISSING" in codes
-        assert result.warnings == []
-
-    def test_matching_column_passes_clean(self, tmp_path):
-        project = _project_with_manifest(
-            tmp_path,
-            {"model.p.orders": _model("orders", "SELECT customer_id, amount FROM raw")},
-        )
-        result = _compile("SELECT customer_id FROM {{ ref('orders') }}")
-        check_model_columns(result, project)
-        assert result.errors == []
-        assert result.warnings == []
-
-    def test_case_differences_are_not_drift(self, tmp_path):
-        project = _project_with_manifest(
-            tmp_path,
-            {"model.p.orders": _model("orders", "SELECT CUSTOMER_ID FROM raw")},
-        )
-        result = _compile("SELECT customer_id FROM {{ ref('orders') }}")
-        check_model_columns(result, project)
-        assert result.errors == []
-
-    def test_unresolved_model_warns_never_errors_or_passes_silently(self, tmp_path):
-        project = _project_with_manifest(
-            tmp_path, {"model.p.orders": _model("orders", "SELECT * FROM raw")}
-        )
-        result = _compile("SELECT customer_id FROM {{ ref('orders') }}")
-        check_model_columns(result, project)
-        assert result.errors == []
-        assert [w.code for w in result.warnings] == [
-            "WARN-DBT-MODEL-COLUMNS-UNRESOLVED"
-        ]
-
-    def test_bare_name_collision_with_a_model_makes_no_claim(self, tmp_path):
-        """A literal `FROM orders` may be a same-named relation on a different
-        source; only ref() provenance is evidence the query reads the model."""
-        project = _project_with_manifest(
-            tmp_path,
-            {"model.p.orders": _model("orders", "SELECT id AS user_id FROM raw")},
-        )
-        result = _compile("SELECT customer_id FROM orders")
-        check_model_columns(result, project)
-        assert result.errors == []
-        assert result.warnings == []
-
-    def test_columns_derive_from_the_sources_target_path_manifest(self, tmp_path):
-        """The default manifest's `orders` lacks customer_id; the prod one has it.
-        A source authored with target_path is judged against prod, not drift."""
-        _project_with_manifest(
-            tmp_path,
-            {"model.p.orders": _model("orders", "SELECT id AS user_id FROM r")},
-        )
-        (tmp_path / "dbt_charts.yml").write_text(
-            "name: p\n"
-            "sources:\n"
-            "  s:\n"
-            "    type: dbt_profile\n"
-            "    profile: p\n"
-            "    target_path: target/prod\n"
-        )
-        (tmp_path / "target" / "prod").mkdir()
-        (tmp_path / "target" / "prod" / "manifest.json").write_text(
-            json.dumps(
-                {
-                    "metadata": {"adapter_type": "postgres"},
-                    "nodes": {
-                        "model.p.orders": _model(
-                            "orders", "SELECT id AS customer_id FROM r"
-                        )
-                    },
-                }
-            )
-        )
-        result = _compile("SELECT customer_id FROM {{ ref('orders') }}")
-
-        check_model_columns(result, FilesystemProject(tmp_path))
-        assert result.errors == []
-
-        (tmp_path / "dbt_charts.yml").write_text(
-            "name: p\nsources:\n  s:\n    type: dbt_profile\n    profile: p\n"
-        )
-        drifted = _compile("SELECT customer_id FROM {{ ref('orders') }}")
-
-        check_model_columns(drifted, FilesystemProject(tmp_path))
-        assert [e.code for e in drifted.errors] == ["ERR-DBT-MODEL-COLUMN-MISSING"]
-
-    def test_unusable_default_target_path_is_not_a_fault_without_ref(
-        self, tmp_path, monkeypatch
-    ):
-        """dbt accepts an absolute DBT_TARGET_PATH; a board that never calls ref()
-        has no manifest to read and must keep validating."""
-        monkeypatch.setenv("DBT_TARGET_PATH", "/ci/target")
-        (tmp_path / "dbt_charts.yml").write_text("name: p\n")
-        result = _compile("SELECT 1 AS x")
-
-        check_model_columns(result, FilesystemProject(tmp_path))
-
-        assert result.errors == []
-
-    def test_unusable_default_target_path_is_not_read_when_every_ref_query_authors_one(
-        self, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("DBT_TARGET_PATH", "/ci/target")
-        _project_with_manifest(tmp_path, {})
-        (tmp_path / "dbt_charts.yml").write_text(
-            "name: p\nsources:\n  s:\n    type: dbt_profile\n"
-            "    profile: p\n    target_path: target\n"
-        )
-        result = _compile("SELECT 1 AS x FROM {{ ref('orders') }}")
-
-        check_model_columns(result, FilesystemProject(tmp_path))
-
-        assert result.errors == []
-
-    def test_unusable_default_target_path_is_reported_for_ref(
-        self, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("DBT_TARGET_PATH", "/ci/target")
-        (tmp_path / "dbt_charts.yml").write_text("name: p\n")
-        result = _compile("SELECT 1 AS x FROM {{ ref('orders') }}")
-
-        check_model_columns(result, FilesystemProject(tmp_path))
-
-        assert [e.code for e in result.errors] == ["ERR-DBT-TARGET-PATH-INVALID"]
-
-    def test_corrupt_manifest_is_reported_not_swallowed(self, tmp_path):
-        """check_manifest_refs only loads the manifest when a query carries a
-        ref() call — a bare-table board with a corrupt manifest would
-        otherwise validate clean."""
-        (tmp_path / "dbt_charts.yml").write_text("name: p\n")
-        (tmp_path / "target").mkdir()
-        (tmp_path / "target" / "manifest.json").write_text("{not json")
-        project = FilesystemProject(tmp_path)
-        result = _compile("SELECT customer_id FROM {{ ref('orders') }}")
-        check_model_columns(result, project)
-        assert [e.code for e in result.errors] == ["ERR-DBT-MANIFEST-UNREADABLE"]
-
-    def test_snowflake_casing_does_not_dodge_the_model_lookup(self, tmp_path):
-        """Snowflake's qualify uppercases table identifiers; the model lookup
-        must still find the lowercase manifest node."""
-        nodes = {"model.p.orders": _model("orders", "SELECT id AS user_id FROM raw")}
-        (tmp_path / "dbt_charts.yml").write_text("name: p\n")
-        (tmp_path / "target").mkdir()
-        (tmp_path / "target" / "manifest.json").write_text(
-            json.dumps({"metadata": {"adapter_type": "snowflake"}, "nodes": nodes})
-        )
-        project = FilesystemProject(tmp_path)
-        result = _compile_board(
-            yaml.dump(
-                {
-                    "source": "s",
-                    "queries": {"q": "SELECT customer_id FROM {{ ref('orders') }}"},
-                    "charts": {"c": {"query": "q", "type": "table"}},
-                    "rows": ["c"],
-                }
-            ),
-            project_sources=ProjectSourcesConfig(
-                sources={
-                    "s": {
-                        "type": "snowflake",
-                        "account": "a",
-                        "user": "u",
-                        "password": "p",
-                        "database": "d",
-                    }
-                }
-            ),
-        )
-        assert result.board is not None, result.errors
-        check_model_columns(result, project)
-        assert "ERR-DBT-MODEL-COLUMN-MISSING" in [e.code for e in result.errors]
-
-    def test_a_table_that_is_not_a_dbt_model_makes_no_claim(self, tmp_path):
-        project = _project_with_manifest(
-            tmp_path, {"model.p.orders": _model("orders", "SELECT a FROM raw")}
-        )
-        result = _compile("SELECT anything FROM warehouse_native_view")
-        check_model_columns(result, project)
-        assert result.errors == []
-        assert result.warnings == []
-
-    def test_no_manifest_is_a_no_op(self, tmp_path):
-        (tmp_path / "dbt_charts.yml").write_text("name: p\n")
-        project = FilesystemProject(tmp_path)
-        result = _compile("SELECT customer_id FROM orders")
-        check_model_columns(result, project)
-        assert result.errors == []
-        assert result.warnings == []
-
-
 class TestMemoAndManifestIdentity:
     def test_memo_hits_on_relpath_and_version_not_object_identity(self, tmp_path):
         """Two loads of the same manifest version must share one derivation;
@@ -798,99 +521,6 @@ class TestJinjaHeaderStripping:
         assert resolved["orders"].columns == {"id"}
 
 
-def test_missing_column_error_suggests_the_close_name(tmp_path):
-    project = _project_with_manifest(
-        tmp_path,
-        {"model.p.orders": _model("orders", "SELECT id, amount_usd FROM raw")},
-    )
-    result = _compile("SELECT amount FROM {{ ref('orders') }}")
-    check_model_columns(result, project)
-    (error,) = result.errors
-    assert error.hint is not None
-    assert "amount_usd" in error.hint
-
-
-def test_a_bound_variable_keeps_the_column_check_on(tmp_path):
-    """`{{ status }}` binds a value, never a column, so the query's columns stay
-    checkable against the model."""
-    project = _project_with_manifest(
-        tmp_path,
-        {
-            "model.p.orders": _model(
-                "orders", "SELECT order_id, status, amount FROM raw"
-            )
-        },
-    )
-    result = _compile_board(
-        yaml.dump(
-            {
-                "source": "s",
-                "variables": {"status": {"input": "text", "default": "open"}},
-                "queries": {
-                    "q": "SELECT order_id, amont FROM {{ ref('orders') }} "
-                    "WHERE status = {{ status }}"
-                },
-                "charts": {"c": {"query": "q", "type": "table"}},
-                "rows": ["c"],
-            }
-        )
-    )
-    assert result.board is not None, result.errors
-    check_model_columns(result, project)
-    assert "WARN-DBT-QUERY-COLUMNS-INDETERMINATE" not in [
-        w.code for w in result.warnings
-    ]
-    (error,) = result.errors
-    assert error.code == "ERR-DBT-MODEL-COLUMN-MISSING"
-    assert "amont" in error.message
-
-
-@pytest.mark.parametrize(
-    "predicate",
-    [
-        "{{ filter('status', status) }}",
-        "{{ filter_date_range('placed_on', period) }}",
-    ],
-)
-def test_a_filter_helper_keeps_the_column_check_on(tmp_path, predicate):
-    """`{{ filter('status', status) }}` names its column and binds its value, so
-    a misspelled column elsewhere in the query is still caught against the model,
-    as with a plain `status = {{ status }}`."""
-    project = _project_with_manifest(
-        tmp_path,
-        {
-            "model.p.orders": _model(
-                "orders", "SELECT order_id, status, placed_on, amount FROM raw"
-            )
-        },
-    )
-    result = _compile_board(
-        yaml.dump(
-            {
-                "source": "s",
-                "variables": {
-                    "status": {"input": "text", "default": "open"},
-                    "period": {"input": "daterange", "default": "last_30_days"},
-                },
-                "queries": {
-                    "q": "SELECT order_id, amont FROM {{ ref('orders') }} "
-                    f"WHERE {predicate}"
-                },
-                "charts": {"c": {"query": "q", "type": "table"}},
-                "rows": ["c"],
-            }
-        )
-    )
-    assert result.board is not None, result.errors
-    check_model_columns(result, project)
-    assert "WARN-DBT-QUERY-COLUMNS-INDETERMINATE" not in [
-        w.code for w in result.warnings
-    ]
-    (error,) = result.errors
-    assert error.code == "ERR-DBT-MODEL-COLUMN-MISSING"
-    assert "amont" in error.message
-
-
 class TestCompiledCodePreference:
     def test_compiled_code_is_preferred_over_raw_code(self, tmp_path):
         """A compiled manifest carries jinja-rendered SQL — a model unresolved
@@ -936,153 +566,6 @@ class TestUnionModels:
         )
         resolved = resolve_model_output_columns(load_manifest(project))
         assert resolved["orders"].columns == {"id", "amount"}
-
-
-def test_setup_sql_ref_provenance_is_checked(tmp_path):
-    """A ref() reached only through setup_sql still carries provenance — a
-    column drift behind a temp view must not be silently unchecked."""
-    project = _project_with_manifest(
-        tmp_path,
-        {"model.p.orders": _model("orders", "SELECT id FROM raw")},
-    )
-    result = _compile_board(
-        yaml.dump(
-            {
-                "source": "s",
-                "queries": {
-                    "q": {
-                        "setup_sql": (
-                            "CREATE TEMP VIEW v AS "
-                            "SELECT wrong_col FROM {{ ref('orders') }}"
-                        ),
-                        "sql": "SELECT wrong_col FROM v",
-                    }
-                },
-                "charts": {"c": {"query": "q", "type": "table"}},
-                "rows": ["c"],
-            }
-        )
-    )
-    assert result.board is not None, result.errors
-    check_model_columns(result, project)
-    codes = [e.code for e in result.errors]
-    assert "ERR-DBT-MODEL-COLUMN-MISSING" in codes
-
-
-def test_unresolved_warning_names_every_affected_query(tmp_path):
-    """Two queries reading the same unresolved model each get their warning —
-    the dedupe must not under-report the blast radius."""
-    project = _project_with_manifest(
-        tmp_path,
-        {"model.p.orders": _model("orders", "SELECT * FROM raw")},
-    )
-    result = _compile_board(
-        yaml.dump(
-            {
-                "source": "s",
-                "queries": {
-                    "a": "SELECT x FROM {{ ref('orders') }}",
-                    "b": "SELECT y FROM {{ ref('orders') }}",
-                },
-                "charts": {
-                    "c1": {"query": "a", "type": "table"},
-                    "c2": {"query": "b", "type": "table"},
-                },
-                "rows": ["c1", "c2"],
-            }
-        )
-    )
-    assert result.board is not None, result.errors
-    check_model_columns(result, project)
-    warnings = [
-        w for w in result.warnings if w.code == "WARN-DBT-MODEL-COLUMNS-UNRESOLVED"
-    ]
-    named = {w.message.split("'")[1] for w in warnings}
-    assert named == {"a", "b"}
-
-
-def test_missing_column_error_carries_the_query_name(tmp_path):
-    """The execute domain's field spelling is query_name — the diagnostic's
-    query attribution must not be silently null."""
-    project = _project_with_manifest(
-        tmp_path,
-        {"model.p.orders": _model("orders", "SELECT id FROM raw")},
-    )
-    result = _compile("SELECT missing FROM {{ ref('orders') }}")
-    check_model_columns(result, project)
-    (error,) = result.errors
-    assert error.query == "q"
-
-
-def test_corrupt_manifest_is_reported_even_without_dbt_refs(tmp_path):
-    """Deliberate widening: a half-written manifest is a real fault at a real
-    location, reported even when no query carries a ref()."""
-    (tmp_path / "dbt_charts.yml").write_text("name: p\n")
-    (tmp_path / "target").mkdir()
-    (tmp_path / "target" / "manifest.json").write_text("{not json")
-    project = FilesystemProject(tmp_path)
-    result = _compile("SELECT a FROM plain_table")
-    check_model_columns(result, project)
-    codes = [e.code for e in result.errors]
-    assert "ERR-DBT-MANIFEST-UNREADABLE" in codes
-
-
-def test_unreadable_manifest_error_is_not_duplicated(tmp_path):
-    (tmp_path / "dbt_charts.yml").write_text("name: p\n")
-    (tmp_path / "target").mkdir()
-    (tmp_path / "target" / "manifest.json").write_text("{not json")
-    project = FilesystemProject(tmp_path)
-    result = _compile("SELECT a FROM plain_table")
-    check_model_columns(result, project)
-    check_model_columns(result, project)
-    codes = [e.code for e in result.errors]
-    assert codes.count("ERR-DBT-MANIFEST-UNREADABLE") == 1
-
-
-class TestIndeterminateQueries:
-    def test_an_indeterminate_dbt_query_warns_never_passes_silently(self, tmp_path):
-        """SELECT * FROM {{ ref(...) }} cannot be checked — the honesty
-        contract demands a warning naming the query and the reason, not a
-        silent green."""
-        project = _project_with_manifest(
-            tmp_path,
-            {"model.p.orders": _model("orders", "SELECT id FROM raw")},
-        )
-        result = _compile("SELECT * FROM {{ ref('orders') }}")
-        check_model_columns(result, project)
-        assert result.errors == []
-        (warning,) = [
-            w
-            for w in result.warnings
-            if w.code == "WARN-DBT-QUERY-COLUMNS-INDETERMINATE"
-        ]
-        assert warning.query == "q"
-        assert "*" in warning.message
-
-    def test_a_plain_sql_query_without_dbt_calls_is_out_of_charter(self, tmp_path):
-        """A SELECT * against a raw relation makes no dbt claim — the SQL lint
-        tiers own it, not the model-column check."""
-        project = _project_with_manifest(
-            tmp_path,
-            {"model.p.orders": _model("orders", "SELECT id FROM raw")},
-        )
-        result = _compile("SELECT * FROM warehouse_native_view")
-        check_model_columns(result, project)
-        assert result.errors == []
-        assert result.warnings == []
-
-
-def test_warnings_carry_structured_query_attribution(tmp_path):
-    project = _project_with_manifest(
-        tmp_path,
-        {"model.p.orders": _model("orders", "SELECT * FROM raw")},
-    )
-    result = _compile("SELECT x FROM {{ ref('orders') }}")
-    check_model_columns(result, project)
-    (warning,) = [
-        w for w in result.warnings if w.code == "WARN-DBT-MODEL-COLUMNS-UNRESOLVED"
-    ]
-    assert warning.query == "q"
 
 
 class TestForeignAdapterTypes:
@@ -1201,3 +684,249 @@ class TestProjectionNameProvenance:
         resolved = resolve_model_output_columns(load_manifest(project))
         assert resolved["orders"].columns == {"country", "amount"}
         assert resolved["orders"].unresolved is None
+
+
+def _host_query(
+    sql: str, setup_sql: str | None = None, source: str | None = None
+) -> HostQuery:
+    return {
+        "authored": True,
+        "type": "sql",
+        "source": source,
+        "sql": sql,
+        "setup_sql": setup_sql,
+        "dialect": None,
+    }
+
+
+def _check(project: FilesystemProject, **queries: HostQuery) -> list[Diagnostic]:
+    return check_model_columns(queries, project)
+
+
+class TestCheckModelColumns:
+    def test_column_renamed_in_the_model_but_not_yet_built_fails(
+        self, tmp_path: Path
+    ) -> None:
+        """The model file now says user_id while the warehouse still has
+        customer_id: a board reading customer_id fails at validate time."""
+        project = _project_with_manifest(
+            tmp_path,
+            {
+                "model.p.orders": _model(
+                    "orders", "SELECT id AS user_id, amount FROM raw"
+                )
+            },
+        )
+        (error,) = _check(
+            project, q=_host_query("SELECT customer_id FROM {{ ref('orders') }}")
+        )
+        assert error.code == "ERR-DBT-MODEL-COLUMN-MISSING"
+        assert "customer_id" in error.message and "orders" in error.message
+        assert "user_id" in (error.hint or "")
+        assert error.query == "q"
+
+    def test_missing_column_error_suggests_the_close_name(self, tmp_path: Path) -> None:
+        project = _project_with_manifest(
+            tmp_path,
+            {"model.p.orders": _model("orders", "SELECT id, amount_usd FROM raw")},
+        )
+        (error,) = _check(
+            project, q=_host_query("SELECT amount FROM {{ ref('orders') }}")
+        )
+        assert "amount_usd" in (error.hint or "")
+
+    def test_typo_caught_through_trailing_select_star_final_cte(
+        self, tmp_path: Path
+    ) -> None:
+        sql = "WITH final AS (SELECT customer_id, sales_channel FROM raw) SELECT * FROM final"
+        project = _project_with_manifest(
+            tmp_path, {"model.p.orders": _model("orders", sql)}
+        )
+        found = _check(
+            project, q=_host_query("SELECT sales_chanel FROM {{ ref('orders') }}")
+        )
+        assert [d.code for d in found] == ["ERR-DBT-MODEL-COLUMN-MISSING"]
+
+    def test_matching_column_and_case_differences_pass_clean(
+        self, tmp_path: Path
+    ) -> None:
+        project = _project_with_manifest(
+            tmp_path,
+            {"model.p.orders": _model("orders", "SELECT CUSTOMER_ID, amount FROM raw")},
+        )
+        assert (
+            _check(
+                project,
+                q=_host_query("SELECT customer_id, amount FROM {{ ref('orders') }}"),
+            )
+            == []
+        )
+
+    def test_unresolved_model_warns_for_every_affected_query_never_errors(
+        self, tmp_path: Path
+    ) -> None:
+        project = _project_with_manifest(
+            tmp_path, {"model.p.orders": _model("orders", "SELECT * FROM raw")}
+        )
+        found = _check(
+            project,
+            a=_host_query("SELECT x FROM {{ ref('orders') }}"),
+            b=_host_query("SELECT y FROM {{ ref('orders') }}"),
+        )
+        assert {(d.code, d.query) for d in found} == {
+            ("WARN-DBT-MODEL-COLUMNS-UNRESOLVED", "a"),
+            ("WARN-DBT-MODEL-COLUMNS-UNRESOLVED", "b"),
+        }
+
+    def test_only_ref_provenance_is_a_claim(self, tmp_path: Path) -> None:
+        """A bare `FROM orders` may be a same-named relation elsewhere, and a board
+        with no manifest has nothing to claim."""
+        project = _project_with_manifest(
+            tmp_path,
+            {"model.p.orders": _model("orders", "SELECT id AS user_id FROM raw")},
+        )
+        assert _check(project, q=_host_query("SELECT customer_id FROM orders")) == []
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        (bare / "dbt_charts.yml").write_text("name: p\n")
+        assert (
+            _check(FilesystemProject(bare), q=_host_query("SELECT a FROM orders")) == []
+        )
+
+    @pytest.mark.parametrize(
+        "where",
+        [
+            "WHERE status = {{ status }}",
+            "WHERE {{ filter('status', status) }}",
+            "WHERE {{ filter_date_range('placed_on', period) }}",
+        ],
+    )
+    def test_a_bound_variable_or_filter_helper_keeps_the_column_check_on(
+        self, tmp_path: Path, where: str
+    ) -> None:
+        project = _project_with_manifest(
+            tmp_path,
+            {
+                "model.p.orders": _model(
+                    "orders", "SELECT order_id, status, placed_on, amount FROM raw"
+                )
+            },
+        )
+        (error,) = _check(
+            project,
+            q=_host_query(
+                f"SELECT order_id, amont FROM {{{{ ref('orders') }}}} {where}"
+            ),
+        )
+        assert error.code == "ERR-DBT-MODEL-COLUMN-MISSING" and "amont" in error.message
+
+    def test_setup_sql_ref_provenance_is_checked(self, tmp_path: Path) -> None:
+        project = _project_with_manifest(
+            tmp_path, {"model.p.orders": _model("orders", "SELECT id FROM raw")}
+        )
+        found = _check(
+            project,
+            q=_host_query(
+                "SELECT wrong_col FROM v",
+                setup_sql="CREATE TEMP VIEW v AS SELECT wrong_col FROM {{ ref('orders') }}",
+            ),
+        )
+        assert [d.code for d in found] == ["ERR-DBT-MODEL-COLUMN-MISSING"]
+
+    def test_snowflake_casing_does_not_dodge_the_model_lookup(
+        self, tmp_path: Path
+    ) -> None:
+        _project_with_manifest(
+            tmp_path,
+            {"model.p.orders": _model("orders", "SELECT id AS user_id FROM raw")},
+            adapter_type="snowflake",
+        )
+        (tmp_path / "dbt_charts.yml").write_text(
+            "name: p\nsources:\n  s:\n    type: snowflake\n    account: a\n"
+            "    user: u\n    password: \"{{ env_var('P') }}\"\n    database: d\n"
+        )
+        found = _check(
+            FilesystemProject(tmp_path),
+            q=_host_query("SELECT customer_id FROM {{ ref('orders') }}", source="s"),
+        )
+        assert [d.code for d in found] == ["ERR-DBT-MODEL-COLUMN-MISSING"]
+
+    def test_an_indeterminate_dbt_query_warns_and_plain_sql_is_out_of_charter(
+        self, tmp_path: Path
+    ) -> None:
+        project = _project_with_manifest(
+            tmp_path, {"model.p.orders": _model("orders", "SELECT id FROM raw")}
+        )
+        (warning,) = _check(project, q=_host_query("SELECT * FROM {{ ref('orders') }}"))
+        assert warning.code == "WARN-DBT-QUERY-COLUMNS-INDETERMINATE"
+        assert warning.query == "q" and "*" in warning.message
+        assert (
+            _check(project, q=_host_query("SELECT * FROM warehouse_native_view")) == []
+        )
+
+    def test_columns_derive_from_the_sources_target_path_manifest(
+        self, tmp_path: Path
+    ) -> None:
+        """The default manifest's `orders` lacks customer_id; the prod one has it:
+        a source authored with target_path is judged against prod, not drift."""
+        _project_with_manifest(
+            tmp_path,
+            {"model.p.orders": _model("orders", "SELECT id AS user_id FROM r")},
+        )
+        (tmp_path / "dbt_charts.yml").write_text(
+            "name: p\nsources:\n  s:\n    type: dbt_profile\n    profile: p\n"
+            "    target_path: target/prod\n"
+        )
+        (tmp_path / "target" / "prod").mkdir()
+        (tmp_path / "target" / "prod" / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "metadata": {"adapter_type": "postgres"},
+                    "nodes": {
+                        "model.p.orders": _model(
+                            "orders", "SELECT id AS customer_id FROM r"
+                        )
+                    },
+                }
+            )
+        )
+        query = _host_query("SELECT customer_id FROM {{ ref('orders') }}", source="s")
+        assert _check(FilesystemProject(tmp_path), q=query) == []
+        (tmp_path / "dbt_charts.yml").write_text(
+            "name: p\nsources:\n  s:\n    type: dbt_profile\n    profile: p\n"
+        )
+        drifted = _check(FilesystemProject(tmp_path), q=query)
+        assert [d.code for d in drifted] == ["ERR-DBT-MODEL-COLUMN-MISSING"]
+
+    def test_an_unusable_default_target_path_is_a_fault_only_for_a_ref_that_reads_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """dbt accepts an absolute DBT_TARGET_PATH: a board that never calls ref(),
+        or whose every ref query authors a target_path, has no such manifest to read."""
+        monkeypatch.setenv("DBT_TARGET_PATH", "/ci/target")
+        (tmp_path / "dbt_charts.yml").write_text("name: p\n")
+        project = FilesystemProject(tmp_path)
+        assert _check(project, q=_host_query("SELECT 1 AS x")) == []
+        found = _check(project, q=_host_query("SELECT 1 AS x FROM {{ ref('orders') }}"))
+        assert [d.code for d in found] == ["ERR-DBT-TARGET-PATH-INVALID"]
+        _project_with_manifest(tmp_path, {})
+        (tmp_path / "dbt_charts.yml").write_text(
+            "name: p\nsources:\n  s:\n    type: dbt_profile\n    profile: p\n    target_path: target\n"
+        )
+        assert (
+            _check(
+                FilesystemProject(tmp_path),
+                q=_host_query("SELECT 1 AS x FROM {{ ref('orders') }}", source="s"),
+            )
+            == []
+        )
+
+    def test_a_corrupt_manifest_is_reported_once_even_without_a_ref(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "dbt_charts.yml").write_text("name: p\n")
+        (tmp_path / "target").mkdir()
+        (tmp_path / "target" / "manifest.json").write_text("{not json")
+        project = FilesystemProject(tmp_path)
+        found = _check(project, q=_host_query("SELECT a FROM plain_table"))
+        assert [d.code for d in found] == ["ERR-DBT-MANIFEST-UNREADABLE"]

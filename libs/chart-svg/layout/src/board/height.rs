@@ -12,7 +12,7 @@ use crate::board::tree::{Cell, Chart, Content, Details, Item, Kind, Node, Spare,
 use crate::board::width::{item_widths, Placed};
 use crate::title::TitleMetrics;
 
-/// One pagination control bar, which production's sizer owns and hands the renderer as
+/// One pagination control bar, which the board's sizer owns and hands the renderer as
 /// `board_style.pagination_control_height` (`chart-renderer/src/families/table/bind.rs`), so both sides reserve the same
 /// band. It has two meanings there too: how much taller than its authored `height:` a lone table's slot may grow, to
 /// hold every row rather than paginate (here), and the band under a scrolling or paged table's rows that the pager
@@ -76,11 +76,11 @@ pub struct Boxed {
     /// sit `body_dy` below where its chrome puts them.
     pub shift: TitleShift,
     /// How much taller its `cols` row makes the chart than its own natural height, the row's title
-    /// shifts apart: production re-renders a chart this much taller at the row's height
+    /// shifts apart: the chart is rendered this much taller at the row's height
     /// (`fix_slot_heights`). Zero outside a `cols` row.
     pub stretch: f64,
-    /// Whether an ancestor's row made the board this item sits in taller than the layout it measured: production sets the slot height
-    /// through the tree (`_fix_slot_heights_in_tree`), and a card it does not re-render, a KPI, keeps its own height inside it.
+    /// Whether an ancestor's row made the board this item sits in taller than the layout it measured: the slot height is set
+    /// through the tree, and a card it does not re-render, a KPI, keeps its own height inside it.
     pub grown: bool,
     /// How far above its drawn place sizing's frame puts it: sizing stacks a row of KPIs at the cards' static height, though the row draws at
     /// what its cards need, so what follows it is drawn lower than sizing places it.
@@ -179,10 +179,9 @@ fn plan(
 /// parent's shift is the one that stands.
 ///
 /// A title an untitled wrapper passes into the band that the band moves from
-/// where the wrapper's own row put it: production moves it onto the band after
-/// sizing, without reflowing the row (quirk class Q2g's law). The engine grows
-/// the moved item's cell by the move instead, a chart's or a board's (D-30,
-/// Q2g's clean law).
+/// where the wrapper's own row put it. The band moves it after sizing, without reflowing the row
+/// (quirk class Q2g's law), and the moved item's cell grows by the move, a chart's or a board's
+/// (D-30, Q2g's clean law).
 fn shift_rows(board: &Node, measured: &mut Measured) -> Result<(), Diagnostic> {
     for (item, slot) in board.items.iter().zip(measured.items.iter_mut()) {
         if let (Content::Board(inner), Some(slot)) = (&item.content, slot) {
@@ -371,8 +370,8 @@ fn rows_measure(items: &[Drawn], gap: f64, cost: impl Fn(&Slot) -> f64) -> f64 {
     heights + gap * (items.len() - 1) as f64
 }
 
-/// A rows item's authored height as a ceiling over its content, `None` when auto
-/// (`_resolve_rows_height`): `min(authored, content)` when anything inside measures, so a card that
+/// A rows item's authored height as a ceiling over its content, `None` when auto:
+/// `min(authored, content)` when anything inside measures, so a card that
 /// draws to its content under a shorter authored height is clamped to it. A lone table whose rows
 /// overshoot the height by no more than one pagination bar takes its content instead.
 fn rows_specified(items: &[Drawn], against: f64) -> Vec<Option<f64>> {
@@ -436,10 +435,10 @@ fn cols_demand(items: &[Drawn], available: f64, content: impl Fn(&Drawn) -> f64)
     demand
 }
 
-/// How tall a cols row is once the cells production grows by their title shift are drawn: such a cell is
+/// How tall a cols row is once the cells that grow by their title shift are drawn: such a cell is
 /// the row as sized before any shift, then its own `body_dy` (`render_cols_layout` stacks by what each
-/// cell drew). A table and a spark_bar grow (a titled nested board holds its shift instead, `held_shift`); a plot absorbs its shift in production, and
-/// the engine grows it instead (D-30, Q2g), which the row's content already holds. A table draws at its own height
+/// cell drew). A table and a spark_bar grow (a titled nested board holds its shift instead, `held_shift`); a plot's cell grows by its shift too
+/// (D-30, Q2g), which the row's content already holds. A table draws at its own height
 /// plus its shift whatever sits beside it, up to the row's; a spark_bar and the other content-sized cards are the row's height plus their shift.
 fn grown_row(items: &[Drawn], available: f64) -> f64 {
     let unshifted = cols_demand(items, available, unshifted_content);
@@ -472,7 +471,7 @@ fn held_shift(item: &Item, slot: &Slot) -> f64 {
 }
 
 /// How much a chart's cell grows by its `cols` row's title shift: its body's `body_dy`, less the `title_dy` a plot takes inside its own
-/// height, where production draws the plot's title lower and its body shorter in the same cell; a plot of facet panels grows its cell by
+/// height, where the plot's title is drawn lower and its body shorter in the same cell; a plot of facet panels grows its cell by
 /// nothing, its panels giving up the whole shift.
 fn grown_by_shift(item: &Item, slot: &Slot) -> f64 {
     match &item.content {
@@ -482,7 +481,7 @@ fn grown_by_shift(item: &Item, slot: &Slot) -> f64 {
     }
 }
 
-/// How much taller production draws a cell for its title shift: a table's or a spark_bar's own and,
+/// How much taller a cell is drawn for its title shift: a table's or a spark_bar's own and,
 /// for an untitled wrapper, its target's. A nested board's own shift comes out of its own cell. Zero when nothing in it grows.
 fn growth(item: &Item, slot: &Slot) -> f64 {
     match (&item.content, &slot.board) {
@@ -512,7 +511,7 @@ fn holds_only_content_sized(item: &Item) -> bool {
     !sized.is_empty() && sized.iter().all(|&s| s)
 }
 
-/// Whether every chart in the item, at any depth, is a table, and there is at least one: the one card production draws at its own
+/// Whether every chart in the item, at any depth, is a table, and there is at least one: the one card drawn at its own
 /// height in a `cols` row, where a spark_bar and the other content-sized cards are sized to the row.
 fn holds_only_tables(item: &Item) -> bool {
     fn collect(item: &Item, tables: &mut Vec<bool>) {
@@ -774,7 +773,7 @@ fn shift_inside(item: &Item, slot: &Slot) -> f64 {
 }
 
 /// What a stacked item takes of the stack's height: its content without the title shift its `cols` row gave it, plus what
-/// production draws it taller for that shift.
+/// it is drawn taller for that shift.
 fn drawn_cost(d: &Drawn) -> f64 {
     d.slot.content - shift_inside(d.item, d.slot) + growth(d.item, d.slot)
 }
@@ -787,7 +786,7 @@ fn rows_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> (Vec<Rect>,
     let n = items.len();
     let room = room - gap * (n - 1) as f64;
     let specified = rows_specified(items, room);
-    // Production divides the room by sizing's heights, where a row of KPIs counts its cards' static height though it draws at what its
+    // The room is divided by sizing's heights, where a row of KPIs counts its cards' static height though it draws at what its
     // cards need: what it draws past that overflows the stack.
     let pinned: f64 = items.iter().zip(&specified).filter_map(|(d, s)| s.map(|height| kpi_estimate(d.item).map_or(height, |estimate| height.min(estimate)))).sum();
     let remaining = (room - pinned).max(0.0);
@@ -847,7 +846,7 @@ fn rows_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> (Vec<Rect>,
 fn cols_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64, authored_above: bool) -> (Vec<Rect>, f64) {
     let demand = cols_demand(items, room, |d| d.slot.content);
     let grown = grown_row(items, room);
-    // Production's row law keeps a zero row when nothing asks for height (`sizing.py`), but a nested
+    // The row law keeps a zero row when nothing asks for height, but a nested
     // board paints at least its slot (`render_nested_board`'s `available_height`), so cells that ask
     // for nothing (a board of blank text) are given the room a filling row has.
     let (row, cell) = if demand.specified > 0.0 && demand.specified >= demand.auto {
@@ -862,7 +861,7 @@ fn cols_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64, authored_above
     let rects = items
         .iter()
         .map(|d| {
-            // Under an authored height production leaves a nested board of KPIs alone at its cards' own height.
+            // Under an authored height a nested board of KPIs is left alone at its cards' own height.
             let height = if authored_above && matches!(d.item.content, Content::Board(_)) && holds_only_kpis(d.item) {
                 d.slot.content.min(row)
             } else if holds_only_content_sized(d.item) {

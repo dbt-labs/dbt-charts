@@ -1,160 +1,54 @@
-"""TDD tests for area chart endpoint labels and halo render order.
-
-These tests must FAIL until:
-- area style gains key.direct
-- theme YAML gains area.key.direct section
-- _maybe_wrap_endpoint_label_pane handles chart_type == "area"
-"""
+"""Area chart endpoint labels: stacked-area anchors and the series-label truncation warning."""
 
 from __future__ import annotations
 
-from typing import Any
-
-import pytest
-
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style_and_context,
-)
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.engine import render_native
-
-from ...._results import rows_result
-
-_BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
+from ..._engine_render import render_chart_result
+from ..test_engine import _warnings
 
 
-@pytest.fixture
-def make_area_resolved_chart(make_chart, model_copy_at):
-    """Build a resolved multi-series area chart with endpoint_labels configured."""
-
-    def _build(enabled: bool, chart_width: int = 400):
-        chart = make_chart("area", x="date", y="value", color="series")
-        data = [
-            {"date": "2024-01-01", "value": 100, "series": "Revenue"},
-            {"date": "2024-02-01", "value": 120, "series": "Revenue"},
-            {"date": "2024-01-01", "value": 80, "series": "Costs"},
-            {"date": "2024-02-01", "value": 90, "series": "Costs"},
-        ]
-
-        seed = model_copy_at(get_theme_style(), "charts.key.direct.offset", 6.0)
-        seed = model_copy_at(seed, "charts.key.type", "direct" if enabled else "legend")
-        board_style = resolve_chart_style_context(seed)
-
-        resolved = resolve(chart, data, chart_style_context=board_style)
-        return resolved, data
-
-    return _build
-
-
-# ---------------------------------------------------------------------------
-# Stack-aware anchors (mirrors test_bar_endpoint_labels.py) — regression for
-# stacked-area-endpoint-labels-place-at-raw-y-not-band-midpoints +
-# normalize-stacked-top-rule-shipped-but-is-not-visible-root-cause.
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def seed_with_area_endpoint_labels(model_copy_at):
-    """Resolved style with area.endpoint_labels override applied, seeded from stark."""
-
-    def _build(enabled: bool, label_offset: float = 5.0):
-
-        seed = model_copy_at(
-            get_theme_style("stark"), "charts.key.direct.offset", label_offset
-        )
-        seed = model_copy_at(seed, "charts.key.type", "direct" if enabled else "legend")
-        return resolve_chart_style_context(seed)
-
-    return _build
-
-
-@pytest.fixture
-def resolve_area_chart(make_chart, seed_with_area_endpoint_labels):
-    """Resolved area chart with endpoint_labels enabled and optional stack."""
-
-    def _build(
-        data: list[dict[str, Any]],
-        enabled: bool,
-        color: str | None = "series",
-        stack: Any = None,
-    ):
-        kwargs: dict[str, Any] = {}
-        if color is not None:
-            kwargs["color"] = color
-        if stack is not None:
-            kwargs["stack"] = stack
-        chart = make_chart("area", x="date", y="value", **kwargs)
-        board_style = seed_with_area_endpoint_labels(enabled)
-        return resolve(chart, data, chart_style_context=board_style)
-
-    return _build
-
-
-def _render_area(rc, data: list[dict[str, Any]]) -> str:
-    return render_native(
-        rc,
-        rows_result(data),
-        width=400,
-        height=300,
-        padding=None,
-        board_style=_BOARD_STYLE,
-    )[0]
-
-
-def test_area_negative_values_raise_for_stacked(resolve_area_chart):
+def test_area_negative_values_raise_for_stacked() -> None:
     """Negative values in a stacked area would put the cumulative domain across
     both signs and break the midpoint computation — must raise."""
-    data = [
+    rows = [
         {"date": "2024-01-01", "value": 10, "series": "A"},
         {"date": "2024-01-01", "value": -20, "series": "B"},
+        {"date": "2024-02-01", "value": 15, "series": "A"},
+        {"date": "2024-02-01", "value": 5, "series": "B"},
     ]
-    rc = resolve_area_chart(data=data, enabled=True, stack="zero")
-    with pytest.raises(ChartDataError, match="negative"):
-        _render_area(rc, data)
+    result = render_chart_result(
+        {
+            "type": "area",
+            "x": "date",
+            "y": "value",
+            "color": "series",
+            "style": {"stack": "zero", "key": {"type": "direct"}},
+        },
+        rows,
+        width=700,
+    )
+    assert "ERR-ENDPOINT-LABELS-NEGATIVE-STACK" in {e.code for e in result.chart_errors}
 
 
-def test_wide_area_truncation_names_the_y_key_not_the_fold_column(make_chart):
+def test_wide_area_truncation_names_the_y_key_not_the_fold_column() -> None:
     """A wide-form area has no `color:` — its rail labels are the `y:` measures.
 
-    Regression: the truncation record carried the fold-generated column name,
-    so the warning read "from column '__df_wide_measure_label'" and anchored on
-    a `color` key the author never wrote.
+    Regression: the truncation warning named the fold-generated column, so it read
+    "from '__df_wide_measure_label'" and anchored on a `color` key the author never wrote.
     """
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-    from dbt_charts.core.render.chart.geometry_warnings import (
-        collect_geometry_warnings,
+    long_measure = (
+        "enterprise_cloud_data_integration_platform_north_america_west"
+        "_extended_reporting_region_total_across_all_fiscal_quarters"
     )
-
-    board_style, board_ctx = resolve_style_and_context(get_theme_style())
-    long_measure = "enterprise_cloud_data_integration_platform_north_america_west"
     rows = [
         {"date": "2024-01-01", long_measure: 100, "costs": 80},
         {"date": "2024-02-01", long_measure: 120, "costs": 90},
     ]
-    chart = make_chart("area", x="date", y=[long_measure, "costs"])
-    resolved = resolve(chart, rows, chart_style_context=board_ctx)
-
-    with collect_geometry_warnings() as warnings:
-        render_native(
-            resolved,
-            rows_result(rows),
-            width=400,
-            height=300,
-            padding=None,
-            board_style=board_style,
-        )
-
-    records = warnings[resolved.id]["WARN-SERIES-LABEL-TRUNCATED"]
-    assert [r["authored_field"] for r in records] == ["y"]
+    chart = {"type": "area", "query": "q", "x": "date", "y": [long_measure, "costs"]}
+    message = _warnings(chart, rows, width=600, height=320)[
+        "WARN-SERIES-LABEL-TRUNCATED"
+    ].message
+    assert "from 'y'" in message
     # Humanized (field_title), matching the rail's own rendered text
     # and the wide chart's y-axis title for the same measure -- not the raw
     # column name.
-    assert (
-        "Enterprise cloud data integration platform north america west"
-        in (records[0]["labels"])
-    )
+    assert "Enterprise cloud data integration platform north america west" in message

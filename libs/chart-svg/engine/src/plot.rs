@@ -4,7 +4,7 @@
 use bind::formats::locale::active_number_locale;
 use bind::bound::{self, Family, Mark};
 use board_model::style::style::Style;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use layout::board::align::Reading;
 use layout::families::plot::{DrawMemo, PlotCard};
 use layout::family::{Align, Constraints, Family as LayoutFamily, Height};
@@ -47,8 +47,8 @@ fn in_week<T>(chart: &bound::Chart, f: impl FnOnce() -> T) -> T {
 /// The chart's root `<svg>` for a cell of `cell`: planned by layout's cartesian frame under its
 /// family's gutter law, its marks painted by the family. A title is laid out by the frame in the
 /// width-tier face of `placed`'s chart title slot (`layout::title::chart_title`), and the warnings
-/// its width raised against it come back with the nodes. A chart bound over no rows is its title,
-/// its marks background and production's "No results" card: a subtitle on it is refused. The height drawn is the cell's, but
+/// its width raised against it come back with the nodes. A chart bound over no rows is its title and
+/// subtitle, its marks background and the "No results" card. The height drawn is the cell's, but
 /// for a strip card, whose canvas the strip's overshoot decides.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_plot(chart: &bound::Chart, (chart_id, placement): (&str, usize), cell: Size, band: TitleShift, book: &FontBook, draws: &DrawMemo, placed: &Style, card_padding: f64, in_cols: bool, title_width: f64, align: Align) -> Result<(f64, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
@@ -62,10 +62,7 @@ fn draw_plot_in_week(chart: &bound::Chart, (chart_id, placement): (&str, usize),
     };
     let frame = chart.frame.as_ref().ok_or_else(|| diag::err_internal("a plot carries its frame"))?;
     let bound::Cartesian::Plane(plot) = cartesian else {
-        if chart.subtitle.is_some() {
-            return Err(Diagnostic::refused(refuse!("a plot with a subtitle is not supported")));
-        }
-        let heading = chart.title.as_ref().map(|_| Heading { chart_id, style: placed, title: &frame.title, tier: title_width });
+        let heading = (chart.title.is_some() || chart.subtitle.is_some()).then_some(Heading { chart_id, style: placed, title: &frame.title, tier: title_width });
         return empty::draw(chart, heading.as_ref(), cell, book, card_padding, band).map(|(nodes, warnings)| (cell.height, nodes, warnings));
     };
     let [layer, over @ ..] = plot.layers() else {
@@ -89,7 +86,7 @@ fn draw_plot_in_week(chart: &bound::Chart, (chart_id, placement): (&str, usize),
     fill.align.refuse_unhonored("a histogram")?;
     let (rule, x_inset, paint) = family(&layer.mark)?;
     let heading = (chart.title.is_some() || chart.subtitle.is_some()).then_some(Heading { chart_id, style: placed, title: &frame.title, tier: title_width });
-    let env = Env { book, locale: &locale, rule, card_padding, x_inset, chart_id, placement, legend: Strip::Decide, strip_hidden: false, band };
+    let env = Env { book, locale: &locale, rule, card_padding, x_inset, chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false };
     let planned = plan(chart, heading.as_ref(), cell, &env)?;
     let drawn = draw(&**plot, &planned, |plot, size, _off| paint(plot, size), book)?;
     Ok((cell.height, drawn.nodes, [planned.diagnostics(), drawn.warnings].concat()))
@@ -142,12 +139,13 @@ pub(crate) fn plot_floor(chart: &bound::Chart, (chart_id, placement): (&str, usi
         return Ok(Some(card.layout(&Constraints { band: Some(band), ..Constraints::natural(width) }, book)?.min_height.max(categories)));
     }
     let (rule, x_inset, _) = family(&layer.mark)?;
-    let env = Env { book, locale: &locale, rule, card_padding, x_inset, chart_id, placement, legend: Strip::Decide, strip_hidden: false, band };
+    let env = Env { book, locale: &locale, rule, card_padding, x_inset, chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false };
     Ok(Some(floor(chart, width, &env)?))
 }
 
 /// The box a faceted plot's card draws at: its natural layout's canvas, which `PlotCard::layout` solves from the estimate and
-/// production records as the chart's height whether it falls short of the estimate or overshoots it. `None` for a plot of one panel.
+/// is recorded as the chart's height whether it falls short of the estimate or overshoots it.
+/// `None` for a plot of one panel.
 pub(crate) fn facet_box_height(chart: &bound::Chart, chart_id: &str, width: f64, book: &FontBook, draws: &DrawMemo, placed: &Style, card_padding: f64, title_width: f64) -> Result<Option<f64>, Diagnostic> {
     let Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) = &chart.family else {
         return Ok(None);
@@ -171,8 +169,9 @@ pub(crate) fn facet_box_height(chart: &bound::Chart, chart_id: &str, width: f64,
 }
 
 /// The height a plot with a support strip draws at: its natural card, grown around the strip, and in a `cols` row
-/// the canvas its row's fixing draws it at, which a row in a tab's pane does not size by (production's pane sums the natural canvas). A single-layer
-/// railed line or area with no strip draws its natural canvas too, which a rail concat's probe wrap can grow. `None` for any other plot.
+/// the canvas its row's fixing draws it at, which a row in a tab's pane does not size by (a pane
+/// sums the natural canvas). A single-layer railed line or area with no strip draws its natural
+/// canvas too, which a rail concat's probe wrap can grow. `None` for any other plot.
 pub(crate) fn strip_canvas_height(chart: &bound::Chart, chart_id: &str, width: f64, book: &FontBook, draws: &DrawMemo, placed: &Style, card_padding: f64, (in_cols, in_pane): (bool, bool), title_width: f64) -> Result<Option<f64>, Diagnostic> {
     let Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) = &chart.family else {
         return Ok(None);
@@ -226,6 +225,7 @@ pub(crate) fn plot_height(
         legend: Strip::Decide,
         strip_hidden: false,
         band,
+        railless: false,
     };
     bind::time_locale::with_week_start(plot.week_start(), || {
         layout::plot::cartesian::plot_height_facts(plot, width, &env)

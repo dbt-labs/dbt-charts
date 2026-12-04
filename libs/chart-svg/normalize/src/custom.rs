@@ -81,7 +81,7 @@ pub fn check(
 }
 
 /// `available_template_names`: the sorted names directly under `templates/`.
-fn available(files: &dyn ProjectFiles) -> Result<Vec<String>, ReadError> {
+pub(crate) fn available(files: &dyn ProjectFiles) -> Result<Vec<String>, ReadError> {
     let mut names: Vec<String> = files
         .list("templates")?
         .iter()

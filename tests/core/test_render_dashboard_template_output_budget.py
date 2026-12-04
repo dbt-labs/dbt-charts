@@ -58,7 +58,7 @@ class TestAmplificationPayloadFailsTheWholeRender:
         # range(40) x range(40) = 1,600 chars: over the 1000-byte ceiling
         # either way, but small enough that a disengaged budget still fails
         # the assert below in milliseconds rather than hanging — the title
-        # also feeds render/sizing.py's mdsvg.measure(), which is quadratic
+        # also feeds board sizing's mdsvg.measure(), which is quadratic
         # in string length, so a much larger payload here would hang on a
         # disengaged budget the same way the unit-level amplification
         # payload would (that one, and its bounded-peak assertion, lives in

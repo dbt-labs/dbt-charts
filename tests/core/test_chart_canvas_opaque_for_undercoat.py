@@ -17,7 +17,6 @@ from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.colors import parse_css_color
-from dbt_charts.core.compile import compile as df_compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -48,17 +47,11 @@ cols:
 
 
 def _executor(tmp_path: Path) -> Run:
-    result = df_compile(_YAML)
-    assert result.success, result.errors
-    assert result.board is not None
-    return Run(
-        result.board,
-        build_exec_env(FilesystemProject(tmp_path)),
-    )
+    return Run(_YAML, build_exec_env(FilesystemProject(tmp_path)))
 
 
 def _svg(executor: Run) -> str:
-    rendered = render(executor.board, executor.ctx, executor.ledger, format="svg")
+    rendered = render(executor.ctx, executor.ledger, format="svg")
     assert isinstance(rendered.output, str), rendered.board_error
     return rendered.output
 
@@ -125,14 +118,7 @@ def test_inside_bar_labels_paint_the_opaque_canvas_in_a_multi_chart_board(
     value labels must still get an opaque ink, not the transparent fill."""
     import re
 
-    result = df_compile(_TWO_BAR_YAML)
-    assert result.success, result.errors
-    assert result.board is not None
-    executor = Run(
-        result.board,
-        build_exec_env(FilesystemProject(tmp_path)),
-    )
-    svg = _svg(executor)
+    svg = _svg(Run(_TWO_BAR_YAML, build_exec_env(FilesystemProject(tmp_path))))
     for label in ("168,000", "28,000"):
         tags = re.findall(rf"<text\b([^>]*)>{label}</text>", svg)
         assert len(tags) == 2, f"expected {label} in both charts, got {tags}"

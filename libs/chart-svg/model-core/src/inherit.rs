@@ -73,8 +73,8 @@ impl<T: Clone> FillFrom for Option<T> {
 }
 
 impl<T: Clone> FillFrom for Tri<T> {
-    /// Production fills a leaf whenever it reads `None`, which is both unset and an authored
-    /// `null` (`inherit_resolver.py:apply_inherit`): either takes the parent's state, an absent
+    /// A leaf fills whenever it reads `None`, which is both unset and an authored
+    /// `null`: either takes the parent's state, an absent
     /// parent's included.
     fn fill_from(&mut self, from: &Tri<T>) {
         if matches!(self, Tri::Unset | Tri::Null) {
@@ -169,8 +169,8 @@ impl<T: crate::FromNode<Patch = Option<T>>> FillDefault for Tri<T> {
     }
 }
 
-/// Why a color slot's text does not resolve. `word` is production's unknown-word refusal
-/// (`_unknown_color_name`): a field that holds a color, set to a word that is no color, token or
+/// Why a color slot's text does not resolve. `word` is the unknown-word refusal:
+/// a field that holds a color, set to a word that is no color, token or
 /// role. Otherwise the text is a token no palette resolves, or a resolved color its slot refuses.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColorRefusal {
@@ -485,9 +485,9 @@ struct Node {
     is_struct: bool,
     /// The leaf's `fill` literal: what a total value holds where nothing set it.
     fill: Option<crate::Value>,
-    /// Below a `Patch<_>` slot: the path (as `access`) to each plain struct on the way. Production's patch holds
-    /// such a struct as `None` until a layer writes it, and fills nothing through a `None`, so a link
-    /// into the node runs only where each of them is already non-empty.
+    /// Below a `Patch<_>` slot: the path (as `access`) to each plain struct on the way. A patch
+    /// holds such a struct as `None` until a layer writes it, and fills nothing through a `None`,
+    /// so a link into the node runs only where each of them is already non-empty.
     gates: Vec<Vec<Step>>,
 }
 
@@ -582,7 +582,7 @@ struct ColorSite {
     /// `color_keywords`: the `fn(&str) -> bool` naming the words the field takes besides a color.
     keywords: Option<&'static str>,
     /// A free-text leaf (a plain string, outside a map or list): a token-shaped string there is a
-    /// token too, as production's walk reads every string; any other is text.
+    /// token too, as the walk reads every string; any other is text.
     text: bool,
 }
 
@@ -653,17 +653,29 @@ fn is_color_leaf(ty: &TypeExpr) -> bool {
 
 /// Whether a leaf is a union with a block that holds colors (a model read whole, such as a column's
 /// `spark:`: a chart type alone, or a block of settings): the colors inside the block are not fields the walk
-/// reaches, so the leaf resolves its own, through `TokenBlock`.
+/// reaches, so the leaf resolves its own, through `TokenBlock`. So does a union of one color and a list of colors
+/// (`style.fill_between.color`): neither `TokenSlot` nor `TokenListSlot` holds both arms.
 fn is_block_leaf(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Keyed(_, inner) | TypeExpr::Option(inner) | TypeExpr::Patch(inner) => {
             is_block_leaf(inner)
         }
-        TypeExpr::Either(a, b) => [a, b].iter().any(|t| {
-            matches!(t, TypeExpr::Ref(_, info)
-                if info().kind == ModelKind::Struct
-                    && info().fields.iter().any(|f| is_color_leaf(f.ty)))
-        }),
+        TypeExpr::Either(a, b) => {
+            [a, b].iter().any(|t| {
+                matches!(t, TypeExpr::Ref(_, info)
+                    if info().kind == ModelKind::Struct
+                        && info().fields.iter().any(|f| is_color_leaf(f.ty)))
+            }) || (is_color_leaf(a) && is_color_leaf(b) && is_color_list(a) != is_color_list(b))
+        }
+        _ => false,
+    }
+}
+
+/// Whether a leaf type is a list of colors, bare or under `Option`, `Patch` or a keyword wrapper.
+fn is_color_list(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Keyed(_, inner) | TypeExpr::Option(inner) | TypeExpr::Patch(inner) => is_color_list(inner),
+        TypeExpr::List(inner) => is_color_leaf(inner),
         _ => false,
     }
 }
@@ -1185,7 +1197,7 @@ fn access(
 
 /// As [`access`], mutable and through a container's own slot, for a color site: each map loop
 /// binds its key and each list loop its index, pushed on `keys` in path order, so a refusal names
-/// the concrete path production's walk reports.
+/// the concrete path.
 fn keyed_access(root: &str, steps: &[Step], opens: &mut Vec<String>, keys: &mut Vec<String>) -> String {
     let mut expr = root.to_string();
     let last = steps.len().saturating_sub(1);
@@ -1514,12 +1526,24 @@ pub fn emit(
     if !expands.is_empty() {
         expands.insert_str(0, "    let fonts = style.fonts.clone();\n");
     }
+    // Whether a patch names a font in any slot, a sparse one included: what an apply restarts for.
+    let mut names = String::new();
+    for slot in &plan.font_slots {
+        let mut opens = Vec::new();
+        let at = access("style", &slot.access, false, false, "t", &mut opens);
+        let _ = writeln!(
+            names,
+            "    {}if matches!({at}.extends, ::model_core::Tri::Value(_)) {{ return true; }}{}",
+            opens.iter().map(|o| format!("{o} ")).collect::<String>(),
+            " }".repeat(opens.len())
+        );
+    }
     // Color tokens: every color leaf goes through the hook's resolver, in a block of its own.
     match colors {
         None => {
             let _ = writeln!(
                 out,
-                "pub fn resolve_colors(_: &mut {patch_ty}, _: &{patch_ty}, _: Option<&str>, _: &str, _: Option<&::model_core::cascade::Memo>) -> Result<(), Vec<::model_core::Refused>> {{\n    Ok(())\n}}\n"
+                "pub fn resolve_colors(_: &mut {patch_ty}, _: Option<&{patch_ty}>, _: Option<&str>, _: &str, _: Option<&::model_core::cascade::Memo>) -> Result<(), Vec<::model_core::Refused>> {{\n    Ok(())\n}}\n"
             );
         }
         Some(hook) => {
@@ -1529,8 +1553,8 @@ pub fn emit(
                 let mut keys = Vec::new();
                 let at = keyed_access("style", &site.access, &mut opens, &mut keys);
                 let p = below(root.name, &site.path);
-                // A binding's colors sit under the binding by value, as production's walk names
-                // them (`category_colors.<name>.<value>`), not under its `values` field.
+                // A binding's colors sit under the binding by value, named
+                // by path (`category_colors.<name>.<value>`), not under its `values` field.
                 let named = if site.binding {
                     p.rsplit_once('.').map_or(p.as_str(), |(head, _)| head)
                 } else {
@@ -1588,7 +1612,7 @@ pub fn emit(
             }
             let _ = writeln!(
                 out,
-                "#[rustfmt::skip]\npub fn resolve_colors(style: &mut {patch_ty}, with: &{patch_ty}, canvas: Option<&str>, under: &str, memo: Option<&::model_core::cascade::Memo>) -> Result<(), Vec<::model_core::Refused>> {{\n    let mut fresh = None;\n    let ctx = {hook}::ctx_in(memo, with, canvas, &mut fresh);\n    let mut refused = Vec::new();\n{calls}    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
+                "#[rustfmt::skip]\npub fn resolve_colors(style: &mut {patch_ty}, with: Option<&{patch_ty}>, canvas: Option<&str>, under: &str, memo: Option<&::model_core::cascade::Memo>) -> Result<(), Vec<::model_core::Refused>> {{\n    let mut fresh = None;\n    let ctx = {hook}::ctx_in(memo, with.unwrap_or(style), canvas, &mut fresh);\n    let mut refused = Vec::new();\n{calls}    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
             );
         }
     }
@@ -1631,6 +1655,11 @@ pub fn emit(
         "#[rustfmt::skip]\npub fn expand(style: &mut {patch_ty}) -> Result<(), Vec<::model_core::Refused>> {{\n    let mut refused = Vec::new();\n{registry}{expands}    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
     );
     }
+    let _ = writeln!(
+        out,
+        "#[rustfmt::skip]\npub fn names_fonts({}: &{patch_ty}) -> bool {{\n{names}    false\n}}\n",
+        if names.is_empty() { "_" } else { "style" }
+    );
     // Font stacks: every font's family goes through the fonts hook, which rewrites a stack as it
     // paints (the board's emoji family).
     let mut families = String::new();
@@ -1833,7 +1862,7 @@ fn tables(
     csr(out, "CHILDREN", &children);
     let _ = writeln!(
         out,
-        "#[rustfmt::skip]\npub static TABLES: ::model_core::Tables<{total_ty}> = ::model_core::Tables {{\n    paths: &PATHS,\n    parent: &PARENT,\n    steps: ::model_core::cascade::Csr {{ start: &STEPS_START, items: &STEPS_ITEMS }},\n    null_unset: &NULL_UNSET,\n    by_from: ::model_core::cascade::Csr {{ start: &BY_FROM_START, items: &BY_FROM_ITEMS }},\n    by_to: ::model_core::cascade::Csr {{ start: &BY_TO_START, items: &BY_TO_ITEMS }},\n    children: ::model_core::cascade::Csr {{ start: &CHILDREN_START, items: &CHILDREN_ITEMS }},\n    owner: &OWNER,\n    links: &LINKS,\n    inherit,\n    fill,\n    expand,\n    opaque_fonts: &OPAQUE_FONTS,\n    resolve_colors,\n    resolve_families,\n    family_from: FAMILY_FROM,\n}};"
+        "#[rustfmt::skip]\npub static TABLES: ::model_core::Tables<{total_ty}> = ::model_core::Tables {{\n    paths: &PATHS,\n    parent: &PARENT,\n    steps: ::model_core::cascade::Csr {{ start: &STEPS_START, items: &STEPS_ITEMS }},\n    null_unset: &NULL_UNSET,\n    by_from: ::model_core::cascade::Csr {{ start: &BY_FROM_START, items: &BY_FROM_ITEMS }},\n    by_to: ::model_core::cascade::Csr {{ start: &BY_TO_START, items: &BY_TO_ITEMS }},\n    children: ::model_core::cascade::Csr {{ start: &CHILDREN_START, items: &CHILDREN_ITEMS }},\n    owner: &OWNER,\n    links: &LINKS,\n    inherit,\n    fill,\n    expand,\n    names_fonts,\n    opaque_fonts: &OPAQUE_FONTS,\n    resolve_colors,\n    resolve_families,\n    family_from: FAMILY_FROM,\n}};"
     );
 }
 

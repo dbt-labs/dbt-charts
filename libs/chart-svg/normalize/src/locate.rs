@@ -2,7 +2,7 @@
 //! to a byte range against the parsed root document, and the wire form turns the ranges into the
 //! lines and columns Python's `Diagnostic` carries.
 //!
-//! Resolution follows `core/compile/parse/source_map.py`: a `key: value` entry spans the key to
+//! Resolution follows `core/parse/source_map.py`: a `key: value` entry spans the key to
 //! the end of its value, a sequence item its own node; a path that does not resolve drops its last
 //! segment until one does; a container collapses to its key line; a `source_needle` narrows a
 //! literal block scalar to the line equal to it.
@@ -27,10 +27,16 @@ pub struct Source {
 fn find<'a>(root: &'a Node, path: &ModelPath) -> Option<(usize, &'a Node)> {
     let mut node = root;
     let mut start = root.span.start;
+    let mut parent = "";
     for seg in &path.0 {
         match &node.kind {
             Kind::Map(map) => {
-                let entry = map.get(seg)?;
+                // A tab is placed by its index, but `tabs:` is keyed by name.
+                let by_index = || match parent {
+                    "tabs" => map.get_index(seg.parse::<usize>().ok()?).map(|(_, e)| e),
+                    _ => None,
+                };
+                let entry = map.get(seg).or_else(by_index)?;
                 if entry.key_span == migrate::SYNTHETIC {
                     return None;
                 }
@@ -43,6 +49,7 @@ fn find<'a>(root: &'a Node, path: &ModelPath) -> Option<(usize, &'a Node)> {
             }
             Kind::Scalar(_) => return None,
         }
+        parent = seg;
     }
     // A node migration made is not in the authored text.
     (node.span != migrate::SYNTHETIC || path.0.is_empty()).then_some((start, node))
@@ -98,7 +105,7 @@ impl<'a> SqlPosition<'a> {
     }
 }
 
-/// The token the parser stopped at, in a literal block scalar (Python's `_narrow_to_sql_token`):
+/// The token the parser stopped at, in a literal block scalar:
 /// only when the block's own line is the line the parser measured, so a rewrite of the SQL on its
 /// way to the parser never lands the mark on the wrong token.
 fn sql_token(text: &str, value: &Node, at: &SqlPosition) -> Option<SourceRange> {
@@ -366,6 +373,11 @@ pub fn canonical_order(diagnostics: &mut [Diagnostic]) {
     diagnostics.sort_by(|a, b| {
         let key = |d: &Diagnostic| {
             (
+                d.code != "ERR-YAML-SYNTAX",
+                d.params
+                    .get("line")
+                    .and_then(Value::as_u64)
+                    .filter(|_| d.code == "ERR-YAML-SYNTAX"),
                 d.range.map(|r| r.start),
                 d.path.as_ref().map(|p| p.0.clone()),
             )

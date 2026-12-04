@@ -22,7 +22,7 @@ style:
           stroke:
             color: muted
   title:
-    # No color pin here — the InheritSlot carries `font.color`, so titles
+    # No color pin here — the font cascade carries `font.color`, so titles
     # and headings read the same ink as prose.
     subtitle:
       font:
@@ -30,7 +30,7 @@ style:
   border:
     color: chrome[4]
   text:
-    # Color inherits from `font.color` (InheritSlot) — no pin here so a
+    # Color inherits from `font.color` (the font cascade) — no pin here so a
     # board-root style.font.color override reaches prose.
     code:
       background: chrome[2]

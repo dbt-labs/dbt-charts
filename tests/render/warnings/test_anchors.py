@@ -1,48 +1,52 @@
 """Every render warning points at the authored key it is about.
 
-A detector names the most specific authored path its complaint concerns, so the
+The engine names the most specific authored path a warning concerns, so the
 editor squiggle lands on the field at fault rather than the whole chart block.
 The anchor does not have to exist in the file: ``stamp_diagnostics`` walks up to
 the nearest authored ancestor, so an anchor naming an absent key (a missing axis
 format is exactly a missing ``format:`` line) degrades instead of misfiring.
 
-Detectors with nothing more specific to say than "this chart" leave ``path``
-unset and ``run_all`` fills the ``charts.<id>`` fallback; that fallback is pinned
-in ``test_registry.py``, not here.
+A warning with nothing more specific to say than "this chart" keeps the
+``charts.<id>`` path.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.models.chart.normalized import (
-    PointMapChart,
-)
-from dbt_charts.core.render.warnings import (
-    WarningContext,
-    point_map_out_of_projection,
-)
+from dbt_charts.core.render import render
 
-from ...core._board_utils import make_test_resolved_chart
+from ..._run import Run, planned
+from ..._scripted_env import ScriptedBackend, scripted_env
+
+_POINT_MAP = """
+queries:
+  q:
+    sql: SELECT * FROM t
+    source: test_source
+charts:
+  c1:
+    type: point_map
+    query: q
+    latitude: lat
+    longitude: lng
+    projection: albersUsa
+rows:
+  - c1
+"""
 
 
 def test_point_map_out_of_projection_anchors_on_projection() -> None:
-    rows = [{"lat": 0.0, "lon": 0.0, "val": 1}]
-    chart = PointMapChart(
-        id="c1",
-        type="point_map",
-        query_name="q",
-        latitude="lat",
-        longitude="lon",
-        projection="albersUsa",
-    )
-    resolved = make_test_resolved_chart(chart, rows)
-    ctx = WarningContext(
-        chart_results={resolved.id: rows},
-        geometry_warnings={},
-        bound_diagnostics=[],
-    )
+    rows = [
+        {"lat": 34.05, "lng": -118.25},
+        {"lat": 9.0, "lng": 168.0},
+    ]
+    run = Run(_POINT_MAP, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
 
-    for w in point_map_out_of_projection.detect(ctx):
-        assert w.path == "charts.c1.projection"
+    (warning,) = [
+        w for w in rendered.warnings if w.code == "WARN-POINT-MAP-OUT-OF-PROJECTION"
+    ]
+    assert warning.chart == "c1"
+    assert warning.path == "charts.c1.projection"
 
 
 class TestDeepStyleAnchorsNameRealAuthoredPaths:
@@ -52,7 +56,7 @@ class TestDeepStyleAnchorsNameRealAuthoredPaths:
     A unit assertion on `Diagnostic.path` cannot catch an invented key: the
     string simply fails to resolve and the mark silently lands on a containing
     node, so the warning still "works" while pointing at the wrong line. These
-    compile real YAML and assert the anchor is a key in the resulting source
+    plan real YAML and assert the anchor is a key in the resulting source
     map, which is the property an invented path cannot fake.
 
     All three were wrong on first write — `style.color.scale.palette` (no
@@ -62,11 +66,9 @@ class TestDeepStyleAnchorsNameRealAuthoredPaths:
     """
 
     def _source_map_keys(self, yaml: str) -> frozenset[str]:
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.compile.parse.source_map import build_source_index
+        from dbt_charts.core.parse.source_map import build_source_index
 
-        result = compile(yaml, file="f.yaml")
-        assert result.success, result.errors
+        planned(yaml)
         return frozenset(build_source_index(yaml, "f.yaml").source_map)
 
     def test_palette_anchor_is_a_real_authored_path(self) -> None:

@@ -60,10 +60,7 @@ impl AxisRung<'_> {
 
 impl AxisLadder<'_> {
     fn y_position(&self) -> Option<&Engine<ValueAxisPosition, board_model::rule::Auto>> {
-        self.rungs.walk(|layer| match &layer.rung {
-            AxisRung::Y(p) => sparse(&p.position),
-            _ => Tri::Unset,
-        })
+        self.merged.y(|p| sparse(&p.position))
     }
 
     /// Whether the highest rung that sets `position` puts the value axis above the plot.
@@ -134,7 +131,7 @@ impl AxisLadder<'_> {
             ),
             AxisName::Y => (
                 "axis_y", "axis_x", "value", "category", "top or bottom",
-                self.rungs.walk(y_position).and_then(|p| match p { Engine::Value(p) => Some(p.as_str()), Engine::Rule(_) => None }),
+                self.y_position().and_then(|p| match p { Engine::Value(p) => Some(p.as_str()), Engine::Rule(_) => None }),
                 self.rungs.rungs().filter(|l| l.own).find_map(|l| match y_position(l) {
                     Tri::Value(Engine::Value(p)) => Some(p.as_str()),
                     _ => None,
@@ -152,12 +149,9 @@ impl AxisLadder<'_> {
         Ok(merged.filter(|p| wrong(p)).map(|position| diag::warn_axis_position_not_applied(chart_id, format!("{axis}.position: {position}"), format!("{other}.position: {position}")).with_field(format!("{axis}.position"))))
     }
 
-    /// The x axis's `position` as the rungs walk it.
+    /// The x axis's `position`.
     pub fn position_x(&self) -> Option<&XAxisPosition> {
-        self.rungs.walk(|layer| match &layer.rung {
-            AxisRung::X(p) => p.position.as_ref(),
-            _ => Tri::Unset,
-        })
+        self.merged.position_x()
     }
 
     /// The ruler layer: the shared axis face's family, when the board's tier hands this axis a
@@ -196,19 +190,20 @@ impl AxisLadder<'_> {
         for layer in self.rungs.lowest_first() {
             // The board's layers are the overlays below the first rung that is not.
             if !layer.overlay && !matches!(layer.rung, AxisRung::Total(_)) {
-                layers.extend(ruler.take());
+                layers.extend(ruler.take().map(|ruler| (ruler, false)));
             }
-            let Some(mut shared) = layer.rung.shared() else { continue };
-            if layer.overlay {
-                shared.drop_nulls();
-            }
-            layers.push(shared);
+            let Some(shared) = layer.rung.shared() else { continue };
+            let mut dropped = shared.clone();
+            dropped.drop_nulls();
+            let nulls = dropped != shared;
+            layers.push(if layer.overlay { (dropped, false) } else { (shared, nulls) });
         }
-        layers.extend(ruler);
+        layers.extend(ruler.map(|ruler| (ruler, false)));
         // Layers that each apply incrementally lay as their merge, in one cascade pass; one that restarts the cascade lays alone.
+        // A null ends the merge: a later value replaces a null whole, but merges deep into what the null replaced.
         let mut resolved = scope.clone();
         let mut run: Option<Patch<Style>> = None;
-        for axis in layers {
+        for (axis, nulls) in layers {
             let mut upper = Patch::<Style>::default();
             upper.charts.axis = axis;
             if !resolved.applies_incrementally(&upper) {
@@ -222,6 +217,9 @@ impl AxisLadder<'_> {
                 Some(merged) => merged.merge(upper),
                 None => run = Some(upper),
             }
+            if let Some(merged) = run.take_if(|_| nulls) {
+                resolved = lay(&resolved, &merged)?;
+            }
         }
         match run {
             Some(merged) => lay(&resolved, &merged),
@@ -230,7 +228,7 @@ impl AxisLadder<'_> {
     }
 
     /// What decides whether the ladder `format` labels takes a magnitude ruler and where it anchors
-    /// (`build_resolved_axis`: `_force_right`, `_literal_forced_right`, `start_anchored`, the label
+    /// (`build_resolved_axis`: the forced-right flags, `start_anchored`, the label
     /// font's tabular verdict), over the same walked tiers [`Self::parts`] draws. `column_forming`: its
     /// ticks stack in a column.
     #[allow(clippy::too_many_arguments)]
@@ -258,7 +256,7 @@ impl AxisLadder<'_> {
             && (format.is_house() || (authored.is_none() && is_number_spec))
             && edge == Some("right")
             && (!column_forming || tabular);
-        // `_resolve_own_side_align`: an absolute align passes through, inward and outward resolve
+        // An absolute align passes through, inward and outward resolve
         // against the edge.
         let own_side = match (authored, edge) {
             (Some(TextAlign::Left), _) => Some("left"),
@@ -285,12 +283,9 @@ impl AxisLadder<'_> {
         })
     }
 
-    /// The y axis's `mirror` as the rungs walk it, `None` where neither the author nor the theme sets it.
+    /// The y axis's `mirror`, `None` where neither the author nor the theme sets it.
     pub fn mirror(&self) -> Option<&AxisMirror> {
-        self.rungs.walk(|layer| match &layer.rung {
-            AxisRung::Y(p) => p.mirror.as_ref(),
-            _ => Tri::Unset,
-        })
+        self.merged.y(|p| p.mirror.as_ref())
     }
 
     /// The axis's parts as if its grid and title were shown: the template a dual axis restores a hidden title in and a layer's
@@ -325,11 +320,8 @@ impl AxisLadder<'_> {
                 total.charts.axis.ticks.visible = true;
             }
         }
-        let above = self.rungs.walk(|layer| match &layer.rung {
-            AxisRung::Y(p) => p.labels.position.as_ref(),
-            _ => Tri::Unset,
-        });
-        // A horizontal ruler's labels sit below it whatever `labels.position` says: production's
+        let above = self.merged.y(|p| p.labels.position.as_ref());
+        // A horizontal ruler's labels sit below it whatever `labels.position` says: the engine's
         // horizontal bar never reads it.
         let above = above == Some(&AxisYLabelPosition::AboveGridline) && !horizontal_ruler && self.channel == ChannelType::Quantitative;
         // An x axis's `auto` shows its tick stubs where the axis has no gridlines of its own or the y

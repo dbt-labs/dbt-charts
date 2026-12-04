@@ -1,16 +1,15 @@
-//! The root's variables band: where each control sits and the markup that draws it. Production's laws,
-//! cited per item: `render/variables_layout.py` (`lay_out_variables`, `_input_width`, `ornament_width`,
-//! `ornament_gap`, `_wrap_segments`, `_flow`), `render/variables_strip.py` (`render_variables_strip_svg`, `_draw_control`,
-//! `_draw_buttons`, `_segment_path`,
-//! `_draw_field`, `_draw_reset`, the glyphs) and `render/sizing.py` (`standalone_variables_band`).
+//! The root's variables band: where each control sits and the markup that draws it. Its items:
+//! `lay_out_variables`, `input_width`, `ornament_width`, `ornament_gap`, `wrap_segments`, `flow`,
+//! `draw_control`, `draw_buttons`, `segment_path`,
+//! `draw_field`, `draw_reset`, the glyphs and [`standalone`].
 //! What each control is and says is `bind::variables`'.
 //!
-//! A strip text is measured against Inter Variable whatever the board's font (`_text_width` reads
+//! A strip text is measured against Inter Variable whatever the board's font (`text_width` reads
 //! `get_font_measurer()` with no family), while a baseline centers on the font it is painted in
 //! (`centered_baseline_offset`).
 //!
 //! [`standalone`] is the band's width and packing edge; [`band`] places the controls by
-//! `lay_out_variables`'s rows and draws them as `variables_strip.py` does; [`inline`] is the band beside
+//! `lay_out_variables`'s rows and draws them as `render_variables_strip_svg` does; [`inline`] is the band beside
 //! the title under `style.variables.position: title-inline`: `resolve_title_variables_inline_widths`'
 //! column split, `should_use_title_inline_band`'s fit (at most two rows, none wider than the column;
 //! else `None` and the strip stacks under the title via [`standalone`]) and
@@ -64,13 +63,13 @@ pub fn standalone(
     }
 }
 
-/// `_MIN_TITLE_INLINE_TITLE_COLUMN_PX`: the title column never collapses below this.
+/// The title column never collapses below this.
 const MIN_TITLE_COLUMN: f64 = 48.0;
 
-/// `_TITLE_INLINE_TITLE_MAX_INNER_RATIO`: the title never takes more of the band than this.
+/// The title never takes more of the band than this.
 const TITLE_MAX_INNER_RATIO: f64 = 0.8;
 
-/// `_TITLE_INLINE_VARIABLE_MAX_ROWS`: the most rows the controls take beside a title.
+/// The most rows the controls take beside a title.
 const INLINE_MAX_ROWS: u32 = 2;
 
 /// `resolve_title_variables_inline_widths`: `(title_w, vars_w)` of an `inner` wide band whose title
@@ -119,7 +118,7 @@ pub struct Headline {
     pub one_line_width: f64,
 }
 
-/// `should_use_title_inline_band` and `_render_title_variables_inline_band` for the root: the band
+/// The root's title-inline band: the band
 /// of a title and its controls when `position: title-inline` and the controls fit the column beside
 /// the title in two rows, none wider than it; `None` when they do not, and the controls stack under
 /// the title (`standalone`). `inner` is the content width less the card padding on both sides.
@@ -232,7 +231,7 @@ fn ornament_gap(widget: Widget, font_size: f64) -> f64 {
     }
 }
 
-/// `_input_width`: measured when content-driven, the theme's as a floor otherwise.
+/// Measured when content-driven, the theme's as a floor otherwise.
 fn input_width(
     control: &Control,
     style: &Style,
@@ -262,7 +261,7 @@ fn label_text(label: &str) -> Result<String, Diagnostic> {
 }
 
 /// `lay_out_variables`: each control in document order into rows no wider than `width`, and the reset
-/// item after the last when there are two or more; a wrapped strip balanced by `_balanced_limit`. A
+/// item after the last when there are two or more; a wrapped strip balanced by `balanced_limit`. A
 /// button row is one item spanning as many rows as its buttons wrap onto.
 fn lay_out(
     controls: &[Control],
@@ -358,7 +357,7 @@ fn lay_out(
     })
 }
 
-/// `variables_layout.py::_wrap_segments`: segment widths flowed into rows no wider than `room`, one
+/// Segment widths flowed into rows no wider than `room`, one
 /// to a row at least.
 fn wrap_segments(widths: &[f64], room: f64) -> Vec<Vec<f64>> {
     let mut rows: Vec<Vec<f64>> = vec![Vec::new()];
@@ -376,7 +375,7 @@ fn wrap_segments(widths: &[f64], room: f64) -> Vec<Vec<f64>> {
     rows
 }
 
-/// `variables_layout.py::_flow`: each item's `(x, row)`, rows no wider than `limit`. The first item
+/// Each item's `(x, row)`, rows no wider than `limit`. The first item
 /// of a row is placed wherever it lands: an overrun is visible, a dropped filter is not. An item
 /// spanning several rows (wrapped buttons) owns them: whatever follows starts below it.
 fn flow(widths: &[f64], spans: &[u32], gap: f64, limit: f64) -> Vec<(f64, u32)> {
@@ -397,7 +396,7 @@ fn flow(widths: &[f64], spans: &[u32], gap: f64, limit: f64) -> Vec<(f64, u32)> 
     places
 }
 
-/// `variables_layout.py::_balanced_limit`: the narrowest run width that packs into as many rows as
+/// The narrowest run width that packs into as many rows as
 /// `available` does.
 fn balanced_limit(widths: &[f64], spans: &[u32], gap: f64, available: f64) -> f64 {
     let rows_at = |limit: f64| flow(widths, spans, gap, limit).last().map_or(0, |last| last.1) + spans.last().copied().unwrap_or(0);
@@ -426,7 +425,7 @@ fn word(id: &str) -> Result<String, Diagnostic> {
     tr(id, None, &[]).map_err(diag::err_internal)
 }
 
-/// `_row_offsets`: how far each row shifts to pack against the end edge, keyed by row `y`; never negative.
+/// How far each row shifts to pack against the end edge, keyed by row `y`; never negative.
 fn row_offset(layout: &Layout, y: f64, width: f64, align: Align) -> f64 {
     if align == Align::Start {
         return 0.0;
@@ -436,7 +435,7 @@ fn row_offset(layout: &Layout, y: f64, width: f64, align: Align) -> f64 {
         .iter()
         .map(|b| (b.y, b.x + b.width))
         .chain(layout.reset.iter().map(|r| (r.y, r.x + r.width)));
-    // The last box of a row decides, as production's dict overwrites.
+    // The last box of a row decides: a later box overwrites an earlier one.
     let end = ends
         .rfind(|(row, _)| *row == y)
         .map_or(0.0, |(_, end)| end);
@@ -448,7 +447,7 @@ fn px(v: f64) -> String {
     format!("{}", v.round_ties_even() as i64)
 }
 
-/// `_number_attr`: an authored bound exactly, never `:g`'s six digits.
+/// An authored bound exactly, never `:g`'s six digits.
 fn number_attr(v: f64) -> String {
     if v.fract() == 0.0 {
         format!("{}", v as i64)
@@ -494,7 +493,7 @@ impl Ink<'_> {
         &self.style.variables
     }
 
-    /// `_drawn_value`: a `summary` field's text cut, with an ellipsis, to the slot inside its padding.
+    /// A `summary` field's text cut, with an ellipsis, to the slot inside its padding.
     fn drawn_value(&self, control: &Control) -> Result<String, Diagnostic> {
         if control.widget.sizing() != Sizing::Summary {
             return Ok(control.value.clone());
@@ -611,7 +610,7 @@ fn draw_control(
     let field_y = placed.y + (vars.container_height - field_height) / 2.0;
     let baseline =
         placed.y + vars.container_height / 2.0 + ink.centered(vars.label.font.family.as_str())?;
-    // `_draw_control`: a control authored in another file has no path, so neither it nor its label is a handle.
+    // A control authored in another file has no path, so neither it nor its label is a handle.
     let authored = !path.is_empty() && !control.imported;
     let label = text_el(
         Attrs::new()
@@ -664,6 +663,11 @@ fn draw_control(
     if let Some(hint) = &control.placeholder {
         attrs = attrs.set("data-dbt-placeholder", hint.as_str());
     }
+    // The ink the lifted native input types in: an emptied field draws its hint in the
+    // placeholder's, so the drawing alone does not say it.
+    if matches!(control.widget.sizing(), Sizing::Text | Sizing::Number) {
+        attrs = attrs.set("data-dbt-ink", vars.value.font.color.as_str());
+    }
     if let Some(unset) = &control.unset {
         attrs = attrs.set(
             "data-dbt-can-unset",
@@ -698,7 +702,7 @@ fn draw_control(
     Ok(el("g", attrs, parts))
 }
 
-/// `_draw_reset`: hidden at rest, drawn so a static export keeps the gap a live board fills; dimmed
+/// Hidden at rest, drawn so a static export keeps the gap a live board fills; dimmed
 /// in the placeholder ink while every filter it would reset is at its default.
 fn draw_reset(ink: &Ink, reset: &Reset, dx: f64, enabled: bool) -> Result<Element, Diagnostic> {
     let vars = ink.vars();
@@ -740,7 +744,7 @@ fn draw_reset(ink: &Ink, reset: &Reset, dx: f64, enabled: bool) -> Result<Elemen
     Ok(group)
 }
 
-/// `_draw_field`: a button row, a checkbox and a slider are shapes, the rest are fields.
+/// A button row, a checkbox and a slider are shapes, the rest are fields.
 fn draw_field(
     ink: &Ink,
     control: &Control,
@@ -808,7 +812,7 @@ fn draw_text_field(
     Ok(parts)
 }
 
-/// `_segment_path`: a segment's outline, rounded only on the corners the button row's border rounds.
+/// A segment's outline, rounded only on the corners the button row's border rounds.
 fn segment_path((x, y, width, height): (f64, f64, f64, f64), radius: f64, first: bool, last: bool) -> String {
     let (rl, rr) = (if first { radius } else { 0.0 }, if last { radius } else { 0.0 });
     let corner = |x: f64, y: f64, r: f64| if r > 0.0 { format!("A{} {} 0 0 1 {} {}", px(r), px(r), px(x), px(y)) } else { String::new() };
@@ -831,7 +835,7 @@ fn segment_path((x, y, width, height): (f64, f64, f64, f64), radius: f64, first:
     )
 }
 
-/// `_draw_buttons`: the button row, and the selected value standing in for it at rest, both in the same
+/// The button row, and the selected value standing in for it at rest, both in the same
 /// box: the row is hidden and the value shown until a host's stylesheet swaps them. A row packed against
 /// the end edge shows its value against that edge too.
 fn draw_buttons(
@@ -957,7 +961,7 @@ fn draw_buttons(
     ])
 }
 
-/// `_value_text`: a value stated as text where every control's value sits.
+/// A value stated as text where every control's value sits.
 fn value_text(
     ink: &Ink,
     control: &Control,
@@ -977,7 +981,7 @@ fn value_text(
     ))
 }
 
-/// `_draw_checkbox`: Yes or No as text at rest, and the box drawn hidden for the runtime.
+/// Yes or No as text at rest, and the box drawn hidden for the runtime.
 fn draw_checkbox(
     ink: &Ink,
     control: &Control,
@@ -1027,7 +1031,7 @@ fn draw_checkbox(
     Ok(vec![value_text(ink, control, x, y + height / 2.0, Attrs::new().set("data-dbt-at-rest", "true"))?, el("g", hidden, glyph)])
 }
 
-/// `_draw_slider`: the value as text, then a hidden track with a thumb at it.
+/// The value as text, then a hidden track with a thumb at it.
 fn draw_slider(
     ink: &Ink,
     control: &Control,
@@ -1074,7 +1078,7 @@ fn draw_slider(
     ])
 }
 
-/// `_draw_arrow`: the chevron that marks a dropdown, in its reserved width, hidden at rest.
+/// The chevron that marks a dropdown, in its reserved width, hidden at rest.
 fn draw_arrow(ink: &Ink, right: f64, mid: f64) -> Element {
     let vars = ink.vars();
     let size = ornament_width(Widget::Select, ink.font_size);
@@ -1104,7 +1108,7 @@ fn draw_arrow(ink: &Ink, right: f64, mid: f64) -> Element {
     )
 }
 
-/// `_draw_calendar`: the glyph that marks a date picker, hidden at rest.
+/// The glyph that marks a date picker, hidden at rest.
 fn draw_calendar(ink: &Ink, right: f64, mid: f64) -> Element {
     let vars = ink.vars();
     let size = ornament_width(Widget::Date, ink.font_size);

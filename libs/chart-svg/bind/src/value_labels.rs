@@ -49,7 +49,7 @@ pub fn field_is_text<'a>(rows: impl IntoIterator<Item = &'a Map<String, Value>>,
     !rows.into_iter().filter_map(|row| row.get(field)).filter(|v| !v.is_null()).all(Value::is_number)
 }
 
-/// What a `labels.field` cell prints (`_house_register_text_encoding`'s `condition`): nothing (a blank mark) where
+/// What a `labels.field` cell prints: nothing (a blank mark) where
 /// it is null or absent, the cell as JavaScript prints it in a text column, else the number in `paint`.
 pub fn field_text(cell: Option<&Value>, field: &str, is_text: bool, paint: impl FnOnce(f64) -> Result<String, String>) -> Result<Option<String>, String> {
     match cell.filter(|v| !v.is_null()) {
@@ -59,14 +59,14 @@ pub fn field_text(cell: Option<&Value>, field: &str, is_text: bool, paint: impl 
     }
 }
 
-/// A `labels.template`'s lines over `row` and the engine's `names` (`value`, and a funnel's percents), or production's
+/// A `labels.template`'s lines over `row` and `names` (`value`, and a funnel's percents), or the
 /// error naming `owner`.
 pub fn template_lines(owner: &str, source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<Vec<String>, String> {
     let own = |e| owned_by(owner, e);
     Template::parse(source).map_err(own)?.render(&RowScope { row, names }).map_err(own)
 }
 
-/// A `labels.template`'s one line, or production's error naming `owner`.
+/// A `labels.template`'s one line, or the engine's error naming `owner`.
 pub fn template_line(owner: &str, source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<String, String> {
     let mut lines = template_lines(owner, source, row, names)?;
     match lines.len() {
@@ -76,7 +76,7 @@ pub fn template_line(owner: &str, source: &str, row: &Map<String, Value>, names:
 }
 
 /// True when no row runs backwards, so a span's difference is an extent, not a move. A row missing either end counts as
-/// rising (`_tooltip.py::span_rises_only`).
+/// rising (`span_rises_only`).
 pub fn span_rises_only(pairs: impl Iterator<Item = (Option<f64>, Option<f64>)>) -> bool {
     pairs.into_iter().all(|(end, start)| !matches!((end, start), (Some(end), Some(start)) if end < start))
 }
@@ -114,8 +114,8 @@ pub fn stage_divisors(values: &[Option<f64>]) -> (Option<f64>, Vec<(usize, f64)>
 /// emission and by the fit closure that has to measure the SAME text to
 /// reserve its ink before the plot rect is known. No authored format → the
 /// VL text encoding renders the raw quantitative value (Vega string
-/// coercion); production backfills a format at resolve time
-/// (`_label_format_fallback`), so a payload reaching here with
+/// coercion); the engine backfills a format at resolve time,
+/// so a payload reaching here with
 /// `format: null` is the rare unresolved shape, not the common path.
 ///
 /// The error carries no family prefix — callers add their own.
@@ -126,15 +126,14 @@ pub fn format_mark_label(fmt: Option<&crate::formats::ResolvedFormat>, value: f6
                 return slot.paint_bare(value, run);
             }
             let spec = slot.spec.as_str();
-            // Production's `_house_register_expr` (`value_labels.py:335`) over
-            // `sub_unit_guarded_vega_expr` (`numeral_expr.py:106`): an
+            // The house register's sub-unit guard (`sub_unit_guarded_vega_expr`): an
             // SI-shaped format alias (`resolve_label_format` set `is_house`)
             // paints a sub-1 value through the SI spec's `r` sibling — d3's
             // milli/micro prefixes are not house suffixes — and below
             // `SUB_UNIT_SCIENTIFIC_FLOOR` (nonzero) through its `e` sibling,
             // which `d3rs` does not port and so refuses by name. From 1 up the
             // letter is spelled at the authored notation, else the narrative
-            // register (`_label_notation`); a literal d3 spec, or any non-SI
+            // register; a literal d3 spec, or any non-SI
             // format, paints the raw d3 output.
             if is_house && spec.ends_with('s') {
                 if value.abs() < 1.0 {
@@ -218,7 +217,7 @@ impl LabelMarks {
     }
 }
 
-/// `value_labels_crowd_width.py`'s anchor, the one copy engine and chart-renderer both read: the `style.marks.<mark>.labels` the judged
+/// `value_labels_crowd_width`'s anchor, the one copy engine and chart-renderer both read: the `style.marks.<mark>.labels` the judged
 /// labels of chart `chart_id` (or of its authored layer `layer`) were switched on under, and the column they print (the label style's own
 /// `field`, else `measure`, which is none for a wide chart: its `y` is the folded column no author wrote).
 pub fn labels_site(chart_id: &str, layer: Option<usize>, marks: &LabelMarks, measure: Option<&str>) -> (diagnostic::ModelPath, Option<String>) {

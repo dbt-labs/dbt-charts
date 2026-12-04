@@ -1,14 +1,18 @@
 """`_engine.render_board` draws a compiled board over recorded query results and reports
-each chart's cell: the one entry production and the equivalence chart-side both run."""
+each chart's cell."""
 
 import json
+import pickle
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from dbt_charts import _engine
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.engine import engine_compile
+from dbt_charts.core.engine.compile import engine_compile
 from dbt_charts.core.fonts import get_fonts_dir
 
 BOARD = """\
@@ -102,8 +106,8 @@ def render(
             board,
             run=run,
             chrome=_engine.Chrome(
-                emoji_mode="system-default",
-                background=_engine.PageBackground.Own(),
+                board,
+                background="own",
                 grid=False,
                 margins=False,
                 spacing=False,
@@ -418,3 +422,69 @@ def test_a_warning_on_an_inline_chart_names_a_box_the_board_reports(
         "WARN-AXIS-LABEL-COLLISION",
     }
     assert {d["chart"] for d in rendered.diagnostics} == set(rendered.boxes) == {"row0"}
+
+
+def test_rendering_releases_the_gil(tmp_path: Path) -> None:
+    board = compiled(tmp_path)
+    rows = {
+        "rows": [{"x": i, "y": i % 977} for i in range(300_000)],
+        "schema": ROWS["schema"],
+    }
+    datasets = datasets_of({"q": rows})
+    fonts = _engine.load_shaped_fonts(str(get_fonts_dir()))
+
+    def draw() -> None:
+        _engine.render_board(
+            _engine.BoardRequest(
+                board,
+                run=run_facts(datasets),
+                chrome=_engine.Chrome(
+                    board,
+                    background="own",
+                    grid=False,
+                    margins=False,
+                    spacing=False,
+                    font_files=None,
+                ),
+            ),
+            fonts,
+        )
+
+    draw()
+    start = time.perf_counter()
+    draw()
+    duration = time.perf_counter() - start
+    assert duration > 0.1, "board too cheap to observe the GIL"
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(0.0005)
+    try:
+        worker = threading.Thread(target=draw)
+        # `start()` itself waits on the GIL, so the clock starts before it.
+        last = time.perf_counter()
+        worker.start()
+        max_gap = time.perf_counter() - last
+        while worker.is_alive():
+            time.sleep(0.001)
+            now = time.perf_counter()
+            max_gap = max(max_gap, now - last)
+            last = now
+        worker.join()
+    finally:
+        sys.setswitchinterval(interval)
+    # A render holding the GIL blocks the main thread for its whole duration.
+    assert max_gap < duration / 4
+
+
+def test_the_shipped_fonts_load_once() -> None:
+    from dbt_charts.core.render.engine_cell import shaped_fonts
+
+    assert shaped_fonts() is shaped_fonts()
+
+
+def test_the_render_error_class_pickles_by_reference() -> None:
+    assert _engine.RenderDiagnosticError.__module__ == "dbt_charts._engine"
+    assert (
+        pickle.loads(pickle.dumps(_engine.RenderDiagnosticError))
+        is _engine.RenderDiagnosticError
+    )

@@ -1,9 +1,9 @@
 //! The width of text set in one weighted, possibly italic or tabular face: the
-//! HVAR-exact `mdsvg` measurer production's `get_weighted_font_measurer` models.
+//! HVAR-exact `mdsvg` measurer Python's `get_weighted_font_measurer` models.
 
 use crate::FontBook;
 
-/// `fonts.registry_family` (fonts.py:357-370): the first stack entry, with any
+/// `fonts.registry_family` (`core/fonts.py`): the first stack entry, with any
 /// `Source Serif` spelling naming the one vendored cut.
 pub fn registry_family(family: &str) -> &str {
     let primary = family
@@ -38,15 +38,16 @@ pub const REGISTRY_FAMILIES: &[&str] = &[
     "dbt Serif SemiBold",
 ];
 
-/// Whether production vendors the stack's primary family (`_face_for` finds a registry row). A family
-/// it does not vendor has no bold or italic face: mdsvg estimates those runs from the regular face.
+/// Whether the Python registry vendors the stack's primary family (`_face_for` finds a registry
+/// row). A family it does not vendor has no bold or italic face: mdsvg estimates those runs from
+/// the regular face.
 pub fn is_registry_family(family: &str) -> bool {
     REGISTRY_FAMILIES.contains(&registry_family(family))
 }
 
 /// The vendored font `get_weighted_font_measurer` measures with: the family's
 /// italic when one is registered (Inter Variable, Source Serif 4), else
-/// `get_font_path` (fonts.py:406-420) — Source Serif keeps its own file, a
+/// `get_font_path` (`core/fonts.py`) — Source Serif keeps its own file, a
 /// numeric run measures as dbt Sans Tabular, every other family as Inter.
 pub fn font_file(family: &str, italic: bool, numeric: bool) -> &'static str {
     match (registry_family(family), italic, numeric) {
@@ -59,7 +60,7 @@ pub fn font_file(family: &str, italic: bool, numeric: bool) -> &'static str {
 }
 
 /// `get_weighted_font_measurer(family, weight, italic=, numeric=)`
-/// (`font_measure.py:134-178`) at `size`, through the HVAR-exact `mdsvg` measurer.
+/// (`core/font_measure.py`) at `size`, through the HVAR-exact `mdsvg` measurer.
 pub fn weighted_width(
     book: &FontBook,
     family: &str,

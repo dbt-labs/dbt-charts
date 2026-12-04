@@ -14,13 +14,13 @@ use crate::formats::locale::d3_format;
 use crate::bound::{Family, Failure, SparkBar, SparkBarRow};
 use crate::run::RunResult;
 
-/// Production's `auto_detect_fields` name preferences, tried in order on the first row's keys.
+/// The engine's `auto_detect_fields` name preferences, tried in order on the first row's keys.
 const LABEL_NAMES: [&str; 4] = ["value", "label", "category", "name"];
 const COUNT_NAMES: [&str; 5] = ["frequency", "count", "freq", "n", "total"];
 
 pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run: &RunResult) -> Result<Result<Family, Failure>, Diagnostic> {
-    // A spark_bar draws no link, authored or automatic: production hands its renderer none
-    // (engine.py:`build_chart_layout`), so its `link:` is never read here.
+    // A spark_bar draws no link, authored or automatic: the engine hands its renderer none
+    // (`build_chart_layout`), so its `link:` is never read here.
     let spec = crate::placeholder::Spec { chart_type: "spark_bar", x: chart.x.as_ref().map(|x| x.as_str()), y: chart.y.as_ref().map(|y| y.0.as_str()), multiples: None };
     let dataset = run.rows_or_placeholder(crate::hoisted(chart.shared.base.query.as_ref())?, id, &spec)?;
     let failure = |diagnostic: Diagnostic| Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))), table: None }));
@@ -30,7 +30,7 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
     let rows = &dataset.rows;
     let authored = |text: &Option<board_model::facet::DisplayText>| text.as_ref().map(|t| t.as_str().to_string()).filter(|t| !t.is_empty());
     let (title, subtitle) = (authored(&chart.shared.title), authored(&chart.shared.subtitle));
-    // Production validates no field of an empty result and draws no row.
+    // The engine validates no field of an empty result and draws no row.
     let Some(first) = rows.first() else {
         return Ok(Ok(Family::SparkBar(SparkBar { rows: Vec::new(), max_value: 1.0, signed: false, more: 0, title, subtitle, faded: run.env.is_placeholder })));
     };
@@ -85,7 +85,7 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
     Ok(Ok(Family::SparkBar(SparkBar { rows: bound, max_value: if max == 0.0 { 1.0 } else { max }, signed, more: rows.len() - visible.len(), title, subtitle, faded: run.env.is_placeholder })))
 }
 
-/// The row's label, as production's `str(row.get(y_field, ""))` prints it (spark_bar.rs:`bind`): a
+/// The row's label, as the engine's `str(row.get(y_field, ""))` prints it (spark_bar.rs:`bind`): a
 /// text cell as is, a null `None`, a boolean `True`/`False`, a number as Python prints it, and a row
 /// without the column empty; with no label column, the `n`th row is "Item n". A datetime travels
 /// as `isoformat()` and Python prints `isoformat(" ")`.
@@ -108,7 +108,7 @@ fn label(row: &Map<String, Value>, y: Option<&str>, datetime: bool, n: usize) ->
     })
 }
 
-/// Production keys on the Python type, which the JSON number keeps: an integral float prints
+/// The engine keys on the Python type, which the JSON number keeps: an integral float prints
 /// `str(int(v))`, any other float `,.1f`, an int `,d`, each `d3_format` in the board's number locale.
 pub fn count_text(n: &serde_json::Number) -> Result<String, Diagnostic> {
     let text = if n.is_i64() || n.is_u64() {

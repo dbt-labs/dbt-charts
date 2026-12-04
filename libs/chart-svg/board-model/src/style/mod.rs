@@ -25,7 +25,7 @@ pub mod pie;
 pub mod point_map;
 pub mod scatter;
 pub mod spark_bar;
-// `style/theme/style.py` keeps its name, as every row of the mapping table does.
+// The theme root keeps the name `style`, as every row of the mapping table does.
 #[allow(clippy::module_inception)]
 pub mod style;
 pub mod table;

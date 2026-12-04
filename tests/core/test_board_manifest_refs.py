@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import render_dashboard
-from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.env import ExecEnv
 from dbt_charts.core.execute.source_registry import SourceRegistry
 from dbt_charts.core.project import InMemoryBoard
@@ -147,7 +147,6 @@ def test_manifest_missing_warning_in_full_render_arm(
     # Only planning reads the env; `render` and `make_context` are patched out.
     mock_registry = MagicMock(spec=ExecEnv)
     mock_registry.sources = SourceRegistry(ProjectSourcesConfig())
-    mock_registry.release_thread = lambda: None
     mock_registry.project = project
     render_result = RenderResult(output='{"id": "test", "title": "Board", "items": []}')
 

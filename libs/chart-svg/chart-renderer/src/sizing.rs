@@ -1,57 +1,25 @@
 //! Board sizing pass — computes every layout item's own box (x, y, width,
-//! height) from the STATIC resolved board, mirroring two production Python
-//! modules at function granularity so the two can be read side by side:
+//! height) from the STATIC resolved board: width laws (pure config) and
+//! height laws (data-aware).
 //!
-//!   - `dbt_charts.core.compile.sizing`          (width laws — pure config)
-//!   - `dbt_charts.core.render.sizing` +
-//!     `dbt_charts.core.render.layout_sizing`    (height laws — data-aware)
-//!
-//! Function names below match their Python counterpart (snake_case kept
-//! verbatim where Rust allows it); each doc comment cites the Python
-//! function/line it ports.
+//! Function names are snake_case.
 //!
 //! ## Scope: render-first is the real oracle; alignment is a cache
 //! reconciliation this port's architecture doesn't need
 //!
-//! `board_sweep.py` resolves its oracle board with `render_first=True`
-//! (`build_resolved_board(..., render_first=True)`) — the same flag
-//! production uses for every SVG/HTML render (`renderer.py:628`). Under
-//! that flag, `layout_sizing.SizingRenderCtx.executor` is set, so
-//! `_make_data_aware_height_provider`'s `provider()` closure DOES reach its
-//! Vega render-first branch for every Vega family (bar/line/area/scatter/
-//! pie/heatmap): each chart is actually rendered once during sizing to
-//! measure its natural height, and `render_ctx.render_cache` is populated
-//! with that render for reuse at final composition. `kpi` stays on the
-//! static aspect-ratio/theme-constant arm regardless of `render_first`
-//! (`NON_ASPECT_RATIO_TYPES`); `table` is special-cased UNCONDITIONALLY,
-//! before that branch (measured by an unbounded render,
-//! `_get_table_height_from_data`). `callout`/`spark_bar` are also
-//! unconditional (`_render_chart_to_svg` natural-height calls). `sizing::render_first_vega_height` is this port's own Vega
-//! render-first branch, measured against this real oracle — see
-//! `docs/laws-board.md`'s "Render-first is the real oracle" section for the
-//! earlier `render_first=False` bug this replaced (a Vega chart sized
-//! wrong, e.g. a pie/attached-table case: 300px static vs 384px real).
+//! Every Vega family (bar/line/area/scatter/ pie/heatmap) is rendered once during sizing to measure
+//! its natural height, and that render is cached for reuse at final composition. `kpi` stays on the
+//! static aspect-ratio/theme-constant arm; `table` is special-cased UNCONDITIONALLY (measured by an
+//! unbounded render); `callout`/`spark_bar` are measured by natural-height renders.
+//! `sizing::render_first_vega_height` is the Vega render-first branch — see `docs/laws-board.md`'s
+//! "Render-first is the real oracle" section for the earlier static-sizing bug this replaced (a
+//! Vega chart sized wrong, e.g. a pie/attached-table case: 300px static vs 384px real).
 //!
-//! `render_ctx.render_cache` being populated means `calculate_data_aware_
-//! layout`'s post-passes DO run in production: `_fix_slot_heights_in_tree`,
-//! `_align_all_cols_in_tree` (cols/grid alignment), `_ensure_resolved_
-//! variants_in_tree`. None of them are ported here, but not because they
-//! are unreachable — because this port's two-pass architecture (compute
-//! every item's final box FIRST, then render each chart exactly once,
-//! directly at that final box) has no earlier, differently-sized render to
-//! reconcile in the first place; those passes exist in Python only to fix
-//! up a cache entry from a chart Python already rendered once, at a height
-//! that turned out wrong for its final slot. A literal port of the cols-
-//! alignment rewrite (`_align_all_cols_in_tree`'s cols branch) was built
-//! and tested against a purpose-built harder rung and REGRESSED it —
-//! `_fix_slot_heights_in_tree` runs first in production and neutralizes
-//! that rewrite in every real case by contaminating `natural_heights` to
-//! the row height before alignment ever reads it. `docs/laws-board.md`'s
-//! "Why alignment doesn't need porting" section carries the full mechanism,
-//! the evidence (four dedicated ladder rungs), and the one real exception
-//! (`_correct_support_table_height`, a separately-tracked gap).
+//! The sizing pass has two phases: compute every item's final box FIRST, then render each chart
+//! exactly once, directly at that box. No earlier, differently-sized render exists to reconcile, so
+//! no cache-fixing alignment pass runs between them.
 //!
-//! `compile.sizing.board_container_width` / `get_board_gap` are themselves
+//! The board's container width and `get_board_gap` are themselves
 //! pure functions of chart config (no data dependency) — their value is
 //! identical whether computed by `build_resolved_board_static` or
 //! `build_resolved_board`. This module treats them as GIVEN static input
@@ -69,7 +37,7 @@ use column_types::{Dataset, QueryDatasets};
 /// same shape `BoardPayload.chart_datasets` carries.
 pub type ChartDatasets = HashMap<String, QueryDatasets>;
 
-/// compile/sizing.py's DEFAULT_GRID_COLUMNS.
+/// The default grid column count.
 pub const DEFAULT_GRID_COLUMNS: i64 = 24;
 
 /// The title baseline's ascent as a fraction of the font size.
@@ -99,10 +67,9 @@ pub(crate) fn title_ascent(font_size: f64) -> f64 {
 }
 
 // ===========================================================================
-// compile/sizing.py — width laws (pure config, no data)
+// Width laws (pure config, no data)
 // ===========================================================================
 
-/// compile/sizing.py::parse_dimension
 pub fn parse_dimension(value: Option<&str>, total: f64) -> Option<f64> {
     let v = value?.trim();
     if let Some(pct) = v.strip_suffix('%') {
@@ -114,17 +81,15 @@ pub fn parse_dimension(value: Option<&str>, total: f64) -> Option<f64> {
     v.parse::<f64>().ok()
 }
 
-/// compile/sizing.py::item_grid_span
 pub fn item_grid_span(col_span: Option<i64>, row_span: Option<i64>) -> (i64, i64) {
     (col_span.unwrap_or(1), row_span.unwrap_or(1))
 }
 
-/// compile/sizing.py::grid_span_width
 pub fn grid_span_width(track_width: f64, span: i64, gap: f64) -> f64 {
     track_width * span as f64 + gap * (span - 1) as f64
 }
 
-/// compile/sizing.py::cols_item_width; the percent arithmetic and its
+/// The percent arithmetic and its
 /// ERR-COLS-WIDTH-BELOW-GAP live in `layout::board::width::cols_item_width`.
 pub fn cols_item_width(
     user_width: Option<&str>,
@@ -142,7 +107,6 @@ pub fn cols_item_width(
     }
 }
 
-/// compile/sizing.py::cols_item_widths
 pub fn cols_item_widths(
     user_widths: &[Option<&str>],
     row_width: f64,
@@ -156,7 +120,6 @@ pub fn cols_item_widths(
     Ok(resolve_cols_widths(&specified, row_width - gap * (n as f64 - 1.0), n))
 }
 
-/// compile/sizing.py::resolve_cols_widths
 pub fn resolve_cols_widths(
     specified_widths: &[Option<f64>],
     content_width: f64,
@@ -191,7 +154,6 @@ pub fn resolve_cols_widths(
         .collect()
 }
 
-/// compile/sizing.py::rows_item_width
 pub fn rows_item_width(
     user_width: Option<&str>,
     chart_width: Option<f64>,
@@ -208,12 +170,12 @@ pub fn rows_item_width(
 }
 
 // ===========================================================================
-// render/sizing.py — height laws
+// Height laws
 // ===========================================================================
 
-/// render/compile.sizing's per-family theme aspect_ratio slot
+/// A per-family theme aspect_ratio slot
 /// (`ChartDefaultsDoc`'s own field for the family) — a subset of
-/// `_FAMILY_SLOT` (compile/resolve/chart/_kwargs.py) restricted to the
+/// family slot restricted to the
 /// chart-only families this rung's corpus actually places.
 #[derive(Deserialize, Debug, Clone, Copy)]
 pub struct FamilyDefaultsDoc {
@@ -226,8 +188,7 @@ pub struct KpiDefaultsDoc {
 }
 
 /// `resolved_style.chart_defaults.spark_bar.bar` — the two fields
-/// `get_chart_content_height`'s spark_bar branch reads (render/sizing.
-/// py:241-252's `sb.bar.height`/`sb.bar.padding`).
+/// `get_chart_content_height`'s spark_bar branch reads (`sb.bar.height`/`sb.bar.padding`).
 #[derive(Deserialize, Debug, Clone, Copy)]
 pub struct SparkBarBarDefaultsDoc {
     pub height: f64,
@@ -235,8 +196,7 @@ pub struct SparkBarBarDefaultsDoc {
 }
 
 /// `resolved_style.chart_defaults.spark_bar`, narrowed to what the static
-/// content-height estimate reads (`max_bars`, `bar.height`, `bar.padding`)
-/// — `render/sizing.py:241-252`.
+/// content-height estimate reads (`max_bars`, `bar.height`, `bar.padding`).
 #[derive(Deserialize, Debug, Clone, Copy)]
 pub struct SparkBarDefaultsDoc {
     pub max_bars: i64,
@@ -244,7 +204,7 @@ pub struct SparkBarDefaultsDoc {
 }
 
 /// `resolved_style.chart_defaults.padding` (`PaddingStyle`), narrowed to
-/// the two sides `_unresolved_height` reads (`layout_sizing.py`) —
+/// the two sides unresolved height reads —
 /// the BOARD's own generic chart padding, read only when a chart never
 /// resolved (no chart-local `layout_padding` override to read instead, see
 /// `vertical_inset`'s own doc for the resolved-chart counterpart).
@@ -279,11 +239,11 @@ pub struct ChartDefaultsDoc {
     pub point_map: FamilyDefaultsDoc,
 }
 
-/// `compile/resolve/chart/_kwargs.py::_FAMILY_SLOT`, restricted to the
+/// family slot, restricted to the
 /// families `get_chart_content_height`'s aspect-ratio ladder can reach
 /// (kpi/table/callout/spark_bar are dispatched by name before this is ever
-/// called — see that function's own doc). A type not in `_FAMILY_SLOT` at
-/// all, or one production routes to a slot this struct carries no data
+/// called — see that function's own doc). A type not in family slot at
+/// all, or one the engine routes to a slot this struct carries no data
 /// for, refuses by name rather than silently borrowing the board's own
 /// generic `chart_defaults.aspect_ratio` the way an earlier version of
 /// this port did (HIGH 1(c) — that silently returned the wrong ratio for
@@ -306,24 +266,23 @@ fn family_slot_aspect(chart_type: &str, defaults: &ChartDefaultsDoc) -> Result<f
     Ok(fam.aspect_ratio.unwrap_or(0.0))
 }
 
-/// numeric.py::aspect_ratio_height
+/// Height for a width at an aspect ratio, clamped to `[min_height, max_height]`.
 fn aspect_ratio_height(width: f64, aspect_ratio: f64, min_height: f64, max_height: f64) -> f64 {
     min_height.max(max_height.min(width / aspect_ratio))
 }
 
-/// render/sizing.py::get_chart_content_height. `resolve_chart_item_height`
+/// `get_chart_content_height`. `resolve_chart_item_height`
 /// still dispatches `table` (unbounded-render sizing) and `spark_bar`
 /// (natural-render sizing) by name BEFORE ever calling this — those two
 /// branches here are the STATIC placeholder Python itself falls back to
-/// only when no resolved chart exists to size from (`_unresolved_height`'s
+/// only when no resolved chart exists to size from (unresolved height's
 /// caller, `unresolved_height` below), never reached from a resolve-
 /// succeeded chart's own sizing.
 ///
 /// `spark_bar_titled` is `None` from every caller except `unresolved_
 /// height`: kpi/table/callout ignore it, and the Vega aspect-ratio ladder
 /// never reaches the spark_bar arm. A spark_bar `chart_error` item has no
-/// resolved `SparkBarChart` to read `chart.title` off (render/sizing.
-/// py:250's `isinstance(chart, SparkBarChart) and chart.title`) — the
+/// resolved `SparkBarChart` to read `chart.title` off (`isinstance(chart, SparkBarChart) and chart.title`) — the
 /// compiled `ChartIdentity` carries no title field — so `unresolved_height`
 /// passes `None` and this refuses by name rather than guessing whether the
 /// missing chart was titled.
@@ -339,7 +298,7 @@ pub fn get_chart_content_height(
 ) -> Result<f64, String> {
     if chart_type == "kpi" {
         // kpi ignores an authored chart-root height entirely — the theme
-        // constant is the only law (render/sizing.py:233-234).
+        // constant is the only law.
         return Ok(defaults.kpi.default_height);
     }
     if chart_type == "table" {
@@ -347,8 +306,7 @@ pub fn get_chart_content_height(
     }
     if chart_type == "callout" {
         // Natural-height element — the real height comes from render-first
-        // sizing; this static estimate is a placeholder (render/sizing.
-        // py:236-238).
+        // sizing; this static estimate is a placeholder.
         return Ok(0.0);
     }
     if chart_type == "spark_bar" {
@@ -386,9 +344,9 @@ pub fn get_chart_content_height(
     Ok(defaults.default_chart_height)
 }
 
-/// layout_sizing.py::_make_data_aware_height_provider's `_unresolved_height`: the
+/// make data aware height provider's unresolved height: the
 /// slot height for a chart whose resolve failed, reached at every one of
-/// production's degrade sites — HIGH 1(a). The counterpart to
+/// the engine's degrade sites — HIGH 1(a). The counterpart to
 /// `vertical_inset` below: reads the BOARD's own generic chart padding
 /// (`resolved_style.chart_defaults.padding`) rather than a chart-local
 /// `layout_padding` override, since there is no resolved chart here to have
@@ -417,7 +375,7 @@ fn unresolved_height(
     Ok(content + 2.0 * card_padding + defaults.padding.top + defaults.padding.bottom)
 }
 
-/// layout_sizing.py::_make_data_aware_height_provider's `_vertical_inset`
+/// make data aware height provider's vertical inset
 /// closure: card_pad on top+bottom plus any chart-local
 /// style.<family>.padding.
 fn vertical_inset(card_padding: f64, layout_padding_top: f64, layout_padding_bottom: f64) -> f64 {
@@ -436,9 +394,9 @@ fn layout_padding_vertical(chart_json: &Value) -> Result<(f64, f64), String> {
     Ok((top, bottom))
 }
 
-/// `additive_padding(card_padding, chart.layout_padding)` (spec_builders.py) —
-/// card padding on all four sides plus the chart-local override, the
-/// `Padding` a Vega-family `Payload` carries so its own spec insets its ink.
+/// `additive_padding(card_padding, chart.layout_padding)` — card padding on all four sides plus the
+/// chart-local override, the `Padding` a Vega-family `Payload` carries so its own spec insets its
+/// ink.
 fn additive_padding(chart_json: &Value, card_padding: f64) -> Result<crate::Padding, String> {
     let lp = chart_json.get("layout_padding").ok_or("chart item missing layout_padding")?;
     let side = |name: &str| -> Result<f64, String> {
@@ -453,13 +411,13 @@ fn additive_padding(chart_json: &Value, card_padding: f64) -> Result<crate::Padd
 }
 
 /// pie/arc have a fixed natural height (a direct-label aspect ratio, or an
-/// arc-attached-table composition) — layout_sizing.py's
-/// `_FIXED_ASPECT_PIE_TYPES`.
+/// arc-attached-table composition) — the engine's
+/// `FIXED_ASPECT_PIE_TYPES`.
 const FIXED_ASPECT_PIE_TYPES: [&str; 2] = ["pie", "arc"];
 
-/// The height change at which production re-renders a Vega chart instead of
+/// The height change at which the engine re-renders a Vega chart instead of
 /// reusing its cached render: `abs(natural_h - effective_target) < 1.0`
-/// skips it (`layout_sizing.py:1354`, and `_fix_slot_heights_in_tree`'s
+/// skips it (and fix slot heights in tree's
 /// identical guard).
 const RERENDER_MIN_DELTA_PX: f64 = 1.0;
 
@@ -468,28 +426,23 @@ pub(crate) fn height_moved(natural: f64, height: f64) -> bool {
     (height - natural).abs() >= RERENDER_MIN_DELTA_PX
 }
 
-/// compile/models/chart/normalized/_base.py:202's `NON_ASPECT_RATIO_TYPES`:
+/// The non-aspect-ratio types:
 /// families with no natural aspect-ratio height of their own (row-count,
 /// theme-constant, or natural-render sizing instead) — excluded from
-/// `_col_chart_body_target`'s Vega-only max and from `_fix_slot_heights_in_
-/// tree`/`_align_all_cols_in_tree`'s cols-branch rewrite.
+/// col chart body target's Vega-only max and from the slot-height fix pass and
+/// the cols-branch alignment rewrite.
 pub(crate) fn is_non_aspect_ratio_type(chart_type: &str) -> bool {
     matches!(chart_type, "table" | "kpi" | "spark_bar" | "callout")
 }
 
-/// layout_sizing.py's render-first Vega branch
-/// (`_make_data_aware_height_provider`'s `provider()`):
-/// render the chart at `(width, static_estimate)` through the port's own
-/// families (standing in for vl-convert) and read back the real height via
-/// `extract_svg_height` — the same fact `_render_chart_to_svg`/
-/// `render_chart_item` return (`layout_sizing.py::_render_chart_to_svg`,
-/// chart/rendering.py:340-406). Then apply the SAME clamp/trust split
-/// production applies to its own real render: a `_FIXED_ASPECT_PIE_TYPES`
-/// chart clamps only a tiny (<=2px) overshoot back to the estimate and
-/// otherwise trusts the real value even when it undershoots or overshoots
-/// by more; every other Vega family clamps BOTH an undershoot and a small
-/// (<=2px) overshoot to the estimate, trusting only a real overshoot past
-/// that.
+/// The render-first Vega branch:
+/// render the chart at `(width, static_estimate)` through the port's own families (standing in for
+/// vl-convert) and read back the real height via `extract_svg_height` — the same fact
+/// render chart to svg/ `render_chart_item` return. Then apply the SAME clamp/trust split
+/// the engine applies to its own real render: a fixed-aspect pie chart clamps only a tiny
+/// (<=2px) overshoot back to the estimate and otherwise trusts the real value even when it
+/// undershoots or overshoots by more; every other Vega family clamps BOTH an undershoot and a small
+/// (<=2px) overshoot to the estimate, trusting only a real overshoot past that.
 fn render_first_vega_height(
     chart_json: &Value,
     _chart_id: &str,
@@ -516,7 +469,7 @@ fn render_first_vega_height(
 }
 
 /// The height of `chart_json` rendered through the port's own families at
-/// `(width, height)` — `_render_chart_to_svg`'s `extract_svg_height` — or
+/// `(width, height)` — render chart to svg's `extract_svg_height` — or
 /// `None` when the port refuses the chart.
 fn rendered_vega_height(
     chart_json: &Value,
@@ -564,8 +517,8 @@ fn rendered_vega_height(
         datasets: Some(rows_by_query(datasets)),
         schema: PayloadSchema::of_datasets(datasets, query_name)?,
         geometries: None,
-        // This IS production's own "static estimate, before any layout
-        // decision" measurement (`layout_sizing.py`'s `item.height == 0`
+        // This IS the engine's own "static estimate, before any layout
+        // decision" measurement (its `item.height == 0`
         // branch) — the FIRST of two call sites `Payload::measuring`
         // exists for; the second is a cols-row chart's fresh re-render
         // (`calculate_cols_boxes`'s own `fresh_render` set, `board.rs::
@@ -585,15 +538,12 @@ fn rendered_vega_height(
         board_composed: true,
         authored_height: None,
     };
-    // `render_width_fitted`, not bare `render` and not the full
-    // `render_fitted`: a support_table chart's outer canvas must already be
-    // WIDTH-corrected before this reads its height back (production applies
-    // that same correction inline in its own render-first sizing pass), but
-    // the HEIGHT correction must NOT run here — production defers it to the
-    // final render, after the box this height feeds has already been
-    // decided (`layout_sizing.py::_correct_support_table_height`, called from
-    // `_align_cols_heights` and `_fix_slot_heights_in_tree`; see
-    // `render_fitted`'s own doc).
+    // `render_width_fitted`, not bare `render` and not the full `render_fitted`: a support_table
+    // chart's outer canvas must already be WIDTH-corrected before this reads its height back
+    // (the engine applies that same correction inline in its own render-first sizing pass), but the
+    // HEIGHT correction must NOT run here — the engine defers it to the final render, after the box
+    // this height feeds has already been decided (correct support table height, called from
+    // align cols heights; see `render_fitted`'s own doc).
     //
     let Ok((svg, _)) = crate::render_width_fitted(&payload, ctx.fonts) else {
         return Ok(None);
@@ -602,7 +552,7 @@ fn rendered_vega_height(
 }
 
 /// The clamp/trust split itself, isolated from the render call so it's
-/// unit-testable without a real chart render (`layout_sizing.py`'s `provider()`).
+/// unit-testable without a real chart render (the engine's `provider()`).
 pub(crate) fn clamp_render_first_height(chart_type: &str, actual: f64, static_estimate: f64) -> f64 {
     if FIXED_ASPECT_PIE_TYPES.contains(&chart_type) {
         if (0.0..=2.0).contains(&(actual - static_estimate)) {
@@ -616,15 +566,15 @@ pub(crate) fn clamp_render_first_height(chart_type: &str, actual: f64, static_es
     actual
 }
 
-/// layout_sizing.py::_make_data_aware_height_provider's spark_bar branch: its own unconditional
-/// natural-height render (production's `_render_chart_to_svg(resolved_spark_bar, executor,
-/// variables, width, height=None, resolved_style=resolved_style)`, no `padding=` kwarg — unlike
+/// make data aware height provider's spark_bar branch: its own unconditional
+/// natural-height render (a plain chart render of the resolved spark bar,
+/// variables, width, height=None, resolved_style), no `padding=` kwarg — unlike
 /// the Vega render-first branch above, which passes `additive_padding(card_pad, chart_padding)`),
-/// read back via `extract_svg_height`, then `_vertical_inset` added on top verbatim (`return
-/// actual_height + _vertical_inset(resolved_spark_bar)`), no clamp. `payload.height = 0.0`
+/// read back via `extract_svg_height`, then vertical inset added on top verbatim (`return
+/// actual_height + vertical_inset`), no clamp. `payload.height = 0.0`
 /// reproduces `height=None` on the Rust side: `spark_bar.rs::render` only trusts `payload.height`
 /// when it is `> 0.0`, falling through to its own `title_height + num_bars * row_height +
-/// bar.padding` content-first formula otherwise — the same natural-render path production's
+/// bar.padding` content-first formula otherwise — the same natural-render path the engine's
 /// `height=None` reaches.
 fn spark_bar_natural_height(
     chart_json: &Value,
@@ -666,15 +616,13 @@ fn spark_bar_natural_height(
         board_composed: false,
         authored_height: None,
     };
-    // Same reasoning as `render_first_vega_height`'s own fallback above: a
-    // spark_bar shape this port refuses must not fail sizing, since the
-    // render pass still needs a box to paint its own error card into. Unlike
-    // that Vega branch, the chart resolved on THIS path (`chart_json["title"]`
-    // is in hand), so the fallback is production's own `_unresolved_height`
-    // law (`layout_sizing.py`'s `_unresolved_height`) — the same static content estimate
-    // `get_chart_content_height`'s spark_bar branch already computes for the
-    // `chart_error` path — never the invented zero an earlier version of
-    // this fallback returned.
+    // Same reasoning as `render_first_vega_height`'s own fallback above: a spark_bar shape this
+    // port refuses must not fail sizing, since the render pass still needs a box to paint its own
+    // error card into. Unlike that Vega branch, the chart resolved on THIS path
+    // (`chart_json["title"]` is in hand), so the fallback is the engine's own unresolved-height
+    // law — the same static content estimate `get_chart_content_height`'s spark_bar branch already
+    // computes for the `chart_error` path — never the invented zero an earlier version of this
+    // fallback returned.
     let Ok(svg) = crate::render_fitted(&payload, ctx.fonts) else {
         let title = chart_json.get("title").and_then(Value::as_str).unwrap_or("");
         return unresolved_height(
@@ -694,10 +642,9 @@ fn spark_bar_natural_height(
 }
 
 
-/// layout_sizing.py's `_get_table_height_from_data`: the height the table
-/// draws at the slot's inner width with nothing bounding it, `None` for a
-/// table the engine cannot draw (the caller sizes it as any chart whose
-/// error card the main pass paints).
+/// The height the table draws at the slot's inner width with nothing bounding it, `None` for a
+/// table the engine cannot draw (the caller sizes it as any chart whose error card the main pass
+/// paints).
 fn get_table_height_from_data(
     chart_json: &Value,
     dataset: &Dataset,
@@ -741,7 +688,7 @@ fn get_table_height_from_data(
     Ok(crate::table_natural_height(&payload, ctx.fonts).ok())
 }
 
-/// layout_sizing.py's `static_estimate`: the FULL slot height (content +
+/// `static_estimate`: the FULL slot height (content +
 /// inset) of a Vega-family chart before any render, because it doubles as the
 /// render's own `height` arg (slot_height) AND the clamp baseline; the
 /// render-first result is returned as-is (`provider()`'s bare `return
@@ -803,8 +750,7 @@ pub enum PieDecision {
 }
 
 /// Each placed pie's [`PieDecision`], made once and read by every sizing and
-/// drawing site, as production memoizes `LayoutItem.pie_mode`
-/// (`layout_sizing.py::stored_pie_mode`). Keyed by the placement: the chart's
+/// drawing site, as the layout item memoizes its pie mode. Keyed by the placement: the chart's
 /// own resolved JSON (its id, and the style its scope resolved it with), its
 /// width and its scope's card padding.
 #[derive(Default)]
@@ -850,9 +796,8 @@ impl PieModes {
     }
 }
 
-/// The mode a pie is sized in (`render/pie_layout.py::sized_pie_mode`): the
-/// static slot estimate at `width` inside the scope's card padding. Reach it
-/// through [`PieModes::decide`], which keeps the answer.
+/// The mode a pie is sized in: the static slot estimate at `width` inside the scope's card padding.
+/// Reach it through [`PieModes::decide`], which keeps the answer.
 #[allow(clippy::too_many_arguments)]
 pub fn sized_pie_mode(
     chart_json: &Value,
@@ -910,14 +855,14 @@ pub fn sized_pie_mode(
         authored_height: None,
     };
     // A pie the engine cannot draw (a refusal, or no room in the box) is not a
-    // sizing failure: production's per-chart catches paint it an error card.
+    // sizing failure: the engine's per-chart catches paint it an error card.
     Ok(match crate::pie_layout_classified(&payload, fonts) {
         Ok(layout) => PieDecision::Mode(layout.mode),
         Err(error) => PieDecision::Undecidable(error.into()),
     })
 }
 
-/// layout_sizing.py::_make_data_aware_height_provider's `provider()`
+/// make data aware height provider's `provider()`
 /// closure: table's unbounded render (unconditional), then callout's own
 /// natural-height render (no dataset needed — a callout's SVG never reads
 /// query rows), then kpi's static estimate, then spark_bar's own
@@ -939,8 +884,8 @@ pub fn resolve_chart_item_height(
     let (padding_top, padding_bottom) = layout_padding_vertical(chart_json)?;
     let inset = vertical_inset(card_padding, padding_top, padding_bottom);
 
-    // `_render_chart_to_svg(resolved_callout, ..., height=None, ...)`
-    // (layout_sizing.py's callout branch): the family's natural height
+    // A plain render of the resolved callout at `height=None`
+    // (the engine's callout branch): the family's natural height
     // verbatim, no `+ inset` — a callout's padding is baked inside its own
     // card, not a layout-level inset (`SVG_LAYOUT_PADDED_TYPES`, same as
     // kpi/table/spark_bar).
@@ -1007,8 +952,8 @@ pub fn resolve_chart_item_height(
         .ok_or_else(|| format!("chart {chart_id}: dataset {query_name} not forwarded"))?;
 
     if chart_type == "table" {
-        // A table the engine cannot draw is sized as any chart the main pass
-        // draws an error card for (`_unresolved_height`).
+        // A table the engine cannot draw is sized as any chart the main pass draws an error card
+        // for.
         return match get_table_height_from_data(chart_json, dataset, width, card_padding, ctx)? {
             Some(height) => Ok(height + inset),
             None => unresolved_height("table", None, None, None, None, None, width, card_padding, ctx.defaults),
@@ -1042,11 +987,9 @@ pub struct ItemBox {
     pub height: f64,
 }
 
-/// Per-item authoring facts `ResolvedLayoutItem` does not preserve (the
-/// STATIC resolved board carries only compile-time-independent shape) —
-/// mirrors `LayoutItem`'s own grid/authoring fields
-/// (compile/models/board/normalized.py), forwarded by board_sweep.py as a
-/// harness fact alongside the resolved chart JSON.
+/// Per-item authoring facts `ResolvedLayoutItem` does not preserve (the STATIC resolved board
+/// carries only compile-time-independent shape) — mirrors `LayoutItem`'s own grid/authoring fields,
+/// forwarded by the caller alongside the resolved chart JSON.
 #[derive(Debug, Clone, Default)]
 pub struct ItemAuthoring {
     pub user_width: Option<String>,
@@ -1066,7 +1009,7 @@ pub struct ItemAuthoring {
     pub chart_max_height: Option<f64>,
 }
 
-/// render/sizing.py::_resolve_layout_height
+/// resolve layout height
 fn resolve_layout_height(authoring: &ItemAuthoring, available: f64) -> Option<f64> {
     let h = parse_dimension(authoring.layout_height.as_deref(), available)?;
     if h > 0.0 {
@@ -1088,13 +1031,13 @@ pub struct TabsPane {
 }
 
 /// Bundles the sizing-pass constants every measurement/assignment function
-/// below needs, mirroring `layout_sizing.SizingRenderCtx` — one struct
+/// below needs, the sizing render context — one struct
 /// instead of five positional floats/refs threaded through every call.
 pub struct SizingCtx<'a> {
     pub gap: f64,
     pub card_gap: f64,
     pub card_padding: f64,
-    /// `sizing.py::calculate_layout_items`'s `fill_height`: a cols row takes all
+    /// `calculate_layout_items`'s `fill_height`: a cols row takes all
     /// of its available height. True for a nested board, whose available height
     /// is its cell's; a root board's also holds its title and text.
     pub fill_height: bool,
@@ -1106,8 +1049,8 @@ pub struct SizingCtx<'a> {
     pub chart_datasets: &'a ChartDatasets,
     pub defaults: &'a ChartDefaultsDoc,
     /// Render-first inputs — everything `render_first_vega_height` needs to
-    /// call the port's own `render()` the way `_render_chart_to_svg`
-    /// (`layout_sizing.py::_render_chart_to_svg`) calls `render_resolved_chart` during
+    /// call the port's own `render()` the way render chart to svg
+    /// calls `render_resolved_chart` during
     /// sizing: the board-style envelope every chart `Payload` carries, the
     /// chart's own background (`resolved_style.background`, the same value
     /// the layout bg rect paints), the fonts directory, and the loaded
@@ -1117,7 +1060,7 @@ pub struct SizingCtx<'a> {
     pub fonts_dir: Option<String>,
     pub fonts: &'a measure::FontBook,
     /// A nested `type: board` item's own total content height at a given
-    /// candidate width — `render/sizing.py::get_item_content_height`'s board
+    /// candidate width — `get_item_content_height`'s board
     /// branch (`nested_board_sizing_context` + a recursive `calculate_
     /// layout_height`), which needs mdsvg title/text measurement (`title.rs`/
     /// `prose.rs`) this module has no reason to depend on. `board.rs` binds
@@ -1125,19 +1068,19 @@ pub struct SizingCtx<'a> {
     /// level — the same `card_gap`/`payload`/`fonts` triple every call in the
     /// tree needs, captured once instead of re-plumbed as positional args.
     pub nested_board_height: &'a dyn Fn(&Value, f64) -> Result<f64, String>,
-    /// `sizing.py::_takes_spare_height`'s board branch: whether anything drawn
+    /// takes spare height's board branch: whether anything drawn
     /// inside a nested board can use more height than its content needs, the
     /// `bool` being whether it sits alone in its layout. Bound in `board.rs`, which
     /// holds the nested board's parsed items and visibility rules.
     pub board_takes_spare_height: &'a dyn Fn(&Value, bool) -> Result<bool, String>,
-    /// `sizing.py::_holds_only_content_sized_charts`' board branch: a nested
+    /// holds only content sized charts' board branch: a nested
     /// board holds at least one chart, and every one at any depth is content-sized.
     /// Bound in `board.rs` for the same reason.
     pub board_holds_only_content_sized_charts: &'a dyn Fn(&Value) -> Result<bool, String>,
     /// Where this level's tabs pane starts and the floor a left rail puts
-    /// under its height (`sizing.py::tab_content_offset`/`tab_rail_extent`),
-    /// the style values `_calculate_tabs_dimensions` and
-    /// `_measure_tabs_layout_height` read. `layout.details.summary_height`
+    /// under its height (`tab_content_offset`/`tab_rail_extent`),
+    /// the style values calculate tabs dimensions and
+    /// measure tabs layout height read. `layout.details.summary_height`
     /// is the value `details_chrome_height`/`is_item_collapsed_summary` read.
     /// Threaded per `SizingCtx` build site (one per nesting level) since a
     /// nested board can theme-override its own `style.layout` independently
@@ -1148,24 +1091,20 @@ pub struct SizingCtx<'a> {
     /// EVERY nesting level (`render_nested_board`'s own `variables`
     /// parameter is the caller's, never re-merged per level — the same
     /// citation `BoardPayload.variable_values`'s own doc carries). Needed
-    /// only for `_is_details_item_expanded`'s "live variable value" branch;
+    /// only for is details item expanded's "live variable value" branch;
     /// its `board.meta` fallback is not ported (this port carries no
     /// per-board `meta` field) and refuses by name instead of guessing.
     pub variable_values: &'a serde_json::Map<String, Value>,
 }
 
-/// One layout item's resolved height, at a given width — the single entry
-/// point every measurement/assignment pass below calls, mirroring
-/// `_resolve_height`'s dispatch (render/sizing.py:167-189) minus the
-/// height_provider indirection (this module has exactly one provider).
-/// `render/chart/rendering.py:116`'s details gate applies to EITHER item
-/// kind — checked before the kind dispatch, same ordering `board.rs`'s own
-/// render-side check already uses.
+/// One layout item's resolved height, at a given width — the single entry point every
+/// measurement/assignment pass below calls. The details gate applies to EITHER item kind — checked
+/// before the kind dispatch, same ordering `board.rs`'s own render-side check already uses.
 fn item_height(item: &LayoutItemInput, ctx: &SizingCtx, width: f64) -> Result<f64, String> {
     match item.kind {
         "chart" => {
             // `get_item_content_height`'s "chart" branch never reads
-            // details fields at all — production's own details gate for a
+            // details fields at all — the engine's own details gate for a
             // chart item fires only on the RENDER side (`chart/rendering.
             // py:116`, either item kind). Refusing here instead reaches
             // the SAME final outcome (the whole board refuses on this
@@ -1176,18 +1115,13 @@ fn item_height(item: &LayoutItemInput, ctx: &SizingCtx, width: f64) -> Result<f6
             }
             let chart_json = match item.chart {
                 Some(c) => c,
-                // Item (b): a chart that never resolved no longer fails
-                // sizing (or, by extension, the whole board) — the render
-                // pass (`board::render_chart_item`) paints an error card
-                // into this slot instead. There is no RESOLVED chart here
-                // to size the way `resolve_chart_item_height` does, but the
-                // COMPILED chart still exists (production's own `_unresolved_
-                // height`, HIGH 1(a)) — `chart_error.identity.chart_type`
-                // plus the authored facts `board_sweep.py` now forwards
-                // alongside it (`ItemAuthoring::chart_aspect_ratio`/
-                // `chart_min_height`/`chart_max_height`) are exactly what
-                // `unresolved_height` needs to size the same box production
-                // would for this placement.
+                // Item (b): a chart that never resolved no longer fails sizing (or, by extension,
+                // the whole board) — the render pass (`board::render_chart_item`) paints an error
+                // card into this slot instead. There is no RESOLVED chart here to size the way
+                // `resolve_chart_item_height` does, but the COMPILED chart still exists (HIGH 1(a))
+                // — `chart_error.identity.chart_type` plus the authored facts forwarded alongside
+                // it (`ItemAuthoring::chart_aspect_ratio`/ `chart_min_height`/`chart_max_height`)
+                // are exactly what `unresolved_height` needs to size the box for this placement.
                 None if item.chart_error.is_some() => {
                     let failure = item
                         .chart_error
@@ -1243,11 +1177,11 @@ fn item_height(item: &LayoutItemInput, ctx: &SizingCtx, width: f64) -> Result<f6
     }
 }
 
-/// `render/sizing.py::is_item_collapsed_summary` + `_is_details_item_
-/// expanded`'s "live variable value" branch — the ONLY branch reachable
+/// `is_item_collapsed_summary` + the details-item
+/// expansion check's "live variable value" branch — the ONLY branch reachable
 /// on this port: `variable_values` is always populated (see `SizingCtx.
 /// variable_values`'s own doc), so the `board.meta` fallback branch
-/// production falls to when the details variable is absent from
+/// the engine falls to when the details variable is absent from
 /// `variables` is unreachable on a real render and refuses by name rather
 /// than being approximated with no `meta` field to read.
 fn item_details_expanded(details_variable: &str, ctx: &SizingCtx) -> Result<bool, String> {
@@ -1261,16 +1195,16 @@ fn item_details_expanded(details_variable: &str, ctx: &SizingCtx) -> Result<bool
     }
 }
 
-/// `render/sizing.py::details_chrome_height`: the vertical overhead the
+/// `details_chrome_height`: the vertical overhead the
 /// details chrome (summary bar) adds above an EXPANDED nested board's own
 /// content — `summary_height + gap + card_gap`, each caller passing its own
-/// layout's `gap`/`card_gap`, matching production's own per-call-site
+/// layout's `gap`/`card_gap`, matching the per-call-site
 /// parameters.
 pub(crate) fn details_chrome_height(summary_height: f64, gap: f64, card_gap: f64) -> f64 {
     summary_height + gap + card_gap
 }
 
-/// render/sizing.py::_clamp_to_authored_ceiling
+/// clamp to authored ceiling
 fn clamp_to_authored_ceiling(authored: f64, content: f64) -> f64 {
     if content > 0.0 {
         authored.min(content)
@@ -1287,8 +1221,8 @@ pub struct LayoutItemInput<'a> {
     /// `ResolvedLayoutItem.chart_error` — set instead of `chart` when the
     /// chart failed to RESOLVE (a data/config error at the chart's own
     /// cascade, not a rendering one). A real board's compile-time `Chart`
-    /// object is present either way, so production's own sizing pass
-    /// degrades to `_unresolved_height` (HIGH 1(a), `unresolved_height`
+    /// object is present either way, so the engine's own sizing pass
+    /// degrades to unresolved height (HIGH 1(a), `unresolved_height`
     /// above) rather than failing — this is the raw `ChartResolveFailure`
     /// JSON (`identity`/`diagnostic`) that degrade reads its `chart_type`
     /// from.
@@ -1297,8 +1231,7 @@ pub struct LayoutItemInput<'a> {
     /// `ResolvedLayoutItem.board` — the nested board's own resolved JSON,
     /// `Some` only when `kind == "board"`.
     pub board: Option<&'a Value>,
-    /// `item.details_variable and item.details_summary` both set
-    /// (`render/chart/rendering.py:116`'s gate) — a board details section is
+    /// `item.details_variable and item.details_summary` both set — a board details section is
     /// refused unconditionally this rung, for either item kind.
     pub details_present: bool,
     /// `ResolvedLayoutItem.details_variable` — `Some` exactly when
@@ -1307,7 +1240,7 @@ pub struct LayoutItemInput<'a> {
     pub details_variable: Option<&'a str>,
 }
 
-/// `sizing.py::_takes_spare_height`'s chart branch, for a chart `chart_type`
+/// takes spare height's chart branch, for a chart `chart_type`
 /// (`None`: no chart) with an authored `chart_height`.
 pub(crate) fn chart_takes_spare_height(
     chart_type: Option<&str>,
@@ -1342,7 +1275,6 @@ fn is_content_sized_item(chart: Option<&Value>, chart_error: Option<&Value>) -> 
     item_chart_type(chart, chart_error).is_some_and(is_content_sized_chart)
 }
 
-/// `sizing.py::_holds_only_content_sized_charts`.
 fn holds_only_content_sized_charts(item: &LayoutItemInput, ctx: &SizingCtx) -> Result<bool, String> {
     if let Some(board_json) = item.board {
         return (ctx.board_holds_only_content_sized_charts)(board_json);
@@ -1355,7 +1287,7 @@ pub(crate) fn is_content_sized_chart(chart_type: &str) -> bool {
     is_non_aspect_ratio_type(chart_type) || chart_type == "custom"
 }
 
-/// `sizing.py::_takes_spare_height` for one layout item.
+/// takes spare height for one layout item.
 fn takes_spare_height(item: &LayoutItemInput, alone: bool, ctx: &SizingCtx) -> Result<bool, String> {
     if let Some(board_json) = item.board {
         if item.details_present {
@@ -1372,18 +1304,15 @@ fn takes_spare_height(item: &LayoutItemInput, alone: bool, ctx: &SizingCtx) -> R
     Ok(chart_takes_spare_height(chart_type, item.authoring.chart_height, alone))
 }
 
-/// render/sizing.py::_calculate_rows_dimensions, ported as its own two-pass
-/// function (first pass: per-item specified/content heights and their
-/// totals; second pass: box assignment) — NOT fused with the measurement
-/// pass the way an earlier version of this function was. The fusion
-/// silently dropped `_calculate_rows_dimensions`'s own overflow-scaling
-/// branch (`remaining < auto_total`: every auto item shrinks by the SAME
-/// ratio to fit `available_height`), reachable whenever `available_height`
-/// comes in a hair short of an auto item's own natural content height —
-/// exactly what `boxes_for_layout`'s real (no longer `INFINITY`-clamped)
-/// `available_height` for a nested tabs layout can now produce one level
-/// down (`ladder/boards/tabs/05-tabs-nested-in-rows-with-title`: oracle
-/// `431.99999999999994` vs the fused version's unscaled `432.0`).
+/// As its own two-pass function (first pass: per-item specified/content heights and their totals;
+/// second pass: box assignment) — NOT fused with the measurement pass the way an earlier version of
+/// this function was. The fusion silently dropped calculate rows dimensions's own
+/// overflow-scaling branch (`remaining < auto_total`: every auto item shrinks by the SAME ratio to
+/// fit `available_height`), reachable whenever `available_height` comes in a hair short of an auto
+/// item's own natural content height — exactly what `boxes_for_layout`'s real (no longer
+/// `INFINITY`-clamped) `available_height` for a nested tabs layout can now produce one level down
+/// (`ladder/boards/tabs/05-tabs-nested-in-rows-with-title`: oracle `431.99999999999994` vs the
+/// fused version's unscaled `432.0`).
 pub fn calculate_rows_boxes(
     items: &[LayoutItemInput],
     available_width: f64,
@@ -1436,8 +1365,7 @@ pub fn calculate_rows_boxes(
         .collect();
     let auto_total = d3rs::py_float::py_float_sum(&auto_heights);
 
-    // `_calculate_rows_dimensions`: auto items that can use spare height share it
-    // in proportion to their content heights.
+    // Auto items that can use spare height share it in proportion to their content heights.
     let spare = remaining - auto_total;
     let mut grown = vec![0.0; n];
     if ctx.fill_height && spare > 0.0 {
@@ -1476,25 +1404,20 @@ pub fn calculate_rows_boxes(
     Ok(boxes)
 }
 
-/// `render/sizing.py::_measure_rows_layout_height`, ported as its OWN
-/// function rather than derived from `calculate_rows_boxes`'s assigned
-/// boxes — `boxes.last().y + boxes.last().height` sums the SAME per-item
-/// heights production's own measure loop does, but in a different
-/// floating-point grouping: `calculate_rows_boxes`'s running `current_y`
-/// interleaves `height + gap + card_gap` once per item (matching
-/// production's own SECOND, assignment pass, `_calculate_rows_dimensions`'s
-/// `current_y += item.height + gap + card_gap` — bit-identical there),
-/// while `_measure_rows_layout_height` sums every item's height FIRST in
-/// its own loop, then adds `(gap + card_gap) * (n - 1)` ONCE at the very
-/// end — one multiplication, one final addition, not `n - 1` repeated
-/// additions of the same gap term. Algebraically equal, not bit-identical:
-/// a rows layout with many items accumulates rounding drift between the
-/// two groupings (`playground/time-unit-label-cadence-matrix`'s container-
-/// height `box_diff`, oracle `5784.349999999999` vs the derived-from-boxes
-/// value `5784.35`). This function reproduces the MEASURE grouping exactly
-/// so a caller needing "this rows layout's own total height" (not its
-/// items' individual boxes) gets production's own bits, not the assign
-/// pass's differently-grouped equivalent.
+/// As its OWN function rather than derived from `calculate_rows_boxes`'s assigned boxes —
+/// `boxes.last().y + boxes.last().height` sums the SAME per-item heights the engine's own measure
+/// loop does, but in a different floating-point grouping: `calculate_rows_boxes`'s running
+/// `current_y` interleaves `height + gap + card_gap` once per item (matching the
+/// SECOND, assignment pass, calculate rows dimensions's `current_y += item.height + gap +
+/// card_gap` — bit-identical there), while measure rows layout height sums every item's height
+/// FIRST in its own loop, then adds `(gap + card_gap) * (n - 1)` ONCE at the very end — one
+/// multiplication, one final addition, not `n - 1` repeated additions of the same gap term.
+/// Algebraically equal, not bit-identical: a rows layout with many items accumulates rounding drift
+/// between the two groupings (`playground/time-unit-label-cadence-matrix`'s container- height
+/// `box_diff`, oracle `5784.349999999999` vs the derived-from-boxes value `5784.35`). This function
+/// reproduces the MEASURE grouping exactly so a caller needing "this rows layout's own total
+/// height" (not its items' individual boxes) gets the engine's own bits, not the assign pass's
+/// differently-grouped equivalent.
 pub fn measure_rows_layout_height(
     items: &[LayoutItemInput],
     available_width: f64,
@@ -1520,11 +1443,11 @@ pub fn measure_rows_layout_height(
     Ok(total_height)
 }
 
-/// render/sizing.py::resolve_active_tab_index: a variable override wins,
+/// `resolve_active_tab_index`: a variable override wins,
 /// else the authored default, else the first tab — clamped so an
 /// out-of-range default never indexes past the last item. Shared by the
 /// sizing pass (below) and `board.rs`'s own render dispatch, mirroring
-/// production's single source of truth for which tab is active.
+/// the engine's single source of truth for which tab is active.
 pub fn resolve_active_tab_index(
     n_items: usize,
     tab_variable: Option<&str>,
@@ -1561,16 +1484,12 @@ pub fn resolve_active_tab_index(
     Ok(active.min(n_items.saturating_sub(1)))
 }
 
-/// render/sizing.py::_calculate_tabs_dimensions: every item shares ONE
-/// uniform box: the ACTIVE tab's own content height (measured at the pane
-/// width `available_width - pane.x`; a tab has no authored width-fraction
-/// concept), min-clamped to `available_height - pane.y` with no floor at 0
-/// (a literal port of production's own arithmetic), at `(x=pane.x,
-/// y=pane.y, width=available_width - pane.x)` (`ctx.tabs_pane`).
-/// Every item gets assigned this SAME box even though only the active one
-/// ever renders, mirroring production's own SIZED `ResolvedLayoutItem`
-/// (`board_sweep.py`'s own `_oracle_layout_boxes` reads `item.x/y/width/
-/// height` off EVERY item, not just the active one).
+/// Every item shares ONE uniform box: the ACTIVE tab's own content height (measured at the pane
+/// width `available_width - pane.x`; a tab has no authored width-fraction concept), min-clamped to
+/// `available_height - pane.y` with no floor at 0, at `(x=pane.x, y=pane.y, width=available_width -
+/// pane.x)` (`ctx.tabs_pane`). Every item gets assigned this SAME box even though only the active
+/// one ever renders — the box report reads `item.x/y/width/ height` off EVERY item, not just the
+/// active one.
 pub fn calculate_tabs_boxes(
     items: &[LayoutItemInput],
     available_width: f64,
@@ -1606,9 +1525,8 @@ pub fn calculate_tabs_boxes(
         .collect())
 }
 
-/// layout_sizing.py::_col_chart_body_target: max natural chart body height
-/// across a cols row's direct Vega items, each reading its PASS-1-fixed natural
-/// (see `calculate_cols_boxes`'s doc). A nested board already filled its cell.
+/// Max natural chart body height across a cols row's direct Vega items, each reading its
+/// PASS-1-fixed natural (see `calculate_cols_boxes`'s doc). A nested board already filled its cell.
 fn col_chart_body_target(items: &[LayoutItemInput], fixed_naturals: &[Option<f64>]) -> f64 {
     let mut max_h = 0.0_f64;
     for (i, item) in items.iter().enumerate() {
@@ -1627,9 +1545,8 @@ fn col_chart_body_target(items: &[LayoutItemInput], fixed_naturals: &[Option<f64
     max_h
 }
 
-/// layout_sizing.py::_effective_alignment_target_for_chart: caps
-/// a `_FIXED_ASPECT_PIE_TYPES` chart's growth at its own natural height —
-/// every other family takes the target as-is.
+/// Caps a `FIXED_ASPECT_PIE_TYPES` chart's growth at its own natural height — every other family
+/// takes the target as-is.
 pub(crate) fn effective_alignment_target_for_chart(
     chart_type: &str,
     natural_h: Option<f64>,
@@ -1643,28 +1560,25 @@ pub(crate) fn effective_alignment_target_for_chart(
     target_height
 }
 
-/// layout_sizing.py::_fix_slot_heights_in_tree, the cols-row
-/// slice: once `_calculate_cols_dimensions` has assigned every item the
-/// row's own height, a Vega item whose PRISTINE natural (measured while
-/// `_col_chart_body_target` — see below) is still >= 1px away from that
-/// row height gets its natural OVERWRITTEN to the row height itself (mirrors
-/// production re-rendering at the slot height and caching that as the new
-/// "natural"). Below the 1px band the natural is left untouched — this is
-/// the skip band `_align_all_cols_in_tree`'s cols branch (below) can still
-/// rewrite a box through.
+/// The cols-row slice: once calculate cols dimensions has assigned every item the row's own
+/// height, a Vega item whose PRISTINE natural (measured while col chart body target — see below)
+/// is still >= 1px away from that row height gets its natural OVERWRITTEN to the row height itself
+/// (the engine re-renders at the slot height and caching that as the new "natural").
+/// Below the 1px band the natural is left untouched — this is the skip band
+/// align all cols in tree's cols branch (below) can still rewrite a box through.
 ///
-/// Production's re-render (`_render_chart_to_svg(..., height=item.height)`)
+/// The re-render at `item.height`
 /// takes whatever height comes back with NO clamp of its own — for a plain
 /// Vega chart that equals `row_height` because the VL spec's own `height`
 /// key is set to it and Vega respects it, which is why overwriting straight
 /// to `row_height` is exact for every family EXCEPT one case: a
-/// `_FIXED_ASPECT_PIE_TYPES` chart sized to an attached table.
+/// `FIXED_ASPECT_PIE_TYPES` chart sized to an attached table.
 /// An attached-table pie ignores the slot `height`: it composes its own canvas from
 /// `wheel_width x board_style.continuous_height` plus the attached table's
 /// own row count (`pie.rs`'s `Some(attached)` arm), a
 /// pure function of the chart's own content and width, never of the row's
 /// assigned height. Re-rendering it at `row_height` is therefore a no-op —
-/// production's real re-render returns the SAME composed height regardless
+/// the engine's real re-render returns the SAME composed height regardless
 /// — so this pass must leave its already-correct `naturals[i]` (computed
 /// once by `render_first_vega_height` at this same width) untouched rather
 /// than force it to `row_height`. A non-attached pie/arc (direct-label
@@ -1678,7 +1592,7 @@ pub(crate) fn effective_alignment_target_for_chart(
 /// canvas is a step function of the height it is asked for (every ink term is
 /// ceiled, and the overshoot correction divides across panels), so the
 /// re-render comes back `actual_height` taller or shorter than `row_height`
-/// and production records THAT as the natural. Such a chart is re-rendered
+/// and the engine records THAT as the natural. Such a chart is re-rendered
 /// here, unclamped, and the row's alignment target reads its real canvas.
 fn fix_slot_heights(
     items: &[LayoutItemInput],
@@ -1711,7 +1625,7 @@ fn fix_slot_heights(
                 ctx.fonts,
             )?;
             // A table composite sizes itself, and a pie that cannot be drawn
-            // paints an error card: production's re-render raises and keeps the natural.
+            // paints an error card: the engine's re-render raises and keeps the natural.
             if decision != PieDecision::Mode(crate::families::pie::Mode::Direct) {
                 continue;
             }
@@ -1730,7 +1644,7 @@ fn fix_slot_heights(
 }
 
 /// A small-multiples chart's real canvas height when rendered at `height`
-/// (`_fix_slot_heights_in_tree`'s re-render); a chart this port refuses keeps
+/// (fix slot heights in tree's re-render); a chart this port refuses keeps
 /// the slot height, like `render_first_vega_height`'s fallback.
 fn facet_height_at(chart_json: &Value, width: f64, height: f64, ctx: &SizingCtx) -> Result<f64, String> {
     let chart_id = chart_json.get("id").and_then(Value::as_str).ok_or("chart missing id")?;
@@ -1743,24 +1657,23 @@ fn facet_height_at(chart_json: &Value, width: f64, height: f64, ctx: &SizingCtx)
     Ok(rendered_vega_height(chart_json, query_name, datasets, width, height, ctx)?.unwrap_or(height))
 }
 
-/// render/sizing.py::_measure_cols_layout_height +
-/// render/sizing.py::_calculate_cols_dimensions, fused (see
+/// measure cols layout height +
+/// calculate cols dimensions, fused (see
 /// `calculate_rows_boxes`'s doc for why measurement and assignment collapse
-/// into one pass here) — PLUS layout_sizing.py::calculate_data_aware_
-/// layout's two later tree-wide passes, ported at this row's own scope:
-/// `_fix_slot_heights_in_tree` (`fix_slot_heights` above) then
-/// `_align_all_cols_in_tree`'s cols branch (`col_chart_body_
+/// into one pass here) — PLUS `calculate_data_aware_layout`'s
+/// two later tree-wide passes, ported at this row's own scope:
+/// fix slot heights in tree (`fix_slot_heights` above) then
+/// align all cols in tree's cols branch (`col_chart_body_
 /// target` + `effective_alignment_target_for_chart` above). Both read/write
 /// `render_ctx.natural_heights` keyed by `(chart_id, width)` GLOBALLY across
-/// the whole board tree in production; every real natural_heights read this
+/// the whole board tree in the engine; every real natural_heights read this
 /// row's own pass 2 can reach was written by THIS row's own pass 1 or
 /// measurement step (a chart cannot appear twice in one cols row), so a
 /// local `Vec<Option<f64>>` scoped to `items` is the exact same data,
 /// addressed by index instead of a global map.
 ///
-/// `_align_all_cols_in_tree`'s OWN re-render call, `_align_cols_heights`
-/// (`layout_sizing.py:1322-1425`), is ported: it re-renders a direct Vega item at the
-/// alignment target to refresh `render_ctx.render_cache` — a `(chart_id,
+/// align all cols in tree's OWN re-render call, align cols heights, is ported: it re-renders a direct
+/// Vega item at the alignment target to refresh `render_ctx.render_cache` — a `(chart_id,
 /// width, height)` cache miss on the new height, not a reuse of the
 /// sizing probe's cached SVG. `render_chart_item` (board.rs) has no such
 /// cache to reconcile: it renders each chart exactly once, directly at
@@ -1770,25 +1683,15 @@ fn facet_height_at(chart_json: &Value, width: f64, height: f64, ctx: &SizingCtx)
 /// on it exactly like it fired on the sizing probe. `docs/laws-board.md`'s
 /// "Nested boards" section carries the full mechanism.
 ///
-/// `_snapshot_authored_slot_heights` (`layout_sizing.py:1709-1743`), the step production runs
-/// between these two passes, is not ported either: it only ever READS
-/// `item.height`/`item.layout_height` into an output dict
-/// (`authored_slot_heights`) whose only reader in `core/` is a WARNING
-/// DETECTOR — `warnings/layout_min_exceeds_height.py:57`, reached through
-/// `WarningContext` — not a render clamp; `renderer.py:629` is only the
-/// pass-in site, and `renderer.py:225-231` says outright this is "warning
-/// diagnostics only, not the board render path". It never mutates
-/// `item.height`, `natural_heights`, or any value this function or its two
-/// ported passes read, so it can never move a box — porting a Rust
-/// analog would compute a value with no consumer, the same "captured but
-/// not wired" shape docs/laws-board.md already documents for `_correct_
-/// support_table_height`'s sibling gaps, not a box-differential risk.
-/// A cols row's pristine measurement: every item's resolved width, its
-/// natural height, and the row height they set.
+/// No `authored_slot_heights` snapshot is taken between these two passes: it would only ever READ
+/// `item.height`/`item.layout_height` into an output with a warning-detector consumer, not a render
+/// clamp, and never mutates `item.height`, `natural_heights`, or any value this function or its two
+/// passes read, so it can never move a box. A cols row's pristine measurement: every item's
+/// resolved width, its natural height, and the row height they set.
 struct ColsMeasure {
     widths: Vec<f64>,
     /// Pristine per-item naturals — `None` for an item with an authored
-    /// LAYOUT height (never measured, mirrors `_calculate_cols_dimensions`
+    /// LAYOUT height (never measured, mirrors calculate cols dimensions
     /// skipping the height provider for that branch) or a non-Vega family
     /// `col_chart_body_target`/`fix_slot_heights` exclude anyway.
     naturals: Vec<Option<f64>>,
@@ -1845,11 +1748,10 @@ fn measure_cols(
     Ok(ColsMeasure { widths, naturals, row_height, authored_row, max_drawn })
 }
 
-/// render/sizing.py::_measure_cols_layout_height: the cols row's own height,
-/// before `_fix_slot_heights_in_tree`/`_align_all_cols_in_tree` move a chart
-/// past it. A small-multiples chart re-rendered at the row height can come
-/// back taller, and the aligned chart boxes follow it while the row keeps the
-/// measured height — so a container reads this, not its boxes' tallest.
+/// The cols row's own height, before fix slot heights in tree/align all cols in tree move a
+/// chart past it. A small-multiples chart re-rendered at the row height can come back taller, and
+/// the aligned chart boxes follow it while the row keeps the measured height — so a container reads
+/// this, not its boxes' tallest.
 pub fn measure_cols_layout_height(
     items: &[LayoutItemInput],
     available_width: f64,
@@ -1888,11 +1790,11 @@ pub fn calculate_cols_boxes(
     let chart_target = col_chart_body_target(items, &fixed_naturals);
 
     let mut item_heights = cell_heights;
-    // `layout_sizing.py::_align_cols_heights`'s direct-chart branch:
+    // align cols heights's direct-chart branch:
     // a chart whose natural (`fixed_naturals[i]`, which
-    // `_fix_slot_heights_in_tree` already moved to its slot render) isn't
-    // this row's assigned height gets a FRESH `_render_chart_to_svg(...,
-    // height=item.height)` — a cache miss (`render_cache` keys on
+    // fix slot heights in tree already moved to its slot render) isn't
+    // this row's assigned height gets a FRESH render at
+    // `height=item.height` — a cache miss (`render_cache` keys on
     // `(chart_id, width, height)`, `board.rs::render_chart_item`'s own
     // doc), not a reuse of the sizing probe's cached SVG. `render_chart_item`
     // treats a chart id in `fresh_render` as getting that second real render, so
@@ -1938,11 +1840,11 @@ pub fn calculate_cols_boxes(
     Ok((boxes, fresh_render))
 }
 
-/// render/sizing.py::_measure_grid_layout_height +
-/// render/sizing.py::_calculate_grid_dimensions, fused. Two branches are
+/// measure grid layout height +
+/// calculate grid dimensions, fused. Two branches are
 /// not ported: auto-flow placement (an item with no authored `col`/`row`)
-/// refuses by name; the overflow-scale-down path (`_calculate_grid_
-/// dimensions`'s `auto_scale` when total row height exceeds
+/// refuses by name; the overflow-scale-down path (the grid dimension pass's
+/// `auto_scale` when total row height exceeds
 /// `available_height`) has no named refusal — a grid whose rows would
 /// legitimately need it produces a numeric `boxes` DIFF instead of a
 /// refusal, since detecting "would have overflowed" costs the same
@@ -1972,7 +1874,7 @@ pub fn calculate_grid_boxes(
         let (col_span, row_span) = item_grid_span(item.authoring.col_span, item.authoring.row_span);
         let width = grid_span_width(col_width, col_span, effective_gap);
         // An authored height sets the row. An infinite available height is a measure
-        // pass, where a percentage takes the content height as production's does.
+        // pass, where a percentage takes the content height as the engine does.
         let content = match resolve_layout_height(item.authoring, available_height)
             .filter(|h| h.is_finite())
         {
@@ -1991,8 +1893,7 @@ pub fn calculate_grid_boxes(
 
     let mut sorted_rows: Vec<i64> = row_heights.keys().copied().collect();
     sorted_rows.sort_unstable();
-    // `_calculate_grid_dimensions`: rows holding an item that can use spare
-    // height share it in proportion to their heights.
+    // Rows holding an item that can use spare height share it in proportion to their heights.
     let total_gap_y = effective_gap * sorted_rows.len().saturating_sub(1) as f64;
     let spare = available_height - total_gap_y - row_heights.values().sum::<f64>();
     if ctx.fill_height && spare > 0.0 {
@@ -2052,24 +1953,17 @@ pub struct ContainerBox {
     pub content_height: f64,
 }
 
-/// render/sizing.py::calculate_layout_height, dispatch only. The "rows"
-/// summation-order law (`_measure_rows_layout_height`'s exact left-to-right
-/// item-height sum plus one gap term, never `boxes.last().y + height`'s
-/// different float grouping — board_sweep.py's strict `container.height`
-/// comparator caught the two disagreeing by a ULP on
-/// playground/callout-tones) lives in [`measure_rows_layout_height`] alone
-/// now: both of this function's real callers (`board.rs`) already route
-/// "rows" through that dedicated re-derivation before ever reaching this
-/// dispatch, so a "rows" arm here would be a second, unreachable
-/// implementation of the same law — reviewed as exactly that (round 2
-/// HIGH-R2-B). `_measure_tabs_layout_height` returns `pane_y +
-/// content_height` for the ACTIVE tab alone (floored at a left rail's
-/// extent, which the callers pass as `min_height`); `calculate_tabs_boxes`
-/// (below) already assigns that identical `(y=pane_y, height=content_
-/// height)` box to EVERY item in the layout (mirroring
-/// `_calculate_tabs_dimensions`'s own uniform assignment across all tabs,
-/// matching production's own SIZED `ResolvedLayoutItem`s), so "rows" and
-/// "tabs" share this one arm — every box shares one bottom edge, same
+/// `calculate_layout_height`, dispatch only. The "rows" summation-order law (the exact
+/// left-to-right item-height sum plus one gap term, never `boxes.last().y + height`'s different
+/// float grouping — a strict `container.height` comparison caught the two disagreeing by a ULP on
+/// playground/callout-tones) lives in [`measure_rows_layout_height`] alone now: both of this
+/// function's real callers (`board.rs`) already route "rows" through that dedicated re-derivation
+/// before ever reaching this dispatch, so a "rows" arm here would be a second, unreachable
+/// implementation of the same law — reviewed as exactly that (round 2 HIGH-R2-B). The tabs height
+/// is `pane_y + content_height` for the ACTIVE tab alone (floored at a left rail's extent, which
+/// the callers pass as `min_height`); `calculate_tabs_boxes` (below) already assigns that identical
+/// `(y=pane_y, height=content_height)` box to EVERY item in the layout (a uniform assignment across
+/// all tabs), so "rows" and "tabs" share this one arm — every box shares one bottom edge, same
 /// shape as "grid".
 pub fn calculate_layout_height(layout_type: &str, boxes: &[ItemBox], min_height: f64) -> f64 {
     if boxes.is_empty() {
@@ -2100,7 +1994,7 @@ mod tests {
         assert!(err.ends_with("(tabs: first, second)"), "{err}");
     }
 
-    // ---- layout_sizing.py's render-first clamp/trust split ----
+    // ---- render-first clamp/trust split ----
 
     #[test]
     fn clamp_render_first_height_clamps_small_misses_and_trusts_real_overshoot() {
@@ -2123,7 +2017,7 @@ mod tests {
         assert_eq!(clamp_render_first_height("pie", 300.0, 350.0), 300.0);
     }
 
-    // ---- compile/sizing.py::parse_dimension ----
+    // ---- `parse_dimension` ----
 
     #[test]
     fn parse_dimension_reads_percent_px_and_bare_numbers() {
@@ -2137,7 +2031,7 @@ mod tests {
         assert_eq!(parse_dimension(None, 1000.0), None);
     }
 
-    // ---- compile/sizing.py::grid_span_width / item_grid_span ----
+    // ---- `grid_span_width` / `item_grid_span` ----
 
     #[test]
     fn grid_span_width_single_track() {
@@ -2146,7 +2040,7 @@ mod tests {
 
     #[test]
     fn grid_span_width_multi_track_bakes_internal_gaps() {
-        // compile/sizing.py:91-93 — track_width * span + gap * (span - 1).
+        // track_width * span + gap * (span - 1).
         assert_eq!(grid_span_width(100.0, 3, 20.0), 340.0);
     }
 
@@ -2156,7 +2050,7 @@ mod tests {
         assert_eq!(item_grid_span(Some(3), Some(2)), (3, 2));
     }
 
-    // ---- compile/sizing.py::resolve_cols_widths ----
+    // ---- `resolve_cols_widths` ----
 
     #[test]
     fn a_failed_chart_keeps_its_type_from_the_chart_error_identity() {
@@ -2179,7 +2073,7 @@ mod tests {
 
     #[test]
     fn cols_percent_width_narrower_than_the_gap_is_an_error() {
-        // compile/sizing.py::cols_item_width raises ERR-COLS-WIDTH-BELOW-GAP:
+        // `cols_item_width` raises ERR-COLS-WIDTH-BELOW-GAP:
         // 0.01 * (1128 + 16) - 16 leaves the card no width.
         let err = cols_item_widths(&[Some("1%"), None], 1128.0, 16.0).unwrap_err();
         assert!(err.contains("ERR-COLS-WIDTH-BELOW-GAP"), "{err}");
@@ -2208,7 +2102,7 @@ mod tests {
         assert!((widths[0] - 900.0 * (400.0 / 900.0)).abs() < 1e-9);
     }
 
-    // ---- compile/sizing.py::rows_item_width ----
+    // ---- `rows_item_width` ----
 
     #[test]
     fn rows_item_width_defaults_to_available_width() {
@@ -2226,7 +2120,7 @@ mod tests {
         assert_eq!(rows_item_width(None, Some(900.0), 600.0), 600.0);
     }
 
-    // ---- render/sizing.py::get_chart_content_height ----
+    // ---- `get_chart_content_height` ----
 
     fn test_defaults() -> ChartDefaultsDoc {
         ChartDefaultsDoc {
@@ -2315,7 +2209,7 @@ mod tests {
     fn get_chart_content_height_authored_height_wins_no_clamp() {
         let d = test_defaults();
         // 9999 is far outside [min_height, max_height] — authored height is
-        // never clamped (render/sizing.py:260-262).
+        // never clamped.
         let h = get_chart_content_height(
             "bar",
             Some(9999.0),
@@ -2390,7 +2284,7 @@ mod tests {
         assert_eq!(h, 600.0); // 60/0.1=600, exactly the max
     }
 
-    /// HIGH 1(c) regression: a chart type `_FAMILY_SLOT` does not name at
+    /// HIGH 1(c) regression: a chart type family slot does not name at
     /// all (a genuine typo/unported family) refuses by name rather than
     /// silently borrowing the board's own generic aspect ratio. `histogram`
     /// was this test's own probe until PR 9133 ported it — a fabricated
@@ -2414,7 +2308,7 @@ mod tests {
     }
 
     /// HIGH 1(c): `geoshape`/`point_map` (and their `map`/`bubble_map`
-    /// aliases) route through `_FAMILY_SLOT` to their OWN theme aspect
+    /// aliases) route through family slot to their OWN theme aspect
     /// ratio (1.2 in `_base.yaml`), not the board's generic one (1.5 in
     /// `test_defaults`) — the exact bug the review demonstrated (an earlier
     /// version of `family_slot_aspect` returned 1.5 here).
@@ -2435,12 +2329,12 @@ mod tests {
     }
 
     /// HIGH 1(a): `guides/error-handling_0`'s `broken_chart` — an
-    /// unresolved `table` item — sizes to production's own number:
+    /// unresolved `table` item — sizes to the engine's own number:
     /// `default_table_height(250) + 2·card_padding(16) + 0 + 0 = 282`, not
     /// the invented `default_chart_height(300) + 2·16 = 332` an earlier
     /// version of this port returned.
     #[test]
-    fn unresolved_height_table_matches_production_282() {
+    fn unresolved_height_table_matches_the_recording_282() {
         let d = test_defaults();
         let h =
             unresolved_height("table", None, None, None, None, None, 600.0, 16.0, &d).unwrap();
@@ -2448,13 +2342,12 @@ mod tests {
     }
 
     /// HIGH 1(b) sibling law, pinned at the `get_chart_content_height`
-    /// level: spark_bar's static content estimate is production's own
-    /// `max_bars * (bar.height + bar.padding) + bar.padding` (render/
-    /// sizing.py:241-252) — 10*(18+2)+2 = 202 with this repo's theme
+    /// level: spark_bar's static content estimate is the engine's own
+    /// `max_bars * (bar.height + bar.padding) + bar.padding` — 10*(18+2)+2 = 202 with this repo's theme
     /// defaults — never the invented zero an earlier version of
     /// `spark_bar_natural_height`'s fallback returned.
     #[test]
-    fn get_chart_content_height_spark_bar_untitled_matches_production_202() {
+    fn get_chart_content_height_spark_bar_untitled_matches_the_recording_202() {
         let d = test_defaults();
         let h = get_chart_content_height(
             "spark_bar",
@@ -2509,7 +2402,7 @@ mod tests {
         assert!(err.contains("title"), "{err}");
     }
 
-    // ---- render/sizing.py::_clamp_to_authored_ceiling ----
+    // ---- clamp to authored ceiling ----
 
     #[test]
     fn clamp_to_authored_ceiling_shrinks_only_to_shorter_content() {

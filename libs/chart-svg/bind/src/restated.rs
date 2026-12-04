@@ -71,7 +71,8 @@ pub fn hidden_titles(p: &Prelude<'_>, chart_type: &str, pinned: bool) -> Vec<Dia
     };
     let mut found = Vec::new();
     for slot in ["axis", "axis_x", "axis_y"] {
-        let hidden: Vec<_> = ladders.iter().enumerate().filter_map(|(axis, ladder)| ladder.title_hidden_by(slot).map(|rule| (axis, rule))).collect();
+        let merged: Vec<_> = ladders.iter().enumerate().filter_map(|(axis, ladder)| ladder.title_hidden_by(slot).map(|rule| (axis, rule))).collect();
+        let hidden: Vec<_> = merged.iter().map(|(axis, rule)| (*axis, rule.as_ref())).collect();
         if !hidden.is_empty() && hidden.iter().all(|(axis, rule)| !(pinned && *axis == 1) && !shown(*rule, labeled[*axis])) {
             found.push(warn(format!("style.{slot}.title.visible"), "false", &hidden));
         }

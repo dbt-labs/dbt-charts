@@ -77,12 +77,18 @@ pub enum Body {
         shorthand_items: Option<Ty>,
         /// Required of an authored layer even under a slot.
         complete: bool,
+        /// A bare number also stands for the model, beside its bare string.
+        bare_number: bool,
         /// The tag key a constraint of this model may name.
         read_under: Option<&'static str>,
     },
     /// Each variant selected by the value of `tag`.
     Tagged {
         tag: &'static str,
+        /// An absent tag is read off the keys present, so a document need not state it.
+        inferred: bool,
+        /// The variants whose tag is never inferred: a document states it.
+        explicit: &'static [&'static str],
         /// The tag as a field: an enum of the variant spellings.
         tag_field: SchemaField,
         variants: Vec<(&'static str, Ty)>,
@@ -206,6 +212,12 @@ impl Schema {
     /// Every use of a model as a field type: `(owner, model, cascade)`, `cascade` when the field
     /// is an `inherit_slot` or a `Patch` (also under `Option`), whose leaves another layer fills.
     pub fn mounts(&self) -> BTreeSet<(String, String, bool)> {
+        self.mounts_in(false)
+    }
+
+    /// [`Schema::mounts`], and with `layers` a field marked `role = patch` is a cascade mount too:
+    /// the layer a document authors over a theme, whose leaves the theme fills.
+    pub fn mounts_in(&self, layers: bool) -> BTreeSet<(String, String, bool)> {
         let mut out = BTreeSet::new();
         for m in self.models.values() {
             let Body::Struct { fields, .. } = &m.body else {
@@ -213,6 +225,7 @@ impl Schema {
             };
             for f in fields {
                 let cascade = f.attrs.inherit_slot.is_some()
+                    || (layers && f.attrs.role == Some("patch"))
                     || matches!(&f.ty, Ty::Patch(_))
                     || matches!(&f.ty, Ty::Option(t, _) if matches!(**t, Ty::Patch(_)));
                 let mut refs = Vec::new();
@@ -231,6 +244,11 @@ impl Schema {
     /// an authored layer never has to say them; a model with a use of its own is not one.
     pub fn mirrored(&self) -> BTreeSet<String> {
         mirrored_in(&self.mounts())
+    }
+
+    /// [`Schema::mirrored`] counting the `role = patch` layers a document authors.
+    pub fn layer_mirrored(&self) -> BTreeSet<String> {
+        mirrored_in(&self.mounts_in(true))
     }
 
     fn collect<'a>(&'a self, model: &'a SchemaModel, flat: &mut Flat<'a>) {
@@ -253,7 +271,7 @@ impl Schema {
                 (_, Ty::Keys(variants)) => {
                     flat.groups.push(KeyGroup {
                         keys: variants.iter().map(|v| v.key).collect(),
-                        optional: matches!(f.ty, Ty::Option(..)),
+                        optional: matches!(f.ty, Ty::Option(..)) || f.attrs.fill.is_some(),
                     });
                     flat.props.extend(variants.iter().map(|v| Prop {
                         key: v.key,

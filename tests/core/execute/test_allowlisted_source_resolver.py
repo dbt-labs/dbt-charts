@@ -14,8 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_compile import (
     ERR_SOURCE_INLINE_FORBIDDEN,
@@ -25,6 +24,7 @@ from dbt_charts.core.diagnostics.codes_execute import (
     ERR_SOURCE_CROSS_FILE_FORBIDDEN,
     ERR_SOURCE_NOT_NAMED,
 )
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 
 def _project_sources(**sources: dict[str, Any]) -> ProjectSourcesConfig:
@@ -87,8 +87,8 @@ class TestAllowlistedSourceResolver:
     def test_resolves_a_board_level_file_source_from_an_inline_path_ref(self) -> None:
         """A `source: data/x.parquet` ref compiles into `board.sources`; it is a
         repo-relative path with no host or credential, so it resolves."""
-        from dbt_charts.core.compile.models.source import ParquetSourceConfig
         from dbt_charts.core.execute.source_resolver import AllowlistedSourceResolver
+        from dbt_charts.core.sources.models import ParquetSourceConfig
 
         result = AllowlistedSourceResolver().resolve(
             authored="data/opps.parquet",

@@ -5,7 +5,7 @@ shrinks to the content. The authored height still drives the content's own
 resolution — a chart given room to use it may use it — it simply stops being
 the row's own allocated height when the content didn't use all of it.
 
-These tests run the full ``compile()`` -> ``render()`` pipeline and assert on
+These tests run the full plan -> ``render()`` pipeline and assert on
 the emitted SVG (board ``viewBox`` height, tile ``data-chart-height``) rather
 than an intermediate sizing structure — the bug lived in how the sizing pass's
 per-item height fed the render pass's nested-board floor
@@ -26,7 +26,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -37,14 +36,11 @@ _CHART_HEIGHT_RE = re.compile(r'data-chart-height="([\d.]+)"')
 
 
 def _render_svg(yaml_body: str, local_project: Callable[..., FilesystemProject]) -> str:
-    result = compile_board(yaml_body)
-    assert result.success, result.errors
-    assert result.board is not None
     executor = Run(
-        result.board,
+        yaml_body,
         env=build_exec_env(local_project(Path.cwd())),
     )
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     assert not render_result.warnings or all(
         d.code != "WARN-LAYOUT-MIN-EXCEEDS-HEIGHT" for d in render_result.warnings
     ), "unexpected height-overflow warning"
@@ -177,16 +173,11 @@ class TestRowShrinksToContent:
         bar authored at a too-small 150px must still render (and reserve
         board space for) its full readability-floor height rather than being
         shrunk down to 150px, and the warning must still fire."""
-        result = compile_board(_bar_board("150", n_cats=8))
-        assert result.success, result.errors
-        assert result.board is not None
         executor = Run(
-            result.board,
+            _bar_board("150", n_cats=8),
             env=build_exec_env(local_project(Path.cwd())),
         )
-        render_result = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        )
+        render_result = render(executor.ctx, executor.ledger, format="svg")
         codes = [d.code for d in render_result.warnings]
         assert "WARN-LAYOUT-MIN-EXCEEDS-HEIGHT" in codes
 

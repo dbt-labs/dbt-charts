@@ -283,7 +283,7 @@ pub struct Parser {
 }
 
 /// How deep an expression tree may nest, by parentheses or by a chain of operators, members and calls alike.
-/// Production renders deeper ones (Esprima and Vega's code generator recurse on V8's stack and give up at some
+/// Vega renders deeper ones (Esprima and Vega's code generator recurse on V8's stack and give up at some
 /// thousand levels); evaluating and dropping a tree recurse on the caller's stack, so past this depth the
 /// expression is refused, not run.
 const MAX_DEPTH: usize = 100;
@@ -357,7 +357,8 @@ fn binary_precedence(tok: &Tok) -> usize {
 
 impl Parser {
     pub fn parse(src: &str) -> Res<Node> {
-        if src.len() <= INLINE_LEN {
+        // wasm32 has no threads; its stack is the one the module was linked with.
+        if src.len() <= INLINE_LEN || cfg!(target_family = "wasm") {
             return Self::parse_here(src);
         }
         std::thread::scope(|scope| {

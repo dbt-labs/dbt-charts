@@ -35,10 +35,10 @@ style:
   title:
     # Serif headlines — the editorial voice the `clarity` theme adds.
     # Source Serif 4 is the editorial board; chart-title
-    # typography is width-driven (see core/compile/resolve/style/typography.py) and reads
+    # typography is width-driven (see docs/guides/typographic-tiers.md) and reads
     # this family for medium/wide chart cards.
     #
-    # No color pin here — the InheritSlot carries `font.color` (gray-90),
+    # No color pin here — the font cascade carries `font.color` (gray-90),
     # so titles and headings read the same ink as prose.
     subtitle:
       font:
@@ -111,7 +111,7 @@ style:
     kpi:
       # KPI value font is a serif on clarity-voiced themes — narrative type
       # for the headline number, its affix, and its glyph, while the label
-      # and support row stay on the tabular sans (kpi.font.family from `_base`).
+      # stays on the sans and the support row on the tabular sans (`_base`).
       value:
         font:
           extends: body

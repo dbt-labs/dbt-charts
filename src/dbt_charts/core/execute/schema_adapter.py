@@ -19,7 +19,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from dbt_charts.core.column_types import ColumnKind, ColumnType, column_type_error
-from dbt_charts.core.compile.models.query.normalized import SchemaQuery
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_COLUMN_NOT_FOUND,
     ERR_SCHEMA_NOT_FOUND,
@@ -30,6 +29,7 @@ from dbt_charts.core.diagnostics.registry import ErrorCode
 from dbt_charts.core.dialects.identifier import catalog_name, result_column_name
 from dbt_charts.core.execute.plan_sources import list_sql_sources
 from dbt_charts.core.execute.query_result import QueryResult
+from dbt_charts.core.query.normalized import SchemaQuery
 
 if TYPE_CHECKING:
     from dbt_charts.core.execute.env import ExecEnv

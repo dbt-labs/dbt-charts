@@ -60,8 +60,8 @@ pub fn lower(typed: &[(&str, TableColumnType)], rows: &[Row], types: &ColumnType
     }
     for (name, column_type) in typed {
         if !types.0.contains_key(*name) && !rows.is_empty() {
-            return Err(Diagnostic::refused(format!(
-                "table: column '{name}' sets `type: {}`, but the query returns no such column; a pivoted column takes no type, so type the measure it fans out from",
+            return Err(diag::err_table_shape_invalid(format!(
+                "column '{name}' sets `type: {}`, but the query returns no such column; a pivoted column takes no type, so type the measure it fans out from",
                 column_type.as_str()
             )));
         }

@@ -18,8 +18,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from dbt_charts.core.compile.host_facts import HostQuery
-from dbt_charts.core.compile.sql_guard import (
+from dbt_charts.core.engine.host_facts import HostQuery
+from dbt_charts.core.query.sql_guard import (
     SKELETON_PLACEHOLDER_PREFIX,
     UnparseableSqlError,
     as_expression,

@@ -1,4 +1,4 @@
-//! `style.outliers` on a production bar: the payload's resolved style and break read into
+//! `style.outliers` on a the engine bar: the payload's resolved style and break read into
 //! `layout::plot::torn_outlier`, which holds the one law of the tear and its caps.
 
 use measure::FontBook;

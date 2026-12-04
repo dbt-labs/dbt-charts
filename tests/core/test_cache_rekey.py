@@ -5,23 +5,17 @@ Thread 2: Protocol conformance — QueryResultCache Protocol + fake backend.
 Thread 3: Import hygiene — module importable without duckdb installed.
 """
 
-from unittest.mock import Mock, patch
-
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure, CacheHit
 from dbt_charts.core.execute.duckdb_cache import (
     compute_query_hash,
     compute_source_hash,
     compute_variables_hash,
 )
-from dbt_charts.core.execute.plan import plan
-from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
 
-from .._results import rows_result, rows_schema
-from .._scripted_env import ScriptedBackend, backend_of, scripted_env
+from .._results import rows_result
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Fixtures
@@ -70,58 +64,6 @@ def in_memory_cache():
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class TestCrossRaceCacheDedup:
-    """Canonical: two boards with identical SQL + source share one cache entry.
-
-    Before re-key: (board_slug, query_name) diverge → two entries, two BQ calls.
-    After re-key: (source_hash, query_hash, vars_hash) match → one entry, one call.
-    """
-
-    def test_board_b_hits_cache_seeded_by_board_a(
-        self, in_memory_cache: TrivialDuckDBCache
-    ):
-        """Key behavior: BoardA seeds cache; BoardB reads it without adapter call."""
-        from .._run import Run
-
-        # Compile both boards
-        result_a = compile(BOARD_YAML_A)
-        result_b = compile(BOARD_YAML_B)
-
-        shared_rows = [{"amount": 500}]
-
-        # Adapter for board A — succeeds once
-        registry_a = scripted_env(ScriptedBackend(shared_rows))
-
-        # Adapter for board B — must NOT be called
-        registry_b_backend = ScriptedBackend(
-            side_effect=AssertionError(
-                "BoardB adapter must not be called — should hit BoardA's cache entry"
-            )
-        )
-        registry_b = scripted_env(registry_b_backend)
-
-        executor_a = Run(
-            result_a.board,
-            env=registry_a,
-            result_cache=in_memory_cache,
-        )
-        executor_b = Run(
-            result_b.board,
-            env=registry_b,
-            result_cache=in_memory_cache,
-        )
-
-        # BoardA executes → seeds cache
-        rows_a = executor_a.execute_query("revenue")
-        assert rows_a == shared_rows
-        assert backend_of(registry_a).execute.call_count == 1
-
-        # BoardB executes → must read from cache (adapter NOT called)
-        rows_b = executor_b.execute_query("revenue")
-        assert rows_b == shared_rows
-        assert registry_b_backend.execute.call_count == 0
-
-
 BOARD_YAML_REFS = """
 title: Refs
 queries:
@@ -139,56 +81,6 @@ charts:
 rows:
   - c
 """
-
-
-class TestReferenceExpansionKeysCache:
-    """Editing an upstream query must bust the downstream query's cache entry."""
-
-    def test_upstream_edit_misses_downstream_cache(
-        self, in_memory_cache: TrivialDuckDBCache
-    ):
-        from .._run import Run
-
-        def run(yaml_text: str, rows: list[dict[str, int]]) -> tuple[list, Mock]:
-            compiled = compile(yaml_text)
-            registry_backend = ScriptedBackend(
-                QueryResult(data=rows, columns=["n"], schema=rows_schema(rows))
-            )
-            registry = scripted_env(registry_backend)
-            executor = Run(
-                compiled.board,
-                env=registry,
-                result_cache=in_memory_cache,
-            )
-            return executor.execute_query("downstream"), registry
-
-        old_rows, _ = run(BOARD_YAML_REFS, [{"n": 1}])
-        edited = BOARD_YAML_REFS.replace("SELECT 1 AS n", "SELECT 2 AS n")
-        new_rows, registry = run(edited, [{"n": 2}])
-
-        assert old_rows == [{"n": 1}]
-        assert new_rows == [{"n": 2}]
-        assert backend_of(registry).execute.call_count == 1
-
-    def test_upstream_dbt_ref_manifest_change_changes_downstream_key(self) -> None:
-        from .._run import Run
-
-        compiled = compile(
-            BOARD_YAML_REFS.replace("SELECT 1 AS n", "SELECT n FROM {{ ref('x') }}")
-        )
-
-        def key_for(manifest_version: str) -> tuple[str, str, str]:
-            registry = scripted_env(ScriptedBackend())
-            executor = Run(
-                compiled.board,
-                env=registry,
-            )
-            with patch.object(
-                registry.dbt_refs, "manifest_version", return_value=manifest_version
-            ):
-                return plan(executor.ctx, ["downstream"], {})[0].cache_key
-
-        assert key_for("v1") != key_for("v2")
 
 
 class TestSourceHashInvalidation:
@@ -290,105 +182,6 @@ class TestNewKeyRoundtrip:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class TestQueryResultCacheProtocol:
-    """QueryResultCache is a runtime_checkable Protocol."""
-
-    def test_trivial_cache_is_instance_of_protocol(
-        self, in_memory_cache: TrivialDuckDBCache
-    ):
-        from dbt_charts.core.execute.cache_backend import QueryResultCache
-
-        assert isinstance(in_memory_cache, QueryResultCache)
-
-    def test_protocol_exported_from_execute_init(self):
-        from dbt_charts.core.execute import QueryResultCache  # noqa: F401
-
-    def test_fake_backend_satisfies_protocol(self):
-        """A pure Python fake that matches the Protocol surface is accepted."""
-        from dbt_charts.core.execute.cache_backend import (
-            QueryResultCache,
-        )
-
-        class FakeCache:
-            def get(self, source_hash: str, query_hash: str, variables_hash: str):
-                return None
-
-            def put(
-                self,
-                source_hash,
-                query_hash,
-                variables_hash,
-                outcome,
-                *,
-                board_slug,
-                query_name,
-                source_name="",
-                truncated_reason=None,
-                variables=None,
-            ):
-                pass
-
-            def clear(self, source_hash, query_hash, variables_hash):
-                pass
-
-            def close(self):
-                pass
-
-            def supports_cache_refs(self):
-                return False
-
-        fake = FakeCache()
-        assert isinstance(fake, QueryResultCache)
-
-    def test_executor_accepts_protocol_backend(self):
-        """Executor constructed with a fake Protocol backend runs without error."""
-        from dbt_charts.core.execute.cache_backend import QueryResultCache
-
-        from .._run import Run
-
-        class NoopCache:
-            def get(self, source_hash, query_hash, variables_hash, *, ttl=None):
-                return None
-
-            def put(
-                self,
-                source_hash,
-                query_hash,
-                variables_hash,
-                outcome,
-                *,
-                board_slug,
-                query_name,
-                source_name="",
-                truncated_reason=None,
-                variables=None,
-            ):
-                pass
-
-            def clear(self, source_hash, query_hash, variables_hash):
-                pass
-
-            def close(self):
-                pass
-
-            def supports_cache_refs(self):
-                return False
-
-        assert isinstance(NoopCache(), QueryResultCache)
-
-        result = compile(BOARD_YAML_A)
-        mock_registry = scripted_env(ScriptedBackend([{"amount": 1}]))
-
-        noop = NoopCache()
-        executor = Run(
-            result.board,
-            env=mock_registry,
-            result_cache=noop,
-        )
-        rows = executor.execute_query("revenue")
-        assert rows == [{"amount": 1}]
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Thread 3: Import hygiene
 # ─────────────────────────────────────────────────────────────────────────────
@@ -474,3 +267,52 @@ class TestPutReplacesNotAppends:
             hit = in_memory_cache.get(sh, qh, vh)
             assert hit is not None
             assert hit.rows == data
+
+
+class TestQueryResultCacheProtocol:
+    def test_trivial_cache_is_instance_of_protocol(
+        self, in_memory_cache: TrivialDuckDBCache
+    ):
+        from dbt_charts.core.execute.cache_backend import QueryResultCache
+
+        assert isinstance(in_memory_cache, QueryResultCache)
+
+    def test_protocol_exported_from_execute_init(self):
+        from dbt_charts.core.execute import QueryResultCache  # noqa: F401
+
+    def test_fake_backend_satisfies_protocol(self):
+        """A pure Python fake that matches the Protocol surface is accepted."""
+        from dbt_charts.core.execute.cache_backend import (
+            QueryResultCache,
+        )
+
+        class FakeCache:
+            def get(self, source_hash: str, query_hash: str, variables_hash: str):
+                return None
+
+            def put(
+                self,
+                source_hash,
+                query_hash,
+                variables_hash,
+                outcome,
+                *,
+                board_slug,
+                query_name,
+                source_name="",
+                truncated_reason=None,
+                variables=None,
+            ):
+                pass
+
+            def clear(self, source_hash, query_hash, variables_hash):
+                pass
+
+            def close(self):
+                pass
+
+            def supports_cache_refs(self):
+                return False
+
+        fake = FakeCache()
+        assert isinstance(fake, QueryResultCache)

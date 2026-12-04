@@ -693,6 +693,18 @@ ERR_BAR_NORMALIZE_NEEDS_COLOR = REGISTRY.register(
     )
 )
 
+ERR_BAR_GROUP_UNSUPPORTED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-BAR-GROUP-UNSUPPORTED",
+        domain="render",
+        title="a bar with group cannot be drawn with this option",
+        message_template="Chart {chart_id!r}: a bar with `group` cannot be drawn with {option}. Remove it, or remove `group`.",
+        doc="Fired when a bar chart sets `group` beside an option that cannot be drawn per bar: a positive `style.overlap`, ribbons, endpoint labels (`style.key.type: direct`), a `support_table`, `multiples`, a bar layer, torn outliers, an x on a time or number scale, or a row with no value in the group column. `group` sets one stacked bar per value side by side in each x value; remove the option, or remove `group` and draw plain stacks.",
+        summary="Raised when a bar with group sets an option that cannot be drawn per bar.",
+        docs_topic="charts",
+    )
+)
+
 ERR_BAR_NORMALIZE_NO_SHARE = REGISTRY.register(
     ErrorCode(
         code="ERR-BAR-NORMALIZE-NO-SHARE",
@@ -1384,10 +1396,10 @@ WARN_VALUE_LABELS_NO_MARKERS = REGISTRY.register(
         code="WARN-VALUE-LABELS-NO-MARKERS",
         domain="render",
         title="Value labels on a line or area with no point markers",
-        message_template="Chart {chart_id!r}: value labels are shown on a line or area with no point markers, and some sit off their points or belong to several series, so a label cannot be traced to its point.",
-        fix_template="Show the points with `style.marks.point.size`, or label fewer points.",
-        doc="Fired when a line or unstacked area has `auto` value labels but draws no point markers, and either a label moved off its default spot to clear the chart or more than one series is labeled. Without a dot, a label away from its vertex has nothing tying it to its point.",
-        summary="Fired when value labels sit on a line or area with no point markers and cannot be traced.",
+        message_template="Chart {chart_id!r}: value labels are shown for several series on a line or area with no point markers, so a label cannot be traced to its point.",
+        fix_template="Show the points with `style.marks.point.size`, or label fewer series.",
+        doc="Fired when a line or unstacked area labels more than one series with `auto` value labels but draws no point markers. Without a dot, a label between two lines has nothing tying it to its own. A single series never raises it; a label that moved off its default spot stays near enough its point to trace, and one that cannot is dropped and counts toward `WARN-VALUE-LABELS-THINNED`.",
+        summary="Fired when several series carry value labels on a line or area with no point markers.",
         docs_topic="charts",
     )
 )
@@ -2057,6 +2069,227 @@ ERR_ENGINE_REFUSED = REGISTRY.register(
         message_template="The render engine cannot draw this chart, and retrying the same YAML fails the same way: {message}",
         fix_template="Change or remove the setting the message names, or use a chart type or option the engine draws.",
         doc="Fired when the Rust render engine refuses a chart, either a shape it does not model yet or a value its own validation rejects. The same YAML always refuses the same way.",
+        docs_topic="charts",
+    )
+)
+
+ERR_LINK_PLACEHOLDER_UNKNOWN = REGISTRY.register(
+    ErrorCode(
+        code="ERR-LINK-PLACEHOLDER-UNKNOWN",
+        domain="render",
+        title="A link placeholder names nothing the chart has",
+        message_template="The link template's `{{{{ {placeholder} }}}}` names no channel the chart encodes and no column of its query.",
+        fix_template="Fix the placeholder's spelling, add the column to the query, or drop the placeholder from `link:`.",
+        doc="Fired when a chart's `link:` template names a placeholder that is neither a channel the chart encodes (`x`, `y`, `color`, `theta`) nor a column its query returns, so no mark can fill it.",
+        summary="A `link:` placeholder names no encoded channel and no query column.",
+        docs_topic="charts",
+    )
+)
+
+ERR_CONDITIONAL_AXIS_LABEL_RULE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-CONDITIONAL-AXIS-LABEL-RULE",
+        domain="render",
+        title="A conditional rule cannot color these x-axis labels",
+        message_template="style.conditional.{column} cannot color the x-axis labels: {reason}.",
+        fix_template="Key the label rule on the x column of a category or calendar-grain date axis, or drop the label color from the rule.",
+        doc="Fired when a `style.conditional` rule colors x-axis labels the rule cannot map to one row: a numeric or non-date x axis draws its labels per tick; a date axis with no calendar grain, or a faceted heatmap's shared axis, names no row; a label that sits between buckets, or names several rows whose column differs, has no single value to test.",
+        summary="A conditional label color on an x axis whose labels name no single row.",
+        docs_topic="charts",
+    )
+)
+
+ERR_SCALE_PALETTE_UNRESOLVED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SCALE-PALETTE-UNRESOLVED",
+        domain="render",
+        title="A conditional scale has no colors to paint with",
+        message_template="A conditional `scale` palette {reason}.",
+        fix_template="List the scale's colors, or name a dbt Charts palette.",
+        doc="Fired when a table or KPI conditional `scale` paints a numeric cell with a palette that resolves to no colors, an empty list or a Vega scheme name, which dbt Charts does not bake into stops.",
+        summary="A conditional `scale` palette is empty or a Vega scheme name.",
+        docs_topic="charts",
+    )
+)
+
+ERR_MULTIPLES_DUAL_AXIS_LAYER = REGISTRY.register(
+    ErrorCode(
+        code="ERR-MULTIPLES-DUAL-AXIS-LAYER",
+        domain="render",
+        title="Small multiples cannot carry a dual-axis layer",
+        message_template="A {chart_type} chart with `multiples:` cannot draw a layer on its own value axis: a panel has no second value axis for the layer to own.",
+        fix_template="Remove `axis_y` from the layer so it shares the chart's axis, or remove `multiples:`.",
+        doc="Fired when a bar, line or scatter chart splits into small multiples and one of its layers pins its own value axis (`axis_y`), or a scatter with a category y carries layers. Each panel draws one value axis, so the layer has none of its own.",
+        summary="A small-multiples chart with a layer on its own value axis.",
+        docs_topic="charts",
+    )
+)
+
+ERR_AXIS_SCALE_INVALID = REGISTRY.register(
+    ErrorCode(
+        code="ERR-AXIS-SCALE-INVALID",
+        domain="render",
+        title="An axis scale cannot be drawn as written",
+        message_template="An axis scale cannot be drawn: {reason}.",
+        fix_template="Write a date domain as ISO dates (`2024-01-31`), and give a value axis a numeric `scale.continuous.type`.",
+        doc="Fired when an authored axis scale is malformed for its axis, such as a date domain end that is not an ISO date, or `scale.continuous.type: temporal` on a value axis, which takes a numeric scale.",
+        summary="An authored axis domain or scale type the axis cannot read.",
+        docs_topic="charts",
+    )
+)
+
+ERR_HEATMAP_PATTERN_COLOR_MISMATCH = REGISTRY.register(
+    ErrorCode(
+        code="ERR-HEATMAP-PATTERN-COLOR-MISMATCH",
+        domain="render",
+        title="A heatmap pattern does not fit its color column",
+        message_template="Chart {chart_id!r}: style.pattern on {field!r} cannot be drawn: {reason}.",
+        fix_template="Use a sequential or diverging pattern over a numeric color column, or a categorical pattern over a discrete one.",
+        doc="Fired when a heatmap's `style.pattern` scale kind does not match its color column, such as a ramp over a text column or a category scale over a number.",
+        summary="A heatmap pattern's scale kind does not match its color column.",
+        docs_topic="charts",
+    )
+)
+
+ERR_CHART_SLOT_TOO_SMALL = REGISTRY.register(
+    ErrorCode(
+        code="ERR-CHART-SLOT-TOO-SMALL",
+        domain="render",
+        title="The chart's slot is too small to draw it",
+        message_template="The chart does not fit its slot: {reason}.",
+        fix_template="Give the chart more room (a taller row, more columns or a wider board), or remove the element the message names.",
+        doc="Fired when a chart's slot leaves no room for an element it must draw, such as a table with no width for its columns, a scrolling table that shows only summary rows, a spark lane narrower than its minimum, a pie with no room for its wheel and labels, or a map key or point label wider than its card.",
+        summary="A chart's slot leaves no room for a part it must draw.",
+        docs_topic="layout",
+    )
+)
+
+ERR_GEO_OPTION_CONFLICT = REGISTRY.register(
+    ErrorCode(
+        code="ERR-GEO-OPTION-CONFLICT",
+        domain="render",
+        title="A map option needs something the map does not have",
+        message_template="{reason}.",
+        fix_template="Add what the option needs, or remove the option.",
+        doc="Fired when a point_map or geoshape sets an option whose input the map lacks: point_map `named` or `size_key: baseline` without `size:`, `tints` without a basemap; geoshape `strip_key` without tinted numeric values, `no_data_dash` without `tints`, a conditional stroke width without a stroke color.",
+        summary="A map option set without the field or style it depends on.",
+        docs_topic="charts",
+    )
+)
+
+ERR_GEOSHAPE_SOURCE_MISSING = REGISTRY.register(
+    ErrorCode(
+        code="ERR-GEOSHAPE-SOURCE-MISSING",
+        domain="render",
+        title="A geoshape names no geometry source",
+        message_template="The geoshape has {reason}, so it has no geometry to draw.",
+        fix_template="Set `geo_source:` to a built-in source, or give the inline `geo:` mapping a `source`.",
+        doc="Fired when a geoshape chart sets neither `geo:` nor `geo_source:`, or an inline `geo:` mapping has no `source` and no `geo_source:` to fall back on.",
+        summary="A geoshape with no `geo:` source and no `geo_source:`.",
+        docs_topic="charts",
+    )
+)
+
+ERR_TABLE_SHAPE_INVALID = REGISTRY.register(
+    ErrorCode(
+        code="ERR-TABLE-SHAPE-INVALID",
+        domain="render",
+        title="The table cannot be built from its columns and data",
+        message_template="The table cannot be drawn: {reason}.",
+        fix_template="Check `style.columns` and the pivot fields against the columns the query returns.",
+        doc="Fired when a table's configuration and data leave nothing consistent to draw, such as no visible column, a column `type:` on a column the query does not return, a pivot row dimension holding list or object cells, or a chart-root link on a pivot table.",
+        summary="A table whose columns, pivot or link do not fit its data.",
+        docs_topic="charts",
+    )
+)
+
+ERR_TABLE_SPARK_CELL_NOT_NUMBERS = REGISTRY.register(
+    ErrorCode(
+        code="ERR-TABLE-SPARK-CELL-NOT-NUMBERS",
+        domain="render",
+        title="A table spark cell is not an array of numbers",
+        message_template="Table spark {spark_type!r} on column {column!r} needs an array of numbers, but a cell holds {value}.",
+        fix_template="Aggregate the values into an array of numbers in the query, for example ARRAY_AGG(value ORDER BY month).",
+        doc="Fired when a table spark column's cell is not an array, or holds an element that is not a number.",
+        summary="A table spark cell is not an array of numbers.",
+        docs_topic="charts",
+    )
+)
+
+ERR_MARKDOWN_FONT_CASE_UNSUPPORTED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-MARKDOWN-FONT-CASE-UNSUPPORTED",
+        domain="render",
+        title="Markdown text takes only upper or lower case",
+        message_template="The {scope} font case {case!r} is not supported in markdown text; it takes `upper` or `lower`.",
+        fix_template="Set the case to `upper` or `lower`, or remove it.",
+        doc="Fired when a markdown text style sets a font `case` other than `upper` or `lower`, which is all markdown text paints.",
+        summary="A markdown font case other than upper or lower.",
+        docs_topic="board",
+    )
+)
+
+ERR_CONDITIONAL_RULE_INVALID = REGISTRY.register(
+    ErrorCode(
+        code="ERR-CONDITIONAL-RULE-INVALID",
+        domain="render",
+        title="A conditional rule cannot be applied as written",
+        message_template="A style.conditional rule on the {family} chart is invalid: {reason}.",
+        fix_template="Give `in:` scalar candidates only, and a font weight CSS takes (100 to 900, normal or bold).",
+        doc="Fired when a chart's `style.conditional` rule holds a value it cannot test or paint, such as a list or object among its `in:` candidates, or a font weight that is not a CSS weight.",
+        summary="A conditional rule with a non-scalar `in:` candidate or an invalid font weight.",
+        docs_topic="charts",
+    )
+)
+
+ERR_LAYER_STYLE_INVALID = REGISTRY.register(
+    ErrorCode(
+        code="ERR-LAYER-STYLE-INVALID",
+        domain="render",
+        title="A layer's style cannot be drawn",
+        message_template="A layer cannot be drawn: {reason}.",
+        fix_template="Give the layer's point mark a numeric `stroke_width` and a non-negative `size`, and color the layer with values the chart's color scale holds.",
+        doc="Fired when a layer's mark style leaves nothing to draw, such as a scatter layer whose point size is negative or `auto` or whose stroke width is `auto`, or a layer color value the chart's shared color scale has no ink for.",
+        summary="A layer mark style or color with no value to draw.",
+        docs_topic="charts",
+    )
+)
+
+ERR_DATE_AXIS_VALUE_UNPARSED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-DATE-AXIS-VALUE-UNPARSED",
+        domain="render",
+        title="A date axis holds a value that is not a date",
+        message_template="The {family} chart reads its axis as dates, but {value!r} is not a date.",
+        fix_template="Fix or filter the value in the query, or cast the column so every row holds a date.",
+        doc="Fired when a bar or heatmap draws a date axis and one of its band values does not read as a date, such as an empty value among dates, so its hover header has no date to print.",
+        summary="A date-axis band value that does not read as a date.",
+        docs_topic="charts",
+    )
+)
+
+ERR_RIBBON_LABEL_MULTILINE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-RIBBON-LABEL-MULTILINE",
+        domain="render",
+        title="A funnel ribbon label prints more than one line",
+        message_template="A funnel ribbon label is one line, but its template printed {lines}.",
+        fix_template="Write the ribbon label template on one line.",
+        doc="Fired when a funnel's ribbon label template prints several lines; a ribbon label draws on one line between two bars.",
+        summary="A funnel ribbon label template that prints several lines.",
+        docs_topic="charts",
+    )
+)
+
+ERR_PIE_THETA_INVALID = REGISTRY.register(
+    ErrorCode(
+        code="ERR-PIE-THETA-INVALID",
+        domain="render",
+        title="A pie's values do not add up to a drawable total",
+        message_template="Pie chart {chart_id!r}: {reason}.",
+        fix_template="Make the theta column hold finite numbers with a positive total, for example by filtering zero rows in the query.",
+        doc="Fired when a pie's theta column holds a value that is not a number, or its values sum to zero or to a non-finite total, so there is no share to draw.",
+        summary="A pie theta column with a non-number value or no positive finite total.",
         docs_topic="charts",
     )
 )

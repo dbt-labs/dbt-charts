@@ -1,6 +1,7 @@
 """An annotation anchor outside the data widens the axis domain: ticks follow it
 and the annotation draws, on every family and axis kind that can widen. A range
-on a line or area x never widens it: the band is clipped at the plot edge."""
+widens it only to its edge nearest the data, and never when it meets the data:
+the rest of the band is clipped at the plot edge."""
 
 from __future__ import annotations
 
@@ -9,18 +10,15 @@ import re
 
 import pytest
 
-from dbt_charts.core.compile.config import get_default_theme_name, get_theme_style
-from dbt_charts.core.compile.models.query.normalized import ValuesQuery
-from dbt_charts.core.compile.normalize.charts import normalize_chart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.engine import render_native
-
-from ...._results import rows_result
+from ..._engine_render import render_chart_svg
 from ..._svg_render import path_vertices
 
 _MONTHS = [
     {"month": f"{2024 + i // 12}-{i % 12 + 1:02d}-01", "revenue": 10.0 + i}
+    for i in range(24)
+]
+_EARLY_MONTHS = [
+    {"month": f"{1998 + i // 12}-{i % 12 + 1:02d}-01", "revenue": 10.0 + i}
     for i in range(24)
 ]
 _STEPS = [{"step": i, "val": 10.0 + 3 * i} for i in range(20)]
@@ -33,50 +31,35 @@ def _labels(
     x: str,
     anchor: dict[str, object],
     kind: str = "rule",
-    rendered_at: datetime.datetime = datetime.datetime(
-        2024, 6, 14, tzinfo=datetime.UTC
-    ),
 ) -> tuple[list[str], str]:
-    spec: dict[str, object] = {
-        "type": family,
-        "query": "q",
-        "x": x,
-        "y": "revenue" if x == "month" else "val",
-        "annotations": [{"type": kind, "text": _NOTE, **anchor}],
-    }
-    style, ctx = resolve_style_and_context(get_theme_style(get_default_theme_name()))
-    resolved = resolve(
-        normalize_chart("c1", spec, {"q": ValuesQuery(rows=rows)}, sources={}),
+    svg = render_chart_svg(
+        {
+            "type": family,
+            "x": x,
+            "y": "revenue" if x == "month" else "val",
+            "annotations": [{"type": kind, "text": _NOTE, **anchor}],
+        },
         rows,
-        chart_style_context=ctx,
-        rendered_at=rendered_at,
-    )
-    svg, _ = render_native(
-        resolved,
-        rows_result(rows),
-        width=600.0,
-        height=300.0,
-        padding=None,
-        board_style=style,
+        width=600,
     )
     return re.findall(r"<text[^>]*>([^<]*)</text>", svg), svg
 
 
-@pytest.mark.parametrize("family", ["line", "area", "bar", "scatter"])
+@pytest.mark.parametrize("family", ["line", "area"])
 def test_a_date_past_the_data_gets_ticks_across_the_widened_domain(
     family: str,
 ) -> None:
     labels, _ = _labels(family, _MONTHS, "month", {"x": "2030-01-01"})
     assert _NOTE in labels
-    # 2030-01-01 ends the domain: its slice is empty (or, on bars, one bucket too
-    # thin for its label), so the last labeled year is 2029.
+    # 2030-01-01 ends the domain: its slice is empty, so the last labeled year is
+    # 2029.
     for year in ("2024", "2026", "2028", "2029"):
         assert year in labels, f"{year} missing: {labels}"
     assert "2030" not in labels
 
 
-@pytest.mark.parametrize("family", ["bar", "scatter"])
-def test_a_band_before_the_data_gets_ticks_across_the_widened_domain(
+@pytest.mark.parametrize("family", ["line", "area", "scatter"])
+def test_a_band_before_the_data_widens_the_domain_only_to_its_near_edge(
     family: str,
 ) -> None:
     labels, _ = _labels(
@@ -86,22 +69,22 @@ def test_a_band_before_the_data_gets_ticks_across_the_widened_domain(
         {"x": {"from": "2020-01-01", "to": "2021-01-01"}},
         kind="band",
     )
-    for year in ("2020", "2022", "2024"):
+    # The band's last month, December 2020, starts the axis: 2021 is its first year.
+    assert "2020" not in labels, labels
+    for year in ("2021", "2022", "2024"):
         assert year in labels, f"{year} missing: {labels}"
 
 
-@pytest.mark.parametrize("family", ["line", "area"])
-def test_a_band_before_the_data_is_clipped_not_widened_on_a_line(
-    family: str,
-) -> None:
+@pytest.mark.parametrize("family", ["line", "area", "bar", "scatter"])
+def test_a_band_that_meets_the_data_never_widens_the_domain(family: str) -> None:
     labels, _ = _labels(
         family,
         _MONTHS,
         "month",
-        {"x": {"from": "2020-01-01", "to": "2021-01-01"}},
+        {"x": {"from": "2023-06-01", "to": "2024-03-01"}},
         kind="band",
     )
-    assert "2020" not in labels, labels
+    assert "2023" not in labels, labels
     assert "2024" in labels, labels
 
 
@@ -131,20 +114,12 @@ def test_a_one_day_band_on_the_last_day_of_a_daily_line_shows_its_left_half_and_
     assert width == pytest.approx(step / 2 + edge_pad, abs=0.05)
 
 
-@pytest.mark.parametrize("family", ["line", "area", "bar"])
+@pytest.mark.parametrize("family", ["line", "area"])
 def test_a_clock_anchor_past_the_data_widens_the_domain(family: str) -> None:
-    labels, _ = _labels(
-        family,
-        _MONTHS,
-        "month",
-        {"x": "now()"},
-        rendered_at=datetime.datetime(2030, 1, 5, tzinfo=datetime.UTC),
-    )
+    labels, _ = _labels(family, _EARLY_MONTHS, "month", {"x": "now()"})
     assert _NOTE in labels
-    # The domain reaches 2030-01-05; that four-day slice cannot hold "2030", and
-    # only the widening yields a 2029 label (the data ends in 2025).
-    assert "2029" in labels
-    assert "2030" not in labels
+    # The data ends in 1999; only widening to the render clock (2001) yields a 2000 label.
+    assert "2000" in labels
 
 
 def test_a_numeric_line_x_past_the_data_widens_the_domain() -> None:

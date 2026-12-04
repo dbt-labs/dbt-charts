@@ -36,6 +36,9 @@ pub enum SqlOutcome {
     ParseError(ParseError),
     /// This host does not analyze SQL; compile refuses the board, naming why.
     Refused(String),
+    /// A host that replays recorded analyses holds none for this request ([`crate::sql_wire::Replay`]); compile refuses
+    /// the board with `ERR-SQL-NOT-RECORDED`, which the host answers by asking one that analyzes SQL.
+    NotRecorded,
 }
 
 /// The SQL seam. Pure in the request: positions are SQL-local and nothing else is read.

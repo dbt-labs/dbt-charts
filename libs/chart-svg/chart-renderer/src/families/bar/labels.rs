@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use super::BarResolved;
 use super::domain::SegmentSpans;
 
-/// The position `_build_bar_text_layer` resolves: unset is `above`, and a
+/// The position build bar text layer resolves: unset is `above`, and a
 /// stacked `above` folds to `top` — the label sits inside its own segment, not
 /// past the whole stack.
 pub(super) fn label_position(ml: &MarkLabels, stacked: bool) -> &str {
@@ -53,7 +53,7 @@ pub(super) struct LabelPoint {
     pub(super) center: f64,
     /// Where the label's baseline anchors along the measure axis: the bar's
     /// own end pixel for "above"/"top", HALF the value's pixel for "middle"
-    /// (`_build_bar_text_layer`'s non-stacked `middle` branch:
+    /// (build bar text layer's non-stacked `middle` branch:
     /// `datum[y_field] / 2`), and a stacked segment's own end or midpoint
     /// (`stacked_label_points`).
     pub(super) extent: f64,
@@ -105,9 +105,8 @@ pub(super) fn label_text(ml: &MarkLabels, is_house: bool, value: f64, span: Opti
     .map_err(|e| format!("bar: {e}"))
 }
 
-/// What turns a row into a value label (`_build_bar_text_layer`): the
-/// position it resolves to, where that anchors on the measure axis, and the
-/// text it prints.
+/// What turns a row into a value label: the position it resolves to, where that anchors on the
+/// measure axis, and the text it prints.
 pub(super) struct LabelSpec {
     pub(super) ml: MarkLabels,
     pub(super) position: String,
@@ -182,7 +181,7 @@ impl LabelSpec {
 
     /// `(text, blank)` of `row`'s label. `labels.field` prints that column —
     /// formatted when every value is a number, verbatim when any is text,
-    /// blank where it is null (`_house_register_text_encoding`'s `condition`);
+    /// blank where it is null (house register text encoding's `condition`);
     /// otherwise the formatted measure `value`.
     pub(super) fn text(
         &self,
@@ -337,7 +336,7 @@ pub(super) fn plain_sites<'a>(
 
 /// The sites of a stacked or grouped bar's labels, one per row that owns a
 /// span: `top`/`above` at the segment end, `middle` at its midpoint.
-/// Production's mark order follows `rows` — except a stacked `middle`, whose
+/// The engine's mark order follows `rows` — except a stacked `middle`, whose
 /// layer carries no stack of its own, so the outer `order` channel sorts its
 /// marks by series rank (`rank_order`).
 #[allow(clippy::too_many_arguments)]
@@ -414,10 +413,9 @@ pub(super) fn segment_sites(
     Ok(sites)
 }
 
-/// The stack-total label's sites (`_build_bar_total_label_layer`): a
-/// `joinaggregate` sum prints the category's total at the stack's top. One mark
-/// per category, taken from the stack's first row by series rank: every row of
-/// a stack shares that position, so more marks would overprint.
+/// The stack-total label's sites: a `joinaggregate` sum prints the category's total at the stack's
+/// top. One mark per category, taken from the stack's first row by series rank: every row of a
+/// stack shares that position, so more marks would overprint.
 pub(super) fn total_sites(
     spans: &SegmentSpans,
     totals: &HashMap<String, f64>,
@@ -950,7 +948,7 @@ pub(super) struct LabelStyle {
     /// position's default.
     pub(super) font: LabelFont,
     pub(super) font_style: Option<String>,
-    /// `_build_bar_text_layer`'s `_INSIDE_BAR_POSITIONS` gate: a label painted
+    /// build bar text layer's inside bar positions gate: a label painted
     /// OVER the bar's own ink (top/middle) defaults to the chart canvas color
     /// for legibility, unlike "above" (painted on the plot's own background,
     /// default `config.text.color`, or — where the text mark inherits the
@@ -991,11 +989,11 @@ fn optical_middle_drop(fonts: &FontBook, font: &LabelFont) -> Result<f64, String
     Ok(measure::optical_middle_drop(cap, font.size))
 }
 
-/// Draw authored bar value labels (`style.mark.labels`) — production's
+/// Draw authored bar value labels (`style.mark.labels`) — the engine's
 /// value_labels feature as a text layer per BAR_POS_MAP_HORIZONTAL/_VERTICAL,
 /// with VL text-mark defaults (baseline middle, align center from the config
 /// text style). Points come from `label_points`; `stacked` is
-/// `_build_bar_text_layer`'s `is_stacked` (an `above` folds to `top`, and
+/// build bar text layer's `is_stacked` (an `above` folds to `top`, and
 /// every stacked label defaults to the canvas ink).
 ///
 /// Labels whose points carry an aria-label form ONE text mark set named
@@ -1146,8 +1144,7 @@ mod span_label_tests {
         .unwrap()
     }
 
-    /// `_build_bar_span_text_layer`, `top`: a row from zero keeps the tip label,
-    /// the change of any other row centers on its bar.
+    /// `top`: a row from zero keeps the tip label, the change of any other row centers on its bar.
     #[test]
     fn a_span_label_anchors_at_the_tip_from_zero_and_the_midpoint_otherwise() {
         let anchored = |start, end| {
@@ -1161,8 +1158,8 @@ mod span_label_tests {
         assert_eq!(anchored(0.0, -40.0), (-40.0, -40.0, SpanLabel::FromZero { rises: false }));
     }
 
-    /// `_SPAN_POS_VERTICAL["top"]` is `(rise, fall) = (top/+4, bottom/-4)`, and a
-    /// change row's `_SPAN_CENTERED_VERTICAL` is `middle/0`.
+    /// the span vertical position `top` is `(rise, fall) = (top/+4, bottom/-4)`, and a
+    /// change row's span centered vertical is `middle/0`.
     #[test]
     fn a_span_label_takes_its_baseline_and_offset_from_its_row() {
         let ml = labels();

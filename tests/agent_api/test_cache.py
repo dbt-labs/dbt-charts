@@ -11,7 +11,7 @@ from dbt_charts.agent_api.cache import (
     project_cache_ctx,
 )
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     DEFAULT_CACHE_MAX_AGE,
     default_cache_path,
 )

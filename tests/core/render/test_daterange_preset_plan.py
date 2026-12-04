@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -36,17 +35,13 @@ rows: [k]
 
 
 def _run(variables: dict[str, object]) -> tuple[Run, str]:
-    result = compile(_BOARD)
-    assert result.success
     run = Run(
-        result.board,
+        _BOARD,
         env=build_exec_env(FilesystemProject(Path.cwd())),
         clock=pinned_clock,
         variables=variables,
     )
-    svg = render(
-        result.board, run.ctx, run.ledger, format="svg", variables=variables
-    ).output
+    svg = render(run.ctx, run.ledger, format="svg", variables=variables).output
     assert isinstance(svg, str)
     return run, svg
 

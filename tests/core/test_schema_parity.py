@@ -7,7 +7,7 @@ def test_dialect_aliases_in_config():
     """Dialect aliases in execution config are valid sqlglot dialect targets."""
     import sqlglot
 
-    from dbt_charts.core.compile.config import get_execution_config
+    from dbt_charts.core.config import get_execution_config
 
     aliases = get_execution_config().dialect_aliases
     for key, value in aliases.items():

@@ -1,9 +1,7 @@
 //! Vega's own facet composite grid sizing — a direct, function-for-function
 //! port of `vega-view-transforms`'s `gridLayout` (vega 6.2.0,
 //! `packages/vega-view-transforms/src/layout/grid.js`, same version
-//! `vega_fit.rs` cites). This is the algorithm `render/converters/chart.py`'s
-//! `_correct_facet_overshoot` measures indirectly (one `vegalite_to_
-//! scenegraph` probe render); porting it lets a facet composite compute its
+//! `vega_fit.rs` cites). Porting it lets a facet composite compute its
 //! own composite width/height in closed form instead of shelling out to
 //! vl-convert.
 //!
@@ -55,7 +53,7 @@ impl GridCell {
 
 /// `gridLayout`'s own options (`opt` in the JS) — this module's callers
 /// pass the SAME `align`/`padding`/`columns` for both column and row
-/// (production's own compiled `layout.align`/`layout.padding` are bare
+/// (the compiled `layout.align`/`layout.padding` are bare
 /// scalars, not `{row, column}` objects, for every facet shape this port
 /// reaches — see `families/multiples.rs`'s module doc). `align: "all"` and
 /// `align: "none"` (`align_none`) are the modes callers author — `"each"`/positional-offset and

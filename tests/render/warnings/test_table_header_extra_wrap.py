@@ -1,63 +1,82 @@
-"""Tests for the TABLE_HEADER_EXTRA_WRAP render-warning detector.
+"""WARN-TABLE-HEADER-EXTRA-WRAP reaches RenderResult.warnings, one per column.
 
 The engine measures how many lines a header needs where it lays the header out
-and raises one warning per column (``WarningContext.geometry_warnings``); the
-detector turns each into a Diagnostic. Raising it from a real render is covered
-by ``tests/core/render/test_table_header_warnings_e2e.py``.
+and warns for each column whose header takes more than two.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.diagnostics import WARN_TABLE_HEADER_EXTRA_WRAP
-from dbt_charts.core.render.warnings import WarningContext, table_header_extra_wrap
+from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.render import render
 
+from ..._run import Run
+from ..._scripted_env import ScriptedBackend, scripted_env
 
-def _params(column: str, lines: int = 3) -> dict[str, object]:
-    return {
-        "chart_id": "orgs",
-        "column": column,
-        "header": "Weekly skip rate for the trailing year",
-        "lines": lines,
-        "column_width": 96.4,
-        "column_count": 7,
-        "table_width": 912.0,
+_CODE = "WARN-TABLE-HEADER-EXTRA-WRAP"
+
+_ROWS = [
+    {
+        "region": "EMEA",
+        "product_line": "Ingestion Cloud",
+        "order_channel": "Partner Reseller",
+        "net_revenue": "2,013,880",
     }
+    for _ in range(2)
+]
+
+_LONG_LABEL = "Quarterly recurring revenue per product line"
+
+_BOARD = """
+queries:
+  q:
+    sql: SELECT * FROM t
+    source: test_source
+charts:
+  orgs:
+    query: q
+    type: table
+    style:
+      preferred_width: 800
+      columns:
+{columns}
+rows:
+  - orgs
+"""
 
 
-def _ctx(*found: dict[str, object]) -> WarningContext:
-    return WarningContext(
-        chart_results={},
-        geometry_warnings={"orgs": {WARN_TABLE_HEADER_EXTRA_WRAP.code: list(found)}},
-    )
+def _column(name: str, width: int) -> str:
+    return f"        {name}:\n          width: {width}\n          label: {_LONG_LABEL}"
+
+
+def _warnings(*columns: str) -> list[Diagnostic]:
+    board = _BOARD.format(columns="\n".join(_column(c, 60) for c in columns))
+    run = Run(board, env=scripted_env(ScriptedBackend(_ROWS)))
+    rendered = render(run.ctx, run.ledger, format="svg")
+    return [w for w in rendered.warnings if w.code == _CODE]
 
 
 def test_a_header_needing_three_lines_names_the_column_and_the_space() -> None:
-    (warning,) = table_header_extra_wrap.detect(_ctx(_params("skip_rate")))
-    assert warning.code == WARN_TABLE_HEADER_EXTRA_WRAP.code
+    (warning,) = _warnings("product_line")
     assert warning.chart == "orgs"
-    assert warning.path == "charts.orgs.style.columns.skip_rate"
-    assert warning.message == (
-        "Table 'orgs': the 'skip_rate' column header "
-        "'Weekly skip rate for the trailing year' needs 3 lines. Two lines are "
-        "fine; more is too much. Only 96px were allocated for this column, in a "
-        "table of 7 columns and 912px total width."
-    )
+    assert warning.path == "charts.orgs.style.columns.product_line"
+    assert "'product_line' column header" in warning.message
+    assert "Only 60px were allocated for this column" in warning.message
     assert warning.fix is not None
-    assert "style.columns.skip_rate.width" in warning.fix
+    assert "style.columns.product_line.width" in warning.fix
 
 
 def test_one_warning_per_column() -> None:
-    warnings = table_header_extra_wrap.detect(_ctx(_params("a"), _params("b", 4)))
-    assert [w.path for w in warnings] == [
-        "charts.orgs.style.columns.a",
-        "charts.orgs.style.columns.b",
+    warnings = _warnings("product_line", "order_channel")
+    assert sorted(w.path for w in warnings if w.path is not None) == [
+        "charts.orgs.style.columns.order_channel",
+        "charts.orgs.style.columns.product_line",
     ]
 
 
-def test_nothing_recorded_yields_nothing() -> None:
-    ctx = WarningContext(
-        chart_results={},
-        geometry_warnings={},
-        bound_diagnostics=[],
+def test_a_table_with_short_headers_is_silent() -> None:
+    run = Run(
+        _BOARD.format(columns="        region:\n          width: 200"),
+        env=scripted_env(ScriptedBackend(_ROWS)),
     )
-    assert table_header_extra_wrap.detect(ctx) == []
+    rendered = render(run.ctx, run.ledger, format="svg")
+    assert _CODE not in {w.code for w in rendered.warnings}

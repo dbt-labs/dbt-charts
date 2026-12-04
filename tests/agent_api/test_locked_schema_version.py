@@ -9,9 +9,9 @@ import pytest
 from dbt_charts.agent_api.migrate import migrate_paths
 from dbt_charts.agent_api.validate import ValidateResult, validate
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import validate_project_config_data
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.schema.renderers.yaml_schema_catalog import (
+from dbt_charts.core.config import validate_project_config_data
+from dbt_charts.core.errors import CompilationError
+from dbt_charts.core.schema_catalog import (
     load_yaml_schema_catalog,
 )
 

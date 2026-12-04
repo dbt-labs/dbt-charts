@@ -2251,7 +2251,7 @@ fn test_heading_measurement_uses_a_static_heading_typeface_with_a_weight() {
 /// authored `String` style field that reaches a CSS declaration or an
 /// attribute value carries its escaped form, at every site it lands.
 ///
-/// Production guards the sites with an AST scan; a byte oracle cannot, since
+/// Python guards the sites with an AST scan; a byte oracle cannot, since
 /// escaping a hex color is a no-op. Here each field in turn takes a hostile
 /// value while one document renders every block kind (heading, paragraph,
 /// bold, link, inline code, both lists, table, blockquote, fenced code, rule,
@@ -2367,7 +2367,7 @@ fn test_every_authored_font_family_is_css_escaped_at_every_site() {
             "{name}: css-escaped stack never reached a CSS declaration"
         );
         // `mono`/`code` also reach the fenced-code `font-family="..."`
-        // attribute, which production writes with `escape_xml` alone.
+        // attribute, which Python writes with `escape_xml` alone.
         let attribute = format!("font-family=\"{}\"", xml_escape_attr(PAYLOAD));
         for raw in RAW_FORMS {
             assert!(
@@ -2380,7 +2380,7 @@ fn test_every_authored_font_family_is_css_escaped_at_every_site() {
 
 // --- Markdown images (`renderer.py::_render_image_block`) ---
 //
-// Board prose renders with `fetch_image_sizes=False` (`prose.py`), so every
+// Board prose renders with `fetch_image_sizes=False`, so every
 // pinned string below is Python's output for that constructor, at
 // `Style::default()` unless a test names its own style, padding 20.
 
@@ -2823,7 +2823,7 @@ fn raw_html_block_in_a_list_item_paints_as_escaped_text() {
 
 // --- max_content_width (`renderer.py::SVGRenderer.max_content_width`) ---
 //
-// The expected widths are production's own, from `SVGRenderer.max_content_width`
+// The expected widths are Python's own, from `SVGRenderer.max_content_width`
 // over the same fonts and the default `Style`.
 
 const SENTENCE: &str = "Pipeline coverage held steady across every region this quarter";
@@ -2864,7 +2864,7 @@ fn max_content_cases() -> Vec<(&'static str, String, f64)> {
 }
 
 #[test]
-fn max_content_width_is_production_s_for_every_block_kind() {
+fn max_content_width_is_pythons_for_every_block_kind() {
     for (name, markdown, expected) in max_content_cases() {
         assert_eq!(max_content(&markdown), expected, "{name}");
     }
@@ -3834,11 +3834,12 @@ fn test_a_trailing_chip_keeps_its_right_padding_under_an_end_anchor() {
 
 // --- Raw HTML under `allow_raw_html=True` (`renderer.py::_render_raw_html_block`, `_sanitize_html`) ---
 //
-// Each row is a raw block, the `<foreignObject>` production draws for it at width 400 and padding 20, and the height it
-// reserves: the strings are `SVGRenderer(allow_raw_html=True).render_content`'s for the same markdown (nh3 0.3.3).
+// Each row is a raw block, the `<foreignObject>` Python draws for it at width 400 and padding 20,
+// and the height it reserves: the strings are `SVGRenderer(allow_raw_html=True).render_content`'s
+// for the same markdown (nh3 0.3.3).
 
 #[test]
-fn a_raw_html_block_is_the_sanitized_foreign_object_production_draws() {
+fn a_raw_html_block_is_the_sanitized_foreign_object_python_draws() {
     let rows: &[(&str, &str, f64)] = &[
         (r#"<div style="display:flex">hello</div>"#, r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><div style="display:flex">hello</div></div></foreignObject>"#, 77.0),
         (r"<div>

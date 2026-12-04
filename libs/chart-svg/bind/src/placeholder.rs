@@ -1,7 +1,7 @@
 //! The rows a chart with none draws over when the host asks for placeholders: a port of
-//! `render/placeholder.py`'s `generate_placeholder_data` and the generators it calls, one function
-//! per Python function, with production's values, order and column names. The same literals
-//! production's `literal_schema` types: text and whole numbers only.
+//! `placeholder`'s `generate_placeholder_data` and the generators it calls, one function
+//! per Python function, with the engine's values, order and column names. The same literals
+//! the engine's `literal_schema` types: text and whole numbers only.
 
 use column_types::{ColumnType, ColumnTypes, Dataset};
 use serde_json::{Map, Value};
@@ -23,7 +23,7 @@ pub struct Multiples<'a> {
     pub columns: Option<&'a str>,
 }
 
-/// `placeholder.py::generate_placeholder_data`: the rows for `spec`, typed by their own literals.
+/// `generate_placeholder_data`: the rows for `spec`, typed by their own literals.
 pub fn generate_placeholder_data(spec: &Spec) -> Result<Dataset, String> {
     let x_field = spec.x.filter(|x| !x.is_empty()).unwrap_or("category");
     let y_field = spec.y.filter(|y| !y.is_empty()).unwrap_or("value");
@@ -41,7 +41,7 @@ pub fn generate_placeholder_data(spec: &Spec) -> Result<Dataset, String> {
     Ok(Dataset { rows: rows.into(), schema, ..Dataset::default() })
 }
 
-/// `placeholder.py::_placeholder_rows`: the base rows for a chart type, before small-multiples expansion.
+/// The base rows for a chart type, before small-multiples expansion.
 fn placeholder_rows(chart_type: &str, x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
     match chart_type {
         "line" | "area" => generate_line_placeholder(x_field, y_field),
@@ -56,7 +56,7 @@ fn placeholder_rows(chart_type: &str, x_field: &str, y_field: &str) -> Result<Ve
         "boxplot" => generate_boxplot_placeholder(x_field, y_field),
         "heatmap" | "rect" => generate_heatmap_placeholder(),
         "spark_bar" => generate_spark_bar_placeholder(x_field, y_field),
-        // "bar", "column", and production's default.
+        // "bar", "column", and the engine's default.
         _ => generate_bar_placeholder(x_field, y_field),
     }
 }
@@ -65,7 +65,7 @@ fn row<const N: usize>(cells: [(&str, Value); N]) -> Row {
     cells.into_iter().map(|(name, cell)| (name.to_string(), cell)).collect()
 }
 
-/// `placeholder.py::_expand_for_multiples`: the base rows crossed with two synthetic values per facet field.
+/// The base rows crossed with two synthetic values per facet field.
 fn expand_for_multiples(base: Vec<Row>, multiples: &Multiples) -> Vec<Row> {
     let fields: Vec<&str> = [multiples.rows, multiples.columns].into_iter().flatten().filter(|f| !f.is_empty()).collect();
     if fields.is_empty() {
@@ -102,12 +102,12 @@ fn word(id: &str, arg: Option<(&str, &str)>) -> Result<Value, String> {
     display_text::language::tr(id, None, &args).map(Value::String)
 }
 
-/// `placeholder.py::_category`.
+/// `_category`.
 fn category(letter: &str) -> Result<Value, String> {
     word("placeholder.category", Some(("letter", letter)))
 }
 
-/// `placeholder.py::_generate_bar_placeholder`.
+/// The bar family's placeholder rows.
 fn generate_bar_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
     ["A", "B", "C", "D", "E"]
         .into_iter()
@@ -116,7 +116,7 @@ fn generate_bar_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, St
         .collect()
 }
 
-/// `placeholder.py::_generate_line_placeholder`.
+/// The line family's placeholder rows.
 fn generate_line_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
     let time_field = if x_field != "category" { x_field } else { "month" };
     let locale = crate::time_locale::active_time_locale()?;
@@ -127,7 +127,7 @@ fn generate_line_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, S
         .collect()
 }
 
-/// `placeholder.py::_generate_scatter_placeholder`.
+/// The scatter family's placeholder rows.
 fn generate_scatter_placeholder(x_field: &str, y_field: &str) -> Vec<Row> {
     [(10, 20), (25, 45), (35, 30), (50, 60), (65, 55), (75, 80), (90, 70), (40, 50), (55, 40), (80, 90)]
         .into_iter()
@@ -135,7 +135,7 @@ fn generate_scatter_placeholder(x_field: &str, y_field: &str) -> Vec<Row> {
         .collect()
 }
 
-/// `placeholder.py::_generate_pie_placeholder`.
+/// The pie family's placeholder rows.
 fn generate_pie_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
     ["A", "B", "C", "D"]
         .into_iter()
@@ -144,7 +144,7 @@ fn generate_pie_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, St
         .collect()
 }
 
-/// `placeholder.py::_generate_table_placeholder`.
+/// The table family's placeholder rows.
 fn generate_table_placeholder() -> Result<Vec<Row>, String> {
     let active = word("placeholder.status_active", None)?;
     let statuses = [active.clone(), word("placeholder.status_pending", None)?, active.clone(), word("placeholder.status_inactive", None)?, active];
@@ -157,12 +157,12 @@ fn generate_table_placeholder() -> Result<Vec<Row>, String> {
         .collect()
 }
 
-/// `placeholder.py::_generate_kpi_placeholder`.
+/// The kpi family's placeholder rows.
 fn generate_kpi_placeholder(value_field: &str) -> Vec<Row> {
     vec![row([(value_field, 1234.into())])]
 }
 
-/// `placeholder.py::_generate_histogram_placeholder`.
+/// The histogram family's placeholder rows.
 fn generate_histogram_placeholder() -> Vec<Row> {
     (0..50_i64)
         .map(|i| {
@@ -172,7 +172,7 @@ fn generate_histogram_placeholder() -> Vec<Row> {
         .collect()
 }
 
-/// `placeholder.py::_generate_boxplot_placeholder`.
+/// The boxplot family's placeholder rows.
 fn generate_boxplot_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
     let mut data = Vec::new();
     for (letter, base) in [("A", 50), ("B", 70), ("C", 40)] {
@@ -184,7 +184,7 @@ fn generate_boxplot_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>
     Ok(data)
 }
 
-/// `placeholder.py::_generate_heatmap_placeholder`.
+/// The heatmap family's placeholder rows.
 fn generate_heatmap_placeholder() -> Result<Vec<Row>, String> {
     let rows = ["A", "B", "C", "D"].map(|letter| word("placeholder.row", Some(("letter", letter))));
     let cols = (1..=4).map(|number| word("placeholder.col", Some(("n", &number.to_string())))).collect::<Result<Vec<_>, _>>()?;
@@ -199,7 +199,7 @@ fn generate_heatmap_placeholder() -> Result<Vec<Row>, String> {
     Ok(data)
 }
 
-/// `placeholder.py::_generate_spark_bar_placeholder`.
+/// The spark bar family's placeholder rows.
 fn generate_spark_bar_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
     let freq_field = if x_field != "category" { x_field } else { "frequency" };
     ["A", "B", "C", "D", "E"]

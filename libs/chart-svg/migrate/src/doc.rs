@@ -5,12 +5,7 @@ use indexmap::IndexMap;
 use serde_json::Value as Json;
 use yaml::{Entry, Kind, Node, Span, Value};
 
-/// One step of a document path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Seg {
-    Key(String),
-    Index(usize),
-}
+pub use yaml::Seg;
 
 /// An applied change, addressed in the document as it stood when it applied
 /// and by the source spans of what it touched. The engine does not rewrite

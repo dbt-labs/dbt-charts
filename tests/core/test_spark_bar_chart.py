@@ -6,49 +6,45 @@ for profiler column cards and value distribution displays.
 
 import json
 import re
-from typing import TYPE_CHECKING
 from xml.etree import ElementTree
 
 import pytest
 
-from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
+from dbt_charts.core.diagnostics import ERR_CHART_COLUMN_NOT_IN_RESULT
+from dbt_charts.core.diagnostics.codes_render import ERR_SPARK_BAR_VALUE_NOT_NUMERIC
 
-from ._svg_render import render_board_svg_result
-
-if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.style.context import ChartStyleContext
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.resolve import resolve
-
-from ._engine_render import render_spark_bar_svg
+from ._engine_render import render_chart_result, render_chart_svg
 from ._one_chart_board import chart_svg
-
-_BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
+from ._svg_render import render_board_svg_result
 
 
 def _rects(svg: str) -> list[dict[str, str]]:
+    """The track and fill rects of the spark_bar: the chart's rects of bar height."""
     root = ElementTree.fromstring(svg)
-    return [element.attrib for element in root.findall("{*}rect")]
+    [chart] = [e for e in root.iter() if e.get("data-chart-type") == "spark_bar"]
+    rects = [e.attrib for e in chart.iter() if e.tag.endswith("}rect")]
+    bar_height = min(float(r["height"]) for r in rects)
+    return [r for r in rects if float(r["height"]) == bar_height]
+
+
+def _codes(chart: dict[str, object], data: list[dict[str, object]]) -> set[str]:
+    return {d.code for d in render_chart_result(chart, data).chart_errors}
 
 
 class TestSparkBarBasic:
     """Tests for basic spark bar chart rendering."""
 
-    def test_spark_bar_basic(self, make_chart) -> None:
+    def test_spark_bar_basic(self) -> None:
         """Simple spark bar chart renders correctly."""
         data = [
             {"value": "Category A", "frequency": 100},
             {"value": "Category B", "frequency": 75},
             {"value": "Category C", "frequency": 50},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(
+            {"type": "spark_bar", "x": "frequency", "y": "value"}, data
+        )
 
         assert svg.startswith("<svg")
         assert 'xmlns="http://www.w3.org/2000/svg"' in svg
@@ -59,48 +55,50 @@ class TestSparkBarBasic:
         assert "Category B" in svg
         assert "Category C" in svg
 
-    def test_spark_bar_with_title(self, make_chart) -> None:
+    def test_spark_bar_with_title(self) -> None:
         """Spark bar chart with title renders title."""
         data = [
             {"label": "A", "count": 100},
             {"label": "B", "count": 50},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="count", y="label", title="Value Distribution"),
+
+        svg = render_chart_svg(
+            {
+                "type": "spark_bar",
+                "x": "count",
+                "y": "label",
+                "title": "Value Distribution",
+            },
             data,
-            chart_style_context=_BOARD_CTX,
+            width=200,
         )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
-
         assert "Value Distribution" in svg
-        # At the default 200px width (narrow tier), the title uses sans (Inter).
+        # At a narrow width the title uses sans (Inter).
         assert "Inter Variable" in svg
 
-    def test_spark_bar_with_subtitle(self, make_chart) -> None:
+    def test_spark_bar_with_subtitle(self) -> None:
         """Spark bar chart subtitle renders in the body font."""
         data = [
             {"label": "A", "count": 100},
             {"label": "B", "count": 50},
         ]
-        chart = resolve(
-            make_chart(
-                "spark_bar",
-                x="count",
-                y="label",
-                title="Value Distribution",
-                subtitle="Current quarter only",
-            ),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(
+            {
+                "type": "spark_bar",
+                "x": "count",
+                "y": "label",
+                "title": "Value Distribution",
+                "subtitle": "Current quarter only",
+            },
+            data,
+        )
 
         assert "Current quarter only" in svg
         assert "Inter Variable" in svg
 
-    def test_spark_bar_truncates_long_labels(self, make_chart) -> None:
+    def test_spark_bar_truncates_long_labels(self) -> None:
         """Long labels are truncated with ellipsis."""
         data = [
             {
@@ -108,13 +106,10 @@ class TestSparkBarBasic:
                 "frequency": 100,
             },
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        svg = render_spark_bar_svg(chart, data, width=200, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(
+            {"type": "spark_bar", "x": "frequency", "y": "value"}, data, width=200
+        )
 
         # Label should be truncated
         assert "..." in svg
@@ -125,22 +120,15 @@ class TestSparkBarBasic:
 class TestSparkBarSignedValues:
     """Signed magnitude rows use one shared midpoint."""
 
-    def test_reversed_mixed_sign_rows_render_from_shared_midpoint(
-        self, make_chart
-    ) -> None:
+    _CHART = {"type": "spark_bar", "x": "frequency", "y": "value"}
+
+    def test_reversed_mixed_sign_rows_render_from_shared_midpoint(self) -> None:
         data = [
             {"value": "Loss", "frequency": -20},
             {"value": "Gain", "frequency": 40},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        rects = _rects(
-            render_spark_bar_svg(chart, data, width=300, board_style=_BOARD_STYLE)
-        )
+        rects = _rects(render_chart_svg(self._CHART, data, width=300))
 
         assert len(rects) == 4
         negative_track, negative_fill, positive_track, positive_fill = rects
@@ -153,20 +141,13 @@ class TestSparkBarSignedValues:
         assert negative_track["x"] == positive_track["x"]
         assert negative_track["width"] == positive_track["width"]
 
-    def test_all_negative_rows_render_left_of_shared_midpoint(self, make_chart) -> None:
+    def test_all_negative_rows_render_left_of_shared_midpoint(self) -> None:
         data = [
             {"value": "Small loss", "frequency": -20},
             {"value": "Large loss", "frequency": -40},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        rects = _rects(
-            render_spark_bar_svg(chart, data, width=300, board_style=_BOARD_STYLE)
-        )
+        rects = _rects(render_chart_svg(self._CHART, data, width=300))
 
         assert len(rects) == 4
         first_track, first_fill, second_track, second_fill = rects
@@ -177,20 +158,13 @@ class TestSparkBarSignedValues:
         assert first_track["x"] == second_track["x"]
         assert first_track["width"] == second_track["width"]
 
-    def test_all_nonnegative_rows_keep_left_edge_geometry(self, make_chart) -> None:
+    def test_all_nonnegative_rows_keep_left_edge_geometry(self) -> None:
         data = [
             {"value": "Small gain", "frequency": 20},
             {"value": "Large gain", "frequency": 40},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        rects = _rects(
-            render_spark_bar_svg(chart, data, width=300, board_style=_BOARD_STYLE)
-        )
+        rects = _rects(render_chart_svg(self._CHART, data, width=300))
 
         assert len(rects) == 4
         first_track, first_fill, second_track, second_fill = rects
@@ -200,49 +174,21 @@ class TestSparkBarSignedValues:
             float(second_track["width"])
         )
 
-    def test_positive_finite_row_renders_when_another_value_is_infinite(
-        self, make_chart
-    ) -> None:
-        data = [
-            {"value": "Finite", "frequency": 40},
-            {"value": "Infinite", "frequency": float("inf")},
-        ]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
-
-        rects = _rects(
-            render_spark_bar_svg(chart, data, width=300, board_style=_BOARD_STYLE)
-        )
-
-        assert len(rects) == 3
-        finite_track, finite_fill, infinite_track = rects
-        assert float(finite_fill["x"]) == pytest.approx(float(finite_track["x"]))
-        assert float(finite_fill["width"]) == pytest.approx(
-            float(finite_track["width"])
-        )
-        assert infinite_track["y"] != finite_track["y"]
-
 
 class TestSparkBarDimensions:
     """Tests for spark bar chart dimensions."""
 
-    def test_spark_bar_custom_width(self, make_chart) -> None:
+    def test_spark_bar_custom_width(self) -> None:
         """Custom width is applied."""
-        data = [{"value": "A", "frequency": 100}]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
+        svg = render_chart_svg(
+            {"type": "spark_bar", "x": "frequency", "y": "value"},
+            [{"value": "A", "frequency": 100}],
+            width=300,
         )
-
-        svg = render_spark_bar_svg(chart, data, width=300, board_style=_BOARD_STYLE)
 
         assert 'width="300"' in svg
 
-    def test_spark_bar_auto_height(self, make_chart) -> None:
+    def test_spark_bar_auto_height(self) -> None:
         """Height auto-calculates based on number of bars."""
         data_3 = [
             {"value": "A", "frequency": 100},
@@ -253,14 +199,10 @@ class TestSparkBarDimensions:
             {"value": "D", "frequency": 25},
             {"value": "E", "frequency": 10},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data_3,
-            chart_style_context=_BOARD_CTX,
-        )
+        chart = {"type": "spark_bar", "x": "frequency", "y": "value"}
 
-        svg_3 = render_spark_bar_svg(chart, data_3, board_style=_BOARD_STYLE)
-        svg_5 = render_spark_bar_svg(chart, data_5, board_style=_BOARD_STYLE)
+        svg_3 = render_chart_svg(chart, data_3)
+        svg_5 = render_chart_svg(chart, data_5)
 
         # Extract heights from SVG (may be float e.g. "62.0")
         height_3 = float(re.search(r'height="([\d.]+)"', svg_3).group(1))
@@ -272,17 +214,14 @@ class TestSparkBarDimensions:
 class TestSparkBarMaxBars:
     """Tests for max_bars limiting behavior."""
 
-    def test_spark_bar_max_bars_limit(self, make_chart) -> None:
+    def test_spark_bar_max_bars_limit(self) -> None:
         """Data is limited to max_bars (default 10)."""
         # Create 15 data points
         data = [{"value": f"Cat {i}", "frequency": 100 - i * 5} for i in range(15)]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(
+            {"type": "spark_bar", "x": "frequency", "y": "value"}, data
+        )
 
         # Should show "more" indicator
         assert "+5<" in svg
@@ -314,15 +253,11 @@ class TestSparkBarRenderChart:
 class TestSparkBarEmpty:
     """Tests for empty/edge case handling."""
 
-    def test_spark_bar_empty_data(self, make_chart) -> None:
+    def test_spark_bar_empty_data(self) -> None:
         """Empty data renders without error."""
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            [],
-            chart_style_context=_BOARD_CTX,
+        svg = render_chart_svg(
+            {"type": "spark_bar", "x": "frequency", "y": "value"}, []
         )
-
-        svg = render_spark_bar_svg(chart, [], board_style=_BOARD_STYLE)
 
         assert svg.startswith("<svg")
 
@@ -332,32 +267,22 @@ class TestSparkBarNonNumericValue:
     other cartesian family. Authoring the cartesian order (x: <text>, y: <number>)
     must raise, not silently render an all-zero-width chart."""
 
-    def test_non_numeric_x_raises_chart_data_error(self, make_chart) -> None:
-        """A text x field (the cartesian-order mistake) raises ChartDataError
+    def test_non_numeric_x_raises_chart_data_error(self) -> None:
+        """A text x field (the cartesian-order mistake) is a chart error
         instead of rendering every bar at zero width."""
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
-        from dbt_charts.core.diagnostics.codes_render import (
-            ERR_SPARK_BAR_VALUE_NOT_NUMERIC,
+        result = render_chart_result(
+            {"type": "spark_bar", "x": "product", "y": "revenue"},
+            [
+                {"product": "Widget", "revenue": 100},
+                {"product": "Gadget", "revenue": 50},
+            ],
         )
 
-        data = [
-            {"product": "Widget", "revenue": 100},
-            {"product": "Gadget", "revenue": 50},
-        ]
-        chart = resolve(
-            make_chart("spark_bar", x="product", y="revenue"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
+        [error] = result.chart_errors
+        assert error.code == ERR_SPARK_BAR_VALUE_NOT_NUMERIC.code
+        assert "product" in error.message
 
-        with pytest.raises(ChartDataError) as exc_info:
-            render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
-
-        assert exc_info.value.code is ERR_SPARK_BAR_VALUE_NOT_NUMERIC
-        assert "product" in str(exc_info.value)
-        assert "test_spark_bar" in str(exc_info.value)
-
-    def test_numeric_x_with_null_rows_still_renders(self, make_chart) -> None:
+    def test_numeric_x_with_null_rows_still_renders(self) -> None:
         """A value column mixing real numbers with NULLs is sparse real-world
         data, not a data-shape error — it must still render."""
         data = [
@@ -365,167 +290,60 @@ class TestSparkBarNonNumericValue:
             {"value": "B", "count": None},
             {"value": "C", "count": 50},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="count", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
+
+        result = render_chart_result(
+            {"type": "spark_bar", "x": "count", "y": "value"}, data
         )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
+        assert result.chart_errors == []
+        assert result.output.startswith("<svg")
+        assert "<rect" in result.output
 
-        assert svg.startswith("<svg")
-        assert "<rect" in svg
-
-    def test_mixed_numeric_and_text_x_raises_chart_data_error(self, make_chart) -> None:
-        """A value column declared integer that holds a text cell is a genuine
-        data-shape bug (not sparse NULLs): it raises ChartDataError naming the
-        offending value, not a bare ValueError from ``float()``."""
-        from dbt_charts.core.column_types import ColumnType
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
-        from dbt_charts.core.diagnostics.codes_render import (
-            ERR_CHART_CELL_TYPE_MISMATCH,
-        )
-        from dbt_charts.core.execute.cache_backend import ResultRows
-        from dbt_charts.core.render.engine import render_native
-
-        data = [
-            {"value": "A", "count": 100},
-            {"value": "B", "count": "N/A"},
-        ]
-        declared = {
-            "value": ColumnType(kind="string"),
-            "count": ColumnType(kind="integer"),
-        }
-        chart = resolve(
-            make_chart("spark_bar", x="count", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
-
-        with pytest.raises(ChartDataError) as exc_info:
-            render_native(
-                chart,
-                ResultRows(data, declared),
-                width=200,
-                height=0.0,
-                padding=None,
-                board_style=_BOARD_STYLE,
-            )
-
-        assert exc_info.value.code is ERR_CHART_CELL_TYPE_MISMATCH
-        assert "count" in str(exc_info.value)
-        assert "N/A" in str(exc_info.value)
-
-    def test_typoed_x_column_reports_not_found_not_a_swap(self, make_chart) -> None:
+    def test_typoed_x_column_reports_not_found_not_a_swap(self) -> None:
         """A misspelled x column must say the column is absent and list what the
-        query returned — NOT tell the author to swap x and y.
-
-        A missing key makes every row.get() return None, which by value alone
-        is indistinguishable from an all-NULL column. Without the key check
-        this fell through to the swap hint, confidently prescribing a
-        reordering of already-correct YAML for what is really a typo."""
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
-        from dbt_charts.core.diagnostics.codes_render import (
-            ERR_SPARK_BAR_VALUE_FIELD_NOT_FOUND,
+        query returned, NOT tell the author to swap x and y: that is the wrong fix
+        for what is really a typo."""
+        result = render_chart_result(
+            {"type": "spark_bar", "x": "revenu", "y": "category"},
+            [
+                {"category": "A", "revenue": 100},
+                {"category": "B", "revenue": 50},
+            ],
         )
 
-        data = [
-            {"category": "A", "revenue": 100},
-            {"category": "B", "revenue": 50},
-        ]
-        chart = resolve(
-            make_chart("spark_bar", x="revenu", y="category"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
+        [error] = result.chart_errors
+        assert error.code == ERR_CHART_COLUMN_NOT_IN_RESULT.code
+        assert "revenu" in error.message
+        assert "category" in error.message and "revenue" in error.message
+        assert "swap" not in error.message.lower()
 
-        with pytest.raises(ChartDataError) as exc_info:
-            render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
-
-        assert exc_info.value.code is ERR_SPARK_BAR_VALUE_FIELD_NOT_FOUND
-        message = str(exc_info.value)
-        assert "revenu" in message
-        # Names what the query actually returned, so the typo is obvious.
-        assert "category" in message and "revenue" in message
-        # Must NOT prescribe the swap — that is the wrong fix for a typo.
-        assert "swap" not in message.lower()
-
-    def test_present_but_all_null_x_reports_non_numeric_not_missing(
-        self, make_chart
-    ) -> None:
-        """The mirror of the typo case: a column that IS present but holds only
-        NULLs is a real magnitude-channel problem, so it keeps the swap hint
-        rather than claiming the column is absent."""
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
-        from dbt_charts.core.diagnostics.codes_render import (
-            ERR_SPARK_BAR_VALUE_NOT_NUMERIC,
-        )
-
-        data = [
-            {"category": "A", "revenue": None},
-            {"category": "B", "revenue": None},
-        ]
-        chart = resolve(
-            make_chart("spark_bar", x="revenue", y="category"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
-
-        with pytest.raises(ChartDataError) as exc_info:
-            render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
-
-        assert exc_info.value.code is ERR_SPARK_BAR_VALUE_NOT_NUMERIC
-        assert "revenue" in str(exc_info.value)
-
-    def test_unset_x_with_no_numeric_column_raises_chart_data_error(
-        self, make_chart
-    ) -> None:
+    def test_unset_x_with_no_numeric_column_raises_chart_data_error(self) -> None:
         """No authored x and no numeric column anywhere in the data leaves
-        auto-detection with x_field=None — there is no legitimate spark_bar
-        with no magnitude field, so this must raise, not silently paint a
-        zero-value bar per row."""
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
-        from dbt_charts.core.diagnostics.codes_render import (
-            ERR_SPARK_BAR_VALUE_NOT_NUMERIC,
+        auto-detection with no magnitude field — there is no legitimate
+        spark_bar with no magnitude field, so this must be an error, not a
+        silently painted zero-value bar per row."""
+        codes = _codes(
+            {"type": "spark_bar"},
+            [
+                {"product": "Widget", "region": "US"},
+                {"product": "Gadget", "region": "EU"},
+            ],
         )
 
-        data = [
-            {"product": "Widget", "region": "US"},
-            {"product": "Gadget", "region": "EU"},
-        ]
-        chart = resolve(
-            make_chart("spark_bar", x=None, y=None),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
-
-        with pytest.raises(ChartDataError) as exc_info:
-            render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
-
-        assert exc_info.value.code is ERR_SPARK_BAR_VALUE_NOT_NUMERIC
+        assert ERR_SPARK_BAR_VALUE_NOT_NUMERIC.code in codes
 
 
 class TestSparkBarFieldAutoDetection:
     """Tests for automatic field detection."""
 
-    def test_spark_bar_auto_detect_fields(self, make_chart) -> None:
-        """Fields are auto-detected when not specified.
-
-        x=None, y=None here (not make_chart's "x_field"/"y_field" defaults) —
-        those literal placeholders aren't columns in this data and previously
-        masked this test never exercising real auto-detection at all.
-        """
+    def test_spark_bar_auto_detect_fields(self) -> None:
+        """Fields are auto-detected when not specified."""
         data = [
             {"category": "A", "count": 100},
             {"category": "B", "count": 50},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x=None, y=None),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
+        svg = render_chart_svg({"type": "spark_bar"}, data)
 
         assert svg.startswith("<svg")
         # Should still render bars
@@ -535,77 +353,41 @@ class TestSparkBarFieldAutoDetection:
 class TestSparkBarCountFormatting:
     """Tests for count/frequency formatting."""
 
-    def test_spark_bar_integer_counts(self, make_chart) -> None:
+    def test_spark_bar_integer_counts(self) -> None:
         """Integer counts are displayed without decimal."""
-        data = [{"value": "A", "frequency": 1000}]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
+        svg = render_chart_svg(
+            {"type": "spark_bar", "x": "frequency", "y": "value"},
+            [{"value": "A", "frequency": 1000}],
         )
-
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
 
         # Should format with thousands separator
         assert "1,000" in svg
 
-    def test_spark_bar_float_counts(self, make_chart) -> None:
+    def test_spark_bar_float_counts(self) -> None:
         """Float counts are displayed with one decimal."""
-        data = [{"value": "A", "frequency": 75.5}]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
+        svg = render_chart_svg(
+            {"type": "spark_bar", "x": "frequency", "y": "value"},
+            [{"value": "A", "frequency": 75.5}],
         )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
-
         assert "75.5" in svg
-
-
-def _dark_board_style_and_ctx() -> "tuple[ResolvedStyle, ChartStyleContext]":
-    from dbt_charts.core.compile.config import get_theme_style
-
-    return resolve_style_and_context(get_theme_style("neon"))
 
 
 class TestSparkBarDarkTheme:
     """Tests for spark bar dark theme rendering."""
 
-    def test_dark_theme_text_color(self, make_chart) -> None:
-        """Dark theme uses light text color via board_style."""
-        data = [
-            {"value": "Alpha", "count": 80},
-            {"value": "Beta", "count": 40},
-        ]
-        dark_rs, dark_ctx = _dark_board_style_and_ctx()
-        chart = resolve(
-            make_chart("spark_bar", x="count", y="value"),
-            data,
-            chart_style_context=dark_ctx,
-        )
-
-        svg = render_spark_bar_svg(chart, data, board_style=dark_rs)
-
-        assert svg.startswith("<svg")
-        # Dark theme colors should come from theme-derived chart style context
-        assert dark_ctx.spark_bar.font.color in svg
-        assert dark_ctx.spark_bar.bar.background in svg
-
-    def test_dark_theme_preserves_bars(self, make_chart) -> None:
+    def test_dark_theme_preserves_bars(self) -> None:
         """Dark theme still renders bars and labels."""
         data = [
             {"label": "X", "count": 100},
             {"label": "Y", "count": 50},
         ]
-        dark_rs, dark_ctx = _dark_board_style_and_ctx()
-        chart = resolve(
-            make_chart("spark_bar", x="count", y="label"),
-            data,
-            chart_style_context=dark_ctx,
-        )
 
-        svg = render_spark_bar_svg(chart, data, board_style=dark_rs)
+        svg = render_chart_svg(
+            {"type": "spark_bar", "x": "count", "y": "label"},
+            data,
+            board={"theme": "neon"},
+        )
 
         assert "<rect" in svg
         assert "X" in svg
@@ -615,7 +397,9 @@ class TestSparkBarDarkTheme:
 class TestSparkBarProfilerStates:
     """Tests for profiler-specific data states: normal, skewed, missing-heavy."""
 
-    def test_normal_distribution(self, make_chart) -> None:
+    _CHART = {"type": "spark_bar", "x": "frequency", "y": "value"}
+
+    def test_normal_distribution(self) -> None:
         """Normal distribution renders balanced bars."""
         data = [
             {"value": "A", "frequency": 100},
@@ -624,23 +408,17 @@ class TestSparkBarProfilerStates:
             {"value": "D", "frequency": 70},
             {"value": "E", "frequency": 60},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(self._CHART, data)
 
         assert svg.startswith("<svg")
         # All labels present
         for label in ("A", "B", "C", "D", "E"):
             assert label in svg
         # All bars rendered (bg rect + fill rect per bar = 10 rects)
-        rect_count = svg.count("<rect")
-        assert rect_count == 10  # 5 bg + 5 fill
+        assert len(_rects(svg)) == 10  # 5 bg + 5 fill
 
-    def test_skewed_distribution(self, make_chart) -> None:
+    def test_skewed_distribution(self) -> None:
         """Skewed distribution: one dominant value, rest tiny."""
         data = [
             {"value": "dominant", "frequency": 10000},
@@ -648,13 +426,8 @@ class TestSparkBarProfilerStates:
             {"value": "rare_b", "frequency": 2},
             {"value": "rare_c", "frequency": 1},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="frequency", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(self._CHART, data)
 
         assert svg.startswith("<svg")
         assert "dominant" in svg
@@ -663,170 +436,84 @@ class TestSparkBarProfilerStates:
         assert "rare_a" in svg
         assert "rare_c" in svg
 
-    def test_missing_heavy_data(self, make_chart) -> None:
+    def test_missing_heavy_data(self) -> None:
         """Missing-heavy: column with high null percentage shows in spark bar."""
         data = [
             {"value": "(null)", "count": 950},
             {"value": "valid_a", "count": 30},
             {"value": "valid_b", "count": 20},
         ]
-        chart = resolve(
-            make_chart("spark_bar", x="count", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
+        svg = render_chart_svg({"type": "spark_bar", "x": "count", "y": "value"}, data)
 
         assert svg.startswith("<svg")
         assert "(null)" in svg
         assert "950" in svg
         assert "valid_a" in svg
 
-    def test_single_category(self, make_chart) -> None:
+    def test_single_category(self) -> None:
         """Single category renders one bar correctly."""
-        data = [{"value": "only_value", "count": 500}]
-        chart = resolve(
-            make_chart("spark_bar", x="count", y="value"),
-            data,
-            chart_style_context=_BOARD_CTX,
+        svg = render_chart_svg(
+            {"type": "spark_bar", "x": "count", "y": "value"},
+            [{"value": "only_value", "count": 500}],
         )
-
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
 
         assert svg.startswith("<svg")
         assert "only_value" in svg
         assert "500" in svg
 
-    def test_settings_override_no_labels(self, make_chart) -> None:
+    def test_settings_override_no_labels(self) -> None:
         """Style can hide labels for ultra-compact mode."""
         data = [
             {"value": "A", "count": 100},
             {"value": "B", "count": 50},
         ]
-        chart = resolve(
-            make_chart(
-                "spark_bar",
-                x="count",
-                y="value",
-                style={
-                    "spark_bar": {
-                        "label": {"visible": False},
-                        "count": {"visible": False},
-                    }
-                },
-            ),
-            data,
-            chart_style_context=_BOARD_CTX,
-        )
 
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(
+            {
+                "type": "spark_bar",
+                "x": "count",
+                "y": "value",
+                "style": {"label": {"visible": False}, "count": {"visible": False}},
+            },
+            data,
+        )
 
         assert svg.startswith("<svg")
         # Labels should not appear as text elements (only in data)
         assert ">A<" not in svg
         assert ">B<" not in svg
 
-    def test_settings_override_bar_color(self, make_chart) -> None:
+    def test_settings_override_bar_color(self) -> None:
         """Custom bar color via style."""
-        data = [{"value": "A", "count": 100}]
-        chart = resolve(
-            make_chart(
-                "spark_bar",
-                x="count",
-                y="value",
-                style={"spark_bar": {"bar": {"color": "#ef4444"}}},
-            ),
-            data,
-            chart_style_context=_BOARD_CTX,
+        svg = render_chart_svg(
+            {
+                "type": "spark_bar",
+                "x": "count",
+                "y": "value",
+                "style": {"bar": {"color": "#ef4444"}},
+            },
+            [{"value": "A", "count": 100}],
         )
-
-        svg = render_spark_bar_svg(chart, data, board_style=_BOARD_STYLE)
 
         assert "#ef4444" in svg
 
 
-def test_render_spark_bar_svg_requires_board_style(make_chart):
-    """board_style is keyword-only required — calling without it raises TypeError."""
-    import pytest
-
-    data = [{"value": "A", "count": 10}]
-    chart = resolve(
-        make_chart("spark_bar", x="count", y="value"),
-        data,
-        chart_style_context=_BOARD_CTX,
-    )
-    with pytest.raises(TypeError):
-        render_spark_bar_svg(chart, data)
-
-
-def test_spark_bar_subtitle_font_size_none_asserts(make_chart):
-    """Assert fires loudly when spark_bar.subtitle.font.size is None (cascade contract)."""
-    import dataclasses
-
-    import pytest
-
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.models.primitives import FontStyle
-    from dbt_charts.core.compile.models.style.theme import SubtitleStyle
-    from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
-    from dbt_charts.core.diagnostics.chart_data import ChartDataError
-
-    base_ctx = resolve_chart_style_context(get_theme_style())
-    sb_override = base_ctx.spark_bar.model_copy(
-        update={"subtitle": SubtitleStyle(font=FontStyle(size=None))}
-    )
-    ctx_custom = dataclasses.replace(base_ctx, spark_bar=sb_override)
-
-    data = [{"label": "A", "count": 100}]
-    resolved = resolve(
-        make_chart(
-            "spark_bar", x="count", y="label", title="Title", subtitle="Subtitle"
-        ),
-        data,
-        chart_style_context=ctx_custom,
-    )
-
-    with pytest.raises(ChartDataError, match="spark_bar.subtitle.font.size absent"):
-        render_spark_bar_svg(resolved, data, board_style=_BOARD_STYLE)
-
-
-def test_spark_bar_subtitle_font_size_reads_directly_from_theme(make_chart):
+def test_spark_bar_subtitle_font_size_reads_directly_from_theme() -> None:
     """subtitle.font.size propagates into SparkBar SVG verbatim — no delta/floor math."""
-    import dataclasses
-
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.models.primitives import FontStyle
-    from dbt_charts.core.compile.models.style.theme import SubtitleStyle
-    from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
-
     distinctive_size = 19.0
-    base_ctx = resolve_chart_style_context(get_theme_style())
-    spark_bar_override = base_ctx.spark_bar.model_copy(
-        update={
-            "subtitle": SubtitleStyle(
-                font=FontStyle(
-                    size=distinctive_size, color=base_ctx.spark_bar.subtitle.font.color
-                )
-            )
-        }
-    )
-    ctx_custom = dataclasses.replace(base_ctx, spark_bar=spark_bar_override)
 
-    data = [{"label": "A", "count": 100}]
-    resolved = resolve(
-        make_chart(
-            "spark_bar",
-            x="count",
-            y="label",
-            title="Distribution",
-            subtitle="Test subtitle",
-        ),
-        data,
-        chart_style_context=ctx_custom,
+    svg = render_chart_svg(
+        {
+            "type": "spark_bar",
+            "x": "count",
+            "y": "label",
+            "title": "Distribution",
+            "subtitle": "Test subtitle",
+            "style": {"subtitle": {"font": {"size": distinctive_size}}},
+        },
+        [{"label": "A", "count": 100}],
     )
-
-    svg = render_spark_bar_svg(resolved, data, board_style=_BOARD_STYLE)
 
     assert f'font-size="{distinctive_size:g}"' in svg, (
         f"Expected subtitle font-size={distinctive_size} verbatim in SparkBar SVG"

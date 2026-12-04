@@ -32,6 +32,9 @@ pub struct Bound<'a> {
 
 pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
     let mut probe = BarResolved::from_payload(payload)?;
+    if probe.group.is_some() {
+        return Err(diagnostic::refuse!("a bar with `group:` is not supported").into());
+    }
     probe.use_numeric_color(&payload.rows)?;
     let mut prepared: Cow<Payload> = Cow::Borrowed(payload);
     let mut all_rows = None;
@@ -46,8 +49,8 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
     let mut r = BarResolved::from_payload(&prepared)?;
     r.all_rows = all_rows;
     r.use_numeric_color(&prepared.rows)?;
-    // `labels.stacked: false` leaves a stack's segments unlabeled
-    // (`_append_bar_segment_label_layer`); the total label is its own layer.
+    // `labels.stacked: false` leaves a stack's segments unlabeled; the total label is its own
+    // layer.
     if r.stack != "none" {
         if let Some(labels) = r.style.mark.labels.as_mut().filter(|l| l.stacked == Some(false)) {
             labels.visible = false;
@@ -171,19 +174,15 @@ pub(super) fn validate_bar_layer(
     Ok(layer)
 }
 
-/// Validates a `type: "bar"` layer over a `color`-split base, stacked or
-/// grouped: the
-/// one modeled shape is the layer sharing the base's OWN `color` field
-/// exactly. VL's default per-mark stack transform runs on the layer's own
-/// data independently of the base's (`_overlay.py`'s `emit_bar_layer`
-/// never disables stacking on a color-encoded bar layer — its
-/// `is_stacked=False` note in `_build_layer_label_specs` gates the value-
-/// LABEL midpoint path only, not the mark geometry), so the layer draws its
-/// own fresh cumulative stack, painted at the SAME band position as the
-/// base, sharing the base's own color scale — no new legend entry, since
-/// the domain is identical. `fixtures/layered-color-bar-sort-x-order` is
-/// the one landed row (probed): a category with no layer rows draws
-/// nothing there, matching VL's own "no data, no mark" law.
+/// Validates a `type: "bar"` layer over a `color`-split base, stacked or grouped: the one modeled
+/// shape is the layer sharing the base's OWN `color` field exactly. VL's default per-mark stack
+/// transform runs on the layer's own data independently of the base's (a color-encoded bar layer
+/// never disables stacking; the layer label spec's `is_stacked=False` gates the value- LABEL
+/// midpoint path only, not the mark geometry), so the layer draws its own fresh cumulative stack,
+/// painted at the SAME band position as the base, sharing the base's own color scale — no new
+/// legend entry, since the domain is identical. `fixtures/layered-color-bar-sort-x-order` is the
+/// one landed row (probed): a category with no layer rows draws nothing there, matching VL's own
+/// "no data, no mark" law.
 pub(super) fn validate_bar_layer_over_stacked_base(
     raw: &Value,
     r: &BarResolved,
@@ -228,7 +227,7 @@ pub(super) fn validate_scatter_layer(raw: &Value, r: &BarResolved, payload: &Pay
 }
 
 /// Validates `r.layers` against the modeled shapes: any run of `type: "bar"`,
-/// `"line"`, `"area"` and `"scatter"` layers, in authored order — production
+/// `"line"`, `"area"` and `"scatter"` layers, in authored order — the engine
 /// paints and claims palette slots in authored order, and each layer shares the
 /// base's y scale or, once any pins a side, owns one (`YSides`). Each layer's
 /// own type-specific validator decides whether it supports the base's current
@@ -274,11 +273,10 @@ pub(super) fn validate_layers(r: &BarResolved, payload: &Payload) -> Result<Vec<
     Ok(layers)
 }
 
-/// Validates a `type: "line"` layer: a shared-scale or dual-axis line over any
-/// bar base, a disconnected `curve: "step"` goal marker included
-/// (`charts/extensibility_1`'s `bullet`): a two-point plateau per category,
-/// inset by `STEP_BAND_DISCONNECTED_WIDTH` of the band (`step_band.py`'s
-/// `connect: false` branch). A non-nominal layer color refuses by name.
+/// Validates a `type: "line"` layer: a shared-scale or dual-axis line over any bar base, a
+/// disconnected `curve: "step"` goal marker included (`charts/extensibility_1`'s `bullet`): a
+/// two-point plateau per category, inset by `STEP_BAND_DISCONNECTED_WIDTH` of the band. A
+/// non-nominal layer color refuses by name.
 pub(super) fn validate_line_layer(
     raw: &Value,
     r: &BarResolved,
@@ -309,14 +307,13 @@ pub(super) fn rekey_to_enclosing_buckets(
     Ok((rows.is_some() || prefold_rows.is_some()).then(|| (payload.with_inputs(payload.resolved.clone(), rows.unwrap_or_else(|| payload.rows.to_vec())), prefold_rows.unwrap_or_else(|| r.prefold_rows.to_vec()))))
 }
 
-/// Production's genuine-zero label (`features/zero_value_label.py`): the text
-/// layer a plain single-series bar gets when a row's bar draws no visible mark
-/// (a genuine zero, or one painted under `INVISIBLE_BAR_PX`).
-/// The layer carries every row and blanks all but the zero ones through a
-/// `condition` on `text` (`:129-133`), so it paints through the value-label
-/// machinery with `blank` marks — the marks stay, empty, and their ink counts.
+/// The engine's genuine-zero label: the text layer a plain single-series bar gets when a row's bar
+/// draws no visible mark (a genuine zero, or one painted under `INVISIBLE_BAR_PX`). The layer
+/// carries every row and blanks all but the zero ones through a `condition` on `text` (`:129-133`),
+/// so it paints through the value-label machinery with `blank` marks — the marks stay, empty, and
+/// their ink counts.
 ///
-/// `_zero_label_scope` (`:51`) is the gate: a bar, no stack (`:73`), no
+/// zero label scope (`:51`) is the gate: a bar, no stack (`:73`), no
 /// layers (`:75`), no authored value labels (`:77` — the value-label layer owns
 /// the zero row then) and no color channel (`:79`). Only a
 /// resolved `visible: "auto"` is in scope: an authored `false` hides the `0`

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AST-based model-convention checker for ``dbt_charts.core.compile.models``.
+"""AST-based model-convention checker for ``dbt_charts.core.models``.
 
 Five rules enforced (CI fails on any violation):
 
@@ -47,16 +47,13 @@ import dbt_charts
 _pkg_file = dbt_charts.__file__
 assert _pkg_file is not None
 
-# Root of the models tree to audit
-MODELS_ROOT = pathlib.Path(_pkg_file).resolve().parent / "core" / "compile" / "models"
+_CORE = pathlib.Path(_pkg_file).resolve().parent / "core"
+MODELS_ROOTS = (_CORE / "models",)
+MODEL_FILES = (_CORE / "sources" / "models.py", _CORE / "query" / "normalized.py")
 
-# Rule 5 is scoped to theme-stage files/directories only (not authored/resolved).
+# Rule 5 is scoped to the engine-config model file.
 # A path matches if it equals a file entry OR is inside a directory entry.
-_RULE5_TARGETS: tuple[pathlib.Path, ...] = (
-    MODELS_ROOT / "style" / "theme",  # package — matches all style/theme/*.py
-    MODELS_ROOT / "config.py",
-    MODELS_ROOT / "chart" / "normalized",  # package — matches all chart/normalized/*.py
-)
+_RULE5_TARGETS: tuple[pathlib.Path, ...] = (_CORE / "models" / "config.py",)
 # Fail loudly if any target has disappeared (e.g. after a future rename/move).
 for _t in _RULE5_TARGETS:
     assert _t.exists(), f"check_models Rule 5 target missing: {_t}"
@@ -145,7 +142,7 @@ def _check_rule2(tree: ast.Module, path: pathlib.Path) -> Iterator[Violation]:
 
 
 def _check_rule3(tree: ast.Module, path: pathlib.Path) -> Iterator[Violation]:
-    """Rule 3: no Compiled-prefixed class names in compile/models/."""
+    """Rule 3: no Compiled-prefixed class names in models/."""
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and node.name.startswith("Compiled"):
             yield Violation(
@@ -244,7 +241,10 @@ def check_file(path: pathlib.Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
-    paths = [pathlib.Path(a) for a in args] if args else list(MODELS_ROOT.rglob("*.py"))
+    paths = [pathlib.Path(a) for a in args]
+    if not paths:
+        paths = [f for root in MODELS_ROOTS for f in root.rglob("*.py")]
+        paths.extend(MODEL_FILES)
 
     all_violations: list[Violation] = []
     for path in sorted(paths):

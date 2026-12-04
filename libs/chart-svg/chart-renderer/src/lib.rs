@@ -3,7 +3,6 @@
 //! their payload structs and deserialize the raw `resolved` JSON themselves.
 
 mod axis_unit;
-pub mod label_site;
 pub mod board;
 pub mod common;
 pub mod conditional;
@@ -59,10 +58,9 @@ pub use title_shift::TitleShift;
 /// field for neither purpose.
 pub use ::layout::geom::Insets as Padding;
 
-/// Semantic tone palette (`Style.tones` — board level, KpiTonesStyle):
-/// theme-provided hexes for the KPI support row (and, in production, table
-/// conditional glyphs). Mirrors production's `resolve_tone_color`
-/// (render/utils.py): a direct name → field lookup.
+/// Semantic tone palette (`Style.tones` — board level, KpiTonesStyle): theme-provided hexes for the
+/// KPI support row (and, in the engine, table conditional glyphs). A tone color is a direct name →
+/// field lookup.
 #[derive(Deserialize, Clone)]
 pub struct TonesStyle {
     pub positive: String,
@@ -99,10 +97,10 @@ pub struct HoverEmphasisStyle {
 }
 
 /// Board-level `ResolvedStyle` tokens shared across families — the secondary
-/// ink and the tone palette. Production hands the whole `ResolvedStyle` to
+/// ink and the tone palette. The engine hands the whole `ResolvedStyle` to
 /// every renderer alongside the chart; this envelope carries only the
 /// slices a family actually reads. Optional on the wire because pre-slice
-/// fixtures omit it, but a family whose production renderer asserts a
+/// fixtures omit it, but a family whose renderer asserts a
 /// token (spark_bar: the title geometry, the title case) refuses its absence by name
 /// rather than painting a stand-in.
 #[derive(Deserialize, Clone)]
@@ -116,13 +114,13 @@ pub struct BoardStyle {
     /// secondary-text surface reads its own font slot.
     pub secondary_color: Option<String>,
     pub tones: Option<TonesStyle>,
-    /// Board-level `style.title.font.case` — the title case transform the
-    /// chart/table/spark renderers all share (spark_bar.py:434-448).
+    /// Board-level `style.title.font.case` — the title case transform the chart/table/spark
+    /// renderers all share.
     #[serde(default)]
     pub title_case: Option<String>,
     /// `chart_defaults.view.continuous_height` — the VL default view height
     /// (`config.view.continuousHeight`), the effective height of any child
-    /// spec production renders with `height=None` (the attached-table pie's
+    /// spec the engine renders with `height=None` (the attached-table pie's
     /// wheel). Optional in the envelope; the paths that need it error when
     /// it is absent rather than assuming a theme value.
     #[serde(default)]
@@ -262,7 +260,7 @@ pub struct PlaceholderFont {
     /// `FontStyle.weight`: a CSS keyword or a number, printed as authored.
     pub weight: Value,
     pub color: String,
-    /// The board's `ResolvedStyle.font.family`, the family production's
+    /// The board's `ResolvedStyle.font.family`, the family the engine's
     /// Vega-family overlay paints in. Optional in the envelope; a pie
     /// placeholder errors when it is absent.
     #[serde(default)]
@@ -270,8 +268,8 @@ pub struct PlaceholderFont {
 }
 
 impl PlaceholderStyle {
-    /// `placeholder.py::add_placeholder_overlay`'s text cased by `case` and its font weight as
-    /// printed: the same laws as `layout::placeholder::overlay`, read off the wire.
+    /// The placeholder overlay's text cased by `case` and its font weight as printed: the same laws
+    /// as `layout::placeholder::overlay`, read off the wire.
     pub fn overlay_label(&self, case: Option<&str>) -> Result<(String, String), Diagnostic> {
         use ::board_model::facet::FontWeightValue;
         let weight = match &self.overlay.font.weight {
@@ -416,7 +414,7 @@ pub struct Payload {
     #[serde(default)]
     pub language: Option<display_text::language::Language>,
     /// The board's variable values for this render: what a table reads its
-    /// `{chart_id}_page` from (`board_variables.current_board_variables()`).
+    /// `{chart_id}_page` from.
     #[serde(default)]
     pub variables: serde_json::Map<String, Value>,
     /// The options of each declared select, radio or multiselect variable a chart's link names:
@@ -442,13 +440,10 @@ pub struct Payload {
     /// through it (`board_links.resolve_href`). Absent outside a board render.
     #[serde(default)]
     pub link_context: Option<::bind::links::LinkContext>,
-    /// Every dataset production's own `build_chart_datasets` produced,
-    /// keyed by query name — verbatim, no reshaping. `rows` is always
-    /// `datasets[chart.query_name]`; a `chart.layers` entry whose own
-    /// `query_name` differs from the chart's reads its rows from here (see
-    /// `_overlay.py::_resolve_layer_rows`). Absent on any payload predating
-    /// this field (every hand-built test fixture, `harness.py`'s minimal
-    /// specs) — only a family's own layers arm reads it, and only when a
+    /// Every dataset the harness produced, keyed by query name —
+    /// verbatim, no reshaping. `rows` is always `datasets[chart.query_name]`; a `chart.layers`
+    /// entry whose own `query_name` differs from the chart's reads its rows from here. Absent on
+    /// any payload predating this field — only a family's own layers arm reads it, and only when a
     /// layer authors a differing `query_name`.
     #[serde(default)]
     pub datasets: Option<HashMap<String, SharedRows>>,
@@ -461,34 +456,26 @@ pub struct Payload {
     /// (`bind::geo_source`). Absent on a payload with no map.
     #[serde(default)]
     pub geometries: Option<::bind::geo_source::Geometries>,
-    /// Set by `sizing::render_first_vega_height`'s own probe render —
-    /// production's ONE "static estimate, before any layout decision"
-    /// measurement call (`layout_sizing.py`'s `item.height == 0` branch) —
-    /// AND by `board.rs::render_chart_item` for a cols-row chart `sizing::
-    /// calculate_cols_boxes` realigned away from its slot natural: production
-    /// gives that a FRESH render too (`render_cache`
-    /// misses on the new height, `layout_sizing.py::_align_cols_heights`),
-    /// not a reuse of the first probe's cached SVG. Every OTHER board
-    /// paint renders at its own already-decided slot height (a real cache
-    /// hit in production) and leaves this at its `false` default. Gates
-    /// line/area's rail-concat pane-shrink law (`docs/laws-line-area.md`'s
-    /// rail-concat height section): that correction reads the WIDE,
-    /// pre-shrink title/subtitle wrap to decide how far the pane may
-    /// shrink, which can disagree with the narrow, real wrap that actually
-    /// paints — a real, one-line residual production's own single-pass
-    /// correction leaves uncorrected. Re-deriving that residual on a
-    /// render that's already at the grown height would double it; this
-    /// flag is the one signal this port has for "this render gets a fresh
-    /// probe-and-shrink pass" without threading production's own render
-    /// cache. `#[serde(default)]` because every payload the Python harness
-    /// sends (`board_sweep.py`, the retired per-chart sweep) predates this field and
-    /// never sets it — `false` is the correct read of an absent key, not a
-    /// silent guess.
+    /// Set by `sizing::render_first_vega_height`'s own probe render — the ONE "static
+    /// estimate, before any layout decision" measurement call — AND by
+    /// `board.rs::render_chart_item` for a cols-row chart `sizing::calculate_cols_boxes` realigned
+    /// away from its slot natural: the engine gives that a FRESH render too (`render_cache` misses
+    /// on the new height), not a reuse of the first probe's cached SVG. Every OTHER board paint
+    /// renders at its own already-decided slot height (a real cache hit in the engine) and leaves
+    /// this at its `false` default. Gates line/area's rail-concat pane-shrink law
+    /// (`docs/laws-line-area.md`'s rail-concat height section): that correction reads the WIDE,
+    /// pre-shrink title/subtitle wrap to decide how far the pane may shrink, which can disagree
+    /// with the narrow, real wrap that actually paints — a real, one-line residual the engine's own
+    /// single-pass correction leaves uncorrected. Re-deriving that residual on a render that's
+    /// already at the grown height would double it; this flag is the one signal this port has for
+    /// "this render gets a fresh probe-and-shrink pass" without threading the engine's own render
+    /// cache. `#[serde(default)]` because every payload the Python harness sends predates this
+    /// field and never sets it — `false` is the correct read of an absent key, not a silent guess.
     #[serde(default)]
     pub measuring: bool,
     /// The layout item's row title shift (`LayoutItem.title_shift`): zero on
     /// every render outside a `cols` row whose titles disagree — the model's own
-    /// default (`NO_TITLE_SHIFT`, `compile/models/board/resolved.py:159`).
+    /// default (`NO_TITLE_SHIFT`).
     #[serde(default)]
     pub title_shift: TitleShift,
     /// The chart draws placeholder data: spark_bar fades its content and lays
@@ -611,11 +598,10 @@ impl Payload {
     }
 }
 
-/// The width Vega-Lite fits the view to. A card with no room (`card_w <= 0`)
-/// leaves `width` out of the spec (`vega_lite.py`), so the view takes the
-/// theme's `view.continuousWidth` (a linear or time x scale) or
-/// `discreteWidth` (a band or point one) instead. Everything the Python
-/// emitters decide off the card keeps reading the card's width.
+/// The width Vega-Lite fits the view to. A card with no room (`card_w <= 0`) leaves `width` out of
+/// the spec, so the view takes the theme's `view.continuousWidth` (a linear or time x scale) or
+/// `discreteWidth` (a band or point one) instead. Everything the Python emitters decide off the
+/// card keeps reading the card's width.
 pub fn view_width(card_w: f64, board_style: Option<&BoardStyle>, x_scale: ViewScale) -> Result<f64, String> {
     if card_w > 0.0 {
         return Ok(card_w);
@@ -664,10 +650,9 @@ pub fn render(payload: &Payload, fonts: &measure::FontBook) -> Result<String, Di
     render_sized(payload, fonts).map(|(svg, _)| svg)
 }
 
-/// How much of a pie its box lets it draw (`families::pie::pie_layout`), decided
-/// in the scope `render` opens for the payload.
-/// [`pie_layout`] with the failure's class (`WheelError`) kept, for a caller that
-/// treats a refusal differently from a verdict on the box.
+/// How much of a pie its box lets it draw (`families::pie::pie_layout_classified`), decided
+/// in the scope `render` opens for the payload. The failure's class (`WheelError`) is kept,
+/// for a caller that treats a refusal differently from a verdict on the box.
 pub fn pie_layout_classified(
     payload: &Payload,
     fonts: &measure::FontBook,
@@ -675,18 +660,11 @@ pub fn pie_layout_classified(
     in_payload_scope(payload, || families::pie::pie_layout_classified(payload, fonts))
 }
 
-pub fn pie_layout(
-    payload: &Payload,
-    fonts: &measure::FontBook,
-) -> Result<families::pie::PieLayout, Diagnostic> {
-    in_payload_scope(payload, || families::pie::pie_layout(payload, fonts)).map_err(Diagnostic::from)
-}
-
 /// `render`, plus the natural height (see `RenderOutput`).
 ///
 /// A payload that carries a `board_style` prints in that board's number
 /// locale; one without it renders inside whatever scope the caller opened
-/// (a chart drawn by the board composer) or, with none, en-US (production's
+/// (a chart drawn by the board composer) or, with none, en-US (the engine's
 /// `DEFAULT_REGIONAL`: a style resolved without a board). The time locale has
 /// no such default: a date name formatted outside any scope refuses.
 pub fn render_sized(
@@ -850,7 +828,7 @@ fn draw_family(
     }
     // A callout has no query, so no rows is its normal shape.
     if (payload.is_empty_result() || authored_empty) && !matches!(chart_type, "callout" | "geoshape") {
-        // The empty chart still raises what production raises of its resolved model.
+        // The empty chart still raises what the engine raises of its resolved model.
         if matches!(chart_type, "bar" | "line" | "area" | "scatter" | "heatmap" | "histogram") {
             families::cartesian_errors::check(payload, chart_type)?;
         }
@@ -866,7 +844,7 @@ fn draw_family(
     let svg = match chart_type {
         "pie" => families::pie::render(payload, fonts).and_then(|svg| Ok(contract::stamp_view_root(svg)?))?,
         "bar" => {
-            families::bar::production_errors(payload)?;
+            families::bar::prerender_errors(payload)?;
             families::bar::render(payload, fonts).and_then(|svg| Ok(contract::stamp_view_root(svg)?))?
         }
         "line" => families::line::render(payload, fonts).and_then(|svg| Ok(contract::stamp_view_root(svg)?))?,
@@ -937,26 +915,20 @@ pub fn render_output(payload: &Payload, fonts: &measure::FontBook) -> Result<Ren
 }
 
 /// `render`, corrected for a support_table attachment's own width overhead
-/// (`layout_sizing.py::_make_data_aware_height_provider`'s `provider()`,
-/// `render_ctx.support_table_corrected_widths`).
-/// A support_table chart switches its spec to `autosize: pad`
-/// (`support_table_attachment.py:2050`) — spec.width becomes the INNER plot
-/// rect, and Vega adds axis-label/legend chrome beyond it, so a naive
-/// `render()` call's outer canvas can overshoot `payload.width`. Production
-/// compensates by measuring the first render's overshoot and re-rendering at
-/// a pre-shrunk spec.width so the corrected outer SVG fits the caller's slot.
-/// Returns the corrected SVG and, when a correction actually fired, the
-/// width-corrected `Payload` (so a caller chaining a further correction on
-/// top — `render_fitted`'s own height half — starts from the right width).
-/// Whether `payload` can carry either correction at all: support_table's
-/// modeled port arms are bar/line/area only (docs/laws-support-table.md —
-/// scatter/heatmap/pie never attach one on the authored surface's own
-/// family-scoped fields either, and every OTHER family — table, kpi,
-/// spark_bar — has no `support_table` field to attach one to). Shared by
-/// both corrections below: a chart outside this gate must never re-render
-/// at a corrected width OR height, or a family with its OWN unrelated
-/// height-fitting law (`table.rs`'s own pagination re-flow chief among
-/// them) sees its slot height silently shrunk by this gate's math.
+/// (`render_ctx.support_table_corrected_widths`). A support_table chart switches its spec to
+/// `autosize: pad` — spec.width becomes the INNER plot rect, and Vega adds axis-label/legend chrome
+/// beyond it, so a naive `render()` call's outer canvas can overshoot `payload.width`. The engine
+/// compensates by measuring the first render's overshoot and re-rendering at a pre-shrunk
+/// spec.width so the corrected outer SVG fits the caller's slot. Returns the corrected SVG and,
+/// when a correction actually fired, the width-corrected `Payload` (so a caller chaining a further
+/// correction on top — `render_fitted`'s own height half — starts from the right width). Whether
+/// `payload` can carry either correction at all: support_table's modeled port arms are
+/// bar/line/area only (docs/laws-support-table.md — scatter/heatmap/pie never attach one on the
+/// authored surface's own family-scoped fields either, and every OTHER family — table, kpi,
+/// spark_bar — has no `support_table` field to attach one to). Shared by both corrections below: a
+/// chart outside this gate must never re-render at a corrected width OR height, or a family with
+/// its OWN unrelated height-fitting law (`table.rs`'s own pagination re-flow chief among them) sees
+/// its slot height silently shrunk by this gate's math.
 pub(crate) fn is_support_table_arm(payload: &Payload) -> Result<bool, String> {
     let chart_type = payload
         .resolved
@@ -973,7 +945,7 @@ fn render_width_fitted(
     payload: &Payload,
     fonts: &measure::FontBook,
 ) -> Result<(String, Option<Payload>), Diagnostic> {
-    // The first render wears the resolve production measured its overhead from;
+    // The first render wears the resolve the engine measured its overhead from;
     // the payload's own is the shrunk width's, which the second render wears.
     let slot_resolved = payload.resolved.get("slot_resolved").filter(|v| !v.is_null());
     let first_pass = slot_resolved.map(|resolved| payload.with_inputs(resolved.clone(), payload.rows.clone()));
@@ -1019,26 +991,21 @@ fn render_width_fitted(
 /// itself stays a plain one-shot dispatcher: this wrapper's own corrected
 /// re-renders call it directly.
 ///
-/// The sizing pass's render-first height measurement
-/// (`sizing::render_first_vega_height`) does NOT call this — it calls
-/// `render_width_fitted` directly. Production's own render-first sizing
-/// pass (`layout_sizing.py::_make_data_aware_height_provider`) applies the SAME width correction
-/// inline (its box height is measured off that corrected render), but its
-/// height correction (`_correct_support_table_height`, called only from
-/// `_align_cols_heights` and `_fix_slot_heights_in_tree`) runs strictly later, on the FINAL render
-/// at the already-decided slot height — never during the box-sizing pass
-/// itself. Applying it here too would size the box off the CORRECTED
-/// (shrunk) height where production sizes it off the uncorrected one.
+/// The sizing pass's render-first height measurement (`sizing::render_first_vega_height`) does NOT
+/// call this — it calls `render_width_fitted` directly. It
+/// applies the SAME width correction inline (its box height is measured off that corrected render),
+/// but its height correction (correct support table height, called only from
+/// align cols heights) runs strictly later, on the FINAL render at the already-decided slot
+/// height — never during the box-sizing pass itself. Applying it here too would size the box off
+/// the CORRECTED (shrunk) height where the engine sizes it off the uncorrected one.
 pub fn render_fitted(payload: &Payload, fonts: &measure::FontBook) -> Result<RenderOutput, Diagnostic> {
     render_fitted_natural(payload, payload, fonts)
 }
 
-/// `render_fitted` for a slot rendered first from `natural`, the payload at
-/// the chart's sizing-time height. Production keeps that cached render while
-/// the box still holds its height (`abs(natural_h - item.height) < 1`) and
-/// corrects it against the box only if the canvas overshoots
-/// (`_correct_support_table_height`); a box moved away from it re-renders
-/// at the box height (`_fix_slot_heights_in_tree`), which is `slot` itself.
+/// `render_fitted` for a slot rendered first from `natural`, the payload at the chart's sizing-time
+/// height. The engine keeps that cached render while the box still holds its height (`abs(natural_h
+/// - item.height) < 1`) and corrects it against the box only if the canvas overshoots; a box moved
+/// away from it re-renders at the box height, which is `slot` itself.
 pub fn render_fitted_natural(
     natural: &Payload,
     slot: &Payload,
@@ -1048,7 +1015,7 @@ pub fn render_fitted_natural(
         // A chart keeps the sizing render only once its canvas overshot the estimate, which a
         // re-render at the overshot box would not reproduce, and only while the box holds that
         // height. A small-multiples composite solves its canvas onto its box
-        // (`compose_facet_full`), so it always renders at the box, as production's
+        // (`compose_facet_full`), so it always renders at the box, as the
         // slot-height pass does.
         if natural.measuring && natural.height != slot.height && slot.resolved["multiples"].is_null() {
             let chart_type = natural
@@ -1072,7 +1039,7 @@ pub fn render_fitted_natural(
         return render_output(slot, fonts);
     }
     let (svg, _, rendered) = render_fitted_with_payload(natural, slot, fonts)?;
-    // Production's warning pass renders the spec at the layout width, before any
+    // The engine's warning pass renders the spec at the layout width, before any
     // support_table correction, so the warnings are that first render's; its
     // own refusal, if any, is the corrected render's to raise.
     let ((_, warnings), text_lines) = diagnostic::collect_text_lines(|| diagnostic::collect(|| render_sized(rendered, fonts)));
@@ -1093,7 +1060,7 @@ fn render_fitted_with_payload<'a>(
         return Ok((svg, Cow::Borrowed(natural), natural));
     }
     let chart_id = natural.resolved.get("id").and_then(Value::as_str).unwrap_or("<unknown>");
-    // layout_sizing.py's `_correct_support_table_height` (the title
+    // The support_table height correction (the title
     // offset is a closed-form `plot_top` term, not part of this correction —
     // `support_table::support_table_title_offset_correction`): the
     // SAME autosize:pad overshoot the width correction above measures on

@@ -12,12 +12,11 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     SHIPPED_DEFAULT_THEME_NAME,
     get_default_theme_name,
     list_built_in_themes,
 )
-from dbt_charts.core.diagnostics.base import DbtChartsError
 
 
 class TestGetDefaultThemeName:
@@ -78,7 +77,7 @@ class TestDbtChartsYmlThemeRemoved:
     ) -> None:
         from pydantic import ValidationError
 
-        from dbt_charts.core.compile.config import load_config, reset_config
+        from dbt_charts.core.config import load_config, reset_config
 
         (tmp_path / "dbt_charts.yml").write_text("theme: stark\n")
         monkeypatch.delenv("DCT_DEFAULT_THEME", raising=False)
@@ -88,44 +87,3 @@ class TestDbtChartsYmlThemeRemoved:
                 load_config(local_project(tmp_path))
         finally:
             reset_config()
-
-
-@pytest.mark.parametrize("bad", ["_base", "nonesuch"])
-class TestInvalidDefaultThemeRefusedEverywhere:
-    """The default theme is validated where it is resolved, so every surface refuses."""
-
-    def test_resolver_raises(self, monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
-        monkeypatch.setenv("DCT_DEFAULT_THEME", bad)
-        with pytest.raises(DbtChartsError) as exc:
-            get_default_theme_name()
-        assert exc.value.to_diagnostic().code == "ERR-INVALID-DEFAULT-THEME"
-        assert "clarity" in str(exc.value)
-        assert "_base" not in str(exc.value).split("Available built-in themes:")[1]
-
-    def test_normalize_raises(self, monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
-        from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-        from dbt_charts.core.compile.normalize.dispatch import normalize_board
-
-        monkeypatch.setenv("DCT_DEFAULT_THEME", bad)
-        with pytest.raises(DbtChartsError) as exc:
-            normalize_board(AuthoredBoard(title="t", rows=[]))
-        assert exc.value.to_diagnostic().code == "ERR-INVALID-DEFAULT-THEME"
-
-    def test_validate_reports_it(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        local_project: Callable[..., FilesystemProject],
-        bad: str,
-    ) -> None:
-        from dbt_charts.agent_api.validate import validate
-
-        (tmp_path / "board.yml").write_text(
-            "queries:\n  q:\n    sql: SELECT 1 AS x\n    source: analytics\n"
-            "charts:\n  c:\n    query: q\n    type: bar\n    x: x\n    y: x\n"
-            "rows:\n  - c\n"
-        )
-        monkeypatch.setenv("DCT_DEFAULT_THEME", bad)
-        result = validate(tmp_path / "board.yml", project=local_project(tmp_path))
-        assert not result.success
-        assert result.errors[0].code == "ERR-INVALID-DEFAULT-THEME"

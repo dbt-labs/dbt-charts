@@ -1,9 +1,9 @@
-"""Drift guard: every authored Pydantic enum is mentioned in DBT_CHARTS_SYNTAX.md.
+"""Drift guard: every board-grammar enum value is mentioned in DBT_CHARTS_SYNTAX.md.
 
 The canonical YAML syntax reference lives in ``dbt_charts/DBT_CHARTS_SYNTAX.md``
 and is currently hand-curated. Until codegen takes over (see the
-core-spec-reference initiative), this test fires whenever a
-``AUTHORED_CHART_TYPE_TAGS`` or ``VariableInputType`` value is added without a matching
+core-spec-reference initiative), this test fires whenever a chart type or
+variable input type is added to the engine's board grammar without a matching
 mention in the doc.
 """
 
@@ -11,24 +11,17 @@ from __future__ import annotations
 
 import importlib.resources
 import re
-from typing import get_args, get_origin
 
 import pytest
 
-from dbt_charts.core.compile.models.chart.authored import AUTHORED_CHART_TYPE_TAGS
-from dbt_charts.core.compile.models.query.authored import _BaseQueryFields
-from dbt_charts.core.compile.models.variable.authored import VariableInputType
-from dbt_charts.core.compile.parse.yaml_error_formatter import (
-    _CHART_SHAPE_RECIPES,
-    _UNSUPPORTED_CHART_SHAPES,
-)
+from dbt_charts.core.board_grammar import board_grammar
 
 _SYNTAX_TEXT = (
     importlib.resources.files("dbt_charts") / "DBT_CHARTS_SYNTAX.md"
 ).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("value", sorted(AUTHORED_CHART_TYPE_TAGS))
+@pytest.mark.parametrize("value", sorted(board_grammar()["chart_types"]))
 def test_chart_type_documented_in_syntax(value: str) -> None:
     """Every authorable chart type must appear verbatim in DBT_CHARTS_SYNTAX.md."""
     assert value in _SYNTAX_TEXT, (
@@ -63,7 +56,7 @@ def test_format_object_form_is_documented_in_syntax() -> None:
     assert "style.formats" in section
 
 
-@pytest.mark.parametrize("value", sorted(set(get_args(VariableInputType))))
+@pytest.mark.parametrize("value", sorted(board_grammar()["variable_input_types"]))
 def test_variable_input_type_documented_in_syntax(value: str) -> None:
     """Every VariableInputType literal must appear in DBT_CHARTS_SYNTAX.md."""
     assert value in _SYNTAX_TEXT, (
@@ -73,108 +66,11 @@ def test_variable_input_type_documented_in_syntax(value: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Path-resolution + named-field guards
+# Named-field guards
 # ---------------------------------------------------------------------------
 #
-# The 2026-08-10 syntax-doc audit found stale dotted style paths and whole
-# features with zero mentions. The guards below close both gaps: every dotted
-# `style.*` path cited anywhere in the doc must resolve against the live model
-# graph, and every named authored feature must be mentioned.
-
-_STYLE_PATH_RE = re.compile(r"\bstyle\.[a-z0-9_]+(?:\.[a-z0-9_]+)*")
-
-
-def _style_roots() -> list[type]:
-    """Every model a doc-cited `style.` path may resolve against.
-
-    The theme root Style (theme cascade paths like `style.charts.min_height`),
-    the board-level StylePatch, and each chart family's own style patch type.
-    """
-    from pydantic import BaseModel
-
-    from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-    from dbt_charts.core.compile.models.chart.authored import AuthoredChart
-    from dbt_charts.core.compile.models.style.theme import Style
-
-    def models_in(annotation: object) -> list[type]:
-        found = []
-        stack = [annotation]
-        while stack:
-            ann = stack.pop()
-            if isinstance(ann, type) and issubclass(ann, BaseModel):
-                found.append(ann)
-            else:
-                stack.extend(get_args(ann))
-        return found
-
-    roots: list[type] = [Style]
-    roots += models_in(AuthoredBoard.model_fields["style"].annotation)
-    for chart_cls in models_in(AuthoredChart):
-        if "style" in chart_cls.model_fields:
-            roots += models_in(chart_cls.model_fields["style"].annotation)
-    return roots
-
-
-def _walks(model: type, segments: list[str]) -> bool:
-    """True if `segments` is a valid field path from `model`."""
-    from pydantic import BaseModel
-
-    if not segments:
-        return True
-    head, *rest = segments
-    if head not in model.model_fields:
-        return False
-    if not rest:
-        return True
-    stack = [model.model_fields[head].annotation]
-    while stack:
-        ann = stack.pop()
-        if isinstance(ann, type) and issubclass(ann, BaseModel):
-            if _walks(ann, rest):
-                return True
-        else:
-            origin = get_origin(ann)
-            args = get_args(ann)
-            if origin is dict and args:
-                # A dict consumes one arbitrary key segment.
-                sub_stack = [args[1]]
-                while sub_stack:
-                    sub = sub_stack.pop()
-                    if isinstance(sub, type) and issubclass(sub, BaseModel):
-                        if _walks(sub, rest[1:]):
-                            return True
-                    else:
-                        sub_stack.extend(get_args(sub))
-            else:
-                stack.extend(args)
-    return False
-
-
-def _cited_style_paths() -> list[str]:
-    paths = set()
-    for match in _STYLE_PATH_RE.findall(_SYNTAX_TEXT):
-        if "." in match:
-            paths.add(match)
-    return sorted(paths)
-
-
-@pytest.mark.parametrize("path", _cited_style_paths())
-def test_cited_style_path_resolves_against_model_graph(path: str) -> None:
-    """Every dotted style.* path cited in the doc must exist on some model.
-
-    Guards the failure mode the 2026-08-10 audit found: stale paths (e.g. a
-    `style.kpi.*` sub-block that never existed) surviving in prose, comments,
-    and non-compiled fences where the example-compile test can't see them.
-    """
-    segments = path.split(".")[1:]  # drop the leading "style"
-    roots = _style_roots()
-    assert any(_walks(root, segments) for root in roots), (
-        f"DBT_CHARTS_SYNTAX.md cites {path!r}, which does not resolve against "
-        "the theme Style root, the board StylePatch, or any chart family's "
-        "style patch. Fix the doc (or the model) — stale dotted paths teach "
-        "agents fields that don't exist."
-    )
-
+# The 2026-08-10 syntax-doc audit found whole features with zero mentions; every
+# named authored feature below must be mentioned.
 
 # Interim explicit list (until `exposure: basic` tags exist to derive it):
 # authored features the 2026-08-10 audit found entirely undocumented. `foreach`
@@ -293,7 +189,7 @@ def test_number_format_alias_example_matches_engine(
     """The catalog row's rendered example must be the engine's actual output
     for the stated input (default register). Guards the failure mode where a
     hand-written example teaches a rendering the engine never produces."""
-    from dbt_charts.core.compile.format_value import format_value
+    from dbt_charts.core.format_value import format_value
 
     rendered = format_value(probe, alias)
     rows = [
@@ -304,48 +200,4 @@ def test_number_format_alias_example_matches_engine(
     assert any(f"`{rendered}`" in row for row in rows), (
         f"Alias {alias!r}: the engine renders {probe!r} as {rendered!r} on the "
         f"default path, but no doc row shows it: {rows!r}"
-    )
-
-
-@pytest.mark.parametrize("noun", sorted(_CHART_SHAPE_RECIPES))
-def test_chart_shape_recipe_documented_in_syntax(noun: str) -> None:
-    """Every composed shape the error formatter names is also in the docs.
-
-    The error map is reactive — it fires only once an author has already guessed
-    a `type:` that does not exist. `DBT_CHARTS_SYNTAX.md` is inlined into the
-    authoring prompts, so it is the copy an agent reads *before* authoring. A recipe in one
-    and not the other means the shape is discoverable only by failing first.
-    """
-    assert noun.replace("_", " ") in _SYNTAX_TEXT or noun in _SYNTAX_TEXT, (
-        f"Chart shape {noun!r} has a recipe in _CHART_SHAPE_RECIPES but is not "
-        "named in dbt_charts/DBT_CHARTS_SYNTAX.md. Add it to the "
-        "'Named shapes that have no `type:`' table in the ## Charts section."
-    )
-    # The recipe's TEXT, not just its noun: editing a recipe value would
-    # otherwise leave the doc stale with CI green, and the doc is the copy
-    # the authoring prompts inline — the one an agent actually authors from.
-    assert _CHART_SHAPE_RECIPES[noun] in _SYNTAX_TEXT, (
-        f"The recipe for {noun!r} differs between _CHART_SHAPE_RECIPES and "
-        "dbt_charts/DBT_CHARTS_SYNTAX.md. Regenerate the table."
-    )
-
-
-@pytest.mark.parametrize("noun", sorted(_UNSUPPORTED_CHART_SHAPES))
-def test_unsupported_chart_shape_documented_in_syntax(noun: str) -> None:
-    """Naming what cannot be drawn is the half a recipe cannot cover."""
-    assert noun.replace("_", " ") in _SYNTAX_TEXT or noun in _SYNTAX_TEXT, (
-        f"Chart shape {noun!r} is listed unsupported but is not named in "
-        "dbt_charts/DBT_CHARTS_SYNTAX.md."
-    )
-
-
-def test_common_query_fields_are_fields_of_every_query_type() -> None:
-    section = _SYNTAX_TEXT.split("Common fields (all query types):", 1)[1]
-    table = section.split("\n\n", 2)[1]
-    documented = set(re.findall(r"^\| `(\w+)` \|", table, flags=re.MULTILINE))
-
-    assert documented
-    assert documented <= set(_BaseQueryFields.model_fields), (
-        "DBT_CHARTS_SYNTAX.md lists these as common to all query types, but the "
-        f"authored models reject them: {sorted(documented - set(_BaseQueryFields.model_fields))}"
     )

@@ -9,26 +9,26 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import sqlglot
 import sqlglot.expressions as exp
 from sqlglot.tokens import TokenType
 
-from dbt_charts.core.compile.models.board.normalized import VariableValues
-from dbt_charts.core.compile.models.source import (
-    ResolvedSourceConfig,
-    is_file_source,
-)
-from dbt_charts.core.compile.sql_guard import is_sqlglot_dialect, sqlglot_dialect
-from dbt_charts.core.compile.template.parameterized import (
-    render_parameterized_with_queries,
-)
 from dbt_charts.core.diagnostics.codes_execute import ERR_SQL_DIALECT_UNSUPPORTED
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.dialects import SQLDialect, get_dialect
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+from dbt_charts.core.query.sql_guard import is_sqlglot_dialect, sqlglot_dialect
+from dbt_charts.core.sources.models import (
+    ResolvedSourceConfig,
+    is_file_source,
+)
+from dbt_charts.core.template.parameterized import (
+    render_parameterized_with_queries,
+)
+from dbt_charts.core.template.variables import VariableValues
 
 if TYPE_CHECKING:
     # The adapters package imports this module; a runtime import is a cycle.
@@ -251,6 +251,7 @@ def render_in_dialect(
     read: str,
     write: str,
     variables: VariableValues,
+    identifier_options: Mapping[str, Sequence[str]],
     queries: QueryRegistry | None,
     strict: bool,
     resolver: DbtRefResolver,
@@ -291,6 +292,7 @@ def render_in_dialect(
         dialect=INLINE_PLACEHOLDERS,
         strict=strict,
         warehouse=get_dialect(read),
+        identifier_options=identifier_options,
     )
     # A composed `{{ queries.X }}` body is inlined during the render above, so
     # its refs only appear now.

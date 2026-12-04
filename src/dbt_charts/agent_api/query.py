@@ -14,29 +14,7 @@ from dbt_charts.agent_api._paths import (
     resolution_error_diagnostic,
     resolve_board_path,
 )
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.document import (
-    DocumentQuery,
-    DocumentVariable,
-    parse_document,
-)
-from dbt_charts.core.compile.engine import (
-    engine_compile,
-    engine_compile_board,
-    refusal_diagnostics,
-)
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import ResolvedSourceConfig
-from dbt_charts.core.compile.normalize.queries import is_file_source_ref
-from dbt_charts.core.compile.sql_guard import (
-    dialect_for_source,
-    registered_source_type,
-    source_dialect,
-)
-from dbt_charts.core.compile.template.daterange import board_clock
-from dbt_charts.core.compile.template.variables import (
-    variables_from_query_pairs as variables_from_query_pairs,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_compile import (
     ERR_FILE_NOT_FOUND,
@@ -48,6 +26,16 @@ from dbt_charts.core.diagnostics.codes_execute import (
 from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
 from dbt_charts.core.diagnostics.diagnostic import Diagnostic
 from dbt_charts.core.diagnostics.execution import ExecutionError
+from dbt_charts.core.engine.compile import (
+    engine_compile,
+    engine_compile_board,
+    refusal_diagnostics,
+)
+from dbt_charts.core.engine.document import (
+    DocumentQuery,
+    DocumentVariable,
+    parse_document,
+)
 from dbt_charts.core.execute.cache_backend import QueryResultCache
 from dbt_charts.core.execute.env import ExecEnv
 from dbt_charts.core.execute.plan_names import document_keys, plan_key
@@ -56,14 +44,26 @@ from dbt_charts.core.execute.plan_sources import (
     resolve_authored_source,
     resolve_source_config,
 )
-from dbt_charts.core.execute.planned import Planned, plan_board
-from dbt_charts.core.execute.query_plan import QueryPlan
+from dbt_charts.core.execute.planned import Planned, plan_board, plan_board_text
+from dbt_charts.core.execute.query_plan import QueryPlan, parse_query_plan
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.run import UNRESOLVED, run_query
 from dbt_charts.core.execute.source_resolver import AD_HOC_QUERY_NAME
 from dbt_charts.core.execute.sql_translate import engine_dialect
 from dbt_charts.core.inspect.query_validator import QueryDiagnostic, validate_query
 from dbt_charts.core.project import BoardFile, Project
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.query.queries import is_file_source_ref
+from dbt_charts.core.query.sql_guard import (
+    dialect_for_source,
+    registered_source_type,
+    source_dialect,
+)
+from dbt_charts.core.sources.models import ResolvedSourceConfig
+from dbt_charts.core.template.daterange import board_clock
+from dbt_charts.core.template.variables import (
+    variables_from_query_pairs as variables_from_query_pairs,
+)
 from dbt_charts.core.validate import normalize_data_for_json
 
 MAX_QUERY_LIMIT = 1000
@@ -155,19 +155,17 @@ class LoadedBoard:
         """
         from dbt_charts.core.execute.plan import utc_now
 
-        return Planned(
+        text = plan_board_text(
             self.compiled,
-            plan_board(
-                self.compiled,
-                variables,
-                builtins=None,
-                now=utc_now(),
-                strict=True,
-                active_tab_only=False,
-                only_charts=None,
-                all_queries=True,
-            ),
+            variables,
+            builtins=None,
+            now=utc_now(),
+            strict=True,
+            active_tab_only=False,
+            only_charts=None,
+            all_queries=True,
         )
+        return Planned(self.compiled, parse_query_plan(text))
 
 
 def load_board(
@@ -313,18 +311,19 @@ def lookup_board_query_sql(
     need the rendered SQL text without executing it against a warehouse — the
     manifest is a file read, so this opens no connection.
     """
-    from dbt_charts.core.compile.errors import JinjaError
-    from dbt_charts.core.compile.template.parameterized import (
-        render_parameterized_with_queries,
-    )
     from dbt_charts.core.dbt_ref_check import named_source_target_path
+    from dbt_charts.core.errors import JinjaError
     from dbt_charts.core.execute.dbt_utils import DbtRefResolver
     from dbt_charts.core.execute.plan_reader import (
         board_clock as planned_clock,
         cache_refs,
         expanded_sql,
+        identifier_options,
         plan_variables,
         reachable,
+    )
+    from dbt_charts.core.template.parameterized import (
+        render_parameterized_with_queries,
     )
 
     loaded = _load_board_query(name, path, project, sources=None)
@@ -349,7 +348,6 @@ def lookup_board_query_sql(
     # The same coercion and dialect execution uses, so the preview shows the
     # SQL the warehouse would get. A file source has no warehouse dialect; this
     # preview then falls to the default dialect's spelling rather than refusing.
-    from dbt_charts.core.compile.models.source import is_file_source
     from dbt_charts.core.dialects import get_dialect
     from dbt_charts.core.execute.sql_literals import (
         INLINE_PLACEHOLDERS,
@@ -359,6 +357,7 @@ def lookup_board_query_sql(
         dialect_unsupported,
         render_in_dialect,
     )
+    from dbt_charts.core.sources.models import is_file_source
 
     dbt_refs = DbtRefResolver(project)
     try:
@@ -427,6 +426,7 @@ def lookup_board_query_sql(
                         entry["dialect"],
                         engine,
                         merged_vars,
+                        identifier_options(plan, {}),
                         registry,
                         True,
                         dbt_refs,
@@ -455,6 +455,7 @@ def lookup_board_query_sql(
                 dialect=INLINE_PLACEHOLDERS,
                 strict=True,
                 warehouse=spelling,
+                identifier_options=identifier_options(plan, {}),
             )
             # Same second resolve pass execution's own `compose` runs:
             # `resolve_query_references`'s dependency-graph short-circuit only
@@ -921,6 +922,7 @@ def query_board(
                     key,
                     source_config=resolve_planned_source(plan, key, env),
                     row_limit=resolve_effective_row_limit(limit + 1),
+                    probed={},
                 )
     except Exception as e:  # noqa: BLE001
         return _fail(

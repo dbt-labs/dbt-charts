@@ -17,18 +17,17 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 
 from dbt_charts import _engine
-from dbt_charts.core.compile.config import load_config
-from dbt_charts.core.compile.engine import (
+from dbt_charts.core.config import load_config
+from dbt_charts.core.engine.compile import (
     EngineIndex,
     engine_compile,
     refusal_diagnostics,
 )
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.host_facts import (
+from dbt_charts.core.engine.host_facts import (
     parse_host_facts,
     sql_texts,
 )
-from dbt_charts.core.compile.models.config import ExposureOwner
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute.dbt_jinja import (
     REF_CALL_RE,
     SOURCE_CALL_RE,
@@ -36,6 +35,7 @@ from dbt_charts.core.execute.dbt_jinja import (
     has_dbt_jinja,
 )
 from dbt_charts.core.inspect.manifest_utils import INSPECT_TEMPLATE_MANIFEST
+from dbt_charts.core.models.config import ExposureOwner
 from dbt_charts.core.project import Project, assert_relpath, board_slug
 from dbt_charts.core.utils import YAML_LOADER
 

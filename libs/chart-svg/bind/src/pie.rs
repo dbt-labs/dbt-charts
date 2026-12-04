@@ -1,8 +1,7 @@
 //! A pie or donut's data: each wedge's value, fill, tooltip text and label, and a donut's center
 //! total, and the attached tables a pie lists its slices in when the wheel cannot label them all.
 //! `chart-renderer/src/families/pie/bind.rs` (`bind_wheel`, `bind_slices`, `bind_labels`,
-//! `bind_center`, `pie_row_aria`, `bind_attached`) and `compile/resolve/chart/pie.py` (`_resolve_pie`,
-//! `labeled_mode`, `attachment_for`) decide the same facts; what this slice does not model is refused
+//! `bind_center`, `pie_row_aria`, `bind_attached`) decide the same facts; what this slice does not model is refused
 //! by name.
 //!
 //! A chart naming neither `theta:` nor `color:` binds the query's columns by position (`positional.py`'s
@@ -47,7 +46,7 @@ use column_types::{ColumnTypes, Dataset};
 use crate::label_template::{Scope, Template, Where, WhereError};
 use board_model::variable_value::{Atom, VariableValue};
 use d3rs::js_math::js_number_string;
-use crate::bound::{SetterLink, TablePosition, CategoryExcess, Dominant, Empty, Failure, Family, Href, Listed, Pie, PieCenter, EmptyCard, PieLabel, PieLabeled, PieSlice, PieTable, SlicePatch, Table};
+use crate::bound::{SetterLink, TablePosition, CategoryExcess, Dominant, Empty, Failure, Family, Href, Listed, Pie, PieCenter, EmptyCard, PieLabel, PieLabeled, PieShort, PieSlice, PieTable, SlicePatch, Table};
 use board_model::chart::conditional_formatting::Predicate;
 use board_model::style::axis::AxisLabelFontConditional;
 use board_model::style::marks::FontStyleConditional;
@@ -73,13 +72,13 @@ const WEDGE_LABEL_MIN_SHARE: f64 = 0.08;
 /// the pie falls back to listing its small slices in a table.
 const INVISIBLE_SLICE_SHARE: f64 = 0.02;
 
-/// `_READABLE_CATEGORIES` in `render/warnings/too_many_color_categories.py`.
+/// The limit of `too_many_color_categories`: about eight hues read apart.
 const READABLE_CATEGORIES: usize = 8;
 
-/// One slice at or above this share of the positive total makes the rest visually negligible (`pie_dominant_segment.py`).
+/// One slice at or above this share of the positive total makes the rest visually negligible (`pie_dominant_segment`).
 const DOMINANT_SHARE: f64 = 0.95;
 
-/// `_tooltip.py`'s role markers (`ROLE_HEADER_SWATCHED`, `MUTED`, `ROLE_TOTAL`): invisible code
+/// The tooltip role markers (`ROLE_HEADER_SWATCHED`, `MUTED`, `ROLE_TOTAL`): invisible code
 /// points the front end splits a tooltip's rows by.
 pub(crate) const ROLE_HEADER_SWATCHED: char = '\u{2064}';
 pub(crate) const ROLE_TOTAL: char = '\u{2063}';
@@ -108,7 +107,7 @@ pub fn bind_pie(
         Ok(expanded) => expanded,
         Err(diagnostic) => return Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()), table: None })),
     };
-    // `resolve/chart/pie.py` raises, as the chart's error, a null or negative theta
+    // The engine raises, as the chart's error, a null or negative theta
     // (`validate_theta_values`), then a bad rule column (`resolve_mark_conditional`), then a visible
     // total with no hole to sit in.
     let resolve_error = |rows: &[Map<String, Value>]| {
@@ -166,7 +165,7 @@ pub fn bind_pie(
         let headline = placed.style.charts.key.legend.base.label.element.font.clone();
         let empty = Some(EmptyCard { empty: Empty { filters: run.empty_filters_line(placed.public_id) }, headline });
         // No slice, so no table: layout draws the card and never reads these.
-        let full = Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
+        let full = Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new(), slices: Vec::new() });
         return Ok(Ok(Family::Pie(Box::new(Pie { canvas, background, title, subtitle, hole, pattern: None, slices: Vec::new(), link_open, link: None, total: 0.0, center: None, held_view, table_position: table_position(placed, style), labeled: PieLabeled::Direct, full, excess_categories: None, dominant: None, magnitude_colored: false, empty, faded: run.env.is_placeholder }))));
     }
     let Some(theta) = theta else {
@@ -213,7 +212,7 @@ pub fn bind_pie(
     }
     let colored: Vec<bool> = rows.iter().map(|row| color.is_some_and(|field| !matches!(row.get(field), None | Some(Value::Null)))).collect();
     let palette = palette(style, scope)?;
-    // `_unchanneled_fill`: with no `color:` channel every wedge paints the slice mark's authored color, else the
+    // With no `color:` channel every wedge paints the slice mark's authored color, else the
     // palette's first stop, and its label the authored label ink, else that stop's companion.
     let single_fill = match &style.marks.slice.color {
         Engine::Value(authored) => authored.as_str().to_string(),
@@ -230,7 +229,7 @@ pub fn bind_pie(
     // slice its board slot (`category_paint`); any other paints the row's own palette slot
     // (`palette_slot`).
     let scale = color.and_then(|field| category_colors::scale_for(scales, field, &palette));
-    // `_is_magnitude_colored` over `_flag_quantitative_color`: the shared reading of the first ten cells. A pie
+    // The shared reading of the first ten cells. A pie
     // that authors a gradient is refused by the board's bind, so the series reading is the only one.
     let magnitude_colored = match color {
         Some(field) => infers_quantitative(&dataset, field)?,
@@ -238,7 +237,7 @@ pub fn bind_pie(
     };
     let linked = legend_variable(placed, board, run, authored_color, setter, magnitude_colored, scale, rows)?;
     let labels = &style.marks.slice.labels;
-    // `_column_numeric_values` over the theta cells, then their sum.
+    // The numeric theta cells, then their sum.
     let numeric: Vec<f64> = parsed.clone().unwrap_or_else(|| rows.iter().filter_map(|row| row.get(theta).and_then(Value::as_f64)).collect());
     let vote: Vec<f64> = numeric.iter().copied().chain([py_float_sum(&numeric)]).collect();
     let board_tooltip = AuthoredFormat::named(placed.style.charts.tooltip.format.as_str());
@@ -251,7 +250,6 @@ pub fn bind_pie(
         Err(error) if crate::tooltip::is_chart_error(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error, table: None })),
         extra => extra?,
     };
-    let data_failure = |message: String| chart_error(diag::err_internal(message).with_sink_param("chart_id", placed.public_id.into()));
     let template = match &labels.template {
         Some(authored) => authored.clone(),
         None => match default_label_template(if identity.is_some() { &labels.default_template.with_color } else { &labels.default_template.no_color }, &tooltip.prefix, &tooltip.spec, &tooltip.suffix, placed.public_id) {
@@ -263,24 +261,24 @@ pub fn bind_pie(
     };
     // `compute_shares` (resolve) reads the compensated sum and raises on a non-finite one; then the render stage's
     // `pie_totals` reads the plain sum, refusing a cell that is not a number and a total that is not positive.
-    let render_failure = |message: String, at_sizing: bool| {
-        let mut diagnostic = Diagnostic::refused(message).with_sink_param("chart_id", placed.public_id.into());
+    let render_failure = |diagnostic: Diagnostic, at_sizing: bool| {
+        let mut diagnostic = diagnostic.with_sink_param("chart_id", placed.public_id.into());
         if at_sizing {
             diagnostic = diagnostic.with_sink_param("source_path", format!("charts.{}", placed.public_id).into());
         }
         Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }))
     };
     let Some(thetas) = parsed else {
-        return render_failure(format!("pie: theta {theta:?} holds a value that is not a number"), true);
+        return render_failure(diag::err_pie_theta_invalid(placed.public_id, format!("theta {theta:?} holds a value that is not a number")), true);
     };
     let shares_total = py_float_sum(&thetas);
     if !shares_total.is_finite() {
-        let shown = if shares_total.is_nan() { "nan".to_string() } else if shares_total < 0.0 { "-inf".to_string() } else { "inf".to_string() };
-        return data_failure(format!("pie: theta {} sums to a non-finite total ({shown})", diagnostic::py_str_repr(theta)));
+        let shown = if shares_total.is_nan() { "nan" } else if shares_total < 0.0 { "-inf" } else { "inf" };
+        return render_failure(diag::err_pie_theta_invalid(placed.public_id, format!("theta {} sums to a non-finite total ({shown})", diagnostic::py_str_repr(theta))), true);
     }
     let total: f64 = thetas.iter().sum();
     if total <= 0.0 {
-        return render_failure("pie total is zero \u{2014} nothing to draw".to_string(), true);
+        return render_failure(diag::err_pie_theta_invalid(placed.public_id, "the total is zero, so there is nothing to draw"), true);
     }
     let shares: Vec<f64> = thetas.iter().map(|v| v / shares_total).collect();
     let field_labels = &chart.radial.labels.field_labels;
@@ -288,7 +286,7 @@ pub fn bind_pie(
     let template = match parsed_template {
         Ok(template) => Some(template),
         Err(_) if !shares.iter().any(|&share| share > WEDGE_LABEL_MIN_SHARE) => None,
-        Err(message) => return render_failure(message, false),
+        Err(message) => return render_failure(Diagnostic::refused(message), false),
     };
     // A donut recipe's `where` is refused above, so only the chart's own reaches here.
     let keep = match labels.r#where.as_ref().map(|source| Where::parse(source.as_str())).transpose() {
@@ -350,11 +348,30 @@ pub fn bind_pie(
                 label_chunks.extend(chunks);
             }
         }
-        let label = if kept && key.visible && key.kind != KeyKind::Legend && shares[idx] > WEDGE_LABEL_MIN_SHARE {
+        let drawn = kept && key.visible && key.kind != KeyKind::Legend;
+        // Drawn on a flat, fully opaque wedge the label takes the authored ink, else the wedge's own hue, pushed
+        // light or dark until it reads; a donut, a patterned wedge or a faded one has no single color to judge by.
+        let wedge = patch.fill.as_ref().unwrap_or(&fill);
+        let opacity = patch.opacity.or(match style.marks.slice.opacity {
+            Engine::Value(opacity) => Some(opacity),
+            Engine::Rule(_) => None,
+        });
+        let on_fill = if !drawn || shares[idx] < INVISIBLE_SLICE_SHARE || hole > 0.0 || pattern.is_some() || opacity.is_some_and(|opacity| opacity < 1.0) {
+            None
+        } else {
+            let authored = match (&ruled.label_color, color, &labels.font.color) {
+                (Some(ink), _, _) => Some(ink.as_str()),
+                (None, None, Engine::Value(authored)) => Some(authored.as_str()),
+                _ => None,
+            };
+            Some(color::readable_ink_on_fill(authored.unwrap_or(wedge), wedge, color::label_ink_min_contrast()).map_err(diag::err_internal)?)
+        };
+        let short = on_fill.clone().map(|on_fill| d3_format(".0%", share).map(|text| PieShort { text, on_fill })).transpose().map_err(diag::err_internal)?;
+        let label = if drawn && shares[idx] > WEDGE_LABEL_MIN_SHARE {
             let Some(template) = template.as_ref() else { return Err(diag::err_internal("a pie labels a slice only under a template that parses")) };
             let lines = match template.render(&scope) {
                 Ok(lines) => lines,
-                Err(message) => return render_failure(message, false),
+                Err(message) => return render_failure(Diagnostic::refused(message), false),
             };
             // A rule's fill replaces the slice's paint, so its label ink follows it unless the rule
             // inks the label itself.
@@ -370,12 +387,12 @@ pub fn bind_pie(
                     },
                 },
             };
-            (!lines.is_empty()).then_some(PieLabel { lines, ink, weight: ruled.label_weight.clone() })
+            (!lines.is_empty()).then_some(PieLabel { lines, ink, on_fill: on_fill.clone(), weight: ruled.label_weight.clone() })
         } else {
             None
         };
-        let href = link.map(|(template, _)| slice_href(template, row, theta, color, run)).transpose()?;
-        slices.push(PieSlice { value: thetas[idx], fill, slot: pattern_slot, aria, label, href, patch });
+        let href = link.map(|(template, _)| slice_href(template, row, theta, color, run, placed.public_id)).transpose()?;
+        slices.push(PieSlice { value: thetas[idx], fill, slot: pattern_slot, aria, label, short, href, patch });
     }
     // `merge_unset(board_pie, primary)`: a pie-typed chart whose own `style:` sets the hole takes the
     // donut's derived caption too.
@@ -404,20 +421,20 @@ pub fn bind_pie(
         attach(small, Some(display_text::language::tr("pie.too_small_to_label", None, &[]).map_err(diag::err_internal)?))
     });
     let full = attach((0..shares.len()).collect(), None);
-    // `too_many_color_categories.py`: a reader tells about eight hues apart, more when the palette is longer.
+    // `too_many_color_categories`: a reader tells about eight hues apart, more when the palette is longer.
     let max_categories = palette.len().max(READABLE_CATEGORIES);
     let excess_categories = color.and_then(|field| {
         let distinct = rows.iter().map(|row| distinct_key(row.get(field))).collect::<std::collections::BTreeSet<_>>().len();
         (distinct > max_categories).then(|| CategoryExcess { field: field.to_string(), count: distinct, max_categories })
     });
-    // `pie_dominant_segment.py`: two or more positive slices, one of them at or above `DOMINANT_SHARE` of their sum.
+    // `pie_dominant_segment`: two or more positive slices, one of them at or above `DOMINANT_SHARE` of their sum.
     let dominant = dominant_slice(&thetas, theta);
     let background = style.base.background.as_ref().map_or(placed.style.charts.background.as_str(), |c| c.as_str()).to_string();
     Ok(Ok(Family::Pie(Box::new(Pie { canvas, background, title, subtitle, hole, pattern, slices, link_open, link, total, center, held_view, table_position: table_position(placed, style), labeled, full, excess_categories, dominant, magnitude_colored, empty: None, faded: run.env.is_placeholder }))))
 }
 
 /// `resolve_pattern` over the chart's `pattern:` column and merged `style.pattern`.
-/// `pie_dominant_segment.py`: two or more positive slices, one at or above [`DOMINANT_SHARE`] of their sum.
+/// `pie_dominant_segment`: two or more positive slices, one at or above [`DOMINANT_SHARE`] of their sum.
 pub(crate) fn dominant_slice(thetas: &[f64], field: &str) -> Option<Dominant> {
     let positive: Vec<f64> = thetas.iter().copied().filter(|value| *value > 0.0).collect();
     let share = positive.iter().copied().fold(f64::NEG_INFINITY, f64::max) / py_float_sum(&positive);
@@ -494,13 +511,14 @@ fn tooltip_name(row: &Map<String, Value>, color: &str) -> String {
 /// value, and any other name the row's column of that name; a pie has no `x` or `y`. An authored
 /// href, the host's automatic one included, resolves in the host's link context, as a bar's and a table cell's do (`href::hosted`); its
 /// scheme is checked.
-fn slice_href(template: &str, row: &Map<String, Value>, theta: &str, color: Option<&str>, run: &RunResult) -> Result<Href, Diagnostic> {
+fn slice_href(template: &str, row: &Map<String, Value>, theta: &str, color: Option<&str>, run: &RunResult, chart_id: &str) -> Result<Href, Diagnostic> {
     let fields = crate::links::LinkFields { color: color.map(crate::links::LinkField::raw), theta: Some(crate::links::LinkField::raw(theta)), ..Default::default() };
+    crate::links::require_encoded(template, fields.encoded(), chart_id)?;
     let raw = crate::links::row_link(template, &fields, row)?;
     crate::links::resolve(&raw, run)
 }
 
-/// What the pie's `style.key` decides (`_resolve_pie`): whether the key is shown at all and its form.
+/// What the pie's `style.key` decides: whether the key is shown at all and its form.
 #[derive(Clone, Copy)]
 struct KeyForm {
     visible: bool,
@@ -528,7 +546,7 @@ fn pie_key(placed: &Placed, style: &PieChartStyle) -> KeyForm {
     KeyForm { visible: family.and_then(|key| key.visible).unwrap_or(charts.visible), kind }
 }
 
-/// `core/text/case.py::field_display_text`: the chart's `field_labels` entry for `field` verbatim,
+/// `field_display_text`: the chart's `field_labels` entry for `field` verbatim,
 /// else the field's derived text in `case`.
 pub(crate) fn field_display_text(field: &str, field_labels: &IndexMap<String, String>, case: &str) -> Result<String, Diagnostic> {
     match field_labels.get(field) {
@@ -558,7 +576,7 @@ fn table_position(placed: &Placed, style: &PieChartStyle) -> TablePosition {
     }
 }
 
-/// The hole the chart's own `style:` sets, which production reads from its own tier alone
+/// The hole the chart's own `style:` sets, which the engine reads from its own tier alone
 /// (`"inner_radius" in normalized.style.model_fields_set`).
 fn own_hole(placed: &Placed) -> Option<f64> {
     placed.own.charts.pie.inner_radius.as_ref().map(|hole| hole.get())
@@ -570,7 +588,7 @@ const RADIAL_SHAPES: &[(usize, &[&str])] = &[(1, &["theta"]), (2, &["color", "th
 /// A pie's `(theta, color)` columns (`bind_channels`), theta in the result's spelling and color as authored: the chart's own when it names
 /// `theta`, else, naming no column at all, the result's columns by position. Naming a column but not `theta` is
 /// `ERR-CHART-CHANNELS-INCOMPLETE`, and a result with no rows to bind from `ERR-CHART-CHANNELS-UNBOUND`
-/// (`_resolve_pie`'s `unbound_error`).
+/// (`unbound_error`).
 fn bound_channels(chart: &PieChart, has_query: bool, family: &str, chart_id: &str, rows: &[Map<String, Value>]) -> Result<(Option<String>, Option<String>), Diagnostic> {
     let radial = &chart.radial;
     let columns: Vec<&str> = rows.first().map(|row| row.keys().map(String::as_str).collect()).unwrap_or_default();
@@ -758,10 +776,10 @@ fn attached_table(at: &Attached<'_>, listed: &[usize], heading: Option<String>) 
     };
     let measured_format = at.declared.as_ref().map(|(format, _)| resolve_format_parts(format, at.formats)).transpose()?;
     let value_widths = listed.iter().map(|&i| value_width_text(at.slices[i].value, measured_format.as_ref())).collect::<Result<_, _>>()?;
-    Ok(PieTable { heading, table, value_widths })
+    Ok(PieTable { heading, table, value_widths, slices: listed.to_vec() })
 }
 
-/// `_format_value_for_width`: the value column is measured at its value under `,.0f` (or the column
+/// The value column is measured at its value under `,.0f` (or the column
 /// format's own `.0%` or `$,.0f`) between the format's affixes, whatever the cell prints.
 fn value_width_text(value: f64, format: Option<&ResolvedFormat>) -> Result<String, Diagnostic> {
     let spec = format.and_then(|f| f.raw.as_deref()).filter(|raw| matches!(*raw, ".0%" | "$,.0f")).unwrap_or(",.0f");
@@ -769,7 +787,7 @@ fn value_width_text(value: f64, format: Option<&ResolvedFormat>) -> Result<Strin
     Ok(format!("{prefix}{}{suffix}", d3_format(spec, value).map_err(diag::err_internal)?))
 }
 
-/// The palette a pie paints with (`_effective_palette`): the board's categorical one.
+/// The palette a pie paints with: the board's categorical one.
 pub(crate) fn palette(style: &PieChartStyle, scope: &Style) -> Result<Vec<String>, Diagnostic> {
     let board = style
         .color
@@ -799,7 +817,7 @@ fn default_label_template(
             return Err(diag::err_pie_slice_affix_brace(chart_id, affix));
         }
     }
-    // `_jinja_string_literal`: the spec embedded in the quote kind it does not hold.
+    // The spec embedded in the quote kind it does not hold.
     let quote = match (spec.contains('\''), spec.contains('"')) {
         (false, _) => '\'',
         (true, false) => '"',
@@ -809,7 +827,7 @@ fn default_label_template(
     Ok(theme.replace("{value_line}", &value_line))
 }
 
-/// The center total's caption (`_auto_total_label`, `ChartTotal`): `None` for no center at all, else
+/// The center total's caption (`ChartTotal`): `None` for no center at all, else
 /// `Some` of a donut's derived caption unless `total:` names one, the authored `total.label` of a
 /// visible one (painted as written, never rendered as a template), or `Some(None)` for a visible
 /// total with neither, which draws its value alone.
@@ -826,7 +844,7 @@ fn center_caption(chart: &PieChart, auto: bool, theta: &str, field_labels: &Inde
     }
 }
 
-/// `_auto_total_label`: the theta column's name as a total's caption, its `field_labels` entry when
+/// The theta column's name as a total's caption, its `field_labels` entry when
 /// the chart has one (painted as authored), else its derived name lowered inline.
 fn auto_caption(theta: &str, field_labels: &IndexMap<String, String>) -> Result<String, Diagnostic> {
     let authored = field_labels.get(theta);
@@ -880,7 +898,7 @@ mod tests {
 
     #[test]
     fn the_shares_alone_decide_the_labeled_mode() {
-        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
+        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new(), slices: Vec::new() });
         assert_eq!(labeled_mode(&[0.5, 0.3, 0.2], AUTO, small), PieLabeled::Direct);
         assert!(matches!(labeled_mode(&[0.6, 0.25, 0.14, 0.01], AUTO, small), PieLabeled::Hybrid(_)));
         assert_eq!(labeled_mode(&[1.0 / 14.0; 14], AUTO, small), PieLabeled::None);
@@ -891,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_legend_key_is_the_full_table_alone_whatever_the_shares() {
-        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
+        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new(), slices: Vec::new() });
         let legend = KeyForm { visible: true, kind: KeyKind::Legend };
         assert_eq!(labeled_mode(&[0.5, 0.3, 0.2], legend, small), PieLabeled::None);
         assert_eq!(labeled_mode(&[0.6, 0.25, 0.14, 0.01], legend, small), PieLabeled::None);
@@ -899,7 +917,7 @@ mod tests {
 
     #[test]
     fn a_direct_key_labels_the_wedges_and_never_reaches_the_full_table() {
-        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
+        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new(), slices: Vec::new() });
         let direct = KeyForm { visible: true, kind: KeyKind::Direct };
         assert_eq!(labeled_mode(&[1.0 / 14.0; 14], AUTO, small), PieLabeled::None);
         assert!(matches!(labeled_mode(&[1.0 / 14.0; 14], direct, small), PieLabeled::Hybrid(_)));
@@ -909,7 +927,7 @@ mod tests {
 
     #[test]
     fn a_hidden_key_is_the_bare_wheel_whatever_its_type() {
-        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
+        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new(), slices: Vec::new() });
         for kind in [KeyKind::Auto, KeyKind::Legend, KeyKind::Direct] {
             let hidden = KeyForm { visible: false, kind };
             assert_eq!(labeled_mode(&[1.0 / 14.0; 14], hidden, small), PieLabeled::Bare);

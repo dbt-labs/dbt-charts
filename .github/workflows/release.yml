@@ -103,7 +103,7 @@ jobs:
             --repo "${{ github.repository }}" \
             --dry-run
 
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.12"
 
@@ -157,7 +157,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0  # the wheel version comes from tags
 
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.12"
 
@@ -177,7 +177,7 @@ jobs:
         run: uv run --no-project --python 3.11 python .github/scripts/check_published_artifact.py --wheel dist/*.whl
 
       - name: Import the extension and load the schema catalog from the built wheel
-        run: uv run --no-project --isolated --python 3.11 --with "$(ls dist/*.whl)" python -c "import dbt_charts._engine; from dbt_charts.core.compile.schema.renderers.yaml_schema_catalog import load_yaml_schema_catalog; load_yaml_schema_catalog()"
+        run: uv run --no-project --isolated --python 3.11 --with "$(ls dist/*.whl)" python -c "import dbt_charts._engine; from dbt_charts.core.schema_catalog import load_yaml_schema_catalog; load_yaml_schema_catalog()"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -198,7 +198,7 @@ jobs:
           merge-multiple: true
           path: dist/
 
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.12"
 
@@ -222,7 +222,7 @@ jobs:
           merge-multiple: true
           path: dist/
 
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.12"
 

@@ -44,8 +44,8 @@ use crate::{render_fitted_natural, BoardStyle, Padding, Payload};
 mod row_shifts;
 pub use row_shifts::{derive_title_shifts, RowShift};
 
-/// The envelope the Python harness dumps for one board render: production's
-/// own `ResolvedBoard` (dumped through a pydantic `TypeAdapter`), every chart's own datasets keyed by chart id
+/// The envelope the Python harness dumps for one board render: the
+/// resolved board, every chart's own datasets keyed by chart id
 /// then query name, and the handful of engine-config/render-clock/chrome
 /// facts the composer has no other way to read (see field docs).
 #[derive(Deserialize)]
@@ -58,7 +58,7 @@ pub struct BoardPayload {
     pub geometries: ::bind::geo_source::Geometries,
     pub background: Option<String>,
     pub fonts_dir: Option<String>,
-    /// Production's own `portable_strftime` output for the data-freshness
+    /// The portable strftime output for the data-freshness
     /// line, computed once by the harness from the shared executor's cache
     /// timestamps — the composer paints it verbatim rather than re-deriving
     /// a render clock, which would be non-deterministic across two separate
@@ -69,18 +69,17 @@ pub struct BoardPayload {
     /// internally with no seam to inject a clock — this is the only way
     /// both sides can agree on one wall-clock string).
     pub render_time_iso: String,
-    /// `generate_svg_styles(...)`'s exact return value — production's
-    /// `<style>` chrome block. Called directly by the harness rather than
-    /// re-derived here: with `embed_fonts=False` (the harness's only mode)
-    /// it is a pure function of `resolved_style.emoji_mode` alone
-    /// (`font_selection.py:231-238` — `board_font_face_css`'s painted-markup
-    /// arg is unused on that path), so this is a law, not an opaque asset.
+    /// `generate_svg_styles(...)`'s exact return value — the `<style>` chrome block. Called
+    /// directly by the harness rather than re-derived here: with `embed_fonts=False` (the harness's
+    /// only mode) it is a pure function of `resolved_style.emoji_mode` alone
+    /// (`font_selection.py::board_font_face_css` ignores its painted-markup arg on that path), so
+    /// this is a law, not an opaque asset.
     pub defs_styles_block: String,
     /// `hover_runtime_attributes(resolved_style)`'s exact return value — the
     /// board-root data attributes the host-shipped hover runtime reads; same
     /// reasoning: a pure function of `resolved_style`.
     pub hover_attributes: String,
-    /// Same flattened envelope `_rust_payload` hands the per-chart sweep —
+    /// Same flattened envelope rust payload hands the per-chart sweep —
     /// forwarded verbatim into every chart item's own `Payload`.
     pub board_style: BoardStyle,
     /// resolved_style.chart_defaults — the theme constants
@@ -91,25 +90,20 @@ pub struct BoardPayload {
     pub chart_defaults: ChartDefaultsDoc,
     /// resolved_style.frame.min_height — `calculate_layout_height`'s floor.
     pub frame_min_height: f64,
-    /// `_measured_variable_values(root_board, variables)` — the ROOT board's
-    /// own `variable_defaults` merged with the request's own overrides;
-    /// title.rs/prose.rs Jinja substitution reads these at every nesting
-    /// level. Production threads the SAME raw request-level `variables`
-    /// dict unchanged through every nested board's own `_measured_variable_
-    /// values(nested_board, variables)` call (`render_nested_board`'s own
-    /// `variables` parameter is the caller's, never re-merged per level) —
-    /// merging the root's own defaults with itself here is a no-op, so this
-    /// field equals that raw dict exactly; `effective_variable_values`
-    /// re-merges it against a NESTED board's own `variable_defaults` (also
-    /// forwarded, per node, on `BoardDoc`) rather than needing a second
-    /// payload field per nesting level. The board title's own `title_style`/
-    /// `title_fonts`/`text_style`/`text_fonts` mdsvg seam moved onto
-    /// `BoardDoc` itself (`resolved.title_style` etc.) so it can be forwarded
+    /// The ROOT board's own `variable_defaults` merged with the request's own overrides;
+    /// title.rs/prose.rs Jinja substitution reads these at every nesting level. The engine threads
+    /// the SAME raw request-level `variables` dict unchanged through every nested board's own
+    /// measured-variable-values call (`render_nested_board`'s own
+    /// `variables` parameter is the caller's, never re-merged per level) — merging the root's own
+    /// defaults with itself here is a no-op, so this field equals that raw dict exactly;
+    /// `effective_variable_values` re-merges it against a NESTED board's own `variable_defaults`
+    /// (also forwarded, per node, on `BoardDoc`) rather than needing a second payload field per
+    /// nesting level. The board title's own `title_style`/ `title_fonts`/`text_style`/`text_fonts`
+    /// mdsvg seam moved onto `BoardDoc` itself (`resolved.title_style` etc.) so it can be forwarded
     /// per node, not just at the root — see `BoardDoc`'s own doc comment.
     #[serde(default)]
     pub variable_values: serde_json::Map<String, Value>,
-    /// `board_variables.py::current_overridden_variables` — the names the
-    /// request set, as opposed to defaults merged into `variable_values`.
+    /// The names the request set, as opposed to defaults merged into `variable_values`.
     #[serde(default)]
     pub overridden_variables: Vec<String>,
     /// `board_variables.current_daterange_presets()`: each daterange variable
@@ -117,29 +111,25 @@ pub struct BoardPayload {
     /// in `variable_values` is the dates that preset resolved to.
     #[serde(default)]
     pub daterange_presets: serde_json::Map<String, Value>,
-    /// `board_variables.py::current_context_variables` — host-injected render
-    /// context among `variable_values` (a directory listing), which text may
+    /// Host-injected render context among `variable_values` (a directory listing), which text may
     /// read but a link back to this board must not carry.
     #[serde(default)]
     pub context_variables: Vec<String>,
-    /// `board_sweep.py::_variable_datasets` — every visible variable's own
-    /// query-backed option rows, by variable name, flat across the WHOLE
-    /// board tree (variables are board-global: one namespace document-wide,
-    /// so no per-nesting-level plumbing is needed). The seam `resolve_
-    /// option_values`'s query branch reads instead of an executor.
+    /// Every visible variable's own query-backed option rows, by variable name, flat across the
+    /// WHOLE board tree (variables are board-global: one namespace document-wide, so no
+    /// per-nesting-level plumbing is needed). The seam `resolve_option_values`'s query branch reads
+    /// instead of an executor.
     #[serde(default)]
     pub variable_datasets: HashMap<String, Vec<serde_json::Map<String, Value>>>,
-    /// `boards.py`'s own standalone-variables-band gate is `if board.
-    /// visible_variables and variables and ...` — truthiness on the RAW
-    /// request-level overrides dict, not `variable_values` above (which is
-    /// non-empty whenever ANY variable in the document has a `default:`,
-    /// regardless of whether this request overrode anything). Threaded once
-    /// at the root, same reasoning as `variable_values` itself.
+    /// The standalone-variables-band gate is `if board. visible_variables and variables and ...` —
+    /// truthiness on the RAW request-level overrides dict, not `variable_values` above (which is
+    /// non-empty whenever ANY variable in the document has a `default:`, regardless of whether this
+    /// request overrode anything). Threaded once at the root, same reasoning as `variable_values`
+    /// itself.
     #[serde(default)]
     pub variables_overrides_present: bool,
-    /// `fonts.py::FONT_REGISTRY`, forwarded verbatim by `board_sweep.py`
-    /// rather than duplicated as Rust literals (`embed_fonts.rs`'s own doc)
-    /// — item (d)'s `--embed-fonts` face roster (HIGH 3).
+    /// `fonts.py::FONT_REGISTRY`, forwarded verbatim by the caller rather than duplicated as Rust
+    /// literals (`embed_fonts.rs`'s own doc) — item (d)'s `--embed-fonts` face roster (HIGH 3).
     #[serde(default)]
     pub font_registry: Vec<crate::embed_fonts::FontRegistryEntry>,
     /// The URL-mode `@font-face` roster this board's own `defs_styles_
@@ -193,7 +183,7 @@ pub struct ChartStatusEntry {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<Diagnostic>,
     /// The engine refused this chart (an unported shape or a data error it
-    /// detected); a `chart_error` card is production's own and sets nothing.
+    /// detected); a `chart_error` card is the engine's own and sets nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub engine_refused: bool,
 }
@@ -202,16 +192,13 @@ pub struct ChartStatusEntry {
 struct BoardDoc {
     title: String,
     text: String,
-    // `ResolvedBoard.html_policy` — mirrors `boards.py`'s own
-    // `board.html_policy == "trusted-raw"` check (`:1163`). Missing on
-    // every hand-built pre-existing test fixture that predates this field;
-    // `#[serde(default)]` (empty string) is never "trusted-raw", so those
-    // fixtures' behavior is unchanged.
+    // `ResolvedBoard.html_policy` — is the `board.html_policy == "trusted-raw"` check. Missing on
+    // every hand-built pre-existing test fixture that predates this field; `#[serde(default)]`
+    // (empty string) is never "trusted-raw", so those fixtures' behavior is unchanged.
     #[serde(default)]
     html_policy: String,
-    // Container width IS static/compile-time-only input (`compile.sizing.
-    // board_container_width` is a pure function of chart config — see
-    // sizing.rs's module doc): read directly, never recomputed. `height`
+    // Container width IS static/compile-time-only input (a pure function of
+    // chart config — see sizing.rs's module doc): read directly, never recomputed. `height`
     // (the container's data-aware total) is NOT read from the payload —
     // this composer computes it itself via `sizing::calculate_layout_height`
     // so a wrong number is a `boxes`/`container` DIFF, never borrowed.
@@ -229,19 +216,18 @@ struct BoardDoc {
     // Root's Jinja substitution (title/text) reads `BoardPayload.variable_
     // values` (the request's own raw overrides, forwarded once); a nested
     // board's own effective values are `{**this.variable_defaults,
-    // **payload.variable_values}` (`_measured_variable_values`'s own merge,
+    // **payload.variable_values}` (measured variable values's own merge,
     // ported at `effective_variable_values` below) — the SAME raw overrides
-    // dict threaded unchanged through every nesting level in production
+    // dict threaded unchanged through every nesting level in the engine
     // (`render_nested_board`'s own `variables` parameter is the caller's,
     // never re-merged per level).
     #[serde(default)]
     variable_defaults: serde_json::Map<String, Value>,
     // A nested board's own mdsvg title/text Style/FontSlots — the same seam
-    // `BoardPayload.title_style`/etc. document for the root, built recursively
-    // per node by `board_sweep.py` (`_attach_board_style_seams`) since only
-    // production's own `title_renderer`/`get_compact_style` can derive them
-    // for THIS board's own resolved_style/level/prose. `None` when this
-    // board has no title/text, same contract as the root fields.
+    // `BoardPayload.title_style`/etc. document for the root, built recursively per node by the
+    // caller, since only the title renderer can derive them for THIS board's own
+    // resolved_style/level/prose. `None` when this board has no title/text, same contract as the
+    // root fields.
     #[serde(default)]
     title_style: Option<mdsvg::style::Style>,
     #[serde(default)]
@@ -273,12 +259,12 @@ struct LayoutDoc {
     kind: String,
     items: Vec<ItemDoc>,
     // `content_width` is static/given for the same reason `BoardDoc.width`
-    // is (compile.sizing.board_container_width minus 2*page_padding — pure
+    // is (the container width minus 2*page_padding — pure
     // config, no data dependency). `content_height` is NOT read — computed
     // by this composer, same reasoning as `BoardDoc.height`.
     content_width: f64,
-    // ResolvedLayout.gap is `compile.sizing.get_board_gap(board)`'s own
-    // result, likewise pure config — given, not re-derived.
+    // ResolvedLayout.gap is the theme's board gap, likewise pure
+    // config — given, not re-derived.
     gap: f64,
     columns: Option<i64>,
     // Tabs-specific — `()`/`None` on every rows/cols/grid layout, matching
@@ -305,16 +291,13 @@ struct ItemDoc {
     // `serde_json::from_value`, mirroring `size_board`'s own root parse.
     #[serde(default)]
     board: Option<Value>,
-    // x/y/width/height are deliberately NOT deserialized here: this
-    // composer computes every item's box itself (sizing.rs) rather than
-    // trusting the SIZED board's own numbers, which the payload still
-    // carries (board_sweep.py reads them back separately as the oracle for
-    // the `boxes` differential — never as composer input).
-    // `ResolvedLayoutItem.source_path` — a nested board's own authored path,
-    // needed for the `data-authored-path`/`data-authored-kind="header"` a
-    // nested title/text block carries (`render_nested_board`'s own
-    // `header_authored_attrs`). Chart items don't need it: a chart's own
-    // wrapper reads `source_path` off the resolved CHART, not the item.
+    // x/y/width/height are deliberately NOT deserialized here: this composer computes every item's
+    // box itself (sizing.rs) rather than trusting the SIZED board's own numbers, which the payload
+    // still carries (the `boxes` differential reads them back separately — never as composer
+    // input). `ResolvedLayoutItem.source_path` — a nested board's own authored path, needed for the
+    // `data-authored-path`/`data-authored-kind="header"` a nested title/text block carries
+    // (`render_nested_board`'s own `header_authored_attrs`). Chart items don't need it: a chart's
+    // own wrapper reads `source_path` off the resolved CHART, not the item.
     #[serde(default)]
     source_path: String,
     details_variable: Option<String>,
@@ -324,16 +307,14 @@ struct ItemDoc {
     notes: Option<String>,
     #[serde(default)]
     visible: Option<Value>,
-    // `ResolvedLayoutItem.title_shift`, the row's title band
-    // (`layout_sizing.py::_assign_title_shifts_in_tree`): zero from the compile stage
-    // (`NO_TITLE_SHIFT`), production's shift from the sweep harness.
+    // `ResolvedLayoutItem.title_shift`, the row's title band: zero from the compile stage
+    // (`NO_TITLE_SHIFT`), the harness's shift.
     // `row_shifts::assign` checks a non-zero one against the shift it derives and
     // overwrites this field with the derived value.
     #[serde(default)]
     title_shift: crate::TitleShift,
-    // Authoring facts the STATIC resolved board's `ResolvedLayoutItem` does
-    // not preserve (LayoutItem's own grid/authoring fields, compile/models/
-    // board/normalized.py) — forwarded by board_sweep.py as a harness fact.
+    // Authoring facts the STATIC resolved board's `ResolvedLayoutItem` does not preserve
+    // (LayoutItem's own grid/authoring fields) — forwarded by the caller.
     #[serde(default)]
     user_width: Option<String>,
     #[serde(default)]
@@ -388,7 +369,7 @@ impl ItemDoc {
         }
     }
 
-    /// `render/chart/rendering.py:116`'s gate: BOTH fields, either kind.
+    /// Gated on BOTH fields, either kind.
     fn details_present(&self) -> bool {
         self.details_variable.is_some() && self.details_summary.is_some()
     }
@@ -407,7 +388,7 @@ struct StyleDoc {
     // `BoardDoc.card_padding`/`page_padding`/`card_gap`/`LayoutDoc.gap`
     // instead (the baked ROOT board-config knobs, `None` on a nested
     // board — see those fields' own doc comments). A nested board has no
-    // such baked knobs; `_calculate_nested_board_layout`/`render_nested_
+    // such baked knobs; calculate nested board layout/`render_nested_
     // board` read these STYLE fields directly instead.
     frame: FrameStyleDoc,
     #[serde(default)]
@@ -419,15 +400,12 @@ struct StyleDoc {
     border: BorderStyleDoc,
     box_shadow: Option<BoxShadowDoc>,
     layout: LayoutStyleDoc,
-    // Only the table header/row-stripe colors: `layouts.py::render_tabs_
-    // layout`/`render_details_summary`'s own `_active_fill`/`_inactive_
-    // fill` read these two fields off `resolved_style.chart_defaults.
-    // table` (an active tab/expanded section borrows the header's
-    // background; an inactive/collapsed one borrows the row stripe) — the
-    // rest of `chart_defaults` is the harness-forwarded `payload.chart_
-    // defaults: sizing::ChartDefaultsDoc` (a narrower, purpose-built
-    // whitelist for `get_chart_content_height`), so this struct only reads
-    // the two fields that whitelist omits rather than widening it.
+    // Only the table header/row-stripe colors: the tab and details-summary fills read these two
+    // fields off `resolved_style.chart_defaults. table` (an active tab/expanded section borrows the
+    // header's background; an inactive/collapsed one borrows the row stripe) — the rest of
+    // `chart_defaults` is the harness-forwarded `payload.chart_defaults: sizing::ChartDefaultsDoc`
+    // (a narrower, purpose-built whitelist for `get_chart_content_height`), so this struct only
+    // reads the two fields that whitelist omits rather than widening it.
     chart_defaults: StyleChartDefaultsDoc,
 }
 
@@ -435,11 +413,10 @@ struct StyleDoc {
 struct StyleChartDefaultsDoc {
     table: TableDefaultsDoc,
     /// `chart_defaults.border`: the card border every chart type outside
-    /// `kpi`/`table`/`geoshape`/`point_map`/`callout` takes
-    /// (`rendering.py::_card_border`).
+    /// `kpi`/`table`/`geoshape`/`point_map`/`callout` takes.
     border: BorderStyleDoc,
-    /// The canvas a KPI or callout card's shadow is filled with (neither
-    /// carries a composited canvas of its own, `rendering.py::_card_shadow`).
+    /// The canvas a KPI or callout card's shadow is filled with (neither carries a composited
+    /// canvas of its own).
     ink_canvas: String,
 }
 
@@ -553,8 +530,7 @@ struct BorderStyleDoc {
     dash_offset: Option<f64>,
 }
 
-/// `compile/models/primitives.py::BoxShadow`: the board's `style.box_shadow`,
-/// a drop shadow under every chart card.
+/// The board's `style.box_shadow`, a drop shadow under every chart card.
 #[derive(Deserialize, Clone)]
 struct BoxShadowDoc {
     dx: f64,
@@ -563,7 +539,7 @@ struct BoxShadowDoc {
     color: String,
 }
 
-/// `compile/models/style/resolved/_base.py::effective_padding`: authored
+/// Python's `effective_padding`: authored
 /// padding (zeroed when unauthored) plus the border's own width on every
 /// side (half the stroke sits inside the box).
 fn effective_padding(style: &StyleDoc) -> SpacingDoc {
@@ -658,33 +634,26 @@ struct TimestampDoc {
 }
 
 
-/// `SVG_LAYOUT_PADDED_TYPES` (`normalized/_base.py:203`) — chart types
-/// whose own hand-drawn SVG renders at the padding-SHRUNK inner size, so
-/// this composer must wrap it in a translate before the wrapper carries the
-/// full padded outer box (`padded_authoring_content`, called from this
-/// branch of `render_chart_item`). A DIFFERENT set from `PAINTS_MARKS`'
-/// complement (`is_internal_svg`, below): `callout` never paints a Vega
-/// mark either, but renders full-bleed at 0,0 with no shrink to undo —
-/// `ink_carries_padding` handles that case on its own else branch, and the
-/// root-`<svg>`-stripping decision is `is_internal_svg`'s alone, not this
-/// function's. `histogram` genuinely paints marks, like `bar` — it is in
-/// neither set, and neither is `geoshape`, which paints marks through the family
-/// dispatch. `point_map` refuses there, so it never reaches either branch.
+/// `SVG_LAYOUT_PADDED_TYPES` — chart types whose own hand-drawn SVG renders at the padding-SHRUNK
+/// inner size, so this composer must wrap it in a translate before the wrapper carries the full
+/// padded outer box (`padded_authoring_content`, called from this branch of `render_chart_item`). A
+/// DIFFERENT set from `PAINTS_MARKS`' complement (`is_internal_svg`, below): `callout` never paints
+/// a Vega mark either, but renders full-bleed at 0,0 with no shrink to undo — `ink_carries_padding`
+/// handles that case on its own else branch, and the root-`<svg>`-stripping decision is
+/// `is_internal_svg`'s alone, not this function's. `histogram` genuinely paints marks, like `bar` —
+/// it is in neither set, and neither is `geoshape`, which paints marks through the family dispatch.
+/// `point_map` refuses there, so it never reaches either branch.
 fn is_svg_family(chart_type: &str) -> bool {
     matches!(chart_type, "table" | "kpi" | "spark_bar")
 }
 
-/// `PAINTS_MARKS`' complement (`normalized/_base.py:217-229`), restricted
-/// to the types this composer's `render_chart_item` can actually reach —
-/// `geoshape` paints marks and `point_map` refuses at the family dispatch
-/// itself, so neither needs naming here, same restriction `is_svg_family`
-/// above already takes. `chart_type not in PAINTS_MARKS` (`rendering.py:618`, never
-/// `is_error_fallback` — the ChartDataError placard path this composer
-/// doesn't reach) decides whether a chart's own root `<svg>` gets stripped
-/// before it joins the board's `dbt-chart` wrapper `<g>` — a DIFFERENT
-/// decision from `is_svg_family`'s translate-wrap inset, so `callout`
-/// (internal-SVG, not padding-shrunk) answers `true` here and `false`
-/// there.
+/// `PAINTS_MARKS`' complement, restricted to the types this composer's `render_chart_item` can
+/// actually reach — `geoshape` paints marks and `point_map` refuses at the family dispatch itself,
+/// so neither needs naming here, same restriction `is_svg_family` above already takes. `chart_type
+/// not in PAINTS_MARKS` (never an error fallback — the ChartDataError placard path this composer
+/// doesn't reach) decides whether a chart's own root `<svg>` gets stripped before it joins the
+/// board's `dbt-chart` wrapper `<g>` — a DIFFERENT decision from `is_svg_family`'s translate-wrap
+/// inset, so `callout` (internal-SVG, not padding-shrunk) answers `true` here and `false` there.
 fn is_internal_svg(chart_type: &str) -> bool {
     matches!(chart_type, "table" | "kpi" | "spark_bar" | "callout")
 }
@@ -722,7 +691,7 @@ fn find_brand_phrase(text: &str) -> Option<(usize, usize)> {
         return None;
     }
     // The neighbor test is on characters, not bytes, and ASCII-only: the
-    // production regex (`FOOTER_BRAND_WORD_RE`) lookarounds on `[A-Za-z0-9_]`.
+    // the footer brand-word regex's lookarounds on `[A-Za-z0-9_]`.
     let is_word_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
     for start in 0..=(bytes.len() - needle.len()) {
         if bytes[start..start + needle.len()].eq_ignore_ascii_case(needle) {
@@ -737,10 +706,9 @@ fn find_brand_phrase(text: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Per-chart slot dims from the item's outer box — the port of
-/// `_sweep.py::slot_dims`/production's `additive_padding`: an SVG family
-/// (table/kpi/spark_bar) renders at the padding-shrunk inner size, a Vega
-/// family renders at the full outer size with padding forwarded in the spec.
+/// Per-chart slot dims from the item's outer box: an SVG family (table/kpi/spark_bar) renders at
+/// the padding-shrunk inner size, a Vega family renders at the full outer size with padding
+/// forwarded in the spec.
 fn slot_dims(
     item_w: f64,
     item_h: f64,
@@ -771,13 +739,11 @@ fn slot_dims(
     Ok((w, h, padding))
 }
 
-/// Height of a rendered chart's own outer `<svg>` — the fact a layout arm
-/// reads back (`actual_item_height`) to accumulate its own position, since
-/// some families grow past their slot. Prefers `viewBox` over the `height`
-/// attribute, matching production's own `extract_svg_dimensions`
-/// (`svg_utils.py:215-241`) — a family whose root carries only `viewBox`
-/// (every VL family) would otherwise silently read a child element's own
-/// `height=` instead of erroring.
+/// Height of a rendered chart's own outer `<svg>` — the fact a layout arm reads back
+/// (`actual_item_height`) to accumulate its own position, since some families grow past their slot.
+/// Prefers `viewBox` over the `height` attribute —
+/// a family whose root carries only `viewBox` (every VL family) would
+/// otherwise silently read a child element's own `height=` instead of erroring.
 pub(crate) fn extract_svg_height(svg: &str) -> Result<f64, String> {
     if let Some(start) = svg.find("viewBox=\"") {
         let rest = &svg[start + "viewBox=\"".len()..];
@@ -883,11 +849,10 @@ pub(crate) fn translate_group(x: &str, y: &str, content: &str, extra_attrs: &str
     format!(r#"<g transform="translate({x}, {y})"{extra_attrs}>{content}</g>"#)
 }
 
-/// `boards.py::_enclosing_svg_key`: a stable id for the `<svg>` element that
-/// most tightly encloses byte offset `pos` in `svg` — that element's own
-/// opening tag's byte offset (`-1` when `pos` sits outside every `<svg>`
-/// element). Two offsets share this key only when they sit inside the
-/// exact same `<svg>` element, never merely a shared ancestor.
+/// A stable id for the `<svg>` element that most tightly encloses byte offset `pos` in `svg` — that
+/// element's own opening tag's byte offset (`-1` when `pos` sits outside every `<svg>` element).
+/// Two offsets share this key only when they sit inside the exact same `<svg>` element, never
+/// merely a shared ancestor.
 fn enclosing_svg_key(svg: &str, pos: usize) -> i64 {
     let mut stack: Vec<i64> = Vec::new();
     let mut i = 0usize;
@@ -921,7 +886,7 @@ fn enclosing_svg_key(svg: &str, pos: usize) -> i64 {
     *stack.last().unwrap_or(&-1)
 }
 
-/// `boards.py::_DEDUPE_ELIGIBLE_RULE_RE`: `^\s*\.md-[0-9a-f]+-[a-z]+\s*\{`.
+/// `^\s*\.md-[0-9a-f]+-[a-z]+\s*\{`.
 fn is_dedupe_eligible_rule(line: &str) -> bool {
     let Some(rest) = line.trim_start().strip_prefix(".md-") else {
         return false;
@@ -944,14 +909,12 @@ fn is_dedupe_eligible_rule(line: &str) -> bool {
     rest[alpha_end..].trim_start().starts_with('{')
 }
 
-/// `boards.py::_dedupe_repeated_style_rules`: collapse byte-identical CSS
-/// rule lines repeated across `  <style>\n...\n  </style>` blocks that sit
-/// inside the same `<svg>` element, in a fully assembled board SVG. Applied
-/// only once every chart/nested board has already rendered its own
-/// complete, self-sufficient CSS (called once, at the very end of
-/// `render_board`), so this can only ever remove a line already provably
-/// present elsewhere in the same scope — see `enclosing_svg_key` for why
-/// that scope is "the same enclosing `<svg>`", not "the whole document".
+/// Collapse byte-identical CSS rule lines repeated across ` <style>\n...\n </style>` blocks that
+/// sit inside the same `<svg>` element, in a fully assembled board SVG. Applied only once every
+/// chart/nested board has already rendered its own complete, self-sufficient CSS (called once, at
+/// the very end of `render_board`), so this can only ever remove a line already provably present
+/// elsewhere in the same scope — see `enclosing_svg_key` for why that scope is "the same enclosing
+/// `<svg>`", not "the whole document".
 fn dedupe_repeated_style_rules(svg: &str) -> String {
     const OPEN: &str = "  <style>\n";
     const CLOSE: &str = "\n  </style>";
@@ -1060,16 +1023,13 @@ pub(crate) fn padded_authoring_content(
     )
 }
 
-/// `_ink_carries_padding` (`chart/rendering.py:585-602`): `chart.chart_type
-/// in PAINTS_MARKS`, false for a pie sized to an attached table (the composed
-/// canvas carries the padding on its wheel child, not as a whole) and false
-/// for `callout` — its card `render_svg_family` returns full-bleed at 0,0
-/// with the padding never applied, so claiming an inset here puts the
-/// block's pointer target on its own ink, same as the pie case. `table`/
-/// `kpi`/`spark_bar` are the rest of `PAINTS_MARKS`'s complement, but never
-/// reach this function — `is_svg_family` intercepts them first, above this
-/// branch. Every OTHER type reaching here paints marks (bar/line/area/
-/// scatter/heatmap/pie/histogram/geoshape; `point_map` already refused at
+/// `chart.chart_type in PAINTS_MARKS`, false for a pie sized to an attached table (the composed
+/// canvas carries the padding on its wheel child, not as a whole) and false for `callout` — its
+/// card `render_svg_family` returns full-bleed at 0,0 with the padding never applied, so claiming
+/// an inset here puts the block's pointer target on its own ink, same as the pie case. `table`/
+/// `kpi`/`spark_bar` are the rest of `PAINTS_MARKS`'s complement, but never reach this function —
+/// `is_svg_family` intercepts them first, above this branch. Every OTHER type reaching here paints
+/// marks (bar/line/area/ scatter/heatmap/pie/histogram/geoshape; `point_map` already refused at
 /// `render()` itself), so this function names only the two exceptions.
 fn ink_carries_padding(chart_type: &str, pie_mode: Option<crate::families::pie::Mode>) -> bool {
     if chart_type == "pie" {
@@ -1082,13 +1042,11 @@ fn ink_carries_padding(chart_type: &str, pie_mode: Option<crate::families::pie::
     chart_type != "callout"
 }
 
-/// `chart.label if chart.chart_type == "kpi" else chart.title`, falling back
-/// to the chart's own id when empty — `chart/rendering.py:564-569`. A title/
-/// label containing Jinja syntax refuses: this composer has no template
-/// engine, and a plain string with no `{{`/`{%` is exactly what
-/// `resolve_jinja_template(text, vars, strict=False)` returns unchanged (no
-/// substitution possible without template syntax), so this is a real
-/// no-op-when-plain law, not an approximation.
+/// `chart.label if chart.chart_type == "kpi" else chart.title`, falling back to the chart's own id
+/// when empty. A title/ label containing Jinja syntax refuses: this composer has no template
+/// engine, and a plain string with no `{{`/`{%` is exactly what `resolve_jinja_template(text, vars,
+/// strict=False)` returns unchanged (no substitution possible without template syntax), so this is
+/// a real no-op-when-plain law, not an approximation.
 fn chart_title_text(chart_json: &Value, chart_type: &str, id: &str) -> Result<String, String> {
     let source = if chart_type == "kpi" {
         chart_json.get("label").and_then(Value::as_str)
@@ -1106,10 +1064,10 @@ fn chart_title_text(chart_json: &Value, chart_type: &str, id: &str) -> Result<St
     }
 }
 
-/// `compile/models/board/resolved.py::_is_magnitude_colored`: true when
+/// Python's is magnitude colored: true when
 /// this chart's `color` channel paints a quantitative value — a `gradient`
 /// mode ramp, bare `color: <field>` authoring flagged `quantitative_data`
-/// by `_flag_quantitative_color`. Read straight off the chart's own
+/// by flag quantitative color. Read straight off the chart's own
 /// `resolved_channels.color` (already present on every chart item's JSON —
 /// the same data every family's own emitter reads to paint the legend).
 pub(crate) fn is_magnitude_colored(chart_json: &Value) -> bool {
@@ -1125,7 +1083,7 @@ pub(crate) fn is_magnitude_colored(chart_json: &Value) -> bool {
 
 /// `svg_utils.border_rect`: a stroke-only rect tracing a `width` x `height`
 /// box, inset by half the stroke so the border stays inside the box; `""`
-/// when it draws nothing. Every border production strokes around a box (a
+/// when it draws nothing. Every border the engine strokes around a box (a
 /// chart card, a nested board) goes through this one function.
 fn border_rect(width: f64, height: f64, border: &BorderStyleDoc, css_class: &str) -> String {
     let stroke = border.width;
@@ -1211,10 +1169,9 @@ fn shadow_rect(
     ))
 }
 
-/// `chart/rendering.py::_card_border`: the border framing this chart's card;
-/// `None` for a callout, which draws its own. KPI, table, geoshape and
-/// point_map carry theirs on the chart's own `style.<type>.border`; every other
-/// type takes the board's `chart_defaults.border`.
+/// The border framing this chart's card; `None` for a callout, which draws its own. KPI, table,
+/// geoshape and point_map carry theirs on the chart's own `style.<type>.border`; every other type
+/// takes the board's `chart_defaults.border`.
 fn card_border(
     chart_json: &Value,
     chart_type: &str,
@@ -1237,11 +1194,10 @@ fn card_border(
     }
 }
 
-/// `chart/rendering.py::_wrap_rendered_chart_svg`'s card layers around
-/// `boundary`: the shadow rect first, the content clipped to the card's radius
-/// when it is above zero, the border rect last. `canvas` is the chart's own
-/// composited canvas, `None` for the types that carry none (KPI and callout take
-/// `chart_defaults.ink_canvas` for their shadow, `_card_shadow`).
+/// The card layers around `boundary`: the shadow rect first, the content clipped to the card's
+/// radius when it is above zero, the border rect last. `canvas` is the chart's own composited
+/// canvas, `None` for the types that carry none (KPI and callout take `chart_defaults.ink_canvas`
+/// for their shadow).
 #[allow(clippy::too_many_arguments)]
 fn card_layers(
     chart_json: &Value,
@@ -1254,8 +1210,8 @@ fn card_layers(
     height: f64,
 ) -> Result<String, String> {
     let border = card_border(chart_json, chart_type, id, &card.border)?;
-    // A callout's shadow follows its own `style.border.radius`
-    // (`_card_shadow`); every other card's follows the border it draws.
+    // A callout's shadow follows its own `style.border.radius`; every other card's follows the
+    // border it draws.
     let radius = match (&border, &card.shadow) {
         (Some(border), _) => border.radius,
         (None, Some(_)) => chart_json
@@ -1279,11 +1235,9 @@ fn card_layers(
     Ok(layers)
 }
 
-/// The port of `chart/rendering.py:628-748` (`_wrap_rendered_chart_svg`):
-/// the `<g class="dbt-chart" ...>` handle every chart item carries in
-/// production, with its selection boxes and (for an SVG family) the nested
-/// `<svg>` viewport replaced by `extract_svg_inner_content`'s law. Returns
-/// (wrapped_svg, actual_height).
+/// Wraps a rendered chart item: the `<g class="dbt-chart" ...>` handle every chart item carries,
+/// with its selection boxes and (for an SVG family) the nested `<svg>` viewport replaced by
+/// `extract_svg_inner_content`'s law. Returns (wrapped_svg, actual_height).
 fn wrap_chart_svg(
     chart_json: &Value,
     chart_type: &str,
@@ -1318,18 +1272,15 @@ fn wrap_chart_svg(
     var_deps.sort_unstable();
 
     let dims_height = extract_svg_height(chart_svg)?;
-    // `rendering.py:618-624`'s own, SEPARATE decision from `is_svg_family`
-    // below: `is_internal_svg = chart_type not in PAINTS_MARKS` (never
-    // `is_error_fallback` — this composer never reaches the ChartDataError
-    // placard path) strips the chart's own root `<svg>` before embedding it
-    // in the board's `dbt-chart` wrapper `<g>`, "to avoid a redundant
-    // nested `<svg>` viewport" (production's own comment) — independent of
-    // whether the content ALSO needs the padding-shrunk translate wrap
-    // `is_svg_family` decides just below. `callout` is the one type this
-    // composer reaches that is internal-SVG but NOT padding-shrunk
-    // (`is_svg_family` false, `is_internal_svg` true): taking only the
-    // `is_svg_family` branch here left a composed callout's own root
-    // `<svg>` nested inside the wrapper, byte-diverging from production.
+    // A SEPARATE decision from `is_svg_family` below: `is_internal_svg = chart_type not in
+    // PAINTS_MARKS` (never `is_error_fallback` — this composer never reaches the ChartDataError
+    // placard path) strips the chart's own root `<svg>` before embedding it in the board's
+    // `dbt-chart` wrapper `<g>`, to avoid a redundant nested `<svg>` viewport — independent of
+    // whether the content ALSO needs the padding-shrunk translate wrap `is_svg_family` decides just
+    // below. `callout` is the one type this composer reaches that is internal-SVG but NOT
+    // padding-shrunk (`is_svg_family` false, `is_internal_svg` true): taking only the
+    // `is_svg_family` branch here would leave a composed callout's own root `<svg>` nested inside
+    // the wrapper.
     let chart_content =
         if is_internal_svg(chart_type) { extract_svg_inner_content(chart_svg)? } else { chart_svg };
     let (boundary, actual_height) = if is_svg_family(chart_type) {
@@ -1375,9 +1326,8 @@ fn wrap_chart_svg(
     )?;
 
     let title_text = chart_title_text(chart_json, chart_type, id)?;
-    // `rendering.py:677-679`: every `type: callout` chart's wrapper carries a
-    // second class, `dbt-chart-callout`; the error placard's wrapper
-    // (`wrap_error_card_svg`) carries it separately.
+    // Every `type: callout` chart's wrapper carries a second class, `dbt-chart-callout`; the error
+    // placard's wrapper (`wrap_error_card_svg`) carries it separately.
     let class_attr = if chart_type == "callout" {
         r#"class="dbt-chart dbt-chart-callout""#.to_string()
     } else {
@@ -1391,8 +1341,7 @@ fn wrap_chart_svg(
         format!(r#"data-chart-title="{}""#, xml_escape_attr(&title_text)),
         format!(r#"data-chart-width="{}""#, float_repr(outer_width)),
         format!(r#"data-chart-height="{}""#, float_repr(actual_height)),
-        // `rendering.py:713-716`: `group`, not `img` (an `img` role makes
-        // every per-mark `aria-label` presentational).
+        // `group`, not `img` (an `img` role makes every per-mark `aria-label` presentational).
         r#"role="group""#.to_string(),
         format!(r#"aria-roledescription="{}""#, xml_escape_attr(&display_text::language::tr("aria.chart", None, &[])?)),
         format!(r#"aria-label="{}""#, xml_escape_attr(&title_text)),
@@ -1429,9 +1378,8 @@ fn wrap_chart_svg(
         attrs.push(format!(r#"data-dbt-legend-view="{}""#, xml_escape_attr(&param)));
         attrs.push(format!(r#"data-dbt-legend-active="{}""#, xml_escape_attr(&value)));
     }
-    // `rendering.py:719-724`: the raw subtitle (callout and KPI carry none),
-    // written through `escape_attr` even as element text, never a `<title>`
-    // (a native hover tooltip) and never an `aria-describedby` (chart ids
+    // The raw subtitle (callout and KPI carry none), written through `xml_escape_attr` even as element
+    // text, never a `<title>` (a native hover tooltip) and never an `aria-describedby` (chart ids
     // repeat across boards sharing a page).
     let description = match chart_json.get("subtitle").and_then(Value::as_str) {
         Some(subtitle) if !subtitle.is_empty() => {
@@ -1469,13 +1417,10 @@ impl BoardPayload {
     }
 }
 
-/// `boards.py::_measured_variable_values`, ported: `{**board.variable_
-/// defaults, **variables}` — `variables` is the SAME raw request-level
-/// overrides dict at every nesting level in production (`render_nested_
-/// board`'s own `variables` parameter is the caller's, unchanged), which
-/// `BoardPayload.variable_values` already equals for the root (`_title_
-/// payload`'s own `{**root.variable_defaults, **root.variable_defaults}`
-/// merge, a no-op) — so this needs no extra payload plumbing per node.
+/// `{**board.variable_defaults, **variables}` — `variables` is the SAME raw request-level overrides
+/// dict at every nesting level (`render_nested_board`'s own `variables` parameter is the caller's,
+/// unchanged), which `BoardPayload.variable_values` already equals for the root — so this needs no
+/// extra payload plumbing per node.
 fn effective_variable_values(
     board: &BoardDoc,
     payload_vars: &serde_json::Map<String, Value>,
@@ -1485,9 +1430,8 @@ fn effective_variable_values(
     merged
 }
 
-/// `boards.py::_nested_variables_path`: empty in, empty out — `source_path`
-/// already means "no authored coordinates in this file" for an imported
-/// board, and an inline one extends by the single key this band draws.
+/// Empty in, empty out — `source_path` already means "no authored coordinates in this file" for an
+/// imported board, and an inline one extends by the single key this band draws.
 fn nested_variables_path(source_path: &str) -> String {
     if source_path.is_empty() {
         String::new()
@@ -1496,9 +1440,8 @@ fn nested_variables_path(source_path: &str) -> String {
     }
 }
 
-/// `conditions.py::evaluate_visible`: a missing `visible` renders
-/// (`if_none=True`), the rest is `eval_bool_condition` over the request's
-/// variable values.
+/// A missing `visible` renders (`if_none=True`), the rest is `eval_bool_condition` over the
+/// request's variable values.
 fn item_visible(
     visible: &Option<Value>,
     variable_values: &serde_json::Map<String, Value>,
@@ -1511,7 +1454,6 @@ fn item_visible(
     )
 }
 
-/// `sizing.py::opens_with_text`.
 fn opens_with_text(
     board: &BoardDoc,
     variable_values: &serde_json::Map<String, Value>,
@@ -1538,7 +1480,7 @@ struct RenderedItem {
 /// themselves: the board's background (painted by both the layout bg rect
 /// and each chart's own card), card padding, and card_gap — the one
 /// board-config constant threaded UNCHANGED through every nesting level in
-/// production (`_calculate_nested_board_layout`'s own `card_gap` parameter
+/// the engine (the nested-board layout's own `card_gap` parameter
 /// is the caller's, never re-read per nested board), so it lives here
 /// rather than as a `render_rows`-only parameter now that a board item can
 /// recurse.
@@ -1550,50 +1492,39 @@ struct RenderChrome<'a> {
     card_pad: f64,
     card_gap: f64,
     /// The gap `render_rows` accumulates between stacked items — NOT always
-    /// `layout.gap` (the JSON field, `ResolvedLayout.gap`/`compile.sizing.
-    /// get_board_gap`'s baked theme value): correct for the ROOT board,
-    /// whose sizing pass reads the SAME `board.layout.gap` (`layout_sizing.
-    /// py::calculate_data_aware_layout`'s own `gap = get_board_gap(board)`),
+    /// `layout.gap` (the JSON field, `ResolvedLayout.gap`, the baked theme
+    /// value): correct for the ROOT board,
+    /// whose sizing pass reads the SAME `board.layout.gap` (`calculate_data_aware_layout`'s
+    /// own `gap = get_board_gap(board)`),
     /// but WRONG for a nested board, whose render (`render_nested_board`)
     /// and sizing (`nested_board_sizing_context`) both read `resolved_style.
-    /// gap` instead — a real production asymmetry (`_calculate_nested_
-    /// board_layout` never reads `layout.gap` at all). Threaded explicitly
+    /// gap` instead — a real asymmetry (the nested-board layout
+    /// never reads `layout.gap` at all). Threaded explicitly
     /// so `render_rows` never reads the wrong source for either caller.
     item_gap: f64,
-    /// The ROOT board's own `resolved_style.frame.card_padding` —
-    /// CONSTANT through the whole tree, unlike `card_pad` above (each
-    /// nested board's own). `render/chart/rendering.py::render_layout_item`
-    /// reads `card_padding` off whatever `resolved_style` recursion handed
-    /// it (the nested board's own, for `additive_padding`/the chart
-    /// wrapper's selection boxes — `card_pad` above is exact there), but
-    /// `layout_sizing.py::_make_data_aware_height_provider`'s render-first
-    /// Vega height closure is built ONCE, over the ROOT's OWN `card_
-    /// padding`, and reused unchanged for every chart in the whole
-    /// recursive tree (`_vertical_inset`'s own `card_padding` closure
-    /// capture) — a genuine, deliberate production asymmetry between the
-    /// sizing pass (always root's) and the render pass (each board's own).
-    /// `render_chart_item` reads it for the padding a non-SVG chart's ink is
-    /// drawn in (`spec_padding`) and for the natural-height estimate; it is also
-    /// threaded into each nested `SizingCtx.card_padding` a board item's own
-    /// recursion builds (`render_nested_board`/`nested_board_total_height`). A
+    /// The ROOT board's own `resolved_style.frame.card_padding` — CONSTANT through the whole tree,
+    /// unlike `card_pad` above (each nested board's own). The padding a chart item's wrapper and
+    /// selection boxes use is the nested board's own (`card_pad` above is exact there), but the
+    /// render-first Vega height is computed ONCE, over the ROOT's OWN `card_padding`, and reused
+    /// unchanged for every chart in the whole recursive tree — a deliberate asymmetry between the
+    /// sizing pass (always root's) and the render pass (each board's own). `render_chart_item`
+    /// reads it for the padding a non-SVG chart's ink is drawn in (`spec_padding`) and for the
+    /// natural-height estimate; it is also threaded into each nested `SizingCtx.card_padding` a
+    /// board item's own recursion builds (`render_nested_board`/`nested_board_total_height`). A
     /// pie's MODE is not decided here: it is decided in the scope's `card_pad`.
     root_card_padding: f64,
-    /// `layouts.py::render_details_summary`'s own theme-constant reads,
-    /// resolved once per level from THIS layout's own `resolved_style` —
-    /// see `details_chrome_from_style`'s own doc.
+    /// The details summary's theme-constant reads, resolved once per level from THIS layout's own
+    /// `resolved_style` — see `details_chrome_from_style`'s own doc.
     details_style: DetailsChrome,
-    /// `layouts.py::render_tabs_layout`'s own theme-constant reads — see
-    /// `tabs_chrome_from_style`'s own doc.
+    /// The tabs layout's theme-constant reads — see `tabs_chrome_from_style`'s own doc.
     tabs_style: TabsChrome,
     /// The style facts every chart's card wrapper reads off THIS level's
     /// `resolved_style` — see `CardChrome`.
     card_style: CardChrome,
 }
 
-/// The board-level style `rendering.py::_card_border`/`_card_shadow` read
-/// for a chart's card: `chart_defaults.border`, `box_shadow` and
-/// `chart_defaults.ink_canvas`, resolved ONCE per nesting level like
-/// `DetailsChrome`.
+/// The board-level style a chart's card reads: `chart_defaults.border`, `box_shadow` and
+/// `chart_defaults.ink_canvas`, resolved ONCE per nesting level like `DetailsChrome`.
 #[derive(Clone)]
 struct CardChrome {
     border: BorderStyleDoc,
@@ -1609,13 +1540,11 @@ fn card_chrome_from_style(style: &StyleDoc) -> CardChrome {
     }
 }
 
-/// `layouts.py::render_details_summary`'s theme constants, resolved ONCE
-/// per `RenderChrome` build (one per nesting level, matching `bg`/
-/// `card_pad` above) rather than re-read off `StyleDoc` at every details
-/// item — `resolved_style.layout.details`/`.title.font.color`/`.border.
-/// color`/`.chart_defaults.table.{header,row}` are all THIS level's own
-/// style, matching every render call in production reading its own
-/// `resolved_style` parameter.
+/// The details summary's theme constants, resolved ONCE per `RenderChrome` build (one per nesting
+/// level, matching `bg`/ `card_pad` above) rather than re-read off `StyleDoc` at every details item
+/// — `resolved_style.layout.details`/`.title.font.color`/`.border.
+/// color`/`.chart_defaults.table.{header,row}` are all THIS level's own style, matching every
+/// render call reading its own `resolved_style` parameter.
 #[derive(Clone)]
 struct DetailsChrome {
     summary_height: f64,
@@ -1654,11 +1583,9 @@ fn details_chrome_from_style(style: &StyleDoc) -> DetailsChrome {
     let details = &style.layout.details;
     DetailsChrome {
         summary_height: details.summary_height,
-        // Stroke COLOR is the board's own top-level `resolved_style.border.
-        // color`, not `details.border.color` — width/dash/radius are the
-        // details style's own (`layouts.py::render_details_summary`'s
-        // literal `stroke="{resolved_style.border.color}" stroke-width=
-        // "{details_config.border.width}"` mixed-source read).
+        // Stroke COLOR is the board's own top-level `resolved_style.border. color`, not
+        // `details.border.color` — width/dash/radius are the details style's own (a mixed-source
+        // read).
         border_color: style.border.color.clone(),
         border_width: details.border.width,
         border_radius: details.border.radius,
@@ -1680,9 +1607,8 @@ fn details_chrome_from_style(style: &StyleDoc) -> DetailsChrome {
     }
 }
 
-/// `layouts.py::render_tabs_layout`'s theme constants — see
-/// `details_chrome_from_style`'s own doc for why these are resolved once
-/// per level rather than per tab item.
+/// The tabs layout's theme constants — see `details_chrome_from_style`'s own doc for why these are
+/// resolved once per level rather than per tab item.
 #[derive(Clone)]
 struct TabsChrome {
     /// `style.layout.tabs.position == "left"`: a vertical rail beside the pane, else the top bar.
@@ -1711,7 +1637,7 @@ struct TabsChrome {
     inactive_font_color: String,
 }
 
-/// `sizing.py::tab_labels`: each tab's label as drawn, its title (or the
+/// `tab_labels`: each tab's label as drawn, its title (or the
 /// numbered default) in the tab case.
 fn tab_labels(layout: &LayoutDoc, tabs: &TabsChrome) -> Result<Vec<String>, String> {
     let n = layout.items.len();
@@ -1728,7 +1654,7 @@ fn tab_labels(layout: &LayoutDoc, tabs: &TabsChrome) -> Result<Vec<String>, Stri
         .collect()
 }
 
-/// `sizing.py::tab_label_measurer`: a tab label's width at the active
+/// `tab_label_measurer`: a tab label's width at the active
 /// weight, so a tab does not resize when the selection moves.
 fn tab_label_measurer<'a>(
     tabs: &'a TabsChrome,
@@ -1741,7 +1667,7 @@ fn tab_label_measurer<'a>(
     Ok(move |text: &str| fonts.measure_at_weight(text, &tabs.font_family, tabs.font_size, Some(weight)))
 }
 
-/// `sizing.py::tab_cell_width`: one tab's width, its label plus padding,
+/// `tab_cell_width`: one tab's width, its label plus padding,
 /// clamped to the min/max width. Whole pixels absorb the sub-pixel gap
 /// between the two engines' text measurers.
 fn tab_cell_width(
@@ -1755,7 +1681,7 @@ fn tab_cell_width(
         .min(tabs.max_width))
 }
 
-/// `sizing.py::tab_rail_width`: every rail cell shares the widest cell's width.
+/// `tab_rail_width`: every rail cell shares the widest cell's width.
 fn tab_rail_width(
     labels: &[String],
     tabs: &TabsChrome,
@@ -1769,7 +1695,7 @@ fn tab_rail_width(
     Ok(widest.unwrap_or(0.0))
 }
 
-/// `sizing.py::tab_content_offset` plus `tab_rail_extent`: where this
+/// `tab_content_offset` plus `tab_rail_extent`: where this
 /// level's tabs pane starts and, for a left rail, the height floor the
 /// rail puts under the layout (`tabs_layout_height`). A non-tabs layout
 /// gets the top-bar offset, which no sizing pass reads.
@@ -1831,11 +1757,8 @@ fn tabs_chrome_from_style(style: &StyleDoc) -> TabsChrome {
     }
 }
 
-/// Render one layout item — chart or nested board (`render/chart/
-/// rendering.py`'s own item-type-agnostic dispatch). `Ok(None)` means
-/// production skips it (and its gap) entirely — `evaluate_visible` false,
-/// `chart/rendering.py:107-109` / `layouts.py`'s `if item_svg:` guards at
-/// every layout arm.
+/// Render one layout item — chart or nested board (an item-type-agnostic dispatch). `Ok(None)`
+/// means the item is skipped (and its gap) entirely — `evaluate_visible` false.
 fn render_layout_item(
     item: &ItemDoc,
     item_box: &ItemBox,
@@ -1844,18 +1767,15 @@ fn render_layout_item(
     fonts: &FontBook,
     fresh_render: &HashSet<String>,
 ) -> Result<Option<RenderedItem>, String> {
-    // chart/rendering.py:107-109 evaluates visible before any other work —
-    // an invisible item is free, so this check comes before kind/details.
+    // Visibility is evaluated before any other work — an invisible item is free, so this check
+    // comes before kind/details.
     if !item_visible(&item.visible, &payload.variable_values)? {
         return Ok(None);
     }
-    // chart/rendering.py:116 gates the details branch on BOTH fields; either
-    // alone falls through to the chart/board branch below. Applies to
-    // either item kind — a details section on a CHART item still refuses
-    // (no `render_nested_board` for it to recurse into; production's own
-    // `if expanded and item.board:` else-branch degrades to the collapsed
-    // summary bar even when expanded, a shape no ladder/corpus row
-    // authors and this composer refuses rather than approximate).
+    // The details branch is gated on BOTH fields; either alone falls through to the chart/board
+    // branch below. Applies to either item kind — a details section on a CHART item still refuses
+    // (no `render_nested_board` for it to recurse into; a shape no ladder/corpus row authors, which
+    // this composer refuses rather than approximate).
     if item.details_present() {
         if item.kind.as_str() != "board" {
             return Err("board details section not modeled".to_string());
@@ -1896,16 +1816,12 @@ fn render_layout_item(
     }
 }
 
-/// `chart/rendering.py::render_layout_item`'s details branch, restricted
-/// to a `type: board` item (the only kind `render_layout_item` still lets
-/// reach here): renders the summary bar (`layouts.py::render_details_
-/// summary`) always, then — only when expanded — the nested board's own
-/// content beneath it, wrapped in a border rect spanning the whole
-/// section. `item_box.height` already has the details chrome subtracted
-/// by the CALLER's own sizing pass (`sizing::item_height`'s board-details
-/// arm), so the nested board renders at exactly `item_box.height -
-/// details_chrome_height`, matching production's own `content_height =
-/// height - details_chrome_height(...)`.
+/// The details branch, restricted to a `type: board` item (the only kind that reaches here):
+/// renders the summary bar always, then — only when expanded — the nested board's own content
+/// beneath it, wrapped in a border rect spanning the whole section. `item_box.height` already has
+/// the details chrome subtracted by the CALLER's own sizing pass (`sizing::item_height`'s
+/// board-details arm), so the nested board renders at exactly `item_box.height -
+/// details_chrome_height`.
 fn render_details_item(
     item: &ItemDoc,
     item_box: &ItemBox,
@@ -1940,13 +1856,12 @@ fn render_details_item(
         payload,
         fonts,
         // A details section draws its summary bar, not a title, so the row
-        // assigns it no shift (`layout_sizing.py::_title_band_targets`).
+        // assigns it no shift.
         crate::TitleShift::default(),
     )?;
     let content_y = summary_height + details.content_y_offset;
-    // `chart/rendering.py:152-154`: `float(px(summary_height +
-    // content_y_offset) + board_actual_height)` -- px() rounds the summary
-    // band before adding the nested board's own height, not after.
+    // `float(px(summary_height + content_y_offset) + board_actual_height)` -- px() rounds the
+    // summary band before adding the nested board's own height, not after.
     let actual_height = px(content_y) + nested.height;
     let section_border = format!(
         r#"<rect x="0" y="0" width="{}" height="{}" fill="none" stroke="{}" stroke-width="{}"{} rx="{}"/>"#,
@@ -1967,7 +1882,7 @@ fn render_details_item(
     })
 }
 
-/// `render/sizing.py::_is_details_item_expanded`'s "live variable value"
+/// is details item expanded's "live variable value"
 /// branch — the only one this port reaches, matching `sizing::item_
 /// details_expanded`'s own doc for why the `board.meta` fallback is not
 /// ported. Same lookup, duplicated here rather than shared, since the
@@ -1989,8 +1904,7 @@ fn item_details_expanded(item: &ItemDoc, payload: &BoardPayload) -> Result<bool,
     }
 }
 
-/// `layouts.py::render_details_summary`: the collapsible section's own
-/// summary bar (disclosure arrow + label), rendered as a clickable
+/// The collapsible section's own summary bar (disclosure arrow + label), rendered as a clickable
 /// `<a href="...">` — always emitted, collapsed or expanded.
 fn render_details_summary(
     item: &ItemDoc,
@@ -2004,9 +1918,8 @@ fn render_details_summary(
         .as_deref()
         .expect("details_present implies details_variable is Some");
     let arrow = if expanded { "\u{25bc}" } else { "\u{25b6}" };
-    // `layouts.py:486`: a bare conditional, no fallback -- `normalize/
-    // layout.py:494` always fills `details_expanded_summary`, so there is
-    // no unauthored case for a fallback to cover.
+    // A bare conditional, no fallback -- normalization always fills `details_expanded_summary`, so
+    // there is no unauthored case for a fallback to cover.
     let label = if expanded {
         item.details_expanded_summary.as_deref()
     } else {
@@ -2059,10 +1972,9 @@ fn docs_site_url() -> String {
     }
 }
 
-/// `diagnostics/registry.py::build_doc_url`: the code badge's own anchor
-/// (`callout.py::render_callout_svg`'s `code_svg`), the target of the tile's
-/// closing "About this error" link. It names the code's docs topic, so a code
-/// outside the registry has none.
+/// `diagnostics/registry.py::build_doc_url`: the code badge's own anchor, the target of the tile's
+/// closing "About this error" link. It names the code's docs topic, so a code outside the registry
+/// has none.
 fn build_doc_url(code: &str) -> Result<String, String> {
     let registered = diagnostic::codes::lookup(code)
         .ok_or_else(|| format!("code {code:?} is not registered; cannot build a doc URL"))?;
@@ -2072,7 +1984,7 @@ fn build_doc_url(code: &str) -> Result<String, String> {
 /// `diagnostics/diagnostic.py::display_message` — appends `" (query:
 /// <name>)"` when the diagnostic names a query and the raw message doesn't
 /// already carry that suffix. Every human-facing presentation surface
-/// (production's own doc: CLI panels, the SVG error placard) must call
+/// (the engine's own doc: CLI panels, the SVG error placard) must call
 /// this instead of reading `.message` directly.
 fn display_message(message: &str, query: Option<&str>) -> String {
     let Some(q) = query.filter(|q| !q.is_empty()) else {
@@ -2154,9 +2066,8 @@ struct ErrorCard<'a> {
     hint: Option<&'a str>,
 }
 
-/// A refused chart's own placard, drawn by the callout family's
-/// `markdown=False` path (`callout.py::render_callout_svg`) — the same card
-/// production paints from both `_build_error_callout_svg` sites.
+/// A refused chart's own placard, drawn by the callout family's `markdown=False` path — the same
+/// card the engine paints from both error-callout sites.
 fn render_error_card_svg(
     width: f64,
     height: f64,
@@ -2216,12 +2127,12 @@ fn render_error_card_svg(
 }
 
 /// Wraps a `render_error_card_svg` output the same way `wrap_chart_svg`
-/// wraps a real chart's, restricted to the zero-ink-inset shape production's
-/// own `_wrap_rendered_chart_svg` always takes on its `is_error_fallback`
-/// path (`inset=None`, `ink_inset=_ZERO_PADDING`) — the card paints full-
+/// wraps a real chart's, restricted to the zero-ink-inset shape the engine's
+/// own wrap rendered chart svg always takes on its `is_error_fallback`
+/// path (`inset=None`, `ink_inset=ZERO_PADDING`) — the card paints full-
 /// bleed, so there is no padding to inset selection boxes by. `resolved_
-/// title` is unconditionally `chart_id` on both of production's own error
-/// call sites (`_render_callout_block`/`_render_chart_resolve_failure` each
+/// title` is unconditionally `chart_id` on both of the engine's error
+/// call sites (render callout block/render chart resolve failure each
 /// pass `resolved_title=<...>.id`), so this needs no separate title input.
 fn wrap_error_card_svg(
     chart_id: &str,
@@ -2253,8 +2164,7 @@ fn wrap_error_card_svg(
         format!(r#"data-chart-title="{}""#, xml_escape_attr(chart_id)),
         format!(r#"data-chart-width="{}""#, float_repr(outer_width)),
         format!(r#"data-chart-height="{}""#, float_repr(dims_height)),
-        // `rendering.py:713-716`: `group`, not `img` (an `img` role makes
-        // every per-mark `aria-label` presentational).
+        // `group`, not `img` (an `img` role makes every per-mark `aria-label` presentational).
         r#"role="group""#.to_string(),
         format!(r#"aria-roledescription="{}""#, xml_escape_attr(&display_text::language::tr("aria.chart", None, &[])?)),
         format!(r#"aria-label="{}""#, xml_escape_attr(chart_id)),
@@ -2406,11 +2316,9 @@ fn render_chart_item(
         .get("chart_type")
         .and_then(Value::as_str)
         .ok_or("chart item missing chart_type")?;
-    // `ResolvedCalloutChart.query_name` is always `None` (callout has no
-    // query — `render/chart/callout.py`'s docstring) — the only family
-    // with no dataset to look up at all, so it skips the query_name/
-    // datasets lookup below entirely rather than forwarding an empty
-    // placeholder into `payload.chart_datasets`.
+    // `ResolvedCalloutChart.query_name` is always `None` (callout has no query) — the only family
+    // with no dataset to look up at all, so it skips the query_name/ datasets lookup below entirely
+    // rather than forwarding an empty placeholder into `payload.chart_datasets`.
     let (rows, datasets, schema) = if chart_type == "callout" {
         (crate::SharedRows::default(), None, crate::payload_schema::PayloadSchema::default())
     } else {
@@ -2439,20 +2347,15 @@ fn render_chart_item(
         layout_padding,
     )?;
 
-    // A Vega-family chart's own INK renders at whatever padding production's
-    // render-first SIZING pass used, not this item's own wrapper padding:
-    // `render_cache` is keyed by `(chart_id, width, height)` alone — no
-    // padding component (`chart/rendering.py::_render_chart_item_inner`'s
-    // `cache_key`) — so once the sizing-time render is cached (always true
-    // for a Vega chart under `render_first=True`, by construction: the
-    // final box height IS that render's own `actual_height`), a nested
-    // board's own `card_padding` override never reaches the spec — only
-    // the wrapper's own selection boxes (built fresh every render, from
-    // THIS call's own `padding`) see it. `chrome.root_card_padding`
-    // reproduces that cache-reuse exactly: the SAME value `layout_sizing.
-    // py::_vertical_inset`'s sizing closure captured once at the root.
-    // SVG families are never cached this way (`if not is_svg_family and
-    // cache_key in render_cache`), so they always use the wrapper's own.
+    // A Vega-family chart's own INK renders at whatever padding the render-first SIZING pass used,
+    // not this item's own wrapper padding: `render_cache` is keyed by `(chart_id, width, height)`
+    // alone — no padding component — so once the sizing-time render is cached (always true for a
+    // Vega chart under `render_first=True`, by construction: the final box height IS that render's
+    // own `actual_height`), a nested board's own `card_padding` override never reaches the spec —
+    // only the wrapper's own selection boxes (built fresh every render, from THIS call's own
+    // `padding`) see it. `chrome.root_card_padding` reproduces that cache-reuse exactly: the SAME
+    // value the sizing pass captured once at the root. SVG families are never cached this way, so
+    // they always use the wrapper's own.
     let spec_padding = if is_svg_family(chart_type) {
         padding
     } else {
@@ -2467,7 +2370,7 @@ fn render_chart_item(
     };
 
     // A pie's mode is the size stage's, decided once in the scope's card box
-    // (production's `pie_box` reads the owning board's style) and read here; it
+    // (`pie_box` reads the owning board's style) and read here; it
     // is drawn in the root's padding, a difference the starve warning reports.
     // A pie the size stage could not decide paints its error card below, and
     // is never decided again.
@@ -2500,28 +2403,22 @@ fn render_chart_item(
         height: slot_h,
         background: Some(chart_bg.to_string()),
         fonts_dir: payload.fonts_dir.clone(),
-        // kpi/table read this to grow their own card-fill rect back out
-        // over the padding their render box was shrunk by (`common::
-        // card_box`, production's `inset` param — `render_svg_family(...,
-        // inset=padding if chart_type in SVG_LAYOUT_PADDED_TYPES else
-        // None)`, `vega_lite.py:114`); spark_bar is also `is_svg_family`
-        // but reads no `inset` on either side (`session.py` passes none to
-        // `render_spark_bar_svg`, and `spark_bar.rs` never reads `payload.
-        // padding`) — it has no card-fill rect to grow. A Vega family
-        // reads this field to bake the SAME padding into its own spec.
+        // kpi/table read this to grow their own card-fill rect back out over the padding their
+        // render box was shrunk by (`common::card_box`'s `inset` param); spark_bar is also
+        // `is_svg_family` but reads no `inset` on either side (`spark_bar.rs` never reads `payload.
+        // padding`) — it has no card-fill rect to grow. A Vega family reads this field to bake the
+        // SAME padding into its own spec.
         padding: Some(spec_padding),
         board_style: Some(payload.board_style.clone()),
         language: None,
         datasets,
         schema,
         geometries: matches!(chart_type, "geoshape" | "point_map").then(|| payload.geometries.clone()),
-        // The real paint: `slot_h` is the already-decided box height, not
-        // a static estimate to grow from — see `Payload::measuring`. The
-        // ONE exception is a cols-row chart `sizing::calculate_cols_boxes`
-        // force-realigned away from its own pristine natural: production
-        // gives that a FRESH render at the row height (a `render_cache`
-        // miss, `_align_cols_heights`), so the probe-wrap law must fire on
-        // it again, the same as the sizing probe's own first render.
+        // The real paint: `slot_h` is the already-decided box height, not a static estimate to grow
+        // from — see `Payload::measuring`. The ONE exception is a cols-row chart
+        // `sizing::calculate_cols_boxes` force-realigned away from its own pristine natural:
+        // the engine gives that a FRESH render at the row height (a `render_cache` miss), so the
+        // probe-wrap law must fire on it again, the same as the sizing probe's own first render.
         variables: payload.variable_values.clone(),
         variable_options: Default::default(),
         filter_variables: Default::default(),
@@ -2537,11 +2434,10 @@ fn render_chart_item(
         placement: next_placement(payload, chart_id),
         slot_width: None,
     };
-    // Production keeps a chart's sizing-time render while its box still holds
-    // that height (a support_table chart is also corrected against an
-    // overshoot, `_correct_support_table_height`). The render cache is keyed
-    // by title shift too, so a shifted chart renders fresh. Non-aspect-ratio
-    // types size by their own law and are not reused.
+    // The engine keeps a chart's sizing-time render while its box still holds that height (a
+    // support_table chart is also corrected against an overshoot). The render cache is keyed by
+    // title shift too, so a shifted chart renders fresh. Non-aspect-ratio types size by their own
+    // law and are not reused.
     let chart_type = chart_json.get("chart_type").and_then(Value::as_str).ok_or("chart missing chart_type")?;
     let natural_payload = if !fresh_render.contains(chart_id)
         && item.title_shift == crate::TitleShift::default()
@@ -2610,7 +2506,7 @@ fn render_chart_item(
                 _ => crate::title_shift::tier_font(root_title_fonts(payload)?, item_box.width)?,
             };
             let title = failed_title_text(title, chart_id)?;
-            // A pie with no sized mode is outside the band (`_title_band_targets`).
+            // A pie with no sized mode is outside the band.
             let banded = if chart_type == "pie" && pie_mode.is_none() {
                 None
             } else {
@@ -2705,11 +2601,9 @@ fn render_chart_item(
     })
 }
 
-/// `layouts.py::_bg_rect(available_width, <accumulated height>, background)`,
-/// gated by each layout arm's `if background:` (layouts.py:143/214/287) — an
-/// empty `background` renders no rect at all, not a rect with empty fill.
-/// Dims are bare Python float interpolation (`float_repr`), never
-/// `format_svg_numeric`.
+/// The layout's background rect (`available_width` by the accumulated height) — an empty
+/// `background` renders no rect at all, not a rect with empty fill. Dims are bare float
+/// interpolation (`float_repr`), never `num_full`.
 fn layout_bg_rect(width: f64, height: f64, fill: &str) -> String {
     if fill.is_empty() {
         return String::new();
@@ -2722,13 +2616,10 @@ fn layout_bg_rect(width: f64, height: f64, fill: &str) -> String {
     )
 }
 
-/// `layouts.py`'s own per-item fallback, identical across all three layout
-/// arms (`render_rows_layout:118-119`/`render_cols_layout`/`render_grid_
-/// layout`): `item.width if item.width > 0 else available_width` (likewise
-/// height) — a degenerate ZERO-height/width box (a nested board with no
-/// title/text/layout content — see `docs/laws-board.md`'s "Nested boards"
-/// section) falls back to the LAYOUT's own available dims, never renders
-/// at a literal 0×0 slot.
+/// The per-item fallback, identical across all three layout arms: `item.width` if positive, else
+/// `available_width` (likewise height) — a degenerate ZERO-height/width box (a nested board with no
+/// title/text/layout content — see `docs/laws-board.md`'s "Nested boards" section) falls back to
+/// the LAYOUT's own available dims, never renders at a literal 0×0 slot.
 fn item_slot_box(item_box: &ItemBox, available_width: f64, available_height: f64) -> ItemBox {
     ItemBox {
         x: item_box.x,
@@ -2746,11 +2637,10 @@ fn item_slot_box(item_box: &ItemBox, available_width: f64, available_height: f64
     }
 }
 
-/// `layouts.py::render_rows_layout`: chart-only items, stacked vertically
-/// with `gap + card_gap` between each. Returns (svg, actual_total_height).
-/// An empty `items` (a text-only board with nothing in `rows:`) short-
-/// circuits before the bg-rect line ever runs (`layouts.py:108`) — no
-/// background rect draws even with a non-empty `style.background`.
+/// Chart-only items, stacked vertically with `gap + card_gap` between each. Returns (svg,
+/// actual_total_height). An empty `items` (a text-only board with nothing in `rows:`) short-
+/// circuits before the bg-rect line ever runs — no background rect draws even with a non-empty
+/// `style.background`.
 fn render_rows(
     layout: &LayoutDoc,
     boxes: &[ItemBox],
@@ -2790,10 +2680,9 @@ fn render_rows(
     Ok((format!("{bg}\n{rendered}"), actual_total_height))
 }
 
-/// `layouts.py::render_cols_layout`: chart-only items at their own
-/// computed `x`, all starting at `y=0` — inter-column gaps are already
-/// baked into each item's `x` by `sizing::calculate_cols_boxes`, nothing to
-/// add here. Returns (svg, max_actual_item_height).
+/// Chart-only items at their own computed `x`, all starting at `y=0` — inter-column gaps are
+/// already baked into each item's `x` by `sizing::calculate_cols_boxes`, nothing to add here.
+/// Returns (svg, max_actual_item_height).
 fn render_cols(
     layout: &LayoutDoc,
     boxes: &[ItemBox],
@@ -2831,8 +2720,7 @@ fn render_cols(
     Ok((format!("{bg}\n{rendered}"), max_height))
 }
 
-/// `layouts.py::render_grid_layout`: chart-only items at their own computed
-/// pixel `(x, y)`. Returns (svg, max_actual_bottom_edge).
+/// Chart-only items at their own computed pixel `(x, y)`. Returns (svg, max_actual_bottom_edge).
 fn render_grid(
     layout: &LayoutDoc,
     boxes: &[ItemBox],
@@ -2875,12 +2763,10 @@ fn render_grid(
     Ok((format!("{bg}\n{rendered}"), max_bottom_edge))
 }
 
-/// `layouts.py::render_tabs_layout`: renders ONLY the active tab's own
-/// content (every OTHER tab's box is uniform but never rendered — see
-/// `sizing::calculate_tabs_boxes`'s own doc), plus the tab bar (one rect +
-/// label per tab, the inactive ones wrapped in a toggle link). `boxes` is
-/// `layout.items.len()` copies of the SAME uniform box `calculate_tabs_
-/// boxes` assigned; only `boxes[active_index]` is ever read.
+/// Renders ONLY the active tab's own content (every OTHER tab's box is uniform but never rendered —
+/// see `sizing::calculate_tabs_boxes`'s own doc), plus the tab bar (one rect + label per tab, the
+/// inactive ones wrapped in a toggle link). `boxes` is `layout.items.len()` copies of the SAME
+/// uniform box `calculate_tabs_boxes` assigned; only `boxes[active_index]` is ever read.
 fn render_tabs_layout(
     layout: &LayoutDoc,
     boxes: &[ItemBox],
@@ -2906,7 +2792,7 @@ fn render_tabs_layout(
     let (content_x, content_y) = (pane.x, pane.y);
     let active_box = &boxes[active_index];
 
-    // `card_gap=0.0`/`gap=0.0` — production's own call site (`render_tabs_
+    // `card_gap=0.0`/`gap=0.0` — the call site (`render_tabs_
     // layout`'s own `render_layout_item` call) forces both explicitly,
     // never `chrome`'s own values.
     let tab_chrome = RenderChrome {
@@ -3042,7 +2928,7 @@ fn render_tabs_layout(
         }
     }
 
-    // `sizing.py::tabs_layout_height`: the pane below its offset, and never
+    // `tabs_layout_height`: the pane below its offset, and never
     // shorter than a left rail.
     let actual_height = (content_y + actual_item_height).max(pane.min_height);
     let stroke = tabs.border_width;
@@ -3140,13 +3026,10 @@ fn render_tabs_layout(
     ))
 }
 
-/// `boards.py::_footer_attribution_svg`, ported: separate right-anchored
-/// `<text>` runs for the (optional) suffix, the brand phrase — set one
-/// weight heavier, wrapped in the footer link when set — and the (optional)
-/// prefix, rather than a single `<text>` with `<tspan>` children (rasterizers
-/// disagree about mixed content — see the Python docstring this ports).
-/// Returns (svg, total_width) — width lets a footer-right timestamp clear
-/// the whole run.
+/// Separate right-anchored `<text>` runs for the (optional) suffix, the brand phrase — set one
+/// weight heavier, wrapped in the footer link when set — and the (optional) prefix, rather than a
+/// single `<text>` with `<tspan>` children (rasterizers disagree about mixed content). Returns
+/// (svg, total_width) — width lets a footer-right timestamp clear the whole run.
 fn footer_attribution_svg(
     footer: &FooterDoc,
     font_family: &str,
@@ -3247,7 +3130,7 @@ fn layout_inputs<'a>(
         .collect())
 }
 
-/// `sizing.py::active_layout_items`' `visible` half: a hidden item reaches no
+/// `active_layout_items`' `visible` half: a hidden item reaches no
 /// sizing pass. A tabs layout picks its pane by index, so it keeps every item.
 fn sized_indices(
     layout: &LayoutDoc,
@@ -3262,13 +3145,11 @@ fn sized_indices(
     Ok(sized)
 }
 
-/// `render/sizing.py::calculate_layout_items`'s box-assignment dispatch
-/// (`_apply_layout_dimensions`), shared by the root pass and every nested
-/// board's own layout. `available_height` is the caller's real value for
-/// "cols" and "tabs" (each arm's own doc has the citation for why the real
-/// number matters there), and for "grid", which fills it in a nested board. The
-/// second element of the return tuple is the chart ids this layout's cols row
-/// re-renders.
+/// `calculate_layout_items`'s box-assignment dispatch, shared by the root pass and every nested
+/// board's own layout. `available_height` is the caller's real value for "cols" and "tabs" (each
+/// arm's own doc has the citation for why the real number matters there), and for "grid", which
+/// fills it in a nested board. The second element of the return tuple is the chart ids this
+/// layout's cols row re-renders.
 fn boxes_for_layout(
     layout: &LayoutDoc,
     inputs: &[LayoutItemInput],
@@ -3296,10 +3177,10 @@ fn sized_item_boxes(
     match layout.kind.as_str() {
         "rows" => calculate_rows_boxes(inputs, content_width, available_height, ctx)
             .map(|b| (b, HashSet::new())),
-        // `_calculate_cols_dimensions`'s own `row_height = min(max_content_
+        // calculate cols dimensions's own `row_height = min(max_content_
         // height, available_height)` (unless a specified/authored item
         // height already dominates) DOES read the real `available_height`
-        // in production — an authored `height:` on the wrapping `rows:`/
+        // in the engine — an authored `height:` on the wrapping `rows:`/
         // nested-board item caps a cols row's height the same way it caps
         // a rows item's own. `f64::INFINITY` was fine everywhere no
         // authored ceiling reached this deep — wrong the instant one does
@@ -3312,13 +3193,13 @@ fn sized_item_boxes(
             calculate_grid_boxes(inputs, columns, content_width, available_height, ctx)
                 .map(|b| (b, HashSet::new()))
         }
-        // `_calculate_tabs_dimensions`'s own `tab_available = available_
+        // calculate tabs dimensions's own `tab_available = available_
         // height - tab_bar_height` then `min(ch, tab_available)`
-        // (layout_sizing.py) is NOT a no-op the way an earlier version of
+        // is NOT a no-op the way an earlier version of
         // this file argued: `available_height` here is itself
         // `nested_board.layout.height` minus a chain of padding/margin/
         // title-text-variables subtractions
-        // (`_calculate_nested_board_layout`'s `layout_available_height`,
+        // (calculate nested board layout's `layout_available_height`,
         // or the board's own `container_height` at the root) — a DIFFERENT
         // float already computed via its own addition/subtraction chain,
         // not the bit-identical output of THIS item's own measure call.
@@ -3343,17 +3224,15 @@ fn sized_item_boxes(
     }
 }
 
-/// `payload.fonts_dir` unwrapped — a real directory string on every real
-/// harness run (`board_sweep.py::_board_payload` always sets it); `None`
-/// only on a hand-built test fixture with no visible variables to measure
-/// (every other test fixture in this crate ships `fonts_dir: null` too,
-/// same reason `SizingCtx.fonts_dir` stays `Option`), where this value is
-/// never actually read.
+/// `payload.fonts_dir` unwrapped — a real directory string on every real harness run; `None` only
+/// on a hand-built test fixture with no visible variables to measure (every other test fixture in
+/// this crate ships `fonts_dir: null` too, same reason `SizingCtx.fonts_dir` stays `Option`), where
+/// this value is never actually read.
 fn fonts_dir_str(payload: &BoardPayload) -> &str {
     payload.fonts_dir.as_deref().unwrap_or("")
 }
 
-/// A nested board's content width at item width `width` (`_calculate_nested_board_layout`).
+/// A nested board's content width at item width `width`.
 fn nested_content_width(nested: &BoardDoc, width: f64) -> f64 {
     let board_margin_horizontal = nested.style.margin.map(|m| m.horizontal()).unwrap_or(0.0);
     width - effective_padding(&nested.style).horizontal() - board_margin_horizontal
@@ -3364,7 +3243,7 @@ fn nested_child_gap(nested: &BoardDoc) -> f64 {
     nested.style.gap.unwrap_or(0.0)
 }
 
-/// `render/sizing.py::nested_board_sizing_context`. Returns `(content_width,
+/// `nested_board_sizing_context`. Returns `(content_width,
 /// non_layout_height, child_gap)`.
 fn nested_board_sizing_context(
     nested: &BoardDoc,
@@ -3508,8 +3387,8 @@ fn nested_board_sizing_context(
     Ok((content_width, non_layout_height, child_gap))
 }
 
-/// `render/sizing.py::get_item_content_height`'s board branch, ported — a
-/// pure query (never mutates), mirroring production's own STATIC
+/// `get_item_content_height`'s board branch — a
+/// pure query (never mutates), mirroring the STATIC
 /// measurement of "how tall would this nested board be at this candidate
 /// width", called once per candidate width by the CONTAINER's own box-
 /// assignment pass (`sizing::item_height`'s board dispatch, via `SizingCtx.
@@ -3540,8 +3419,8 @@ fn nested_board_total_height(
         let takes_spare_fn =
             |b: &Value, alone: bool| board_takes_spare_height(b, alone, payload);
         // `SizingCtx.card_padding` is the ROOT's own, not this nested
-        // board's `card_pad` — `layout_sizing.py::_make_data_aware_height_
-        // provider`'s render-first Vega vertical-inset closure is built
+        // board's `card_pad` — make data aware height provider's render-first
+        // Vega vertical-inset closure is built
         // ONCE over the root's `card_padding` and reused unchanged for
         // every chart in the tree (see `RenderChrome::root_card_padding`'s
         // own doc for the full citation).
@@ -3565,22 +3444,22 @@ fn nested_board_total_height(
             board_takes_spare_height: &takes_spare_fn,
             board_holds_only_content_sized_charts: &board_holds_only_content_sized_charts,
         };
-        // A pure NATURAL (unconstrained) measurement — `_align_board_
-        // charts`'s own overrides never apply here, matching production's
+        // A pure NATURAL (unconstrained) measurement — the board-alignment pass's
+        // own overrides never apply here, matching
         // `get_item_content_height`'s board branch, which never runs
         // alignment either (that happens later, in a SEPARATE tree walk
         // over the already-resolved board). `available_height: INFINITY`
-        // for "tabs" matches `_measure_tabs_layout_height`, which has no
-        // `available_height` parameter at all — production's own MEASURE
+        // for "tabs" matches measure tabs layout height, which has no
+        // `available_height` parameter at all — the MEASURE
         // side never clamps.
         nested_height += if nested.layout.kind == "rows" {
             // `calculate_layout_height`'s "rows" arm derives the total from
             // ALREADY-ASSIGNED boxes (`boxes.last().y + boxes.last().
             // height`) — correct in VALUE but a different float grouping
-            // than production's own measure function (`_measure_rows_
-            // layout_height`'s own doc has the full citation). Call the
+            // than the rows-height measure function
+            // (its own doc has the full citation). Call the
             // true measure function directly here so a nested board's own
-            // reported height matches production's bits, not the assign
+            // reported height matches the recorded bits, not the assign
             // pass's differently-grouped equivalent.
             sizing::measure_rows_layout_height(&inputs, content_width, &ctx)?
         } else if nested.layout.kind == "cols" {
@@ -3621,7 +3500,7 @@ pub fn nested_board_item_boxes(
     }
     let (content_width, non_layout_height, child_gap) =
         nested_board_sizing_context(&nested, width, card_gap, payload)?;
-    // `_calculate_nested_board_layout`'s own `layout_available_height`. The caller
+    // calculate nested board layout's own `layout_available_height`. The caller
     // already took a details item's chrome off `available_height`.
     let ep = effective_padding(&nested.style);
     let margin = nested.style.margin.unwrap_or_default();
@@ -3702,7 +3581,7 @@ pub fn nested_board_item_boxes(
 
 /// A hidden item's subtree (`active_layout_items` never returns it) and a
 /// COLLAPSED details item's: the shapes, alongside an inactive tab's,
-/// `_calculate_nested_board_layout` never recurses
+/// calculate nested board layout never recurses
 /// into: `is_item_collapsed_summary(item, variable_values)` short-circuits
 /// its very first line (`if is_item_collapsed_summary(...) or not item.
 /// board: return`), before `nested_board.layout.width`/`content_width`/
@@ -3722,7 +3601,7 @@ fn item_subtree_untouched(item: &ItemDoc, payload: &BoardPayload) -> Result<bool
 
 /// `Some(active_index)` when `layout.kind == "tabs"`, else `None` — the
 /// active-tab gate `active_layout_items`'s own tabs branch applies before
-/// `_calculate_nested_board_layout` ever recurses into an item's own
+/// calculate nested board layout ever recurses into an item's own
 /// children (see `zeroed_nested_item_boxes`'s doc for why every OTHER
 /// item's subtree stays untouched).
 fn active_tab_index(layout: &LayoutDoc, payload: &BoardPayload) -> Result<Option<usize>, String> {
@@ -3738,22 +3617,14 @@ fn active_tab_index(layout: &LayoutDoc, payload: &BoardPayload) -> Result<Option
     .map(Some)
 }
 
-/// Every entry of `nested_json`'s own `layout.items`, zeroed at every
-/// level — the shape `render/sizing.py::calculate_layout_items`'s own
-/// `active_layout_items(layout, variable_values)` leaves an INACTIVE tab
-/// item's whole subtree at: `_calculate_nested_board_layout` is called
-/// only for the tab `active_layout_items` returns (`for item in active_
-/// layout_items(layout, active_variable_values): _calculate_nested_board_
-/// layout(item, ...)`, `calculate_layout_items`), so a tab that is not the
-/// active one — and everything nested inside it, at any depth — never has
-/// its own `x`/`y`/`width`/`height` assigned by ANY sizing pass and stays
-/// at `ResolvedLayoutItem`'s own pre-sizing construction value (0.0 on
-/// every field). `board_sweep.py`'s own `_oracle_layout_boxes` recurses
-/// into `item.board.layout.items` unconditionally on `item.board is not
-/// None` (no tabs-awareness of its own), so the oracle for an inactive
-/// tab's whole subtree reads back these same untouched zeros — this
-/// function reproduces that shape structurally rather than computing real
-/// (and therefore wrong) boxes for a branch production never sized.
+/// Every entry of `nested_json`'s own `layout.items`, zeroed at every level — an INACTIVE tab
+/// item's whole subtree: only the active tab's nested board is ever laid out, so a tab that is not
+/// the active one — and everything nested inside it, at any depth — never has its own
+/// `x`/`y`/`width`/`height` assigned by ANY sizing pass and stays at `ResolvedLayoutItem`'s
+/// pre-sizing construction value (0.0 on every field). The nested box report recurses
+/// unconditionally, so it reads back these same untouched zeros — this function reproduces that
+/// shape structurally rather than computing real (and therefore wrong) boxes for a branch that is
+/// never sized.
 fn zeroed_nested_item_boxes(nested_json: &Value) -> Result<Vec<Value>, String> {
     let nested: BoardDoc = Deserialize::deserialize(nested_json)
         .map_err(|e| format!("nested board payload deserialize: {e}"))?;
@@ -3769,7 +3640,7 @@ fn zeroed_nested_item_boxes(nested_json: &Value) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-/// `sizing.py::_takes_spare_height`'s board branch, bound as
+/// takes spare height's board branch, bound as
 /// `SizingCtx.board_takes_spare_height`.
 fn board_takes_spare_height(
     nested_json: &Value,
@@ -3790,7 +3661,7 @@ fn board_takes_spare_height(
     Ok(false)
 }
 
-/// `sizing.py::_holds_only_content_sized_charts`' board branch.
+/// holds only content sized charts' board branch.
 fn board_holds_only_content_sized_charts(nested_json: &Value) -> Result<bool, String> {
     let mut chart_types = Vec::new();
     collect_chart_types(nested_json, &mut chart_types)?;
@@ -3829,17 +3700,12 @@ fn item_takes_spare_height(
     Ok(sizing::chart_takes_spare_height(chart_type, item.authoring().chart_height, alone))
 }
 
-/// Compute every layout item's own box plus the board's own container
-/// dims, from the STATIC resolved board — the seam this module exists for.
-/// Returns `(boxes, container)` where `boxes[i]` corresponds to
-/// `layout.items[i]`. Called twice per board render (once here, once by
-/// `main.rs`'s sidecar writer so board_sweep.py can diff Rust's own numbers
-/// against production's SIZED board without this composer ever reading
-/// production's numbers back in) — cheap relative to the chart renders
-/// that follow, so the duplication buys a clean public seam rather than a
-/// shared-mutable-state one.
-/// Every root layout item's own box, the board's own container dims, and the
-/// chart ids its cols row re-renders.
+/// Compute every layout item's own box plus the board's own container dims, from the STATIC
+/// resolved board — the seam this module exists for. Returns `(boxes, container)` where `boxes[i]`
+/// corresponds to `layout.items[i]`. Called twice per board render (once here, once by `main.rs`'s
+/// sidecar writer) — cheap relative to the chart renders that follow, so the duplication buys a
+/// clean public seam rather than a shared-mutable-state one. Every root layout item's own box, the
+/// board's own container dims, and the chart ids its cols row re-renders.
 pub type SizedBoard = (Vec<ItemBox>, ContainerBox, HashSet<String>);
 
 pub fn size_board(payload: &BoardPayload, fonts: &FontBook) -> Result<SizedBoard, String> {
@@ -3886,7 +3752,7 @@ fn size_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<Sized
         board_takes_spare_height: &takes_spare_fn,
         board_holds_only_content_sized_charts: &board_holds_only_content_sized_charts,
     };
-    // `layout_sizing.py::calculate_data_aware_layout`'s `if board.title:`
+    // `calculate_data_aware_layout`'s `if board.title:`
     // branch: the board's own container height also carries its title, on
     // top of the layout-items-only height.
     let title_band = if board.title.is_empty() {
@@ -3898,12 +3764,12 @@ fn size_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<Sized
     };
     // `calculate_layout_height`'s "rows" arm derives the total from
     // ALREADY-ASSIGNED boxes — correct in VALUE but a different float
-    // grouping than production's own measure function
+    // grouping than the engine's own measure function
     // (`sizing::measure_rows_layout_height`'s own doc has the full
     // citation: `playground/time-unit-label-cadence-matrix`'s
     // container-height `box_diff`, oracle `5784.349999999999` vs the
     // derived value `5784.35`). Call the true measure function directly so
-    // the board's own reported container height matches production's bits.
+    // the board's own reported container height matches the recorded bits.
     let rows_height = if board.layout.kind == "rows" {
         Some(
             sizing::measure_rows_layout_height(&inputs, content_width, &ctx)?
@@ -3921,7 +3787,7 @@ fn size_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<Sized
     // the root if a board's own container height ever landed on that
     // boundary; no corpus board does yet, so it stays unfixed rather than
     // unfixable.
-    // Production resolves this against the container, which here is sized from the
+    // The engine resolves this against the container, which here is sized from the
     // same boxes, so the port has no number to resolve it with.
     if board.layout.kind == "grid"
         && inputs.iter().any(|input| {
@@ -3930,7 +3796,7 @@ fn size_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<Sized
     {
         return Err(diagnostic::refuse!("a percentage height on a root grid item is not supported"));
     }
-    // Production assigns a rows board against the container height it just
+    // The engine assigns a rows board against the container height it just
     // measured, whose plain running total can land a rounding step under the
     // compensated `sum()` of the same rows and scale them by that step.
     let available_height = rows_height.map_or(f64::INFINITY, |height| height + title_band);
@@ -3961,10 +3827,9 @@ fn size_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<Sized
     Ok((boxes, container, fresh_render))
 }
 
-/// `size_board`'s root `boxes`, as JSON, with a `"nested"` key attached to
-/// every `type: board` root item (its own inner boxes, recursively —
-/// `nested_board_item_boxes`) — the shape `main.rs`'s `.boxes.json`
-/// sidecar writes for `board_sweep.py`'s recursed oracle comparison.
+/// `size_board`'s root `boxes`, as JSON, with a `"nested"` key attached to every `type: board` root
+/// item (its own inner boxes, recursively — `nested_board_item_boxes`) — the shape `main.rs`'s
+/// `.boxes.json` sidecar writes.
 pub fn size_board_items_json(
     payload: &BoardPayload,
     fonts: &FontBook,
@@ -4024,12 +3889,10 @@ fn size_board_items_json_in_scope(
     Ok(out)
 }
 
-/// `render/sizing.py::get_title_height`, called at the same
-/// `content_width - 2*card_padding` measure width `calculate_data_aware_
-/// layout` uses. `board.title_style`/`title_fonts` are `None` only when
-/// `board_sweep.py` built the payload for a titleless board — a title-bearing
-/// board reaching this point with no forwarded Style/FontSlots is a harness
-/// bug, not a board shape to tolerate.
+/// `get_title_height`, called at the same `content_width - 2*card_padding` measure width
+/// `calculate_data_aware_layout` uses. `board.title_style`/`title_fonts` are `None` only for a
+/// titleless board — a title-bearing board reaching this point with no forwarded Style/FontSlots is
+/// a caller bug, not a board shape to tolerate.
 fn board_title_height(
     payload: &BoardPayload,
     board: &BoardDoc,
@@ -4068,19 +3931,15 @@ fn py_max_zero(x: f64) -> String {
     }
 }
 
-/// `boards.py::_build_board_content_items`'s `header_piece` closure, ported
-/// as a free function (Rust closures can't easily borrow `content_x`/
-/// `header_start`/etc. the way the Python nested closure does, so those
-/// become explicit parameters) — restricted to the `header_authored_attrs`
-/// branch: `render_nested_board`'s own call into `_build_board_content_
-/// items` never passes `title_authored_attrs`/`text_authored_attrs` (both
-/// always ""), so `header_piece`'s OTHER two branches (a per-piece
-/// `_tagged_authoring_block`, and the bare-translate fallback when neither
-/// attrs set) are unreachable from this composer and not ported.
-/// `header_authored_attrs` empty (a nested board item with no `source_path`
-/// — a foreach expansion or an imported subtree) falls back to a bare
-/// absolute translate, matching `header_piece`'s own `if not own_attrs:`
-/// arm (`own_attrs` is always "" on this call path — see above).
+/// The nested header piece as a free function (Rust closures can't easily borrow `content_x`/
+/// `header_start`/etc., so those are explicit parameters) — restricted to the
+/// `header_authored_attrs` branch: `render_nested_board` never passes
+/// `title_authored_attrs`/`text_authored_attrs` (both always ""), so the OTHER two branches (a
+/// per-piece tagged authoring block, and the bare-translate fallback when neither attrs set) are
+/// unreachable from this composer and not implemented. `header_authored_attrs` empty (a nested
+/// board item with no `source_path` — a foreach expansion or an imported subtree) falls back to a
+/// bare absolute translate, matching the bare-translate arm (`own_attrs` is always "" on this call
+/// path — see above).
 fn header_piece(
     svg: &str,
     at_x: f64,
@@ -4111,10 +3970,9 @@ fn header_piece(
     )
 }
 
-/// `render/boards.py::render_nested_board`, ported. Returns the nested
-/// board's own SVG fragment plus its actual rendered height — the
-/// `RenderedItem` a container's layout arm accumulates against, exactly
-/// like a chart item's own wrapped SVG.
+/// Renders a nested board. Returns the nested board's own SVG fragment plus its actual rendered
+/// height — the `RenderedItem` a container's layout arm accumulates against, exactly like a chart
+/// item's own wrapped SVG.
 #[allow(clippy::too_many_arguments)]
 fn render_nested_board(
     nested_json: &Value,
@@ -4257,11 +4115,9 @@ fn render_nested_board(
             .ok_or("nested board has text but payload carries no prose_plan")?;
         let allow_raw_html = nested.html_policy == "trusted-raw";
         let resolved_md = prose::resolve_markdown_jinja(&nested.text, &variable_values)?;
-        // `boards.py::_render_text_svg` returns `(svg, height)` — its OWN
-        // real-render height, not `get_markdown_text_height`'s SIZING
-        // estimate (never called on this path in production; the two
-        // genuinely diverge for whitespace-only text, where mdsvg's measure
-        // pass short-circuits to 0 but a real render still emits a
+        // A text block's height is its OWN real-render height, not `get_markdown_text_height`'s
+        // SIZING estimate (never called on this path; the two genuinely diverge for whitespace-only
+        // text, where mdsvg's measure pass short-circuits to 0 but a real render still emits a
         // nonzero-height paragraph block).
         prose::render_prose_svg(
             &resolved_md,
@@ -4277,7 +4133,7 @@ fn render_nested_board(
         )?
     };
 
-    // `boards.py`'s own standalone-band gate.
+    // The standalone-band gate.
     let (nested_band_width, nested_band_align) = crate::variables::standalone_variables_band(
         &nested.title,
         content_width,
@@ -4315,20 +4171,14 @@ fn render_nested_board(
         (String::new(), 0.0)
     };
 
-    // `details_chrome_height` is not subtracted here: the parent's own
-    // `render_layout_item` already refuses a details item before this
-    // function is ever reached, so it is always 0 on this rung's shapes.
-    // `layout_available_height` mirrors `_calculate_nested_board_layout`'s
-    // own `layout_available_height` — becomes `nested_board.layout.
-    // content_height`, the SAME value production's `_render_layout` reads
-    // as its own `available_height` and every `layouts.py` render arm
-    // falls back to for a degenerate (0-height) item (`item.height if
-    // item.height > 0 else available_height` — see `item_slot_box` below).
-    // Threaded into `boxes_for_layout`'s "rows"/"cols"/"tabs" arms below,
-    // where the real number matters (`boxes_for_layout`'s own doc has the
-    // full citation). `grid`'s own arm still passes `f64::INFINITY`
-    // unconditionally (root's own pre-existing narrowing, reused unchanged
-    // for nested — no evidenced gap forced it yet).
+    // `details_chrome_height` is not subtracted here: the parent's own `render_layout_item` already
+    // refuses a details item before this function is ever reached, so it is always 0 on this rung's
+    // shapes. `layout_available_height` becomes `nested_board.layout. content_height`, the value
+    // every layout arm falls back to for a degenerate (0-height) item (see `item_slot_box` below).
+    // Threaded into `boxes_for_layout`'s "rows"/"cols"/"tabs" arms below, where the real number
+    // matters (`boxes_for_layout`'s own doc has the full citation). `grid`'s own arm still passes
+    // `f64::INFINITY` unconditionally (root's own pre-existing narrowing, reused unchanged for
+    // nested — no evidenced gap forced it yet).
     let layout_available_height =
         (available_height - ep.vertical() - margin.vertical() - non_layout_height).max(0.0);
 
@@ -4426,18 +4276,14 @@ fn render_nested_board(
         }
     };
 
-    // `_build_board_content_items`, restricted to this rung's reachable
-    // shape: title and/or text and/or the inline band, always one combined
-    // `header` handle when `source_path` is non-empty and at least one of
-    // title/inline-band/text is present (`own_attrs` — `title_authored_
-    // attrs`/`text_authored_attrs` — is always "" on this call path, so the
-    // per-piece `_tagged_authoring_block` arm of `header_piece` is
-    // unreachable, see `header_piece`'s own doc). Variables is a SEPARATE
-    // item, never folded into the combined header handle.
-    // `_build_board_content_items` (`boards.py:643-647`, `:730`, `:737`): the
-    // row's shift moves the title down `title_dy` and everything after it
-    // `body_dy`. An inline title/variables band sizes itself and is never
-    // given a shift (`board_title_metrics`).
+    // Restricted to this rung's reachable shape: title and/or text and/or the inline band, always
+    // one combined `header` handle when `source_path` is non-empty and at least one of
+    // title/inline-band/text is present (`own_attrs` — `title_authored_attrs`/`text_authored_attrs`
+    // — is always "" on this call path, so the per-piece tagged authoring block arm of
+    // `header_piece` is unreachable, see `header_piece`'s own doc). Variables is a SEPARATE item,
+    // never folded into the combined header handle. build board content items: the row's shift
+    // moves the title down `title_dy` and everything after it `body_dy`. An inline title/variables
+    // band sizes itself and is never given a shift (`board_title_metrics`).
     let shifted_title_height = if title_svg.is_empty() { title_height } else { title_height + title_shift.body_dy };
     // Text opening with a heading is its row's title: it moves onto the row's
     // shared baseline as a title would, and the card is as much taller.
@@ -4551,7 +4397,7 @@ fn render_nested_board(
         items.extend(header_pieces);
     }
 
-    // `_build_board_content_items`'s own standalone variables item: never
+    // build board content items's own standalone variables item: never
     // folded into the combined header handle (no `data-authored-path` on
     // it), placed at the running `y` the header/text pieces left off at.
     if !nested_variables_svg.is_empty() {
@@ -4661,16 +4507,13 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         .ok_or("board card_gap missing (nested board?)")?;
 
     let (boxes, container, fresh_render) = size_board(payload, fonts)?;
-    // `layout_sizing.py::calculate_data_aware_layout`: the row title shifts are assigned
+    // `calculate_data_aware_layout`: the row title shifts are assigned
     // from the sized boxes, after the sizing renders (which carry none) and before the final one.
     let sized_items = size_board_items_json(payload, fonts, &boxes)?;
     row_shifts::assign(&mut board, payload, fonts, &sized_items)?;
 
-    // Layout bg rect and per-chart card bg both paint `style.background`
-    // (`_render_layout`'s literal parameter, `boards.py:1123`) — the same
-    // field `_rust_payload` hands the per-chart sweep
-    // (`the retired per-chart sweep`). There is no longer a second,
-    // independently-authorable page-canvas source.
+    // Layout bg rect and per-chart card bg both paint `style.background`. There is no longer a
+    // second, independently-authorable page-canvas source.
     let chrome = RenderChrome {
         bg: &board.style.background,
         layout_bg: &board.style.background,
@@ -4682,10 +4525,9 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         tabs_style: tabs_chrome_from_style(&board.style),
         card_style: card_chrome_from_style(&board.style),
     };
-    // `boards.py::render_board_svg`'s own `layout_content_height = height -
-    // (2 * page_padding)` — `height = board.height`, the SIZED total
-    // (`container.height` here); `layout_content_width = board.layout.
-    // content_width` (no padding subtraction, already an inner dim).
+    // `layout_content_height = height - (2 * page_padding)` — `height = board.height`, the SIZED
+    // total (`container.height` here); `layout_content_width = board.layout. content_width` (no
+    // padding subtraction, already an inner dim).
     let root_layout_available_height = container.height - 2.0 * page_padding;
     let (layout_svg, actual_layout_height) = match board.layout.kind.as_str() {
         "rows" => render_rows(
@@ -4729,7 +4571,7 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         other => return Err(format!("board layout not modeled: {other}")),
     };
 
-    // `prose_width`/`title_text_width`: boards.py:990-993.
+    // `prose_width`/`title_text_width`.
     let effective_gap = board.layout.gap + card_gap;
     let layout_content_width = container.content_width;
     let title_text_width = (layout_content_width - 2.0 * card_padding).max(0.0);
@@ -4833,7 +4675,7 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         )?;
         (svg, height, Some(line_box))
     };
-    // `boards.py::render_board_svg`'s own text branch (`_render_text_svg`).
+    // The board's own text branch.
     let (text_svg, text_height) = if board.text.is_empty() {
         (String::new(), 0.0)
     } else {
@@ -4851,8 +4693,8 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
             .ok_or("board has text but payload carries no prose_plan")?;
         let allow_raw_html = board.html_policy == "trusted-raw";
         let resolved_md = prose::resolve_markdown_jinja(&board.text, &payload.variable_values)?;
-        // `boards.py::_render_text_svg` returns `(svg, height)` — its OWN
-        // real-render height (see `render_nested_board`'s identical note).
+        // A text block's height is its OWN real-render height (see `render_nested_board`'s
+        // identical note).
         prose::render_prose_svg(
             &resolved_md,
             prose_width,
@@ -4867,8 +4709,8 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         )?
     };
 
-    // `boards.py`'s own gate: visible variables, a truthy raw request-level
-    // `variables` dict, and no inline band already claiming them.
+    // The gate: visible variables, a truthy raw request-level `variables` dict, and no inline band
+    // already claiming them.
     let (band_width, band_align) = crate::variables::standalone_variables_band(
         &board.title,
         layout_content_width,
@@ -4957,11 +4799,9 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         header_has_piece = true;
     }
     if !text_svg.is_empty() {
-        // `boards.py::_build_board_content_items`'s `_render_text_svg` branch
-        // strips the `<svg>` wrapper before re-tagging (unlike the title,
-        // which keeps its own nested `<svg>` — see `title.rs`'s module doc);
-        // an empty inner body (after stripping) contributes height but no
-        // element, matching production's own `if md:` guard.
+        // The text branch strips the `<svg>` wrapper before re-tagging (unlike the title, which
+        // keeps its own nested `<svg>` — see `title.rs`'s module doc); an empty inner body (after
+        // stripping) contributes height but no element.
         let inner = extract_svg_inner_content(&text_svg)?;
         if !inner.is_empty() {
             let top_inset = if header_has_piece {
@@ -5031,10 +4871,9 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         .as_deref()
         .ok_or("timestamp.font.family must be resolved")?;
 
-    // `boards.py::_render_board_svg`'s `footer_wrap_step`: an authored width wins
-    // over the footer row's floor, so a timestamp and credit that cannot share
-    // the row wrap — the credit keeps the last line, the timestamp takes the
-    // line above it, right-aligned.
+    // An authored width wins over the footer row's floor, so a timestamp and credit that cannot
+    // share the row wrap — the credit keeps the last line, the timestamp takes the line above it,
+    // right-aligned.
     let mut footer_wrap_step = 0.0_f64;
     if footer.visible
         && board.style.timestamp.visible
@@ -5071,11 +4910,9 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         total_height += footer.y_offset + footer_font_size + rule_gap + footer_wrap_step;
     }
 
-    // Root background rect gates on the harness's OWN `background` param
-    // (None when the resolved style is literally "transparent" —
-    // `boards.py:1184-1185`), unlike the layout rects above, which always
-    // draw from `resolved_style.background` directly regardless of that
-    // override.
+    // Root background rect gates on the caller's OWN `background` param (None when the resolved
+    // style is literally "transparent"), unlike the layout rects above, which always draw from
+    // `resolved_style.background` directly regardless of that override.
     let bg_rect = match &payload.background {
         Some(fill) => format!(
             r#"<rect x="0" y="0" width="{}" height="{}" fill="{}"/>"#,
@@ -5119,7 +4956,7 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
             ));
         }
         footer_parts.push(attribution);
-        // boards.py:1247 — `"\n".join(footer_parts)`, not a bare concat.
+        // `"\n".join(footer_parts)`, not a bare concat.
         footer_element = footer_parts.join("\n");
     }
 
@@ -5161,17 +4998,16 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         );
     }
 
-    // boards.py:960-964: the page title is the board's own (Jinja-resolved,
-    // no case transform) when authored, else the literal "dbt Charts".
+    // The page title is the board's own (Jinja-resolved, no case transform) when authored, else the
+    // literal "dbt Charts".
     let page_title = if board.title.is_empty() {
         "dbt Charts".to_string()
     } else {
         title::resolve_jinja(&board.title, &payload.variable_values)?
     };
 
-    // `boards.py::_build_board_content_items`'s `if layout_content: items.
-    // append(...)` — the wrapper `<g>` is only emitted when `_render_layout`
-    // returned something, matching `render_nested_board`'s own gate above.
+    // The wrapper `<g>` is only emitted when the layout rendered something, matching
+    // `render_nested_board`'s own gate above.
     let layout_group = if layout_svg.is_empty() {
         String::new()
     } else {
@@ -5183,14 +5019,12 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
         )
     };
 
-    // `boards.py:1340-1349`: `painted_markup = "".join(content_items) +
-    // font_family + chrome_families` — content_items is title/text/variables/
-    // inline-header (`header` here) plus the layout body (`layout_group`),
-    // NEVER the background rect, the URL font-face roster, or the footer/
-    // timestamp markup itself; those two contribute their font family only
-    // while they are visible. This is the face-selection SCAN input
-    // `--embed-fonts` needs — distinct from `svg` below, which is what gets
-    // the URL roster substring replaced.
+    // `painted_markup = "".join(content_items) + font_family + chrome_families` — content_items is
+    // title/text/variables/ inline-header (`header` here) plus the layout body (`layout_group`),
+    // NEVER the background rect, the URL font-face roster, or the footer/ timestamp markup itself;
+    // those two contribute their font family only while they are visible. This is the
+    // face-selection SCAN input `--embed-fonts` needs — distinct from `svg` below, which is what
+    // gets the URL roster substring replaced.
     let chrome_families: String = [
         (footer.visible, footer_family),
         (timestamp.visible, timestamp_family),
@@ -5201,10 +5035,9 @@ fn render_board_in_scope(payload: &BoardPayload, fonts: &FontBook) -> Result<(St
     .collect();
     let painted_markup = format!("{header}{layout_group}{font_family}{chrome_families}");
 
-    // boards.py:1289-1297: `<defs>\n{grid_defs}\n{svg_styles}\n</defs>` — this
-    // composer never has a grid pattern, so `grid_defs` is always "", leaving
-    // a blank line before `{svg_styles}`. Likewise `{margin_lines}` (also
-    // always "" here) leaves a blank line between the layout `<g>` and the
+    // `<defs>\n{grid_defs}\n{svg_styles}\n</defs>` — this composer never has a grid pattern, so
+    // `grid_defs` is always "", leaving a blank line before `{svg_styles}`. Likewise
+    // `{margin_lines}` (also always "" here) leaves a blank line between the layout `<g>` and the
     // timestamp element.
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb_w} {vb_h}" width="{w}" height="{h}" preserveAspectRatio="xMinYMin meet" style="display: block;" data-rendered-at="{rendered_at}" data-dbt-page-title="{page_title_attr}"{hover_attributes} data-dbt-page-background="{background_attr}" aria-label="{page_title_attr}">
@@ -5350,11 +5183,10 @@ mod tests {
 
     #[test]
     fn a_composed_callout_strips_its_own_root_svg() {
-        // Review round 2 HIGH-R2-A: `is_svg_family` (the translate-wrap
-        // inset decision) is false for callout, so the old code took the
-        // else branch verbatim and never stripped callout's own root
-        // `<svg>` — production strips it regardless of the inset decision
-        // (`rendering.py:618-624`'s `is_internal_svg`, a separate check).
+        // Review round 2 HIGH-R2-A: `is_svg_family` (the translate-wrap inset decision) is false
+        // for callout, so the old code took the else branch verbatim and never stripped callout's
+        // own root `<svg>` — the root `<svg>` is stripped regardless of the inset decision
+        // (`is_internal_svg`, a separate check).
         let chart_json = json!({"id": "status"});
         let callout_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" class="dbt-chart-callout" width="320.0" height="66.4" viewBox="0 0 320.0 66.4"><rect fill="#e6f4ea"/></svg>"##;
         let padding = Padding { left: 16.0, right: 16.0, top: 16.0, bottom: 16.0 };
@@ -5367,8 +5199,7 @@ mod tests {
 
     #[test]
     fn the_wrapper_stamps_chart_type_and_the_charts_own_canvas() {
-        // `rendering.py::_wrap_rendered_chart_svg`: every wrapper names its
-        // chart type; the composited canvas rides along for hover emphasis
+        // Every wrapper names its chart type; the composited canvas rides along for hover emphasis
         // except on KPI and callout, whose `ChartIdentity.canvas` is None.
         let table_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="90" viewBox="0 0 200 90"><text>t</text></svg>"#;
         let padding = Padding { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 };
@@ -5425,8 +5256,7 @@ mod tests {
 
     #[test]
     fn a_bordered_card_is_clipped_to_its_radius_and_stroked_last() {
-        // `rendering.py::_wrap_rendered_chart_svg`: `round_clipped` wraps the
-        // card when the radius is above zero, `border_rect` follows it.
+        // `round_clipped` wraps the card when the radius is above zero, `border_rect` follows it.
         let wrapped = wrap_card(&bar(), "bar", &card(border_2px(), json!(null)));
         let (_, body) = wrapped.split_once('>').unwrap();
         assert!(body.starts_with(CLIP), "{body}");
@@ -5493,8 +5323,8 @@ mod tests {
 
     #[test]
     fn kpi_and_table_cards_take_their_own_border_not_the_board_default() {
-        // `rendering.py::_card_border`: kpi, table, geoshape and point_map
-        // read `chart.style.<type>.border`; every other type, the board's.
+        // Kpi, table, geoshape and point_map read `chart.style.<type>.border`; every other type,
+        // the board's.
         let boardwide = card(border_2px(), json!(null));
         for chart_type in ["kpi", "table"] {
             let own = json!({"id": "c", "canvas": "#fff",
@@ -5550,11 +5380,9 @@ mod tests {
 
     #[test]
     fn the_wrapper_names_itself_a_chart_group_and_describes_a_subtitled_chart() {
-        // `rendering.py::_wrap_rendered_chart_svg`: `role="group"` and
-        // `aria-roledescription="chart"` sit between `data-chart-height` and
-        // `aria-label`; a non-empty subtitle becomes a leading `<desc>`
-        // (escaped like `escape_attr`); a `null` one (callout, KPI) or an
-        // empty one emits none.
+        // `role="group"` and `aria-roledescription="chart"` sit between `data-chart-height` and
+        // `aria-label`; a non-empty subtitle becomes a leading `<desc>` (escaped like
+        // `xml_escape_attr`); a `null` one (callout, KPI) or an empty one emits none.
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="90" viewBox="0 0 200 90"><text>t</text></svg>"#;
         let padding = Padding { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 };
         let wrap = |chart: serde_json::Value, chart_type: &str| {
@@ -5579,14 +5407,11 @@ mod tests {
 
     #[test]
     fn callout_ink_never_carries_padding() {
-        // `chart/rendering.py:585-602`: a callout's card renders full-bleed
-        // at 0,0, so its own box's ink already fills the outer box — unlike
-        // every painting-mark family this else-branch also serves, whose
-        // Vega spec bakes the padding into its own render. A regression
-        // back to the old blanket `true` default makes the selection box's
-        // `dbt-box-inner` rect disagree with a real callout's own ink,
-        // which `playground/callout-tones` caught via board_sweep.py's
-        // `chrome_bytes` structural contract.
+        // A callout's card renders full-bleed at 0,0, so its own box's ink already fills the outer
+        // box — unlike every painting-mark family this else-branch also serves, whose Vega spec
+        // bakes the padding into its own render. A regression back to the old blanket `true`
+        // default makes the selection box's `dbt-box-inner` rect disagree with a real callout's own
+        // ink, which `playground/callout-tones` caught via the `chrome_bytes` structural contract.
         assert!(!ink_carries_padding("callout", None));
     }
 
@@ -5614,7 +5439,7 @@ mod tests {
     fn translate_group_skips_the_wrapper_only_when_theres_nothing_to_carry() {
         // Regression: `render_nested_board`'s own bg/border/items group used
         // to hand-roll `<g transform="translate(...)">` unconditionally, so
-        // a margin-free nested board grew an extra bare `<g>` production's
+        // a margin-free nested board grew an extra bare `<g>` the engine's
         // `translate_group` no-ops away — a `chrome_bytes` byte diff with a
         // perfect pixel match (ladder/variables/07-nested-board-variables).
         assert_eq!(translate_group("0", "0", "<rect/>", ""), "<rect/>");
@@ -5632,7 +5457,7 @@ mod tests {
     fn magnitude_colored_reads_the_charts_own_resolved_color_channel() {
         // Regression: `wrap_chart_svg` never emitted `data-dbt-magnitude-
         // colored`, a `chrome_bytes`-only hover-emphasis hint
-        // `_is_magnitude_colored` computes from `resolved_channels.color`
+        // is magnitude colored computes from `resolved_channels.color`
         // (charts/more-types_0's heatmap, 0% pixel diff, chrome_bytes DIFF).
         let no_color = serde_json::json!({"resolved_channels": {}});
         assert!(!is_magnitude_colored(&no_color));
@@ -5764,7 +5589,7 @@ mod error_card_tests {
         assert!(!wrapped.contains("<desc>"));
         assert!(wrapped.contains(r#"data-authored-path="charts/x.yml""#));
         // Zero ink inset: the outer/inner selection boxes are identical, not
-        // shrunk by any padding (production's `_ZERO_PADDING` on its own
+        // shrunk by any padding (the zero padding on its own
         // `is_error_fallback` path).
         assert!(wrapped.contains(r#"class="dbt-box-inner" x="0" y="0" width="200" height="200""#));
     }
@@ -5899,11 +5724,9 @@ mod nested_box_sidecar_tests {
         serde_json::from_value(envelope).expect("board payload deserializes")
     }
 
-    /// A root `cols:` row — a direct KPI beside a nested board holding its
-    /// own single KPI — with `size_board_items_json`'s `"nested"` key
-    /// reporting the nested item's OWN box, recursively (HIGH 1's box
-    /// oracle recursion, `board_sweep.py::_oracle_layout_boxes`'s Rust
-    /// counterpart).
+    /// A root `cols:` row — a direct KPI beside a nested board holding its own single KPI — with
+    /// `size_board_items_json`'s `"nested"` key reporting the nested item's OWN box, recursively
+    /// (HIGH 1's box oracle recursion).
     #[test]
     fn nested_board_item_reports_its_own_inner_box_under_a_nested_key() {
         let nested_board = minimal_board_json(serde_json::json!([
@@ -5935,9 +5758,9 @@ mod nested_box_sidecar_tests {
         );
     }
 
-    /// `boards.py`'s footer wrap, ported: a board whose authored width cannot hold
-    /// the timestamp beside the credit puts the credit on the last line and the
-    /// timestamp, right-aligned, one line step above it; a row that fits is untouched.
+    /// Footer wrap: a board whose authored width cannot hold the timestamp beside the credit puts
+    /// the credit on the last line and the timestamp, right-aligned, one line step above it; a row
+    /// that fits is untouched.
     #[test]
     fn a_footer_too_wide_for_the_width_wraps_the_timestamp_above_the_credit() {
         let fonts = real_fonts();
@@ -5978,12 +5801,10 @@ mod nested_box_sidecar_tests {
         FontBook::load_dir(&dir).expect("real fonts load")
     }
 
-    /// `charts/extensibility_1`'s own `slope` chart, verbatim (the
-    /// `resolved`/`rows` pair `board_sweep.py` captured, minus the
-    /// duplicate `resolved.query` block) — a `Shape::RailConcat` chart
-    /// whose wide (probe) and narrow (final) title/subtitle wraps
-    /// disagree by one line at its own natural 376px width (`docs/laws-
-    /// board.md`'s "extensibility_1 row-height gap" section).
+    /// `charts/extensibility_1`'s own `slope` chart, verbatim (the captured `resolved`/`rows` pair,
+    /// minus the duplicate `resolved.query` block) — a `Shape::RailConcat` chart whose wide (probe)
+    /// and narrow (final) title/subtitle wraps disagree by one line at its own natural 376px width
+    /// (`docs/laws- board.md`'s "extensibility_1 row-height gap" section).
     const SLOPE_RESOLVED_JSON: &str =
         include_str!("../../fixtures/rail_concat/slope_resolved.json");
     const SLOPE_ROWS_JSON: &str = include_str!("../../fixtures/rail_concat/slope_rows.json");
@@ -6313,8 +6134,8 @@ mod nested_box_sidecar_tests {
     }
 
     /// A rail-concat chart aligned past its own natural in a cols row paints at
-    /// the row height: `_fix_slot_heights_in_tree` already rendered it at its
-    /// slot, so `_align_cols_heights` has nothing left to re-render and the
+    /// the row height: fix slot heights in tree already rendered it at its
+    /// slot, so align cols heights has nothing left to re-render and the
     /// probe-wrap law never fires on it. `calculate_cols_boxes`' `fresh_render`
     /// reads that slot natural, not the probe's.
     #[test]

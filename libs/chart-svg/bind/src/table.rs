@@ -1,6 +1,6 @@
 //! A table's data: each cell of a flat table of text, boolean, numeric, date and datetime columns, and the header each
 //! column heads with: a text column's humanized header, cased by the header font. `chart-renderer/src/families/table/bind.rs` (`visible_columns`,
-//! `build_cell_data`) and `compile/resolve/chart/_table.py` decide the same facts; what this slice
+//! `build_cell_data`) decide the same facts; what this slice
 //! does not model is refused by name.
 
 use board_model::board::Board;
@@ -97,7 +97,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     if let Err(mismatch) = source.dataset.schema.check_rows(&source.dataset.rows) {
         return Ok(Err(chart_failure(id, mismatch.into_diagnostic())));
     }
-    // `_resolve_table` reads `style.columns` from the chart's own `style:` alone, never a board or family tier's. A table no chart
+    // The table resolve reads `style.columns` from the chart's own `style:` alone, never a board or family tier's. A table no chart
     // authors (a pie's attached one) has columns of its own making.
     // A flattened table's columns are its own making, whatever authors it.
     let columns = match (source.authored, source.chart) {
@@ -143,7 +143,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     };
     let declared_model = source.query.and_then(|query| declared_query(board, query).map(|model| (query.name().as_str(), model)));
     let row_role = chart.and_then(|chart| chart.row_role.as_deref());
-    // `_resolve_conditional` raises a column rule's errors first, then `_resolve_row_conditional` reads `is_pivot` off the
+    // The conditional resolve raises a column rule's errors first, then the row-conditional resolve reads `is_pivot` off the
     // authored `columns`: both at resolve, before any render error.
     let pivoted = !pivot_fields(chart).1.is_empty();
     check_named_fonts(id, &style.columns, &style.column_defaults, &style.row.conditional, &placed.style.fonts)?;
@@ -170,7 +170,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     } else {
         style
     };
-    // `_bake_scale_stops` carves a named scale palette at resolve, before any render-time check, to the stops that hold the table's
+    // The scale-stops bake carves a named scale palette at resolve, before any render-time check, to the stops that hold the table's
     // cell text on the chart's canvas (`canvas_tone`: its own background, else the card fill, over the board).
     let named_scale = style.columns.values().filter_map(|column| column.scale.as_ref()).flat_map(|scale| [&scale.background, &scale.color]).flatten().any(|target| matches!(target.palette, ColumnPalette::Name(_)));
     let text_color = named_scale.then(|| table_ink(style, &placed.style.fonts)).transpose()?;
@@ -219,14 +219,14 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         Some(pivot) => (pivot.rows.as_slice(), &pivot.types),
         None => (dataset.rows.as_slice(), &dataset.schema),
     };
-    // `_materialize_table_columns`: a column the author never mentioned is hidden when its name starts with `_` and
+    // A column the author never mentioned is hidden when its name starts with `_` and
     // `hide_underscore_columns` is on; one with an entry shows unless the entry says `visible: false`.
     let authored = &style.columns;
     let first = rows.first();
-    // `_style_input_columns`: a column a style key reads per row is paint, hidden unless an entry of its own shows it.
+    // A column a style key reads per row is paint, hidden unless an entry of its own shows it.
     let inputs = style_input_columns(authored.values(), &style.column_defaults, dataset.rows.first());
     // A pivot's drawn columns are its wide ones; each takes the entry its own key (or its measure) names.
-    // `_materialize_table_columns` keys: the query's columns but the row role and a pivot's measures, which the leaves stand for.
+    // The column materialization keys: the query's columns but the row role and a pivot's measures, which the leaves stand for.
     let materialized = |key: &str| pivot.as_ref().is_none_or(|wide| dataset.rows.first().is_some_and(|row| row.contains_key(key)) && Some(key) != row_role && !wide.values.iter().any(|value| value == key));
     let wide_columns = pivot.as_ref().map(|wide| leaf_columns(&style.columns, wide, &materialized, &|key: &str| dataset.rows.first().is_some_and(|row| row.contains_key(key))));
     let authored = wide_columns.as_ref().map_or(&style.columns, |(columns, _)| columns);
@@ -243,7 +243,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     } else {
         None
     };
-    // A row rule production rejects is its `ValueError`, reported on this chart, rows or none.
+    // A row rule the engine rejects is its `ValueError`, reported on this chart, rows or none.
     match table_conditional::check(&raw_style.row.conditional, first, &shown, transposed) {
         Err(error) if error.code == codes::ERR_INTERNAL.id => return Ok(Err(raised(id, error))),
         checked => checked?,
@@ -260,22 +260,18 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         body_family,
         header_family,
     };
-    // `_materialize_table_columns`: with no row to name its columns, only an authored `style.columns` entry gives the table
+    // With no row to name its columns, only an authored `style.columns` entry gives the table
     // columns, and those draw their header band over the empty body.
     let no_rows = first.is_none();
     let no_columns = serde_json::Map::new();
     let first = match first {
         Some(first) => first,
         None if style.columns.is_empty() => {
-            // table/bind.rs:`bind`: a table with row numbers binds its rows, an empty pivot aside, and a row-number column alone is no column.
-            if style.row_numbers.visible && !pivoted {
-                return Err(Diagnostic::refused("table: no visible columns"));
-            }
             return Ok(Ok(Family::Table(Table { columns: Vec::new(), empty: Some(Empty { filters: run.empty_filters_line(placed.public_id) }), header_spans: Vec::new(), links: None, page: 1, page_runtime: run.env.page_runtime, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None })));
         }
         None => &no_columns,
     };
-    // `check_visible_addressable` over the resolved columns: the query's (the ones `_materialize_table_columns` auto-hid too) and
+    // `check_visible_addressable` over the resolved columns: the query's (the ones the column materialization auto-hid too) and
     // the authored extras. A hidden one a pivot neither draws nor fans, and no style reads, must name something it does.
     if let Some((_, addressed)) = &wide_columns {
         let addressable: std::collections::BTreeSet<&str> = first.keys().map(String::as_str).chain(addressed.iter().copied()).filter(|name| Some(*name) != row_role).collect();
@@ -320,7 +316,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         Some((name, model)) => declared_column_formats(name, model, &result_columns)?.into_iter().map(|(column, format)| (column, AuthoredFormat::named(format.as_str()))).collect(),
         None => IndexMap::new(),
     };
-    // `fill_table_column_defaults`/`_with_resolved_scale_stops`: the table's default format is the weakest tier every column takes.
+    // `fill_table_column_defaults` and the resolved scale stops: the table's default format is the weakest tier every column takes.
     let defaults_format = style.column_defaults.format.as_ref().map(authored_format);
     let seed = crate::single_series_ink(placed.style)?;
     // `text_format::lower`: a text-named column's blank cells are null in the rows every later step reads.
@@ -364,7 +360,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     // The numeric columns, baked together once every column is read: a column's magnitude and precision
     // depend on its siblings' (`number_columns`). A hidden one is baked beside them and drawn nowhere.
     let mut pending: Vec<PendingNumbers<'_>> = Vec::new();
-    // `_materialize_table_columns` keeps an authored entry beyond the query's columns, so one for the role column draws it last.
+    // The column materialization keeps an authored entry beyond the query's columns, so one for the role column draws it last.
     let names: Vec<&String> = if no_rows {
         authored.keys().collect()
     } else {
@@ -413,7 +409,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         // A transposed swatch prints its color as text, as any flattened cell does.
         let swatch = config.is_some_and(|c| c.swatch == Some(true)) && !transposed;
         let list = config.is_some_and(|c| c.list == Some(true));
-        // `_render_swatch_cell` checks the cell as it paints it, whatever the column's type; a swatch cell never reaches a spark.
+        // The swatch cell checks the cell as it paints it, whatever the column's type; a swatch cell never reaches a spark.
         if swatch {
             flaws = rows.iter().enumerate().map(|(row, cells)| {
                 let value = cells.get(name).unwrap_or(&Value::Null);
@@ -431,7 +427,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         };
         let declared_format = declared.get(name.as_str()).or(measure_format);
         let at = format!("charts.{id}.style.columns.{name}.format");
-        // `_materialize_table_columns`: the host's foreign-key drill fills a link the column leaves unset (an authored empty one is
+        // The host's foreign-key drill fills a link the column leaves unset (an authored empty one is
         // set), and a pivot's leaf columns take none.
         let own_link = match config.and_then(|c| c.link.as_ref()) {
             Some(spec) if is_blank(spec) => None,
@@ -445,12 +441,12 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         // `is_numeric_cell`: a column that authors a format (any tier) paints its text and its null dash in the numeral face. A text
         // name is no format: `text_format::lower` drops it.
         let formatted = text_format.is_none() && !swatch && (own_format.is_some() || declared_format.is_some() || column_defaults.is_some());
-        // `_bake_scale_stops` bakes exact digits onto a text column whose numeric strings would print mixed units under the default
+        // The scale-stops bake bakes exact digits onto a text column whose numeric strings would print mixed units under the default
         // `number`: a format of its own, which paints the column's cells and null dash in the numeral face.
         let formatted = formatted
             || (matches!(kind, ColumnType::String)
                 && numeric_text_mixes_units(rows, name, formats)?);
-        // `_text_link_field`: a number under a text name is an error whichever link wins, and a `url` value must be
+        // A number under a text name is an error whichever link wins, and a `url` value must be
         // absolute only when it will link.
         if let Some((format, numeric)) = text_format {
             // Its cells cannot print under the text name, so no table is bound to hug.
@@ -469,7 +465,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             }
         }
         // `check_table_link_colors`, a render-time check after this column's resolve-time ones, reads every column, hidden ones
-        // too: a column whose resolved `link` is set (its own, or the one a text format implies, `_text_link_field`) writes its font
+        // too: a column whose resolved `link` is set (its own, or the one a text format implies, the text-link check) writes its font
         // color into a CSS declaration on the anchor, so that color must parse as one CSS color, which a column ID does not.
         if let (true, Some(ink)) = (own_link.is_some() || (text_format.is_some() && !filter), font_ink.as_deref()) {
             if let Err(error) = css_color(ink) {
@@ -477,7 +473,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             }
         }
         if hidden {
-            // `_bake_scale_stops` bakes every materialized column through `coerce_numeric_cell`: a number (the
+            // The scale-stops bake bakes every materialized column through `coerce_numeric_cell`: a number (the
             // wire decodes a `Decimal` to one) or a numeric string votes. A boolean, temporal, bytes, list or struct cell coerces to
             // no number, so those columns vote nowhere.
             let numbers = match kind {
@@ -539,7 +535,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
                     .collect::<Result<Vec<_>, _>>()?;
                 // A boolean prints `str(value)` in the body face whatever the column's format.
                 let cells = in_numeral_face(cells, rows, name, kind, formatted);
-                // `_bake_scale_stops` coerces its numeric strings (Python's `coerce_numeric_cell` reads text), so they vote in
+                // The scale-stops bake coerces its numeric strings (Python's `coerce_numeric_cell` reads text), so they vote in
                 // the siblings' bake under the column's own format tiers, as a hidden text column's do.
                 if matches!(kind, ColumnType::String) {
                     let numbers: Vec<_> = rows.iter().map(|row| coerced_number(row.get(name))).collect();
@@ -549,11 +545,11 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
                 }
                 cells
             }
-            // A spark over a list or a `json` column draws its marks; a cell it has no mark for prints as production's
+            // A spark over a list or a `json` column draws its marks; a cell it has no mark for prints as the engine's
             // cell text does (`format_table_cell_value`: a list is `[N items]`, a bytes cell its `str()` text, any other value its
             // compact JSON). A `list: true` column's arrays are drawn as lists below, over these cells.
             ColumnType::List(_) | ColumnType::Json | ColumnType::Bytes | ColumnType::Struct(_) => {
-                // Production lays a column out as numeric from its cells alone (`is_numeric`, no declared-kind filter): it
+                // The engine lays a column out as numeric from its cells alone (`is_numeric`, no declared-kind filter): it
                 // centers its header and its `column` mark on the lane, and its values vote in the siblings' bake.
                 let holds_a_number = matches!(kind, ColumnType::Json) && rows.iter().any(|row| crate::rows::coerce_numeric_cell(row.get(name)).is_some());
                 let cells = rows.iter()
@@ -584,7 +580,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             ColumnType::Date | ColumnType::Datetime | ColumnType::DatetimeTz => {
                 let cells = rows.iter().map(|row| temporal_cell(name, row.get(name), kind, tiers, formats)).collect::<Result<Vec<_>, _>>()?;
                 if matches!(kind, ColumnType::Date) && cells.iter().any(|cell| matches!(cell, TableCell::Date(_))) {
-                    // `classify_date_column_align`: every cell of a `date` column is date-like, so it aligns right, and `is_date` makes it a
+                    // Every cell of a `date` column is date-like, so it aligns right, and `is_date` makes it a
                     // lane. Any other authored alignment leaves the lane unless the column's format makes a null a lane cell
                     // (`has_lane_cell`); the dates then paint as numeral-face text at that alignment.
                     let has_lane_cell = formatted && cells.iter().any(|cell| matches!(cell, TableCell::Null));
@@ -668,14 +664,14 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             link => link?,
         };
         let header_max_lines = config.and_then(|c| c.header_max_lines);
-        // Below an authored link and the filter link (`_text_link_field`), and a page like any link a column bakes.
+        // Below an authored link and the filter link, and a page like any link a column bakes.
         let implied = text_format.map(|(format, _)| format).filter(|_| own_link.is_none() && !filter).map(|format| table_text_format::link_template(format, name));
         drawn.push(Drawn { name: name.as_str(), swatch, own_link, filter, implied });
         let sort = sort_facts(rows, name, kind);
         columns.push(TableColumn { key: name.to_string(), header, cells, align, width, swatch, list, max_width, paint, scale, header_max_lines, header_link, sort: Some(sort), spark, glyphs, flaws: if flawed { flaws } else { Vec::new() }, format: named_format(config, declared.get(name.as_str()), defaults_format.as_ref(), rows, name) });
     }
     if columns.is_empty() {
-        return Err(Diagnostic::refused("table: no visible columns"));
+        return Err(diag::err_table_shape_invalid("no column is visible"));
     }
     let summary: Vec<bool> = roles.iter().map(|role| role.is_summary()).collect();
     let numbers: Vec<Vec<Option<&serde_json::Number>>> = pending.iter().map(|column| column.numbers.iter().map(Option::as_ref).collect()).collect();
@@ -701,7 +697,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             }
         }
     }
-    // Production binds the flattened two-column table from scratch, under its own spanners, links and pivot.
+    // The engine binds the flattened two-column table from scratch, under its own spanners, links and pivot.
     if transposed {
         return bind_flattened(id, placed, board, run, &source, &columns, labels);
     }
@@ -728,7 +724,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             filters: run.empty_filters_line(placed.public_id),
         }), header_spans, links, page, page_runtime: run.env.page_runtime, row_roles: roles,
         pins, truncation: dataset.truncation, column_order };
-    // A check only the draw raises (`slot::table_hug`) leaves the table bound: production hugs its slot before the card.
+    // A check only the draw raises (`slot::table_hug`) leaves the table bound: the engine hugs its slot before the card.
     Ok(match deferred {
         Some(failure) => Err(Failure { table: Some(Box::new(table)), ..failure }),
         None => Ok(Family::Table(table)),
@@ -835,7 +831,7 @@ pub fn list_lines(column: &str, kind: &ColumnType, rows: &[serde_json::Map<Strin
         .collect()
 }
 
-/// A resolve-time error production raises for this chart alone.
+/// A resolve-time error the engine raises for this chart alone.
 fn raised(id: &ChartId, diagnostic: Diagnostic) -> Failure {
     Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", json!(id.as_str())), table: None }
 }
@@ -844,7 +840,7 @@ fn chart_failure(id: &ChartId, diagnostic: Diagnostic) -> Failure {
     Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))).with_sink_param("chart_id", json!(id.as_str())), table: None }
 }
 
-/// The entry each wide column of a pivot reads (`_prepare_columns`): one named for its own key (a row dimension, or a
+/// The entry each wide column of a pivot reads: one named for its own key (a row dimension, or a
 /// leaf's innermost dimension value or measure), else on a leaf the single measure's, which fans out without its `label` or
 /// `header_link` or rules; a fanned leaf, or any leaf of a pivot with group levels, never takes a `width`. The second is
 /// the keys the entries address beyond the wide columns' own names.
@@ -875,7 +871,7 @@ fn leaf_columns<'a>(authored: &IndexMap<String, TableColumnConfig>, wide: &'a Pi
         }
         columns.insert(name.clone(), config);
     }
-    // `_addressed_via_expansion`: the measure a pivot fans onto its leaves is a name its table answers to, though no entry reads it
+    // The measure a pivot fans onto its leaves is a name its table answers to, though no entry reads it
     // (chart-renderer's `fanned_measures`): with no group levels the first measure when a leaf is no column, else per leaf its last part
     // when that is a column, or the single measure when it is neither a column nor a measure.
     let resolved = |key: &str| authored.contains_key(key) || queried(key);
@@ -910,7 +906,7 @@ fn pivot_fields(chart: Option<&TableChart>) -> (Vec<String>, Vec<String>, Option
 
 /// The wide rows a pivot table lays out, `None` for a flat table. A pivot reads the query's rows as long-form and
 /// binds the reshaped ones as it binds any query's; what it cannot yet style per leaf is refused.
-/// `text_format::lower`'s columns: each column that prints as text resolves its tiers, as `_bake_scale_stops` resolves each
+/// `text_format::lower`'s columns: each column that prints as text resolves its tiers, as the scale-stops bake resolves each
 /// column's, and the ones a text name (`email`, `url`) resolves to are returned with that name and whether a cell is a number.
 fn text_named_columns<'r>(
     rows: &'r [serde_json::Map<String, Value>],
@@ -932,7 +928,7 @@ fn text_named_columns<'r>(
             ColumnType::List(_) | ColumnType::Json => spark,
             _ => false,
         };
-        // A number column under a text name is `_text_link_field`'s kind error, not a number format.
+        // A number column under a text name is the text-link check's kind error, not a number format.
         let number_column = matches!(kind, ColumnType::Integer | ColumnType::Float | ColumnType::Decimal);
         if !(prints_text || number_column) || config.is_some_and(|c| c.swatch == Some(true)) {
             continue;
@@ -949,7 +945,7 @@ fn text_named_columns<'r>(
 
 #[allow(clippy::too_many_arguments)]
 fn bind_pivot(id: &ChartId, chart: Option<&TableChart>, placed: &Placed, board: &Board, run: &RunResult, dataset: &Dataset, long_rows: &[serde_json::Map<String, Value>], transposed: bool) -> Result<Result<Option<PivotResult>, Failure>, Diagnostic> {
-    // Production transposes first, so a pivot only ever sees the two-column rows (`bind_table` refuses it there).
+    // The engine transposes first, so a pivot only ever sees the two-column rows (`bind_table` refuses it there).
     if transposed {
         return Ok(Ok(None));
     }
@@ -998,7 +994,7 @@ fn header_spans(id: &ChartId, chart: Option<&TableChart>, pivot: Option<(&PivotR
     Ok(if level.is_empty() { Vec::new() } else { vec![level.into_iter().map(span).collect()] })
 }
 
-/// `_transpose_data_for_render`'s two input errors: a transposed table reads exactly one row, and a `visible: false`
+/// The transpose's two input errors: a transposed table reads exactly one row, and a `visible: false`
 /// entry (`hidden`, the authored names) must name one of its columns.
 pub fn check_transpose_input<'a>(hidden: impl IntoIterator<Item = &'a str>, rows: &[serde_json::Map<String, Value>]) -> Result<(), Diagnostic> {
     let [row] = rows else {
@@ -1012,7 +1008,7 @@ pub fn check_transpose_input<'a>(hidden: impl IntoIterator<Item = &'a str>, rows
     Err(diag::err_table_transpose_visible_unknown_column(json!(unaddressed), json!(available)))
 }
 
-/// The keys of a transposed table's two columns, and the facts production gives them (`_transpose_data_for_render`):
+/// The keys of a transposed table's two columns, and the facts they carry:
 /// the `Metric` column pins this percent of the table, the `Value` column aligns right.
 pub const METRIC_KEY: &str = "__metric__";
 pub const VALUE_KEY: &str = "__value__";
@@ -1031,7 +1027,7 @@ pub fn transposed_headers() -> Result<(String, String), Diagnostic> {
 }
 
 /// A transposed table, flattened: the one row's columns become `(label, value)` rows, each value as its source column prints it,
-/// and the two-column table of those rows under "Metric" and "Value" binds as any table does (`_transpose_data_for_render`), under
+/// and the two-column table of those rows under "Metric" and "Value" binds as any table does, under
 /// the chart's `column_defaults`, link and pivot.
 fn bind_flattened(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult, source: &Source<'_>, columns: &[TableColumn], labels: Vec<String>) -> Result<Result<Family, Failure>, Diagnostic> {
     let rows = transposed_rows(columns.iter().zip(labels).map(|(column, label)| (label, column.cells[0].text().into_owned())));
@@ -1095,7 +1091,7 @@ fn page_variable(value: &VariableValue) -> usize {
     page.map_or(1, |page| page.max(1) as usize)
 }
 
-/// A table's links as production draws them (`chart-renderer/src/families/table/layout.rs`, `paint_data_rows`): the
+/// A table's links (`chart-renderer/src/families/table/layout.rs`, `paint_data_rows`): the
 /// chart's `link:` (else the host's automatic one) expanded per row, and each non-swatch column's own `link:` per cell, a column's `link:` naming
 /// no template when it is empty. Each target is resolved in the host's link context and its scheme checked.
 fn bind_links(chart: Option<&TableChart>, public_id: &str, drawn: &[Drawn<'_>], (rows, roles): (&[serde_json::Map<String, Value>], &[RowRole]), first: &serde_json::Map<String, Value>, board: &Board, run: &RunResult) -> Result<Option<TableLinks>, Diagnostic> {
@@ -1161,7 +1157,7 @@ fn is_blank(spec: &LinkSpec) -> bool {
 /// is replaced by the row's value (`urlencode` is `quote_plus`), a template-free string is the href as written, a
 /// null placeholder drops the whole row's link, and an empty result is no link. A `{{ }}` that holds no
 /// `\w+` or `\w+ | \w+` stays literal text; another filter is `ERR-TABLE-LINK-FILTER-UNKNOWN`, and only for a
-/// non-null value, as production reads the cell before the filter.
+/// non-null value the cell before the filter.
 fn expand_link(template: &str, row: &serde_json::Map<String, Value>, columns: &serde_json::Map<String, Value>) -> Result<Option<String>, Diagnostic> {
     if columns.contains_key(template) {
         return Ok(row.get(template).filter(|value| !value.is_null()).map(py_str).filter(|text| !text.is_empty()));
@@ -1170,7 +1166,7 @@ fn expand_link(template: &str, row: &serde_json::Map<String, Value>, columns: &s
     while at < template.len() {
         if let Some((inner_len, column, filter)) = template[at..].strip_prefix("{{").and_then(|rest| Some((rest.find("}}")?, rest))).and_then(|(close, rest)| placeholder(&rest[..close]).map(|(column, filter)| (close, column, filter))) {
             has_template = true;
-            match row.get(column) {
+            match links::row_cell(row, column)? {
                 None | Some(Value::Null) => has_none = true,
                 Some(value) => match filter {
                     None => out.push_str(&py_str(value)),
@@ -1206,8 +1202,8 @@ fn placeholder(inner: &str) -> Option<(&str, Option<&str>)> {
     }
 }
 
-/// `_render_swatch_cell`'s `sanitize_color`: a color `sanitized_color` accepts, a hex one as written, else `None`, which
-/// production raises as `ERR-TABLE-SWATCH-NOT-COLOR`. The hex pattern's `$` (colors.py:25) also matches before one final
+/// The swatch cell's `sanitize_color`: a color `sanitized_color` accepts, a hex one as written, else `None`, which
+/// raises `ERR-TABLE-SWATCH-NOT-COLOR`. The hex pattern's `$` (`colors.py`) also matches before one final
 /// `\n`, which stays in the returned color; a keyword takes no newline.
 pub fn swatch_color(value: &Value) -> Option<String> {
     let text = value.as_str()?;
@@ -1216,7 +1212,7 @@ pub fn swatch_color(value: &Value) -> Option<String> {
 
 /// A cell as drawn (`chart-renderer/src/families/table/bind.rs`, `format_table_cell_value`): a null
 /// or empty value is the null dash, a boolean prints `True` or `False` (`str(value)`), and a plain
-/// string prints as is. Production paints a date-shaped string in the numeral face and a temporal
+/// string prints as is. The engine paints a date-shaped string in the numeral face and a temporal
 /// one through a date format. A date-shaped string no date format reads (`format_date_col`: US, short, quarter,
 /// year-month, year) prints as written, under a number format too (the caller paints it in the numeral face); an ISO date or
 /// timestamp prints through the column's time format.
@@ -1241,7 +1237,7 @@ fn format_fits(column_type: Option<TableColumnType>, format: &AuthoredFormat, fo
     table_column_type::spec_kind(&formats.alias_spec(name).unwrap_or_else(|| name.to_string())) == table_column_type::format_kind(column_type)
 }
 
-/// `classify_date_column_align` and `is_date_lane`: a column aligns right when the author says so, or says nothing and every
+/// A column aligns right when the author says so, or says nothing and every
 /// non-blank cell is date-shaped (`verdict`); it is then a date lane if some cell is date text (`has_date_like`) or a format
 /// makes a cell a lane cell (`has_lane_cell`).
 fn date_lane(align: Option<CellAlign>, verdict: bool, has_date_like: bool, has_lane_cell: bool) -> bool {
@@ -1278,7 +1274,7 @@ fn temporal_cell(name: &str, cell: Option<&Value>, kind: &ColumnType, tiers: Tie
     Ok(if matches!(kind, ColumnType::Date) { TableCell::Date(text) } else { TableCell::Text(text) })
 }
 
-/// A column's `width` or `max_width` through `ColumnWidth::parse`, whose error is production's.
+/// A column's `width` or `max_width` through `ColumnWidth::parse`, whose error is the engine's.
 fn column_width(width: &PixelWidth) -> Result<Option<ColumnWidth>, Diagnostic> {
     let text = match width {
         PixelWidth::Pixels(px) => return Ok(Some(ColumnWidth::Pixels(f64::from(*px)))),
@@ -1296,7 +1292,7 @@ struct ColumnBox<'a> {
     font: Option<&'a ColumnFontStyle>,
 }
 
-/// `fill_table_column_defaults` (`compile/models/style/authored/table.py`) for the keys the engine draws: a column's
+/// `fill_table_column_defaults` for the keys the engine draws: a column's
 /// own value beats `style.column_defaults`, which fills a key only when the column leaves it unset, a `font`
 /// as one whole object. `width` and `max_width` are one sizing slot: a column that claims either is never
 /// filled the other from the defaults.
@@ -1383,7 +1379,7 @@ fn font_ink(font: &ColumnFontStyle, fonts: &IndexMap<String, board_model::style:
     Ok(font.color.as_ref().map(|color| color.as_str().to_string()).or_else(|| named.and_then(|named| named.color.as_ref()).map(|color| color.as_str().to_string())).filter(|ink| !ink.is_empty()))
 }
 
-/// `effective_table_ink` (`_table.py`): the column defaults' font color, else the table's own, which a named scale palette must hold.
+/// `effective_table_ink`: the column defaults' font color, else the table's own, which a named scale palette must hold.
 fn table_ink(style: &TableChartStyle, fonts: &IndexMap<String, board_model::style::font::NamedFont>) -> Result<String, Diagnostic> {
     let defaults = style.column_defaults.font.as_ref().map(|font| font_ink(font, fonts)).transpose()?.flatten();
     Ok(sanitize_color(defaults.as_deref())?.unwrap_or_else(|| style.font.color.as_str().to_string()))
@@ -1399,8 +1395,8 @@ pub(crate) fn style_value(spec: &str, row: &serde_json::Map<String, Value>) -> O
     }
 }
 
-/// svg_utils.py:`css_color`: `color` must parse as exactly one CSS color (`colors.py:parse_css_color`), else
-/// `ERR-CSS-COLOR-INVALID-AT-RENDER` with Python's own detail.
+/// `color` must parse as exactly one CSS color (`color::parse_css_color`), else
+/// `ERR-CSS-COLOR-INVALID-AT-RENDER`.
 fn css_color(color: &str) -> Result<(), Diagnostic> {
     match color::parse_css_color(color) {
         Ok(_) => Ok(()),
@@ -1418,7 +1414,7 @@ fn style_specs<'a>(background: Option<&'a ColorOrColumn>, font: Option<&'a Colum
     [background.map(ColorOrColumn::as_str), font.and_then(|font| font.color.as_ref()).map(ColorOrColumn::as_str), weight]
 }
 
-/// `_style_input_columns` (`compile/resolve/chart/_table.py`): the query columns a `background`, `font.color` or
+/// The query columns a `background`, `font.color` or
 /// `font.weight` names in any authored entry or the defaults, whether or not any drawn column inherits it.
 fn style_input_columns<'a>(authored: impl Iterator<Item = &'a TableColumnConfig>, defaults: &'a TableColumnDefaultsConfig, first: Option<&serde_json::Map<String, Value>>) -> std::collections::BTreeSet<&'a str> {
     let Some(first) = first else { return std::collections::BTreeSet::new() };
@@ -1446,7 +1442,7 @@ impl<'a> StyleInputs<'a> {
     }
 
     /// `resolve_table_style_value` over `row`: each key that names a column takes the row's value, a null or empty
-    /// one paints nothing, and so does one that is no color or no CSS weight (production drops it unpainted).
+    /// one paints nothing, and so does one that is no color or no CSS weight (the engine drops it unpainted).
     fn paint(&self, base: &CellPaint, row: &serde_json::Map<String, Value>) -> Result<CellPaint, Diagnostic> {
         let value = |column: &str| style_value(column, row);
         let mut paint = base.clone();
@@ -1464,7 +1460,7 @@ impl<'a> StyleInputs<'a> {
     }
 }
 
-/// The color, weight, style and decoration a column's `font` paints (`column_font_lanes`), the keys production's cell reads, over those
+/// The color, weight, style and decoration a column's `font` paints (`column_font_lanes`), the keys the engine's cell reads, over those
 /// of the named font it extends (`rule_font`): its family, size, case and line height paint nothing. A color that is no color and a
 /// weight outside `VALID_FONT_WEIGHTS` paint nothing too.
 fn font_paint(font: &ColumnFontStyle, read: &StyleInputs<'_>, fonts: &IndexMap<String, board_model::style::font::NamedFont>) -> Result<CellPaint, Diagnostic> {
@@ -1498,7 +1494,7 @@ pub fn css_weight(weight: &FontWeightValue) -> String {
     }
 }
 
-/// `coerce_numeric_cell` (`core/utils.py`) as a JSON number: the cells production's bake reads of a text column.
+/// `coerce_numeric_cell` (`core/utils.py`) as a JSON number: the cells the engine's bake reads of a text column.
 /// A number keeps its own form (whole numbers infer `integer`), a numeric string reads as a float.
 fn coerced_number(cell: Option<&Value>) -> Option<serde_json::Number> {
     match cell {
@@ -1515,9 +1511,9 @@ fn number_of(cell: Option<&Value>) -> Result<Option<&serde_json::Number>, Diagno
     }
 }
 
-/// What a numeric input is for: `Painted` cells print, a vote only joins the bake (`_bake_scale_stops` reads a hidden
+/// What a numeric input is for: `Painted` cells print, a vote only joins the bake (the scale-stops bake reads a hidden
 /// or text column through `coerce_numeric_cell` but prints none of its cells as numbers), and a text vote differs
-/// from the other only in `prints_si`, which `_table.py` reads from the column's non-string cells.
+/// from the other only in `prints_si`, which is read from the column's non-string cells.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Painted,
@@ -1537,7 +1533,7 @@ pub struct NumberInput<'a> {
     pub pivot_leaf: bool,
 }
 
-/// What a column bakes before its cells are formatted (`_table.py:_bake_scale_stops`).
+/// What a column bakes before its cells are formatted.
 struct Baked {
     format: ResolvedFormat,
     scale: Option<ColumnScale>,
@@ -1551,23 +1547,23 @@ struct Baked {
 /// (`chart-renderer/src/families/table/bind.rs`, `format_numeric_col` and `format_magnitudes`), a null as the
 /// null dash. The one place a table number is formatted, with `tiers` naming each column's format.
 ///
-/// A warehouse types a column from its schema, so a numeric column can hold no value; production draws
+/// A warehouse types a column from its schema, so a numeric column can hold no value; the engine draws
 /// it as dashes under a format it resolved from no values, which is not modeled.
 ///
 /// An SI spec prints each value at its own magnitude, the word in the suffix lane; a money name takes its
 /// sub-unit sibling per value (`format_magnitudes`), never the slot-wide vote. A trimmed column is padded
-/// to its deepest cell. The numeric columns are baked together as `_table.py` bakes them (a text column of
+/// to its deepest cell. The numeric columns are baked together (a text column of
 /// numeric strings that would mix units is refused, `refuse_numeric_text`): an SI column whose values vote one magnitude prints them all in it, a column with no spec of its
 /// own whose cells would mix units prints exact digits, and a sibling that prints a unit forces the others
 /// onto one scale and one precision.
 ///
 /// A table column paints its prefix in a lane of its own and keeps the sign with the digits, so a format
-/// with `sign_placement` is `ERR-FORMAT-SIGN-PLACEMENT-TABLE-UNSUPPORTED` at its `at` (`_table.py`).
+/// with `sign_placement` is `ERR-FORMAT-SIGN-PLACEMENT-TABLE-UNSUPPORTED` at its `at`.
 pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols: SymbolMode, summary: &[bool], allow_shared_scale: bool) -> Result<Vec<Vec<TableCell>>, Diagnostic> {
     let mut resolved = Vec::with_capacity(inputs.len());
     let mut tiers = Vec::with_capacity(inputs.len());
     for input in inputs {
-        // `_table.py` infers each column's type default for every caller, a chart-attached table's included.
+        // Each column's type default is inferred for every caller, a chart-attached table's included.
         let input_tiers = Tiers { inferred: inferred_number_format(input.name, input.cells), ..input.tiers };
         let values = input.cells.iter().flatten().map(|n| as_double(n)).collect::<Result<Vec<_>, _>>()?;
         if values.is_empty() {
@@ -1598,7 +1594,7 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
             if input.role != Role::Painted {
                 return Ok(Vec::new());
             }
-            // compile/format.py:`column_symbol_mode`: the format's own `repeat` over the table's.
+            // `column_symbol_mode`: the format's own `repeat` over the table's.
             let symbols = match baked.format.repeat {
                 None if input.pivot_leaf => SymbolMode::All,
                 None => symbols,
@@ -1616,7 +1612,7 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
                     // `null_body_font`: a null paints in the numeral lane only when the column has a format, its inferred or default-baked exact digits included.
                     let Some(number) = cell else { return Ok(if *has_format || baked.exact { TableCell::TabularNull } else { TableCell::Null }) };
                     let value = as_double(number)?;
-                    // Production passes a printed sign through the digits, not into the prefix lane; `cell` quotes a percent-range refusal as the cell's own number, `25` and not `25.0`.
+                    // The engine passes a printed sign through the digits, not into the prefix lane; `cell` quotes a percent-range refusal as the cell's own number, `25` and not `25.0`.
                     let paint = |anchored: bool| format_kpi_parts(value, &baked.format.parts(), &PartsOptions { keep_affix_gaps: true, anchored, shared_scale: baked.scale.as_ref().map(ColumnScale::scaled), sub_unit_specs: Some(&sub_unit_specs), cell: Some(number), ..PartsOptions::default() });
                     let lanes = paint(symbols == SymbolMode::Anchors)?;
                     // table/bind.rs:`bind_numbers`' `measured`: width reads the cell unanchored, in the locale's own currency
@@ -1699,7 +1695,7 @@ fn iso_day(value: &Value) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
-/// `_table.py:_with_resolved_scale_stops`: every column baked once, then again with the unit its siblings
+/// Every column baked once, then again with the unit its siblings
 /// force and the precision they share.
 fn bake_columns(tiers: &[Tiers<'_>], resolved: &[(Vec<f64>, ResolvedFormat, bool)], texts: &[bool], formats: Formats<'_>, allow_shared_scale: bool, locale: &NumberLocale) -> Result<Vec<Baked>, Diagnostic> {
     let bake = |force_one_unit: bool, floors: &BTreeMap<i32, usize>| -> Result<Vec<Baked>, Diagnostic> {
@@ -1745,7 +1741,7 @@ fn bake_columns(tiers: &[Tiers<'_>], resolved: &[(Vec<f64>, ResolvedFormat, bool
     Ok(baked)
 }
 
-/// `_table.py:_bake_scale_stops`, one column: its shared magnitude, the exact digits that replace a default
+/// The scale-stops bake, one column: its shared magnitude, the exact digits that replace a default
 /// SI spec whose cells would mix units, and the precision its decimals are padded to.
 #[allow(clippy::too_many_arguments)]
 fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_format: bool, formats: Formats<'_>, allow_shared_scale: bool, force_one_unit: bool, floors: &BTreeMap<i32, usize>, locale: &NumberLocale) -> Result<Baked, Diagnostic> {
@@ -1781,15 +1777,14 @@ fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_fo
     let decimal = &locale.locale.decimal;
     let (pad_spec, pad_values): (&str, Vec<f64>) = match &scale {
         Some(scale) => (&scale.digit_spec, values.iter().map(|value| value / 10_f64.powi(scale.exponent)).collect()),
-        // A column with no format of its own pads only through the SI fallback below (`_table.py`'s
-        // `resolved_fmt` is "" without `has_format`), even where the board redefines `number`.
+        // A column with no format of its own pads only through the SI fallback below (`resolved_fmt` is "" without `has_format`), even where the board redefines `number`.
         None => (if has_format || exact { format.spec.as_str() } else { "" }, values.to_vec()),
     };
     let pad_precision = match d3rs::numeral_pad::pad_table_precision(pad_spec) {
         Some(precision) => {
             let mut depths = std::collections::HashSet::new();
             for &value in &pad_values {
-                // _table.py:`_d3_fmt` is the bare `d3_format` package: the depth gate reads en-US text whatever the board's locale.
+                // The depth gate uses the bare `d3_format` package, which reads en-US text whatever the board's locale.
                 let text = d3rs::format::format(&d3rs::format::Locale::en_us(), pad_spec, value).map_err(Diagnostic::refused)?;
                 let floored = scale.is_some() && value != 0.0 && !text.chars().any(|c| ('1'..='9').contains(&c));
                 depths.insert(if floored {
@@ -1827,7 +1822,7 @@ fn non_anchor_suffix(suffix: &str, explicit_suffix: &str, locale: &NumberLocale)
     (magnitude && !suffix.is_empty()).then(|| suffix.to_string())
 }
 
-/// Each value as an SI spec prints it at its own magnitude (`_per_cell_texts`), or `None` for a spec that
+/// Each value as an SI spec prints it at its own magnitude, or `None` for a spec that
 /// is not SI.
 fn si_cell_texts(format: &ResolvedFormat, formats: Formats<'_>, values: &[f64]) -> Result<Option<Vec<(f64, String)>>, Diagnostic> {
     if d3rs::format::parse_parts(&format.spec).map_or(true, |parts| parts.type_ != 's') {
@@ -1863,7 +1858,7 @@ fn as_double(n: &serde_json::Number) -> Result<f64, Diagnostic> {
     n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))
 }
 
-/// table/bind.rs:`bind_numbers`: production paints `$` as a lane of its own but measures the cell through d3 with the `$` still in
+/// table/bind.rs:`bind_numbers`: the engine paints `$` as a lane of its own but measures the cell through d3 with the `$` still in
 /// the spec, where it displaces a `%` or `p` suffix; one cell carries only one of the two strings, so it refuses the pair.
 pub fn refuse_dollar_percent(spec: &str) -> Result<(), Diagnostic> {
     match d3rs::format::parse_parts(spec) {
@@ -1939,7 +1934,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_filter_on_a_value_is_production_s_error() {
+    fn an_unknown_filter_on_a_value_is_the_recorded_error() {
         let error = expanded("/p/{{ name | upper }}", json!({"name": "A"})).unwrap_err();
         assert_eq!(error.code, codes::ERR_TABLE_LINK_FILTER_UNKNOWN.id);
         assert_eq!(error.params["filter_name"], "upper");
@@ -1981,7 +1976,7 @@ mod tests {
     }
 
     #[test]
-    fn a_column_width_reads_as_productions_parse_column_width() {
+    fn a_column_width_reads_as_the_recording_parses_it() {
         let css = |text: &str| column_width(&PixelWidth::Css(text.into()));
         assert_eq!(column_width(&PixelWidth::Pixels(90)).unwrap(), Some(ColumnWidth::Pixels(90.0)));
         for (text, width) in [(" 120 ", Some(ColumnWidth::Pixels(120.0))), ("40%", Some(ColumnWidth::Percent(40.0))), (" 12.5 %", Some(ColumnWidth::Percent(12.5))), ("120px", None), ("120 PX", None), ("", None), ("0", None), ("-5", None), ("0%", None), ("NaN", None)] {

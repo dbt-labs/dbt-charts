@@ -21,16 +21,11 @@ Entry Points:
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 
 from dbt_charts import _engine
-from dbt_charts.core.compile.models.board.normalized import VariableValues
-from dbt_charts.core.compile.models.source import (
-    ResolvedSourceConfig,
-    is_file_source,
-)
-from dbt_charts.core.compile.template.variables import parse_variable_json_strings
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.diagnostics.registry import REGISTRY, ErrorCode
@@ -56,6 +51,14 @@ from dbt_charts.core.execute.query_result import (
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
 from dbt_charts.core.execute.sql_translate import dialect_differs, engine_dialect
 from dbt_charts.core.project import Project
+from dbt_charts.core.sources.models import (
+    ResolvedSourceConfig,
+    is_file_source,
+)
+from dbt_charts.core.template.variables import (
+    VariableValues,
+    parse_variable_json_strings,
+)
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,9 @@ class Planned:
 
     compiled: _engine.CompiledBoard
     plan: QueryPlan
+    # The plan's `_engine.routing_key`, computed when asked (a bundle's recorder asks, no
+    # other render does); None for a plan that did not come from the engine's text.
+    routing_key: Callable[[], str] | None = None
     # The charts the plan was restricted to while the compile holds charts outside them: the engine
     # would draw those too. None where the plan covers the whole board or the compile is narrowed to them.
     only_charts: list[str] | None = None
@@ -90,7 +96,34 @@ def plan_board(
     only_charts: list[str] | None,
     all_queries: bool = False,
 ) -> QueryPlan:
-    """The plan of *compiled* under the caller's *variables*, at the instant *now*.
+    """`plan_board_text`, read."""
+    return parse_query_plan(
+        plan_board_text(
+            compiled,
+            variables,
+            builtins=builtins,
+            now=now,
+            strict=strict,
+            active_tab_only=active_tab_only,
+            only_charts=only_charts,
+            all_queries=all_queries,
+        )
+    )
+
+
+def plan_board_text(
+    compiled: _engine.CompiledBoard,
+    variables: VariableValues | None,
+    *,
+    builtins: VariableValues | None,
+    now: datetime,
+    strict: bool,
+    active_tab_only: bool,
+    only_charts: list[str] | None,
+    all_queries: bool = False,
+) -> str:
+    """The plan of *compiled* under the caller's *variables*, at the instant *now*, as the
+    text the engine wrote.
 
     *variables* are what the caller set (JSON strings parsed as every caller does);
     *builtins* are host values echoed untagged into the plan. *strict* refuses a
@@ -121,7 +154,7 @@ def plan_board(
                 f"engine refused with {refusal.code}, which is not an error code"
             ) from refusal
         raise ExecutionError.from_code(registered, **refusal.params) from refusal
-    return parse_query_plan(text)
+    return text
 
 
 def compose_query(
@@ -148,7 +181,12 @@ def compose_query(
     if isinstance(entry, QueryResult):
         return entry
     fields = compose_fields(
-        plan, name, entry, strict=True, limit=resolve_effective_row_limit(None)
+        plan,
+        name,
+        entry,
+        strict=True,
+        limit=resolve_effective_row_limit(None),
+        probed={},
     )
     if is_file_source(source_config):
         return compose_file_source(

@@ -31,7 +31,7 @@
         if (state && !state.pinned) styleTooltip(state.tooltip);
     }
 
-    /*{# Role markers baked by emitters/_tooltip.py's ROLE_HEADER / ROLE_HEADER_SWATCHED / #}*/
+    /*{# Role markers baked by the engine's tooltip rows (ROLE_HEADER / ROLE_HEADER_SWATCHED / #}*/
     /*{# ROLE_SERIES / ROLE_TOTAL / ROLE_ORDER -- zero-width Unicode format characters, #}*/
     /*{# invisible on screen and not vocalized by screen readers, but valid XML/SVG #}*/
     /*{# attribute content (unlike C0 control chars). Keep these five codepoints in #}*/
@@ -48,14 +48,14 @@
     /*{# carry no ROLE_ORDER entry; collectMatchingMarks falls back to reading #}*/
     /*{# the rendered legend's DOM order for those, as before. #}*/
     const ROLE_ORDER = '‌';
-    /*{# Emphasis modifier (emitters/_tooltip.py's MUTED), orthogonal to the role #}*/
+    /*{# Emphasis modifier (MUTED), orthogonal to the role #}*/
     /*{# markers above: prefixes a value/total row whose VALUE should render at the #}*/
     /*{# low-contrast label color, not the loud value color -- a companion number #}*/
     /*{# beside a percent lead (pie's raw slice count + grand total). Composes with #}*/
     /*{# a role marker, so it's peeled ahead of the role marker below. #}*/
     const MUTED = '⁠';
-    /*{# Prefixes a row the author added with the chart's `tooltip:` (emitters/ #}*/
-    /*{# _tooltip.py's ROLE_EXTRA): a `label: value` row after the mark's own #}*/
+    /*{# Prefixes a row the author added with the chart's `tooltip:` (ROLE_EXTRA): #}*/
+    /*{# a `label: value` row after the mark's own #}*/
     /*{# value rows. The label is resolved text, painted as written. #}*/
     const ROLE_EXTRA = '\u200D';
     /*{# Follows ROLE_EXTRA on a row whose value is a link's href (contract.rs's #}*/
@@ -71,7 +71,7 @@
     /*{# Stands for a `;` inside an authored value (contract.rs's #}*/
     /*{# SEMICOLON_ESCAPE), since rows are split on `;`. #}*/
     const SEMICOLON_ESCAPE = '\uE000';
-    /*{# Brackets a value row's own swatch color (emitters/_tooltip.py's SWATCH): #}*/
+    /*{# Brackets a value row's own swatch color (SWATCH): #}*/
     /*{# one block listing several marks' values keys each row to its mark. #}*/
     const SWATCH = '\u200b';
     const HEX_COLOR = /^#[0-9a-fA-F]{3,8}$/;
@@ -468,7 +468,7 @@
     /*{# in SCREEN px, not board units: a board declares a fixed viewBox and is #}*/
     /*{# then scaled to whatever width the host gives it, so a hit target sized #}*/
     /*{# at render time shrinks with the page. The invisible per-datum target #}*/
-    /*{# emitters/_layers.py adds to line/area is 8.66 board units, which is a #}*/
+    /*{# the engine adds to line/area is 8.66 board units, which is a #}*/
     /*{# comfortable 8.7px at 1:1 and a 4px pinprick on a board scaled to half #}*/
     /*{# width -- and scatter has no such target at all, so its hit area is the #}*/
     /*{# visible dot. Snapping here fixes both, and cannot shrink. #}*/
@@ -1474,7 +1474,7 @@
     /*{# act on -- the emphasis has to ADD ink at the datum instead. #}*/
     /*{#                                                                  #}*/
     /*{# Nothing here reconstructs geometry. Vega already emits a per-datum #}*/
-    /*{# symbol for line/area (emitters/_layers.py's invisible hover target, #}*/
+    /*{# symbol for line/area (an invisible hover target, #}*/
     /*{# opacity 0) and a visible one for scatter, each positioned by its own #}*/
     /*{# `transform` -- so the datum's coordinates are read off the DOM, never #}*/
     /*{# derived from a scale. Same for the drop line's foot: the x-axis group #}*/
@@ -2274,8 +2274,7 @@
 
     /*{# True when this row carries its own ROLE_TOTAL entry -- the shared #}*/
     /*{# group-total transform stamps one onto every commensurable base segment; #}*/
-    /*{# a combo overlay reference never does (_layer_tooltip_description's "no #}*/
-    /*{# total" contract in emitters/_overlay.py). Only meaningful as a base-part #}*/
+    /*{# a combo overlay reference never does. Only meaningful as a base-part #}*/
     /*{# vs. overlay-reference split when the bubble actually HAS a total (see #}*/
     /*{# the caller below) -- a bubble with no total at all (a non-combo grouped #}*/
     /*{# bar/multi-series line, or a single-series combo base + target) carries #}*/

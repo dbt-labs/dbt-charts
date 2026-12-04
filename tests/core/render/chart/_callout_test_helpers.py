@@ -1,8 +1,6 @@
-"""Shared helpers for the callout style-dedup tests (test_callout_svg.py,
-test_callout_chart.py) -- tone-scoped resolved styles, and a constrained CSS
-resolver that answers "which color actually wins" instead of the weaker
-"does this substring appear somewhere" a mdsvg cascade collision can pass by
-accident.
+"""Shared helpers for the callout style-dedup tests: a constrained CSS resolver
+that answers "which color actually wins" instead of the weaker "does this
+substring appear somewhere" a mdsvg cascade collision can pass by accident.
 """
 
 from __future__ import annotations
@@ -10,28 +8,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 
-from dbt_charts.core.compile.config import get_default_theme_name, get_theme_style
-from dbt_charts.core.compile.models.chart.normalized import CalloutChart
-from dbt_charts.core.compile.models.style.authored import CalloutChartStylePatch
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
-
-
-def resolved_callout(ctx, tone: str | None = None):
-    """The ResolvedCalloutStyle a ``type: callout`` chart resolves to under
-    ``ctx`` (tone is baked in at chart-resolve time, not passed to the renderer)."""
-    chart = CalloutChart(
-        id="callout",
-        type="callout",
-        message="-",
-        style=CalloutChartStylePatch(tone=tone) if tone is not None else None,
-    )
-    return resolve(chart, [], chart_style_context=ctx).style
-
-
-def callout_style_for_tone(tone: str, theme: str | None = None):
-    theme_style = get_theme_style(theme or get_default_theme_name())
-    return resolved_callout(resolve_chart_style_context(theme_style), tone)
+from ..._one_chart_board import chart_svg
 
 
 def _local(tag: str) -> str:
@@ -79,3 +56,20 @@ def compute_svg_text_fills(svg: str) -> dict[str, str]:
             if fill_match:
                 results[text_content] = fill_match.group(1).strip()
     return results
+
+
+def tone_colors(tone: str) -> tuple[str, str, str, str]:
+    """The (bg, border, title ink, message ink) an otherwise-unstyled `tone` callout paints."""
+    svg = chart_svg(
+        {
+            "type": "callout",
+            "title": "Status",
+            "message": "Details",
+            "style": {"tone": tone},
+        }
+    )
+    background, border = re.findall(
+        r'fill="(#[0-9a-fA-F]{6})" stroke="(#[0-9a-fA-F]{6})"', svg
+    )[-1]
+    fills = compute_svg_text_fills(svg)
+    return background, border, fills["Status"], fills["Details"]

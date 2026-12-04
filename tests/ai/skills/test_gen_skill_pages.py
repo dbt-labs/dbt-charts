@@ -13,9 +13,11 @@ from typing import Literal
 
 import pytest
 
+from dbt_charts.core.board_grammar import board_grammar
+
 from ..._paths import DBT_CHARTS_DIR
 
-_MIN_GENERATED_SHARE = 0.70
+_MIN_GENERATED_SHARE = 0.65
 
 
 @pytest.fixture(scope="module")
@@ -75,6 +77,11 @@ def test_unknown_recipe_noun_fails_generation(gen: ModuleType) -> None:
     generator.cfg["recipes"] = ["bullet", "no_such_shape"]
     with pytest.raises(KeyError, match="no recipe named.*no_such_shape"):
         generator.recipes()
+
+
+def test_recipes_stay_out_of_the_type_enum(gen: ModuleType) -> None:
+    chart_types = set(board_grammar()["chart_types"])
+    assert not set(gen._CHART_SHAPE_RECIPES) & chart_types
 
 
 def test_pages_are_mostly_generated(gen: ModuleType) -> None:

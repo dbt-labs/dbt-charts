@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from dbt_charts.core.compile.format import sub_unit_spec_for_value
+from dbt_charts.core.format import sub_unit_spec_for_value
 from dbt_charts.core.text.format_d3 import d3_format
 from dbt_charts.core.text.predefined_formats import PREDEFINED_SPECS
 

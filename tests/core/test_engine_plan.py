@@ -5,8 +5,8 @@ import json
 import pytest
 
 from dbt_charts import _engine
-from dbt_charts.core.compile import sql_analysis
 from dbt_charts.core.execute.query_plan import QueryPlan, parse_query_plan
+from dbt_charts.core.query import sql_analysis
 
 NOW = 1_770_000_000
 BOARD = """
@@ -94,7 +94,7 @@ def planned(
 
 def test_a_plan_carries_the_queries_and_the_values_a_run_binds() -> None:
     plan = planned({"region": "west"}, False)
-    assert plan["version"] == 2
+    assert plan["version"] == 3
     assert plan["queries"]["q"]["type"] == "values"
     assert plan["queries"]["q"]["spec"] == {"rows": [{"n": 1}]}
     assert plan["queries"]["q"]["schema"] == {

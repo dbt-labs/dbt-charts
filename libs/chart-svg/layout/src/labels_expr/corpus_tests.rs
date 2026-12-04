@@ -135,7 +135,7 @@ fn replay(text: &str, mismatches: &mut Vec<String>, checked: &mut usize, unmodel
     for case in corpus["cases"].as_array().unwrap() {
         let src = case["e"].as_str().unwrap();
         // Node's dataflow is idle where vl-convert's is running, so the calls that edit a dataset in it (they pulse
-        // it) answer differently there than here; production is probed for them instead (`fixtures/diagnostics`).
+        // it) answer differently there than here; vl-convert is probed for them instead (`fixtures/diagnostics`).
         if src.starts_with("setdata(") || src.starts_with("modify(") {
             continue;
         }

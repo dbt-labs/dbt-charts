@@ -108,6 +108,7 @@ _LINES: dict[str, Case] = {
 }
 
 _PCT = [{"month": "Jan", "churn_pct": 1, "churn_percent": 2}]
+
 _USD = [{"month": "Jan", "revenue_usd": 1, "cost_usd": 2}]
 
 
@@ -150,6 +151,7 @@ _TABLES = {
     "line_joins_missing_periods": _LINES,
     "wide_measure_label_collision": _LABELS,
 }
+
 _CASES = [(stem, case) for stem, table in _TABLES.items() for case in sorted(table)]
 
 

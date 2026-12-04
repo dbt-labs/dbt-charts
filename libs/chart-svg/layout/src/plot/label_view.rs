@@ -13,7 +13,7 @@ use diagnostic::{diag, Diagnostic};
 
 use crate::geom::{Insets, Rect, Size};
 use crate::labels_expr::view::{self, Span};
-use crate::plot::negotiate::{self, Fit, PRODUCTION_PASSES};
+use crate::plot::negotiate::{self, Fit, PADDING_PASSES};
 
 /// What the run in progress is doing to settle the plot the expressions read.
 #[derive(Default)]
@@ -80,7 +80,7 @@ pub(crate) fn replay<T>(pinned: Option<Rect>, mut lay_out: impl FnMut() -> Resul
     };
     let mut plot = first.start;
     let mut negotiated = Vec::new();
-    for _ in 0..PRODUCTION_PASSES {
+    for _ in 0..PADDING_PASSES {
         begin(Mode::Measure(plot), plot);
         lay_out()?;
         negotiated = take_calls();

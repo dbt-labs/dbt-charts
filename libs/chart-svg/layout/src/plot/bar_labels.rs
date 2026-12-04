@@ -26,11 +26,13 @@ use crate::selected::Recede;
 use crate::text_ink;
 use crate::vega_bounds::Bounds as Ink;
 
-/// `style` with each run of its value labels repainted once `axis`, the value axis beside them, draws its ladder along
-/// `length` px (`value_axis::run_format`); `None` where no run changes. A ranged bar's change still leads with its sign
-/// and any other label prints a bound rather than a bare zero, as bind printed them.
+/// `style` with each run of its value labels, caps and cut-bar texts repainted once `axis`, the value axis beside them,
+/// draws its ladder along `length` px (`value_axis::run_format`); `None` where no run changes. A ranged bar's change still
+/// leads with its sign and any other label prints a bound rather than a bare zero, as bind printed them.
 pub fn with_runs(style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, length: f64) -> Result<Option<bind::bound::BarStyle>, Diagnostic> {
-    if style.labels.iter().all(|layer| layer.run.is_none()) {
+    let torn = style.torn.as_ref().is_some_and(|torn| torn.run.is_some());
+    let off = style.off_chart.as_ref().is_some_and(|off| off.run.is_some());
+    if !torn && !off && style.labels.iter().all(|layer| layer.run.is_none()) {
         return Ok(None);
     }
     let locale = bind::formats::locale::active_number_locale();
@@ -46,6 +48,14 @@ pub fn with_runs(style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, l
             });
         }
     }
+    let ends = [style.torn.as_mut().map(|torn| (&torn.run, &mut torn.texts)), style.off_chart.as_mut().map(|off| (&off.run, &mut off.texts))];
+    for (run, texts) in ends.into_iter().flatten() {
+        let Some(run) = run else { continue };
+        let Some(format) = crate::plot::value_axis::run_format(run, axis, length)? else { continue };
+        for (value, text) in texts {
+            *text = bind::value_labels::bounded(*value, |end| format.paint_house(&locale, end))?;
+        }
+    }
     Ok(Some(style))
 }
 
@@ -53,7 +63,7 @@ pub fn with_runs(style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, l
 /// of the room a horizontal label needs.
 pub const LABEL_FIT_PADDING: f64 = 4.0;
 
-/// `common.rs::VALUE_AXIS_BREATHING_ROOM`: the gap past a gutter production measures itself, and the gap a value
+/// `common.rs::VALUE_AXIS_BREATHING_ROOM`: the gap past a gutter measured on its own, and the gap a value
 /// label hanging past the plot keeps from the category labels.
 pub const BREATHING_ROOM: f64 = 4.0;
 
@@ -163,7 +173,7 @@ pub fn anchor_value(position: &str, value: f64, mean: f64) -> f64 {
     }
 }
 
-/// The position `_build_bar_text_layer` resolves (`label_position`): a stacked `above` folds to `top`, so the label
+/// The position resolved (`label_position`): a stacked `above` folds to `top`, so the label
 /// sits inside its own segment, not past the whole stack.
 pub fn resolved_position(position: &str, stacked: bool) -> &str {
     match position {
@@ -251,7 +261,7 @@ impl LabelSpot {
     }
 }
 
-/// A span label's spot (`_SPAN_POS_VERTICAL`/`_SPAN_POS_HORIZONTAL`): which way the
+/// A span label's spot: which way the
 /// bar runs picks the side of the anchor the text sits on, `above` past the tip,
 /// `top` just inside it (centered on a change row), `bottom` inside the start, and
 /// `middle` on the midpoint. An authored `dx`/`dy` replaces the table's offset.
@@ -308,7 +318,7 @@ pub fn label_spot(
     // Vertical arm's own measure-axis default: labels sit above/below the column's own extent, never
     // side-offset. `BAR_POS_MAP_VERTICAL`: above and bottom → baseline bottom, dy −4; top → baseline
     // top, dy 4; middle and middle_aligned → baseline middle, no default dy (the point is already
-    // positioned at its own pixel). A ranged bar's `top` label reads its row (`_SPAN_POS_VERTICAL`):
+    // positioned at its own pixel). A ranged bar's `top` label reads its row:
     // from zero it keeps the tip, inside a rise and past a fall; a change centers.
     let (baseline, map_measure_off) = match position {
         "above" | "bottom" => ("bottom", -4.0),
@@ -318,7 +328,7 @@ pub fn label_spot(
     LabelSpot { x: center + dx.unwrap_or(0.0), y: extent + dy.unwrap_or(map_measure_off), baseline, anchor: "middle" }
 }
 
-/// `_build_bar_text_layer`'s `_INSIDE_BAR_POSITIONS` gate: a label painted OVER the bar's own ink
+/// The inside-bar gate: a label painted OVER the bar's own ink
 /// (top/middle/bottom/middle_aligned) defaults to the chart canvas color for legibility, unlike
 /// "above" (painted on the plot's own background).
 pub fn inside_bar(position: &str) -> bool {
@@ -487,13 +497,11 @@ pub fn band_thickness(natural: f64, size: Option<f64>, max_size: Option<f64>) ->
 }
 
 /// A grouped bar's column in a sub-band `step` wide: its thickness, `steps` sub-bands (an authored `size` outright, else capped by
-/// `max_size`), and the distance of its leading edge from the sub-band's. A sized or capped column centers on its sub-band; so does an
-/// overlapping one where `overlap_centers` (a horizontal bar, `horizontal.rs`); any other resolves Vega-Lite's `(1 - steps) / 2`
-/// shorthand against `pad_band`, the band whose size it reads (`BandColumns::new`).
-pub fn grouped_column(step: f64, pad_band: f64, steps: f64, (size, max_size): (Option<f64>, Option<f64>), overlap_centers: bool) -> (f64, f64) {
+/// `max_size`), and the distance of its leading edge from the sub-band's. Every column centers on its sub-band, overlapped or
+/// gapped, so a group centers on its band and each value label on its column.
+pub fn grouped_column(step: f64, steps: f64, (size, max_size): (Option<f64>, Option<f64>)) -> (f64, f64) {
     let width = band_thickness(steps * step, size, max_size);
-    let centered = size.is_some() || max_size.is_some() || (overlap_centers && steps > 1.0);
-    (width, if centered { (step - width) / 2.0 } else { (1.0 - steps) / 2.0 * pad_band })
+    (width, (step - width) / 2.0)
 }
 
 /// Where a value label centers: `anchor` in from its sub-band's start (`BandColumns::label_center`), the sub-band's
@@ -656,7 +664,7 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
             }
         };
         let spot = label_spot((layer.dx, layer.dy), position, offset, site.center, extent, label.span.map(|read| read.label()), side);
-        // A blank mark keeps a zero-width box one line tall, which production's fit still bounds.
+        // A blank mark keeps a zero-width box one line tall, which the fit still bounds.
         let width = if blank { 0.0 } else { width };
         let left = spot.x + text_ink::left(width, spot.align());
         let top = spot.y + text_ink::rise(layer.size, spot.baseline);
@@ -672,7 +680,7 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
     Ok(placed)
 }
 
-/// How far the labels' `inks` reach past each edge of a plot of `size`: production unions every label's ink into the
+/// How far the labels' `inks` reach past each edge of a plot of `size`: every label's ink is unioned into the
 /// autosize fit (`label_ink_at`), so the plot's margin grows on each edge a label crosses. On the category axis's edge
 /// the reach is also the hang the category labels clear ([`category_clearance`]).
 pub fn label_reach<'a>(inks: impl IntoIterator<Item = &'a Bounds>, size: Size) -> Insets {

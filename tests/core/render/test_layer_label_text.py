@@ -1,7 +1,5 @@
 """A layer label reads queries and variables like the chart title does."""
 
-from dbt_charts.core.compile import compile as compile_board
-
 from .._svg_render import render_board_to_svg
 
 BOARD = """
@@ -34,15 +32,6 @@ charts:
 rows:
   - c
 """
-
-
-def test_compile_collects_the_queries_and_variables_a_layer_label_reads() -> None:
-    compiled = compile_board(BOARD)
-
-    assert compiled.success, compiled.errors
-    chart = compiled.board.charts["c"]
-    assert chart.text_queries == {"s": "s"}
-    assert "unit" in chart.variable_dependencies
 
 
 def test_a_layer_label_renders_its_query_and_variable() -> None:

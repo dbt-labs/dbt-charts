@@ -5,8 +5,9 @@ import pytest
 from dbt_charts import _engine
 from dbt_charts.cli._error_format import render_diagnostics
 from dbt_charts.core.diagnostics import REGISTRY, Diagnostic
+from dbt_charts.core.render.engine_warnings import warning_of
 
-_HOST = {
+HOST = {
     "boards_root": ".",
     "today": "2026-11-06",
     "default_theme": "clarity",
@@ -18,7 +19,7 @@ _HOST = {
     "zones": {},
 }
 
-_TABLE = """source: db
+TABLE = """source: db
 queries:
   q:
     columns: [order_id]
@@ -59,7 +60,7 @@ _THEME = "source: db\nextends: clarity\ntext: hello\n"
 _DEFAULT = "source: db\ncard_gap: false\ntext: hello\n"
 
 
-class _Files:
+class Files:
     def __init__(self, text: str) -> None:
         self.text = text
 
@@ -74,7 +75,7 @@ class _Files:
 
 
 def _restated(board: str) -> list[Diagnostic]:
-    found = _engine.compile(_Files(board), "a.yml", **_HOST).diagnostics()
+    found = _engine.compile(Files(board), "a.yml", **HOST).diagnostics()
     return [
         Diagnostic.from_code(
             REGISTRY.get(d["code"]),
@@ -90,9 +91,9 @@ def _restated(board: str) -> list[Diagnostic]:
 @pytest.mark.parametrize(
     ("board", "code", "why"),
     [
-        (_TABLE, "WARN-RESTATED-STYLE", "board style"),
-        (_TABLE, "WARN-RESTATED-INFERRED", "derived header"),
-        (_TABLE, "WARN-RESTATED-FORMAT", "query format"),
+        (TABLE, "WARN-RESTATED-STYLE", "board style"),
+        (TABLE, "WARN-RESTATED-INFERRED", "derived header"),
+        (TABLE, "WARN-RESTATED-FORMAT", "query format"),
         (_VARIABLE, "WARN-RESTATED-INFERRED", "inferred"),
         (_THEME, "WARN-RESTATED-STYLE", "default theme"),
         (_DEFAULT, "WARN-RESTATED-INFERRED", "default"),
@@ -104,5 +105,26 @@ def test_an_engine_restated_warning_renders_as_text(
     mine = [d for d in _restated(board) if d.code == code and d.fields["why"] == why]
     assert mine, [(d.code, d.fields) for d in _restated(board)]
     text = render_diagnostics(mine)
-    assert f"({why})" in text
-    assert str(mine[0].path) in text
+    assert mine[0].message in text
+
+
+def test_a_rendered_restated_warning_prints_as_text() -> None:
+    finished: _engine.FinishedDiagnostic = {
+        "code": "WARN-RESTATED-FORMAT",
+        "params": {
+            "path": "charts.c.format",
+            "source": "the query's declared format",
+            "value": "number",
+            "why": "query format",
+        },
+        "message": "`charts.c.format: number` is already the query's declared format; remove it.",
+        "fix": "Delete `charts.c.format`.",
+        "chart": "c",
+        "path": "charts.c.format",
+        "field": None,
+        "related": [],
+    }
+
+    text = render_diagnostics([warning_of(finished)])
+
+    assert "`charts.c.format: number` is already the query's declared format" in text

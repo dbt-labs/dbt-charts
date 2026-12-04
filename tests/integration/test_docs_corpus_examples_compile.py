@@ -24,8 +24,8 @@ import yaml
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import raise_on_dashboard_failure
-from dbt_charts.core.compile.config import load_project_sources
-from dbt_charts.core.compile.models.board.authored import AuthoredBoard
+from dbt_charts.core.board_grammar import board_grammar
+from dbt_charts.core.config import load_project_sources
 
 # ---------------------------------------------------------------------------
 # Source path (mirrors dbt_charts.ai.prompts.read_syntax_guide)
@@ -36,13 +36,13 @@ _SYNTAX_FILE = Path(
 )
 
 # ---------------------------------------------------------------------------
-# Top-level keys that Board (extra="forbid") accepts — derived from the model
+# Top-level keys that Board (extra="forbid") accepts — derived from the board grammar
 # so a new board field cannot silently misclassify a fence as an inline chart
 # snippet. `theme` is desugared before validation and so is not a model field.
 # ---------------------------------------------------------------------------
 
 
-_BOARD_KEYS = frozenset(AuthoredBoard.model_fields) | {"theme"}
+_BOARD_KEYS = frozenset(board_grammar()["top_level_keys"]) | {"theme"}
 
 # ---------------------------------------------------------------------------
 # Fence extraction: only ```yaml fences (not ```yaml-schema, ```bash, etc.)
@@ -230,6 +230,11 @@ def _scaffold_to_board(fence_body: str) -> dict[str, Any] | None:
                 board.setdefault("queries", {})
                 for q_name in missing:
                     board["queries"][q_name] = {"sql": "SELECT 1"}
+
+        # A title or text that reads `queries.<name>` reads a query the board defines.
+        prose = " ".join(str(board.get(key, "")) for key in ("title", "text"))
+        for q_name in re.findall(r"queries\.(\w+)", prose):
+            board.setdefault("queries", {}).setdefault(q_name, {"sql": "SELECT 1"})
 
         # Inject synthetic charts + queries for any chart ID referenced in the
         # layout that has no entry in board["charts"].  Layout-only examples in

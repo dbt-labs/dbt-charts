@@ -67,8 +67,8 @@ pub fn verdict(family: Family, setting: Option<Setting>, values: &[f64]) -> Zero
     }
 }
 
-/// Whether `_pick_scale` abstains on `values` (they touch zero or span it, or, for an `optional` family, sit near it) with
-/// no authored pin: `_bake_y_zero` then bakes no zero flag, though the verdict still anchors non-negative data. A stacked
+/// Whether the scale pick abstains on `values` (they touch zero or span it, or, for an `optional` family, sit near it) with
+/// no authored pin: no zero flag is then baked, though the verdict still anchors non-negative data. A stacked
 /// area's domain keeps its raw stacked total only under a baked flag; without one it rounds up.
 pub fn abstains(setting: Option<Setting>, values: &[f64], optional: bool) -> bool {
     setting.and_then(Setting::pin).is_none() && extent(values).is_some_and(|(lo, hi)| pick(lo, hi, optional).is_none())
@@ -111,7 +111,7 @@ fn anchored(yes: bool) -> Zero {
     if yes { Zero::Anchored } else { Zero::Free }
 }
 
-/// `_pick_scale`'s verdict, then the sign of the data decides where it abstains: an
+/// The scale pick's verdict, then the sign of the data decides where it abstains: an
 /// abstention anchors non-negative data and fits the rest.
 fn smart(pin: Option<bool>, (lo, hi): (f64, f64), optional: bool) -> Zero {
     match pin {
@@ -136,7 +136,7 @@ fn pick(lo: f64, hi: f64, optional: bool) -> Option<bool> {
     (near != 0.0).then_some(true)
 }
 
-/// The zero a wide line's resolve bakes onto its scale where the smart-zero law abstains (`_bake_zero_flag`): the
+/// The zero a wide line's resolve bakes onto its scale where the smart-zero law abstains: the
 /// verdict it settled on for the ladder, `true` for data that stays at or above zero. `None` where the law
 /// has an opinion, or the author pinned one, and nothing is baked.
 pub fn baked_where_abstaining(setting: Option<Setting>, values: &[f64]) -> Option<Zero> {

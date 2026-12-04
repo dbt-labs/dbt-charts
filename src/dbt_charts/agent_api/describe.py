@@ -11,16 +11,24 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from dbt_charts import _engine
 from dbt_charts.agent_api.project_sources import DeclaredSource, read_project_sources
-from dbt_charts.core.compile.document import (
+from dbt_charts.core.diagnostics import (
+    ERR_FILE_NOT_FOUND,
+    ERR_NO_BOARD_FILES,
+    Diagnostic,
+)
+from dbt_charts.core.diagnostics.codes_compile import ERR_CUSTOM_TEMPLATE
+from dbt_charts.core.engine.compile import engine_compile
+from dbt_charts.core.engine.document import (
     DocumentChart,
     DocumentLayout,
     DocumentQuery,
     DocumentVariable,
     parse_document,
 )
-from dbt_charts.core.compile.engine import engine_compile
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.template.custom_template import (
+from dbt_charts.core.errors import CompilationError
+from dbt_charts.core.inspect.relations import Relation
+from dbt_charts.core.project import PROJECT_CONFIG_NAME, Project, ProjectPath
+from dbt_charts.core.template.custom_template import (
     TEMPLATE_FILE_SUFFIX,
     TEMPLATES_DIR,
     CustomTemplateError,
@@ -28,15 +36,6 @@ from dbt_charts.core.compile.template.custom_template import (
     OptionType,
     parse_template,
 )
-from dbt_charts.core.diagnostics import (
-    ERR_FILE_NOT_FOUND,
-    ERR_NO_BOARD_FILES,
-    Diagnostic,
-)
-from dbt_charts.core.diagnostics.codes_compile import ERR_CUSTOM_TEMPLATE
-from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
-from dbt_charts.core.inspect.relations import Relation
-from dbt_charts.core.project import PROJECT_CONFIG_NAME, Project, ProjectPath
 
 # ---------------------------------------------------------------------------
 # Sub-models
@@ -353,28 +352,20 @@ def _chart_description(chart: DocumentChart) -> ChartDescription:
 
 
 def _compile_scoped(resolved: ProjectPath, chart: str | None) -> _engine.CompiledBoard:
-    """*resolved* compiled narrowed to *chart*; the whole board when the engine cannot narrow
-    to it (a chart a nested board declares), which the plan then scopes."""
-    try:
-        return engine_compile(
-            resolved,
-            True,
-            focus=None if chart is None else _engine.Focus.Chart(chart),
-        )
-    except _engine.CompileError as refusal:
-        if chart is None or any(
-            d["code"] != ERR_ENGINE_REFUSED.code for d in refusal.diagnostics
-        ):
-            raise
-        return engine_compile(resolved, True)
+    """*resolved* compiled narrowed to *chart*."""
+    return engine_compile(
+        resolved,
+        True,
+        focus=None if chart is None else _engine.Focus.Chart(chart),
+    )
 
 
 def _describe_resolved(
     resolved: ProjectPath, chart: str | None = None
 ) -> DescribeBoardResult:
     """Describe an already-resolved board or template path — no re-resolution."""
-    from dbt_charts.core.compile.engine import refusal_diagnostics
     from dbt_charts.core.diagnostics.base import DbtChartsError
+    from dbt_charts.core.engine.compile import refusal_diagnostics
     from dbt_charts.core.execute.planned import plan_board
 
     if not resolved.exists():
@@ -692,8 +683,8 @@ def describe_project(
     whose SQL it cannot read, is named in ``incomplete`` rather than dropped.
     """
     from dbt_charts.agent_api._paths import iter_expanded_board_files
-    from dbt_charts.core.compile.engine import refusal_diagnostics
-    from dbt_charts.core.compile.host_facts import parse_host_facts
+    from dbt_charts.core.engine.compile import refusal_diagnostics
+    from dbt_charts.core.engine.host_facts import parse_host_facts
     from dbt_charts.core.inspect.relations import relations_read_by_facts
     from dbt_charts.core.project_data_files import data_file_refs, database_entries
     from dbt_charts.core.serve.alias_index import url_for_file

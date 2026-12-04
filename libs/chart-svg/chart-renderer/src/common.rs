@@ -35,30 +35,26 @@ use serde_json::{json, Value};
 
 // Axis-free-edge fixed inset — the small, fixed padding Vega-Lite's own
 // `autosize: fit` reserves on the edge with no label gutter to size (no
-// antialiasing/edge breathing room beyond this). Measured against production
+// antialiasing/edge breathing room beyond this). Measured against the recorded
 // goldens (charts/bar-charts_1's `product_revenue_columns`, playground/
 // temporal-label-cadence-transitions' `dy_14`): plot origin sits at exactly
 // `card_padding + 2.0`. Shared by bar.rs (both orientations) and line.rs
 // (right-axis left pad) — same measured fact, not two coincidences.
 pub const AXIS_FREE_EDGE_PAD: f64 = 2.0;
-// Breathing room between a value-axis label's near edge and the tick, for the
-// own-side-aligned value axis (the default: right-oriented with labels
-// flipped inward, `labelAlign == orient`). Matches `_BREATHING_ROOM_PX` in
-// `_measured_label_padding.py` — Vega-Lite's `autosize: fit` doesn't reserve
-// gutter for this flipped direction on its own, so dbt charts measures the
-// real label width and bakes the result straight into `labelPadding`,
-// replacing the themed `axis.labels.padding` (6.0) entirely for this case.
-// Confirmed empirically: production's baked `labelPadding` for value ticks
-// always equals `max_label_width + 4.0`, never `max_label_width + 6.0`.
-// Shared by bar.rs and line.rs.
+// Breathing room between a value-axis label's near edge and the tick, for the own-side-aligned
+// value axis (the default: right-oriented with labels flipped inward, `labelAlign == orient`).
+// Vega-Lite's `autosize: fit` doesn't reserve gutter for this flipped direction on its own, so dbt
+// charts measures the real label width and bakes the result straight into `labelPadding`, replacing
+// the themed `axis.labels.padding` (6.0) entirely for this case. Confirmed empirically: the baked
+// `labelPadding` for value ticks always equals `max_label_width + 4.0`, never `max_label_width +
+// 6.0`. Shared by bar.rs and line.rs.
 pub const VALUE_AXIS_BREATHING_ROOM: f64 = 4.0;
 
-/// `(x, y, width, height)` of a card rect for content rendered at the inner
-/// `width` × `height`: with `inset`, the rect reaches back out over the
-/// padding the caller shrank its render box by, so the card fills the outer
-/// box the way a Vega chart's spec-baked background does. Port of
-/// `svg_utils.card_box` (`render/svg_utils.py:173`) — the SVG-family
-/// (kpi/table) card-fill law, `docs/laws-shared.md#background`.
+/// `(x, y, width, height)` of a card rect for content rendered at the inner `width` × `height`:
+/// with `inset`, the rect reaches back out over the padding the caller shrank its render box by, so
+/// the card fills the outer box the way a Vega chart's spec-baked background does. Port of
+/// `svg_utils.card_box` — the SVG-family (kpi/table) card-fill law,
+/// `docs/laws-shared.md#background`.
 pub fn card_box(width: f64, height: f64, inset: Option<&crate::Padding>) -> (f64, f64, f64, f64) {
     match inset {
         None => (0.0, 0.0, width, height),
@@ -66,11 +62,10 @@ pub fn card_box(width: f64, height: f64, inset: Option<&crate::Padding>) -> (f64
     }
 }
 
-/// `_layers.py::HOVER_TARGET_SIZE` -- the invisible large-target point
-/// overlay's own Vega symbol AREA (radius = `sqrt(size)/2`, ~8.944px). Its
-/// ink is deliberately excluded from a family's point reach: the overlay is
-/// unclipped-but-invisible and carries no more layout weight than the halo
-/// and foreground points already reserve.
+/// The invisible large-target point overlay's own Vega symbol AREA (radius = `sqrt(size)/2`,
+/// ~8.944px). Its ink is deliberately excluded from a family's point reach: the overlay is
+/// unclipped-but-invisible and carries no more layout weight than the halo and foreground points
+/// already reserve.
 pub const HOVER_TARGET_SIZE: f64 = 320.0;
 
 /// Vega's `circle` symbol radius for a mark of area `size`.
@@ -150,16 +145,13 @@ pub fn rotated_category_label_ink(
     ink
 }
 
-/// The drawn `stroke-linecap` for a line: the authored `stroke.cap`
-/// (default `"round"`), replaced by `disconnected_cap` (default `"butt"`)
-/// whenever the caller draws separate, disconnected sub-paths for a
-/// `curve: step`, `connect: false` band-step — the default round cap would
-/// otherwise overhang each plateau's own flush band edge by half the
-/// stroke width and visually re-weld neighboring plateaus together
-/// (`emitters/_layers.py`'s `fg_props["strokeCap"] = line_mark.
-/// disconnected_cap` guarded by `line_mark.connect is False`). One law,
-/// shared by `line.rs`'s own band-step arm and `layers.rs`'s disconnected
-/// step-layer overlay (`docs/laws-layers.md`) — never re-derived per arm.
+/// The drawn `stroke-linecap` for a line: the authored `stroke.cap` (default `"round"`), replaced
+/// by `disconnected_cap` (default `"butt"`) whenever the caller draws separate, disconnected
+/// sub-paths for a `curve: step`, `connect: false` band-step — the default round cap would
+/// otherwise overhang each plateau's own flush band edge by half the stroke width and visually
+/// re-weld neighboring plateaus together. One law, shared by `line.rs`'s own band-step arm and
+/// `layers.rs`'s disconnected step-layer overlay (`docs/laws-layers.md`) — never re-derived per
+/// arm.
 pub fn resolve_stroke_cap<'a>(cap: Option<&'a str>, disconnected: bool, disconnected_cap: Option<&'a str>) -> &'a str {
     let cap = cap.unwrap_or("round");
     if disconnected {
@@ -169,7 +161,7 @@ pub fn resolve_stroke_cap<'a>(cap: Option<&'a str>, disconnected: bool, disconne
     }
 }
 
-/// The baked rungs inside the baked domain — production's
+/// The baked rungs inside the baked domain — the engine's
 // Tabular numeric font used for all number cells (table.rs body cells, pie.rs
 // attached-table value column).
 pub const TAB_FONT: &str = "'dbt Sans Tabular', Inter, system-ui, sans-serif";
@@ -276,7 +268,7 @@ mod fit_lines_tests {
     /// `measure::fit::fit_with`, under a line limit: each draws the lines `prepare_title_lines` does, over every limit,
     /// text and width, a word that splits included.
     #[test]
-    fn the_engine_tables_title_and_header_wraps_draw_the_lines_production_draws() {
+    fn the_engine_tables_title_and_header_wraps_draw_the_recorded_lines() {
         use super::prepare_title_lines;
         use board_model::primitives::LineLimit;
         use layout::title::{fit, TitleText};
@@ -292,13 +284,13 @@ mod fit_lines_tests {
         ];
         let family = measure::stand_in_family(FAM);
         let shaped = measure::shaped::FontBook::load_dir(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../src/dbt_charts/core/render/fonts"))).expect("shipped fonts load");
-        let measurer = shaped.production_measurer(FAM);
+        let measurer = shaped.stack_measurer(FAM);
         for max_lines in [LineLimit::ONE, LineLimit::lines(2).unwrap(), LineLimit::All] {
             for text in texts {
                 for (limit, size) in [(30.0, 11.0), (46.0, 11.0), (74.0, 11.0), (120.0, 14.0), (200.0, 11.0), (456.0, 14.0), (900.0, 11.0)] {
                     let produced = prepare_title_lines(text, Some(max_lines), limit, size, FAM, &f).map(|fitted| (fitted.lines, fitted.cut)).unwrap();
                     let font = Font { family, size, weight: Some(400.0), italic: false };
-                    assert_eq!(fit(&TitleText { text, font, max_lines }, limit, &shaped).unwrap(), produced, "title {max_lines:?} {text:?} in {limit}");
+                    assert_eq!(fit(&TitleText { text, font, max_lines }, limit, &shaped, false).unwrap(), produced, "title {max_lines:?} {text:?} in {limit}");
                     let fitted = measure::fit::fit_with(text, limit, size, &measurer, max_lines.max_lines());
                     let lines = if fitted.lines.is_empty() { vec![text.to_string()] } else { fitted.lines };
                     assert_eq!((lines, fitted.cut), produced, "header {max_lines:?} {text:?} in {limit}");
@@ -330,7 +322,7 @@ mod fit_lines_tests {
     }
 
     #[test]
-    fn matches_production_on_the_reviewer_reproduced_divergences() {
+    fn matches_the_recording_on_the_reviewer_reproduced_divergences() {
         // The three cases review round 1 executed against mdsvg's own
         // wrap_text_precise with the Inter measurer — the port must land
         // the identical lines.
@@ -357,11 +349,11 @@ mod fit_lines_tests {
     }
 }
 
-/// Production's `_ESTIMATE_TARGET_COUNTS`.
+/// The estimate target counts.
 const ESTIMATE_TARGET_COUNTS: [usize; 7] = [3, 4, 5, 6, 8, 10, 12];
 
-/// Production's `_linear_tick_candidates` (`_measured_label_padding.py:341-
-/// 345`): the bounds plus `nice_tick_values` at every estimate count.
+/// The linear tick candidates: the bounds plus `nice_tick_values` at every estimate
+/// count.
 fn linear_tick_candidates(lo: f64, hi: f64) -> Vec<f64> {
     let mut candidates = vec![lo, hi];
     for count in ESTIMATE_TARGET_COUNTS {
@@ -370,16 +362,14 @@ fn linear_tick_candidates(lo: f64, hi: f64) -> Vec<f64> {
     candidates
 }
 
-/// Production's `_log_tick_candidates` (`_measured_label_padding.py:357-
-/// 366`): `k * step^n` for `k` in `1..int(base)` (just `1` for a fractional
-/// base) over every exponent from `floor(log_step(lo))` to `ceil(log_step(hi))`,
-/// `step` being the base, or its reciprocal below 1 (d3 draws no log ticks
-/// for such a base, so the reciprocal's powers stand in), united with the
-/// positive members of the linear ladder over the raw `(lo, hi)` (no zero
-/// extension) that d3 falls back to when a domain spans too few decades. The
-/// exponents use `log(x) / log(step)`, production's `math.log(x, step)`, not
-/// `log10`: the two differ in the last ulp at exact powers
-/// (`math.log(1000, 10)` is 2.9999999999999996), which moves the floor.
+/// The log tick candidates: `k * step^n` for `k` in `1..int(base)` (just `1` for a
+/// fractional base) over every exponent from `floor(log_step(lo))` to `ceil(log_step(hi))`, `step`
+/// being the base, or its reciprocal below 1 (d3 draws no log ticks for such a base, so the
+/// reciprocal's powers stand in), united with the positive members of the linear ladder over the
+/// raw `(lo, hi)` (no zero extension) that d3 falls back to when a domain spans too few decades.
+/// The exponents use `log(x) / log(step)`, the engine's `math.log(x, step)`, not `log10`: the two
+/// differ in the last ulp at exact powers (`math.log(1000, 10)` is 2.9999999999999996), which moves
+/// the floor.
 fn log_tick_candidates(axis: &AxisStyle, lo: f64, hi: f64) -> Result<Vec<f64>, String> {
     if lo <= 0.0 {
         return Err(format!("log scale requires positive values, got a minimum of {lo}"));
@@ -396,25 +386,21 @@ fn log_tick_candidates(axis: &AxisStyle, lo: f64, hi: f64) -> Result<Vec<f64>, S
     Ok(candidates)
 }
 
-/// Cover-ladder gutter estimate for an UNBAKED value axis — production's
-/// `estimated_quantitative_tick_labels` (`_measured_label_padding.py:274-
-/// 337`), called once per chart over the whole dataset from
-/// `vl_field_maps.py:298-401`. Shared by `bar.rs` and `line.rs`: both
-/// families reach this only when the axis has no baked `tick_values` (a
-/// log axis, or — for bar — an independent-scale facet panel, where
-/// production's own single per-chart call is the same reserve every panel
-/// shares, sized off every row's value across every panel, not this
-/// panel's own subset).
+/// Cover-ladder gutter estimate for an UNBAKED value axis, computed once per chart over the whole
+/// dataset. Shared by `bar.rs` and `line.rs`: both families reach this only when the axis has no
+/// baked `tick_values` (a log axis, or — for bar — an independent-scale facet panel, where the
+/// single per-chart call is the same reserve every panel shares, sized off every row's value across
+/// every panel, not this panel's own subset).
 ///
 /// Candidates are `nice_tick_values` at `(3,4,5,6,8,10,12)` — mirroring
-/// `_ESTIMATE_TARGET_COUNTS` — over the domain: the AUTHORED
+/// `ESTIMATE_TARGET_COUNTS` — over the domain: the AUTHORED
 /// `scale.continuous.domain` bounds when the axis pins one ("raw data
 /// values outside that range can't produce ticks there"), else the data's
 /// own `(data_min, data_max)` extent, always unioned with zero (a
 /// zero-anchored scale is common and cheap to cover).
 ///
-/// A log axis (`scale.continuous.type: log`) takes production's
-/// `_log_tick_candidates` instead (`:348-361`, selected at `:314-318`):
+/// A log axis (`scale.continuous.type: log`) takes the engine's
+/// log tick candidates instead (`:348-361`, selected at `:314-318`):
 /// d3's log ticks over the un-extended `(lo, hi)`, see [`log_tick_candidates`].
 ///
 /// Either set is formatted with the SAME per-tick
@@ -560,8 +546,7 @@ pub fn x_tick_marks(
         .collect())
 }
 
-/// The `domainMin` a zero-anchored measure scale pins (`zero_anchor_pinned_floor`,
-/// `type_inference.py`): its baked ladder's lowest rung, never an authored
+/// The `domainMin` a zero-anchored measure scale pins (`zero_anchor_pinned_floor`): its baked ladder's lowest rung, never an authored
 /// `scale.values` (a statement about tick positions, not the domain). `None` pins
 /// nothing: a literal 0 would sit at the bottom of an all-negative domain.
 pub fn zero_anchor_pinned_floor(axis: &AxisStyle) -> Option<f64> {
@@ -580,10 +565,9 @@ pub fn zero_floor_position(scale: &d3rs::scale::Continuous, v: f64) -> f64 {
     }
 }
 
-/// Production's `effective_measure_domain` (`emitters/_cartesian.py`): the
-/// `(lo, hi)` a measure axis actually renders, in the SAME branch order —
-/// the one function `unity_rule_fires` and `x_threshold_fires` both call,
-/// so the two gates cannot drift on where an axis starts and ends:
+/// The `(lo, hi)` a measure axis actually renders, in the
+/// SAME branch order — the one function `unity_rule_fires` and `x_threshold_fires` both call, so
+/// the two gates cannot drift on where an axis starts and ends:
 ///
 /// 1. **Authored domain** wins outright, regardless of `data_extent`. Strict
 ///    numeric: the line and bar y scales read this same pair. `x_threshold_fires`
@@ -600,14 +584,13 @@ pub fn zero_floor_position(scale: &d3rs::scale::Continuous, v: f64) -> f64 {
 ///    while the data stays non-negative.
 /// 4. **The data extent**, what Vega-Lite auto-fits an unpinned axis to.
 ///
-/// On an unauthored x-axis branch 2 never engages (resolve bakes no
-/// `domain_min`/`domain_max` for x). Branch 3 engages when resolve baked
-/// `scale.continuous.zero: true`: scatter's percent-formatted quantitative x
-/// does (`_bake_x_zero`). Any other x reduces to "authored domain,
-/// else the data extent".
+/// On an unauthored x-axis branch 2 never engages (resolve bakes no `domain_min`/`domain_max` for
+/// x). Branch 3 engages when resolve baked `scale.continuous.zero: true`: scatter's
+/// percent-formatted quantitative x does. Any other x reduces to "authored domain, else the data
+/// extent".
 ///
 /// `data_extent` is `None` when the measure column carried no numeric
-/// rows — mirrors production's `data_extent is None` early return, which
+/// rows — the `data_extent is None` early return
 /// bails out even when `domain_max` IS baked (nothing to pair it with).
 pub fn effective_measure_domain(
     axis: &AxisStyle,
@@ -623,18 +606,17 @@ pub fn effective_measure_domain(
     )
 }
 
-/// Production's `_resolved_percent_format` (`baseline.py:119`): whether the
-/// resolved axis label format is percent-shaped.
+/// Whether the resolved axis label format is
+/// percent-shaped.
 pub fn measure_is_percent(ax_y: &AxisStyle) -> bool {
     ax_y.labels.spec().is_some_and(|f| f.contains('%'))
 }
 
-/// Production's `_apply_unity` gate (`baseline.py`): whether a `datum: 1`
-/// rule fires on a percent-formatted measure axis — `_y_carries_the_
-/// measure` (`ax_y.is_quantitative`) folded in here, not left to the
-/// caller, since production's own gate owns that check. `data_min`/`data_max`
-/// are the measure column's raw extent (`f64::INFINITY`/`NEG_INFINITY` when
-/// nothing parsed) — `effective_measure_domain`'s last-resort edge.
+/// Whether a `datum: 1` rule fires on a percent-formatted measure
+/// axis — `ax_y.is_quantitative` is folded in here, not left to the caller,
+/// since this gate owns that check. `data_min`/`data_max` are the measure column's raw
+/// extent (`f64::INFINITY`/`NEG_INFINITY` when nothing parsed) — `effective_measure_domain`'s
+/// last-resort edge.
 pub fn unity_rule_fires(ax_y: &AxisStyle, data_min: f64, data_max: f64) -> bool {
     if !ax_y.is_quantitative {
         return false;
@@ -649,16 +631,14 @@ pub fn unity_rule_fires(ax_y: &AxisStyle, data_min: f64, data_max: f64) -> bool 
     }
 }
 
-/// Production's `BaselineFeature._apply_x_threshold` gate (`baseline.py`):
-/// whether a `datum: 0` (`require_percent: false`) or `datum: 1`
-/// (`require_percent: true`) rule fires on a quantitative x axis —
-/// independent of the measure-axis zero/unity rules above, since a chart
-/// can carry both a quantitative x AND a quantitative y (an ordinary x-y
-/// scatter). `axis_x.is_quantitative` folded in here, mirroring
-/// production's own gate. `require_percent` reads `ax_x`'s OWN resolved
-/// label format (`_resolved_percent_format(axis_x)`). `data_min`/`data_max`
-/// are the x column's raw extent — `effective_measure_domain`'s last-resort edge, same law
-/// the unity gate above shares, never re-derived.
+/// Whether a `datum: 0` (`require_percent:
+/// false`) or `datum: 1` (`require_percent: true`) rule fires on a quantitative x axis —
+/// independent of the measure-axis zero/unity rules above, since a chart can carry both a
+/// quantitative x AND a quantitative y (an ordinary x-y scatter). `axis_x.is_quantitative` folded
+/// in here. `require_percent` reads `ax_x`'s OWN resolved label
+/// format (whether it is percent-shaped). `data_min`/`data_max` are the x column's raw extent
+/// — `effective_measure_domain`'s last-resort edge, same law the unity gate above shares, never
+/// re-derived.
 pub fn x_threshold_fires(
     ax_x: &AxisStyle,
     require_percent: bool,
@@ -689,10 +669,9 @@ pub fn x_threshold_fires(
 
 // ── Title (shared shape across families) ──────────────────────────────────
 
-/// `ResolvedChart.canvas`: the chart's opaque composited canvas, always the
-/// 6-digit `#rrggbb` hex `rgb01_to_hex` emits (`compile/resolve/style/palette.py:
-/// 1383` `ink_canvas`, `colors.py:441`). Anything else is a payload that was
-/// never composited, and knockout ink read from it would be a guess.
+/// `ResolvedChart.canvas`: the chart's opaque composited canvas, always the 6-digit `#rrggbb` hex
+/// `rgb01_to_hex` emits. Anything else is a payload that was never composited, and knockout ink
+/// read from it would be a guess.
 pub(crate) fn de_canvas<'de, D>(d: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -715,7 +694,7 @@ where
 
 /// Deserialize a title/subtitle: an EMPTY string is no title.
 ///
-/// The envelope carries `""` for an unauthored title — production's title
+/// The envelope carries `""` for an unauthored title — the engine's title
 /// block is then absent from the spec entirely (VL emits `"title": null`
 /// for `text: ""`), so nothing paints and no band is reserved. Normalizing
 /// here rather than at each use site is the point: the guard was
@@ -723,8 +702,8 @@ where
 /// two that missed it reserved a phantom 28px band under an empty `<text>`
 /// element on eight corpus cases.
 ///
-/// EXACTLY empty, never whitespace-trimmed: production gates on Python
-/// truthiness (`set_chart_title`), and `"   "` is truthy, so a
+/// EXACTLY empty, never whitespace-trimmed: the title gate is
+/// truthiness, and `"   "` is truthy, so a
 /// whitespace title survives into the spec and reserves its full band —
 /// measured, scenegraph origin `[30, 19]` for `"   "` against `[30, 2]`
 /// for `""`. Trimming here shifted such a chart 28px off the reference.
@@ -737,10 +716,10 @@ where
 }
 
 /// Authored value labels (`style.marks.<mark>.labels` → the resolved
-/// `labels` slice) — production's one `value_labels` feature emits these as
+/// `labels` slice) — the one `value_labels` feature emits these as
 /// a text layer for bar, line, area and scatter alike, so the payload slice
 /// is one shape whatever family reads it. The position VOCABULARY differs
-/// per family (`BAR_POS_MAP_VERTICAL` vs `_LINE_POS_MAP`), and stays with
+/// per family (`BAR_POS_MAP_VERTICAL` vs line pos map), and stays with
 /// the family that draws it.
 #[derive(Deserialize, Clone)]
 #[serde(from = "MarkLabelsWire")]
@@ -1012,7 +991,7 @@ mod title_block_tests {
     }
 
     /// Vega bounds an over-long text mark at its `limit` itself — the limit
-    /// production compiles onto the title (`compute_title_limit`: the padded
+    /// the engine puts on the title (the padded
     /// card width, the same number this helper wraps against), not the
     /// ellipsized string it draws (probe: limit 320, drawn string 314,
     /// reserved 320.0). The wrap measures in Inter while the ink measures
@@ -1082,7 +1061,7 @@ mod title_block_tests {
         assert!(printed.contains(&format!(r#"y="{}""#, y)), "{printed}");
     }
 
-    /// The wrap pass above (Inter-measured, mirroring production's own
+    /// The wrap pass above (Inter-measured, mirroring the
     /// `prepare_title_text` pre-pass) decides this title needs no
     /// truncation — it fits on one line under Inter's estimate. But Vega
     /// draws EVERY title/subtitle text mark with `limit` set, and enforces
@@ -1204,11 +1183,10 @@ pub fn plain_title_node(title: &str, style: Option<&TitleStyle>, x: f64, pad_t: 
     let color = f.and_then(|f| f.color.as_deref()).unwrap_or("#1a1a1a");
     let weight = f.map(|f| f.weight_str()).unwrap_or_else(|| "600".into());
     let y_baseline = pad_t + measure::baseline_shift("top", size);
-    // Production applies title_style.font.case at render time
-    // (translate.py -> spec_builders.set_chart_title -> text/case.py
-    // apply_case); subtitle stays raw (case is never applied there).
+    // The title's `title_style.font.case` is applied at render time (`text/case.py::apply_case`);
+    // subtitle stays raw (case is never applied there).
     let font_case = f.and_then(|f| f.case.as_deref()).unwrap_or("none");
-    // An unsupported case value (slug/camel; never emitted for a title by production
+    // An unsupported case value (slug/camel; never emitted for a title by the engine
     // themes) is a payload bug, so it fails loudly here rather than silently falling
     // back to the raw title.
     let cased_title = display_text::case::apply_case(title, font_case)
@@ -1220,8 +1198,8 @@ pub fn plain_title_node(title: &str, style: Option<&TitleStyle>, x: f64, pad_t: 
 /// A chart's authored `field_labels`: column -> display text, painted verbatim.
 pub type FieldLabels = std::collections::HashMap<String, String>;
 
-/// `core/text/case.py::field_display_text`: the authored `field_labels` entry
-/// verbatim, else `display_text::slug_to_display` (derived text takes the slot's case).
+/// The authored `field_labels` entry verbatim, else `display_text::slug_to_display` (derived text
+/// takes the slot's case).
 pub fn field_display_text(
     field: &str,
     field_labels: &FieldLabels,
@@ -1233,7 +1211,7 @@ pub fn field_display_text(
     }
 }
 
-/// Axis title text: an authored `x_label`/`y_label` wins (production never
+/// Axis title text: an authored `x_label`/`y_label` wins (the engine never
 /// case-transforms it either, see `resolve_xy_titles`), else `field_title`
 /// (the `field_labels` entry, else `slug_to_text`). A newline in authored text
 /// reads as a space: only [`wrapped_axis_title`] puts line breaks in a title.
@@ -1255,7 +1233,7 @@ pub use ::layout::chrome::wrap::axis_title_truncated;
 /// by newlines, with `WARN-AXIS-TITLE-TRUNCATED` when authored text was cut.
 /// `extent` is the chart size along the title's direction and `authored_field`
 /// the YAML key the text came from; `panels` is how many facet panels share the extent. A hidden title still wraps and warns, as
-/// production's `resolve_xy_titles` does.
+/// the axis-title resolver does.
 pub fn wrapped_axis_title(
     chart_id: &str,
     authored_field: &str,
@@ -1348,8 +1326,8 @@ mod axis_title_text_tests {
 // ── Wide-measures fold ───────────────────────────────────────────────────────
 //
 // A wide (`y: [a, b]`) cartesian chart unfolds into one row per (source row,
-// measure) — production's VL `fold` transform, mirrored host-side by
-// `unfold_wide_rows` (`compile/resolve/chart/_wide_fields.py`) so
+// measure) — the VL `fold` transform, mirrored host-side by
+// `unfold_wide_rows` so
 // non-render code can reason about the long rows the same way an authored
 // `color:` chart's rows already are. The fold is the ONE substitution a
 // wide-capable family needs: replace `payload.rows` with its unfolded form
@@ -1467,7 +1445,7 @@ mod format_y_label_tests {
         assert_eq!(format_y_label(0.0, None, Some(&dollar), None, 1, 4).unwrap(), "0");
     }
 
-    // Measured against production's default (no ruler, no explicit format)
+    // Measured against the default (no ruler, no explicit format)
     // quantitative y-axis labelExpr: `format(datum.value, ",.0~f")` —
     // charts/line-graphs_0's revenue_trend_minimal renders ticks
     // 0/10000/20000/30000 as "0"/"10,000"/"20,000"/"30,000": thousands
@@ -1501,7 +1479,7 @@ mod format_y_label_tests {
     #[test]
     fn no_ruler_rounds_fractional_values_to_zero_decimals() {
         // ",.0~f" always rounds to an integer — no decimal digits at any
-        // magnitude (measured: production never emits a fractional default
+        // magnitude (measured: the engine never emits a fractional default
         // tick label).
         let tl = default_tick_label();
         assert_eq!(format_y_label(1234.6, None, Some(&tl), None, 0, 1).unwrap(), "1,235");
@@ -1539,7 +1517,7 @@ mod format_y_label_tests {
     fn no_ruler_no_tick_label_falls_back_to_authored_labels_format() {
         // Measured against charts/line-graphs_2's revenue_formatted
         // (`axis_y.labels.format: currency_whole`): resolve bakes no `tick_label`
-        // for an author-written non-SI format — production's VL spec reads
+        // for an author-written non-SI format — the engine's VL spec reads
         // `labels.format` ("$,.0f") directly, with no labelExpr override.
         assert_eq!(format_y_label(30000.0, None, None, Some(&ResolvedFormat::from("$,.0f")), 0, 1).unwrap(), "$30,000");
     }
@@ -1645,12 +1623,10 @@ mod format_y_label_tests {
 
     #[test]
     fn tick_label_zero_valued_anchor_takes_no_prefix() {
-        // The ruler branch's own `carries_prefix` gate is `value != 0.0 &&
-        // (prefix_repeats || is_anchor)` (#8803) -- production's tick_label
-        // sibling gates the same way (`vl_field_maps.py`'s
-        // `prefix_present`, ALWAYS "datum.value !== 0 && ..." whether
-        // `anchor_at_start` is `Some` or `None`). A zero-valued anchor tick
-        // must paint the bare digits, never the symbol.
+        // The ruler branch's own `carries_prefix` gate is `value != 0.0 && (prefix_repeats ||
+        // is_anchor)` (#8803) -- the tick_label sibling gates the same way (ALWAYS "datum.value !==
+        // 0 && ..." whether `anchor_at_start` is `Some` or `None`). A zero-valued anchor tick must
+        // paint the bare digits, never the symbol.
         let tl = currency_tick_label();
         assert_eq!(format_y_label(0.0, None, Some(&tl), None, 4, 5).unwrap(), "0");
     }
@@ -1670,7 +1646,7 @@ mod format_y_label_tests {
 
     #[test]
     fn tick_label_decimal_pad_appends_the_missing_length_entry() {
-        // _apply_decimal_pad: missing = length(format(v, untilded spec)) −
+        // The decimal-pad rule: missing = length(format(v, untilded spec)) −
         // length(painted text); the compiled ternary chain matches exact
         // indices 0..len−2 and every other value takes the LAST entry.
         let tl = TickLabelConfig {
@@ -1755,8 +1731,8 @@ mod format_y_label_tests {
         assert_eq!(label(0.0), "$0");
     }
 
-    /// The decimal pad follows the fractional digits of the text actually
-    /// painted (`_decimal_pad_missing_len_expr`), authored suffix included.
+    /// The decimal pad follows the fractional digits of the text actually painted, authored suffix
+    /// included.
     #[test]
     fn a_decimal_pad_reads_the_affixed_text() {
         let tl = TickLabelConfig {
@@ -1788,11 +1764,9 @@ mod format_y_label_tests {
 
     #[test]
     fn zero_valued_anchor_takes_reservation_not_unit_suffix() {
-        // Both the labelExpr's suffix ternary AND its prefix ternary gate
-        // on `datum.value !== 0` (`vl_field_maps.py`'s `suffix_present` and
-        // `prefix_present`, the latter regardless of `prefix_repeats`,
-        // #8803) — a zero anchor takes neither the "$" prefix nor the
-        // analytic-word suffix, only the pad reservation.
+        // Both the labelExpr's suffix ternary AND its prefix ternary gate on `datum.value !== 0`
+        // (the prefix regardless of `prefix_repeats`, #8803) — a zero anchor takes neither the "$"
+        // prefix nor the analytic-word suffix, only the pad reservation.
         let r = currency_ruler();
         assert_eq!(
             format_y_label(0.0, Some(&r), None, None, 4, 5).unwrap(),
@@ -1801,17 +1775,14 @@ mod format_y_label_tests {
     }
 
     fn repeat_currency_ruler() -> ::layout::chrome::axis_ladder::RulerConfig {
-        // playground/chart-lab-import-review's bar_review (B7): the resolved
-        // payload's axis_y.ruler carries `mode: "repeat"`, `reserve: false`
-        // (so `reservation` bakes to ""), a `$` prefix, and `prefix_repeats:
-        // true` (#8803 -- "Plain-digit currency axis prefix ignores
-        // column_forming on horizontal bar measure axis"): production's own
-        // `prefix_present` (`vl_field_maps.py:722-726`) is `datum.value !==
-        // 0` when `prefix_repeats`, independent of `mode`/`suffix_present` --
-        // every non-zero tick carries "$", not just the anchor. Bar
-        // semantics pin `ruler` to `axis_y` even when the measure axis
-        // renders on a horizontal bar's visual x — this ladder is the one
-        // `format_tick_labels` reads for both orientations.
+        // playground/chart-lab-import-review's bar_review (B7): the resolved payload's axis_y.ruler
+        // carries `mode: "repeat"`, `reserve: false` (so `reservation` bakes to ""), a `$` prefix,
+        // and `prefix_repeats: true` (#8803 -- "Plain-digit currency axis prefix ignores
+        // column_forming on horizontal bar measure axis"): `prefix_present` is
+        // `datum.value !== 0` when `prefix_repeats`, independent of `mode`/`suffix_present` --
+        // every non-zero tick carries "$", not just the anchor. Bar semantics pin `ruler` to
+        // `axis_y` even when the measure axis renders on a horizontal bar's visual x — this ladder
+        // is the one `format_tick_labels` reads for both orientations.
         ::layout::chrome::axis_ladder::RulerConfig {
             exponent: 3,
             mode: "repeat".to_string(),
@@ -1836,10 +1807,9 @@ mod format_y_label_tests {
         assert_eq!(format_y_label(200000.0, Some(&r), None, None, 4, 5).unwrap(), "$200k");
     }
 
-    /// An authored `notation: analytic` on a REPEAT ladder (`scale.py:149-151`
-    /// bakes `register` from the notation first) spells the word on every
-    /// non-zero tick in the analytic register, glued to the digits for en-US
-    /// (`display-text/locale/magnitude_words.json`).
+    /// An authored `notation: analytic` on a REPEAT ladder (the notation sets `register` first)
+    /// spells the word on every non-zero tick in the analytic register, glued to the digits for
+    /// en-US (`display-text/locale/magnitude_words.json`).
     #[test]
     fn repeat_mode_speaks_the_baked_register() {
         let mut r = repeat_currency_ruler();
@@ -1857,12 +1827,10 @@ mod format_y_label_tests {
         assert!(err.contains("register"), "{err}");
     }
 
-    /// `prefix_repeats: false` (a column-forming ladder, per `scale.py`'s
-    /// `prefix_repeats=not column_forming`) keeps the OLD anchor-only law:
-    /// only the anchor tick — Vega's own normalized `datum.index` of `0`
-    /// (`anchor_at_start`) or `1` (the LAST drawn tick, a 0-to-1 axis
-    /// position, never a literal array index — `vl_field_maps.py`'s own
-    /// comment on `anchor_index`) — carries "$".
+    /// `prefix_repeats: false` (a column-forming ladder, with `prefix_repeats = not
+    /// column_forming`) keeps the OLD anchor-only law: only the anchor tick — Vega's own normalized
+    /// `datum.index` of `0` (`anchor_at_start`) or `1` (the LAST drawn tick, a 0-to-1 axis
+    /// position, never a literal array index) — carries "$".
     #[test]
     fn repeat_mode_prefix_stays_anchor_only_when_not_prefix_repeats() {
         let mut r = repeat_currency_ruler();
@@ -1892,9 +1860,8 @@ impl StyleChannel {
 pub struct StyleChannel {
     pub mode: String,
     pub data_field: Option<String>,
-    /// `_flag_quantitative_color`: a series-mode color over numeric data paints
-    /// a gradient, over anything else a nominal palette. Absent on a payload
-    /// that predates the flag, which then says neither.
+    /// A series-mode color over numeric data paints a gradient, over anything else a nominal
+    /// palette. Absent on a payload that predates the flag, which then says neither.
     #[serde(default)]
     pub quantitative_data: Option<bool>,
     /// A board category-color scale binds the field: its values are categories
@@ -2066,9 +2033,8 @@ pub fn series_ink(
 
 pub use ::bind::layers::companion_for_fill;
 
-/// A non-stacked per_series cell's ink: the companion at the series' rank in
-/// the sorted series list, wrapping past the list's end
-/// (`support_table_attachment.py`'s `alpha_index`). No board scale is read.
+/// A non-stacked per_series cell's ink: the companion at the series' rank in the sorted series
+/// list, wrapping past the list's end. No board scale is read.
 pub fn alphabetical_companion_ink(
     value: &str,
     series_order: &[String],
@@ -2229,7 +2195,7 @@ mod category_color_tests {
 
     /// This chart's palette is shorter than the board plan needs — refuses
     /// rather than wrapping the slot onto a different swatch (the exact
-    /// failure `_slot_for` guards).
+    /// failure slot for guards).
     #[test]
     fn a_palette_too_short_for_the_planned_slot_refuses() {
         let s = scale(json!({"field": "region", "slots": {"North": 2}, "overrides": {}}));
@@ -2383,9 +2349,8 @@ mod format_slot_tests {
         assert!(slot_err(json!({"spec": ",.0f", "sign_placement": "beside"})).contains("beside"));
     }
 
-    /// Oracle: `quantitative_tick_labels((-1000, 0, 1000), fmt, None, None)`
-    /// (`_measured_label_padding.py:109`) over the same `ResolvedFormat`s:
-    /// the zero tick bare, a sign placed per the placement.
+    /// Oracle: `quantitative_tick_labels((-1000, 0, 1000), fmt, None, None)` over the same
+    /// `ResolvedFormat`s: the zero tick bare, a sign placed per the placement.
     #[test]
     fn a_plain_axis_tick_leaves_zero_bare_and_places_the_sign() {
         for (fmt, expected) in [
@@ -2427,8 +2392,8 @@ mod format_slot_tests {
         assert_eq!(ticks, ["\u{2212}$1,000", "0", "$1,000"]);
     }
 
-    /// Oracle: `sign_affixed_expr` (`vl_field_maps.py:208`) over the same
-    /// `ResolvedFormat`s: the sign against the prefix, the suffix kept.
+    /// Oracle: `sign_affixed_expr` over the same `ResolvedFormat`s: the sign against the prefix,
+    /// the suffix kept.
     #[test]
     fn a_signed_magnitude_places_its_sign_against_the_prefix() {
         let glued = slot(json!({"spec": ",.0f", "prefix": "US$", "suffix": "/mo"}));
@@ -2487,10 +2452,9 @@ mod format_slot_tests {
         assert_eq!(analytic.paint(&active_number_locale(), 0.67).unwrap(), "US$670m");
     }
 
-    /// The letters past trillions (`_SI_PAST_TRILLIONS`, `format_d3.py:141`)
-    /// are d3's own letter, glued to the digits at both registers. Oracle:
-    /// `format_d3(v, ".3~s", "US$", "", n, "before_prefix")` for
-    /// `n` in `analytic`, `narrative` gives `US$2.5P` (v = 2.5e15),
+    /// The letters past trillions (`_SI_PAST_TRILLIONS`, `format_d3.py`) are d3's own letter, glued
+    /// to the digits at both registers. Oracle: `format_d3(v, ".3~s", "US$", "", n,
+    /// "before_prefix")` for `n` in `analytic`, `narrative` gives `US$2.5P` (v = 2.5e15),
     /// `\u2212US$1.5E` (v = -1.5e18), `US$3Z` (3e21), `US$4Y` (4e24).
     #[test]
     fn the_letters_past_trillions_glue_to_the_digits_at_both_registers() {
@@ -2519,7 +2483,7 @@ mod format_slot_tests {
         assert!(err.contains("needs a d3 spec"), "{err}");
     }
 
-    /// Oracle: `painted_label_text` (`features/value_labels.py`).
+    /// Oracle: `painted_label_text`.
     #[test]
     fn a_house_value_label_spells_its_register_inside_the_affix() {
         let label = |v: Value, value: f64| format_mark_label(Some(&slot(v)), value, true).unwrap();
@@ -2590,7 +2554,7 @@ mod estimated_gutter_tests {
         estimated_tick_label_gutter(&fonts(), FAMILY, 11.0, 180.0, None, Some(&ResolvedFormat::from(format)), axis, lo, hi)
     }
 
-    /// Production bakes `labelPadding = 56.02978515625` for `revenue_log`
+    /// The engine bakes `labelPadding = 56.02978515625` for `revenue_log`
     /// (extent 18837..75739): the widest of d3's log candidates is
     /// `$400,000`, wider than the linear ladder's `$100,000`.
     #[test]
@@ -2617,7 +2581,7 @@ mod estimated_gutter_tests {
     }
 
     /// An authored affix widens a ladder-less tick-label axis's gutter in every arm
-    /// (`_measured_label_padding.estimated_quantitative_tick_labels`).
+    /// (the estimated quantitative tick labels).
     #[test]
     fn an_authored_affix_widens_a_ladder_less_tick_label_gutter() {
         let tick_label: TickLabelConfig = serde_json::from_value(json!({
@@ -2846,8 +2810,7 @@ mod ladderless_labeling_tests {
 mod role_token_tests {
     use super::*;
 
-    /// A role token is how the equivalence comparator's quirk classes find a primitive
-    /// (`equivalence/src/drawn.rs`): the title and its subtitle must carry theirs.
+    /// The title and its subtitle carry their role tokens.
     #[test]
     fn title_and_subtitle_text_carry_their_role_tokens() {
         let printed = |nodes: &[Node]| print::print(nodes);
@@ -2860,7 +2823,7 @@ mod role_token_tests {
         assert_eq!(subs.matches(r#"class="role-title-subtitle""#).count(), 2, "{subs}");
     }
 
-    /// Production's baselines under the block's top, at sizes where Vega's `round(0.79 * size)` text
+    /// The baselines under the block's top, at sizes where Vega's `round(0.79 * size)` text
     /// baseline and `round(0.8 * size)` ascent part: the title row sits at `-dy_quirk`, so the
     /// subtitle stacks `-dy_quirk` of its title lower than the title's pitch alone puts it.
     /// `layout/tests/it/chart_title.rs` pins these values for the engine's `ChartTitle`.

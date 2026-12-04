@@ -46,7 +46,7 @@ from dbt_charts.core.project import (
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.config import ProjectSourcesConfig
 
 
 def symlinked_package_path(root: Path, path: Path) -> Path | None:
@@ -175,8 +175,8 @@ class FilesystemProject(Project):
             encoding="utf-8"
         ):
             return CHARTS_SUBDIR
-        # Lazy import avoids a cycle: compile/config.py imports Project at top-level.
-        from dbt_charts.core.compile.config import get_project_boards_dir
+        # Lazy import avoids a cycle: core/config.py imports Project at top-level.
+        from dbt_charts.core.config import get_project_boards_dir
 
         return get_project_boards_dir(self)
 
@@ -503,13 +503,13 @@ class FilesystemProject(Project):
 
     @cached_property
     def sources(self) -> ProjectSourcesConfig:
-        # Lazy import avoids a cycle: compile/config.py imports Project at top-level.
-        from dbt_charts.core.compile.config import load_project_sources
+        # Lazy import avoids a cycle: core/config.py imports Project at top-level.
+        from dbt_charts.core.config import load_project_sources
 
         return load_project_sources(self)
 
     @cached_property
     def declared_sources(self) -> ProjectSourcesConfig:
-        from dbt_charts.core.compile.config import load_declared_sources
+        from dbt_charts.core.config import load_declared_sources
 
         return load_declared_sources(self)

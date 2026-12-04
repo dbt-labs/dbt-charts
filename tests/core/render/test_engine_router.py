@@ -16,7 +16,6 @@ import pytest
 from dbt_charts import _engine
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.diagnostics import ERR_INTERNAL
 from dbt_charts.core.diagnostics.codes_execute import ERR_CONNECTION_NOT_PASSING
 from dbt_charts.core.execute.env import build_exec_env
@@ -66,113 +65,6 @@ def diagnostic_error(code: str, **params: object) -> _engine.RenderDiagnosticErr
     return error
 
 
-def draw(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    outcome: Exception | None,
-    diagnostics: list[dict[str, Any]] | None = None,
-    yaml: str = _YAML,
-    boxes: dict[str, dict[str, float]] | None = None,
-) -> tuple[Any, list[object]]:
-    """Render the board with the engine stubbed to return its svg, or raise `outcome`."""
-    calls: list[object] = []
-
-    def render_board(*args: object, **options: object) -> SimpleNamespace:
-        calls.append(args)
-        if outcome is not None:
-            raise outcome
-        return SimpleNamespace(
-            svg=ENGINE_SVG,
-            diagnostics=diagnostics or [],
-            boxes=boxes or {"revenue": {"width": 300.0}},
-            charts={},
-            chart_facts={},
-            text_lines={},
-            width=1,
-            height=1,
-        )
-
-    monkeypatch.setattr(engine_router._engine, "render_board", render_board)
-    result = compile_board(yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(
-        result.board,
-        build_exec_env(FilesystemProject(tmp_path)),
-        clock=_clock,
-    )
-    return render(result.board, run.ctx, run.ledger, format="svg"), calls
-
-
-def test_a_board_the_engine_draws_uses_the_engine_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rendered, calls = draw(tmp_path, monkeypatch, None)
-    assert len(calls) == 1
-    assert 'data-from="engine"' in rendered.output
-
-
-def test_an_engine_internal_error_is_raised_not_masked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    internal = diagnostic_error("ERR-INTERNAL", chart_id="revenue", message="bug")
-    rendered, _ = draw(tmp_path, monkeypatch, internal)
-    assert rendered.output is None
-    assert rendered.board_error is not None
-    assert rendered.board_error.code == "ERR-INTERNAL"
-
-
-def test_a_value_error_looking_internal_error_without_the_flag_is_still_a_bug(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    internal = diagnostic_error(
-        "ERR-INTERNAL", chart_id="revenue", message="ValueError: looks raised"
-    )
-    rendered, _ = draw(tmp_path, monkeypatch, internal)
-    assert rendered.output is None
-    assert rendered.board_error is not None
-    assert rendered.board_error.code == "ERR-INTERNAL"
-
-
-def test_an_engine_crash_is_the_boards_internal_error_not_a_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rendered, _ = draw(tmp_path, monkeypatch, RuntimeError("boom"))
-    assert rendered.output is None
-    assert rendered.board_error is not None
-    assert rendered.board_error.code == "ERR-INTERNAL"
-
-
-def test_a_chart_the_engine_reports_refused_is_the_boards_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    reported = {
-        "code": "ERR-ENGINE-REFUSED",
-        "params": {"chart_id": "revenue", "message": "no such mark"},
-        "chart": "revenue",
-    }
-    rendered, _ = draw(tmp_path, monkeypatch, None, [reported])
-    assert rendered.board_error is not None
-    assert rendered.board_error.code == "ERR-ENGINE-REFUSED"
-
-
-def test_an_error_production_raises_on_a_chart_is_its_error_card_and_the_board_draws(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    raised = {
-        "code": "ERR-ENGINE-REFUSED",
-        "params": {
-            "chart_id": "revenue",
-            "message": "table: bad palette",
-            "raised": True,
-        },
-        "chart": "revenue",
-    }
-    rendered, _ = draw(tmp_path, monkeypatch, None, [raised])
-    assert rendered.board_error is None
-    assert [e.code for e in rendered.chart_errors] == ["ERR-ENGINE-REFUSED"]
-    assert 'data-from="engine"' in rendered.output
-
-
 _TABLE = """
 links:
   auto: true
@@ -206,116 +98,6 @@ charts:
 rows:
   - split
 """
-
-
-def test_a_dominant_pie_warning_from_the_engine_keeps_the_board_on_the_engine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    warning = {
-        "code": "WARN-PIE-DOMINANT-SEGMENT",
-        "chart": "split",
-        "params": {"chart_id": "split", "dominant_field": "n", "dominant_share": 0.96},
-        "path": "charts.split.type",
-        "related": [],
-        "field": "n",
-    }
-    rendered, calls = draw(
-        tmp_path,
-        monkeypatch,
-        None,
-        diagnostics=[warning],
-        yaml=_DOMINANT_PIE,
-        boxes={"split": {"width": 300.0}},
-    )
-    assert len(calls) == 1
-    assert 'data-from="engine"' in rendered.output
-
-
-def test_a_board_with_a_table_goes_to_the_engine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rendered, calls = draw(tmp_path, monkeypatch, None, yaml=_TABLE)
-    assert len(calls) == 1
-    assert 'data-from="engine"' in rendered.output
-
-
-@pytest.mark.parametrize(
-    ("held", "wire"),
-    [
-        (
-            ["EMEA"],
-            {"kind": "multiselect", "values": [{"kind": "text", "value": "EMEA"}]},
-        ),
-        ("EMEA", {"kind": "text", "value": "EMEA"}),
-    ],
-)
-def test_a_chart_view_the_caller_holds_reaches_the_engine_as_a_variable(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    held: object,
-    wire: dict[str, object],
-) -> None:
-    calls: list[tuple[object, ...]] = []
-
-    def render_board(*args: object, **options: object) -> SimpleNamespace:
-        calls.append(args)
-        return SimpleNamespace(
-            svg=ENGINE_SVG,
-            diagnostics=[],
-            boxes={},
-            charts={},
-            chart_facts={},
-            text_lines={},
-            width=1,
-            height=1,
-        )
-
-    monkeypatch.setattr(engine_router._engine, "render_board", render_board)
-    result = compile_board(_YAML)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
-    render(
-        result.board,
-        run.ctx,
-        run.ledger,
-        format="svg",
-        variables={"_dct_legend_revenue": held},
-    )
-    (args,) = calls
-    assert args[0].run.variables.values == {"_dct_legend_revenue": wire}
-
-
-def test_a_cleared_chart_view_is_not_sent_to_the_engine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[tuple[object, ...]] = []
-
-    def render_board(*args: object, **options: object) -> SimpleNamespace:
-        calls.append(args)
-        return SimpleNamespace(
-            svg=ENGINE_SVG,
-            diagnostics=[],
-            boxes={},
-            charts={},
-            chart_facts={},
-            text_lines={},
-            width=1,
-            height=1,
-        )
-
-    monkeypatch.setattr(engine_router._engine, "render_board", render_board)
-    result = compile_board(_YAML)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
-    render(
-        result.board,
-        run.ctx,
-        run.ledger,
-        format="svg",
-        variables={"_dct_legend_revenue": []},
-    )
-    (args,) = calls
-    assert args[0].run.variables.values == {}
 
 
 _PIVOT = """
@@ -379,19 +161,6 @@ def _text_faces(svg: str) -> list[tuple[str, str]]:
     ]
 
 
-def real_render(tmp_path: Path, yaml: str, **options: Any) -> Any:
-    result = compile_board(yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
-    return render(result.board, run.ctx, run.ledger, format="svg", **options)
-
-
-def test_the_real_engine_draws_a_kpi_board(tmp_path: Path) -> None:
-    rendered = real_render(tmp_path, _YAML)
-    assert rendered.board_error is None, rendered.board_error
-    assert 'data-chart-id="revenue"' in rendered.output
-
-
 _ONE_CHART_FAILS = """
 title: Router
 queries:
@@ -424,133 +193,6 @@ rows:
 def _words(svg: str) -> str:
     """The text an SVG draws, tags dropped and spaces collapsed."""
     return " ".join(re.sub(r"<[^>]*>", " ", svg).split())
-
-
-def test_a_control_a_runtime_opens_is_drawn_by_the_engine(tmp_path: Path) -> None:
-    yaml = """
-title: Router
-variables:
-  region:
-    input: select
-    options:
-      static: [North, South]
-text: hello
-"""
-    rendered = real_render(tmp_path, yaml, controls=True)
-    assert (
-        'data-dbt-options="[&quot;North&quot;, &quot;South&quot;]"' in rendered.output
-    )
-
-
-def test_a_live_select_with_option_counts_is_drawn_by_the_engine(
-    tmp_path: Path,
-) -> None:
-    yaml = """
-title: Router
-queries:
-  regions:
-    columns: [name, n]
-    values:
-      - [North, 3]
-      - [South, 5]
-variables:
-  region:
-    input: select
-    options:
-      query: regions
-      column: name
-      count_column: n
-text: hello
-"""
-    rendered = real_render(tmp_path, yaml, controls=True)
-    assert rendered.board_error is None, rendered.board_error
-    assert (
-        'data-dbt-option-counts="[[3, &quot;3&quot;], [5, &quot;5&quot;]]"'
-        in rendered.output
-    )
-
-
-@pytest.mark.parametrize(
-    ("options", "painted"),
-    [
-        ({"grid": True}, 'fill="url(#grid-pattern)"'),
-        ({"margins": True}, 'stroke="rgba(219, 112, 147, 0.45)"'),
-        ({"spacing": True}, 'class="dbt-debug-spacing"'),
-        ({"background": "#123456"}, 'fill="#123456"'),
-    ],
-)
-def test_a_render_option_is_drawn_by_the_engine(
-    tmp_path: Path, options: dict[str, object], painted: str
-) -> None:
-    rendered = real_render(tmp_path, _YAML, **options)
-    assert painted in rendered.output
-
-
-def test_a_warning_the_engine_draws_a_chart_with_reaches_the_warning_sink(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    recorded: list[tuple[str, float]] = []
-    monkeypatch.setattr(
-        engine_router,
-        "record_engine_warnings",
-        lambda chart_id, width, diagnostics, *args, **kwargs: recorded.append(
-            (chart_id, width)
-        ),
-    )
-    warning = {
-        "code": "WARN-AXIS-LABEL-COLLISION",
-        "params": {"chart_id": "revenue"},
-        "chart": "revenue",
-    }
-
-    def render_board(*args: object, **options: object) -> SimpleNamespace:
-        return SimpleNamespace(
-            svg=ENGINE_SVG,
-            diagnostics=[warning],
-            boxes={"revenue": {"width": 321.0}},
-            charts={},
-            chart_facts={},
-            text_lines={},
-            width=1,
-            height=1,
-        )
-
-    monkeypatch.setattr(engine_router._engine, "render_board", render_board)
-    result = compile_board(_YAML)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    assert 'data-from="engine"' in rendered.output
-    assert recorded == [("revenue", 321.0)]
-
-
-def test_the_dual_axis_warning_the_engine_raises_does_not_refuse_the_board(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The engine's finished diagnostic is relayed to its detector, which partitions it
-    against the chart's own `warnings_ignore`, so it has no sink to refuse for."""
-    warning = {
-        "code": "WARN-DUAL-AXIS-COMPETING-SCALES",
-        "params": {"chart_id": "@rows[0]"},
-        "chart": "@rows[0]",
-        "path": None,
-        "related": [],
-        "field": None,
-    }
-    rendered, calls = draw(tmp_path, monkeypatch, None, [warning])
-    assert len(calls) == 1
-    assert 'data-from="engine"' in rendered.output
-
-
-def test_a_warning_for_no_chart_is_the_boards_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A warning with a sink but no `chart_id` has no chart to record it for.
-    warning = {"code": "WARN-AXIS-LABEL-COLLISION", "params": {}, "chart": None}
-    rendered, _ = draw(tmp_path, monkeypatch, None, [warning])
-    assert rendered.board_error is not None
-    assert rendered.board_error.code == "ERR-ENGINE-REFUSED"
-    assert "for no chart" in str(rendered.board_error)
 
 
 _ALL_NULL_BOARDS = {
@@ -666,42 +308,15 @@ rows:
 """
 
 
-def test_title_warnings_from_a_nested_board_are_filed_under_public_chart_ids(
-    tmp_path: Path,
-) -> None:
-    rendered = real_render(tmp_path, _NESTED_TITLE_BOARD)
-    paths = [
-        w.path for w in rendered.warnings if w.code == "WARN-CHART-TITLE-TRUNCATED"
-    ]
-    assert len(paths) == 2
-    assert all(re.fullmatch(r"charts\.[^@]+\.title", p) for p in paths), paths
-
-
-def test_the_plan_guard_raises_on_a_plan_value_that_is_not_a_tagged_object(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(engine_router, "board_variable_defs", lambda _: {"v": object()})
+def test_the_plan_guard_raises_on_a_plan_value_that_is_not_a_tagged_object() -> None:
     engine: Any = SimpleNamespace(
         plan={"variables": {"render": {"v": "bare"}}}, overridden=frozenset({"v"})
     )
-    board: Any = SimpleNamespace()
+    facts: Any = SimpleNamespace(variables={"v": {"input": "number"}})
     with pytest.raises(RenderError) as raised:
-        engine_router._require_plan_under(engine, board, {"v": 1})  # noqa: SLF001
+        engine_router.require_plan_under(engine, facts, {"v": 1})
     assert raised.value.code == ERR_INTERNAL
     assert "'v'" in str(raised.value)
-
-
-def test_a_transparent_background_draws_no_page_rectangle_in_the_engine(
-    tmp_path: Path,
-) -> None:
-    own = real_render(tmp_path, _YAML)
-    transparent = real_render(tmp_path, _YAML, background="transparent")
-    assert 'data-dbt-page-background="' in transparent.output
-    page_rectangle = re.compile(
-        r'<rect x="0" y="0" width="[\d.]+" height="[\d.]+" fill="'
-    )
-    assert page_rectangle.search(own.output)
-    assert not page_rectangle.search(transparent.output)
 
 
 _BUTTONS_OVERFLOW = """
@@ -737,7 +352,6 @@ rows:
 def test_the_engines_stylesheet_is_the_one_the_current_renderer_writes(
     emoji_mode: Literal["monochrome", "system-default", "disabled"],
 ) -> None:
-    from dbt_charts.core.render.font_selection import board_font_face_css
     from dbt_charts.core.render.svg_utils import generate_svg_styles
 
     sheet = generate_svg_styles(
@@ -829,66 +443,6 @@ def _painted_italic_families_in(svg: str) -> frozenset[str]:
     return frozenset(found)
 
 
-def test_the_engine_embeds_the_faces_the_current_renderer_embeds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-
-    drawn: list[str] = []
-    real = _engine.render_board
-
-    def spy(*args: Any, **kwargs: Any) -> _engine.RenderedBoard:
-        rendered = real(*args, **kwargs)
-        drawn.append(rendered.svg)
-        return rendered
-
-    monkeypatch.setattr(_engine, "render_board", spy)
-    real_render(tmp_path, _EMPHASIS_BOARD)
-    real_render(tmp_path, _EMPHASIS_BOARD, standalone=True)
-    plain, standalone = drawn
-    served = board_font_face_css("", "monochrome", set(), embed=False)
-    assert served in plain
-    embedded = board_font_face_css(
-        plain.replace(served, ""),
-        "monochrome",
-        _painted_italic_families_in(plain),
-        embed=True,
-    )
-    assert "data:font/woff2;base64," in embedded
-    expected = plain.replace(served, embedded)
-    assert standalone == expected
-
-
-def test_a_warning_no_detector_words_is_relayed_whole_and_the_engine_draws_the_board(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The engine decides every warning: one with no sink of its own and no Python detector
-    reaches the render's warnings with the registry's text over the params it was raised with."""
-    warning = {
-        "code": "WARN-RESTATED-INFERRED",
-        "params": {
-            "path": "title",
-            "value": "Sales",
-            "source": "the board's title",
-            "why": "the board's title",
-        },
-        "chart": None,
-        "path": None,
-        "field": None,
-    }
-    rendered, calls = draw(tmp_path, monkeypatch, None, [warning, warning])
-    assert len(calls) == 1
-    assert 'data-from="engine"' in rendered.output
-    (relayed,) = [w for w in rendered.warnings if w.code == warning["code"]]
-    assert relayed.message == "`title: Sales` is already the board's title; remove it."
-    assert relayed.path == "title"
-    assert (
-        relayed.fix
-        == "Delete `title`. Keep a key only to override a different inherited or inferred value."
-    )
-    # The CLI prints a restated key from the fields the compile stage keeps for it.
-    assert relayed.fields["value"] == "Sales"
-
-
 _RANGED_BAR = """
 variables:
   date_range:
@@ -918,6 +472,445 @@ rows:
 """
 
 
+def draw(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Exception | None,
+    diagnostics: list[dict[str, Any]] | None = None,
+    yaml: str = _YAML,
+    boxes: dict[str, dict[str, float]] | None = None,
+) -> tuple[Any, list[object]]:
+    """Render the board with the engine stubbed to return its svg, or raise `outcome`."""
+    calls: list[object] = []
+
+    def render_board(*args: object, **options: object) -> SimpleNamespace:
+        calls.append(args)
+        if outcome is not None:
+            raise outcome
+        return SimpleNamespace(
+            svg=ENGINE_SVG,
+            diagnostics=diagnostics or [],
+            boxes=boxes or {"revenue": {"width": 300.0}},
+            charts={},
+            horizontal={},
+            text_lines={},
+            width=1,
+            height=1,
+        )
+
+    monkeypatch.setattr(engine_router._engine, "render_board", render_board)
+    run = Run(yaml, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
+    return render(run.ctx, run.ledger, format="svg"), calls
+
+
+def test_a_board_the_engine_draws_uses_the_engine_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rendered, calls = draw(tmp_path, monkeypatch, None)
+    assert len(calls) == 1
+    assert 'data-from="engine"' in rendered.output
+
+
+def test_an_engine_internal_error_is_raised_not_masked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    internal = diagnostic_error("ERR-INTERNAL", chart_id="revenue", message="bug")
+    rendered, _ = draw(tmp_path, monkeypatch, internal)
+    assert rendered.output is None
+    assert rendered.board_error is not None
+    assert rendered.board_error.code == "ERR-INTERNAL"
+
+
+def test_a_value_error_looking_internal_error_without_the_flag_is_still_a_bug(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    internal = diagnostic_error(
+        "ERR-INTERNAL", chart_id="revenue", message="ValueError: looks raised"
+    )
+    rendered, _ = draw(tmp_path, monkeypatch, internal)
+    assert rendered.output is None
+    assert rendered.board_error is not None
+    assert rendered.board_error.code == "ERR-INTERNAL"
+
+
+def test_an_engine_crash_is_the_boards_internal_error_not_a_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rendered, _ = draw(tmp_path, monkeypatch, RuntimeError("boom"))
+    assert rendered.output is None
+    assert rendered.board_error is not None
+    assert rendered.board_error.code == "ERR-INTERNAL"
+
+
+def test_a_chart_the_engine_reports_refused_is_the_boards_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reported = {
+        "code": "ERR-ENGINE-REFUSED",
+        "params": {"chart_id": "revenue", "message": "no such mark"},
+        "chart": "revenue",
+    }
+    rendered, _ = draw(tmp_path, monkeypatch, None, [reported])
+    assert rendered.board_error is not None
+    assert rendered.board_error.code == "ERR-ENGINE-REFUSED"
+
+
+def test_an_error_production_raises_on_a_chart_is_its_error_card_and_the_board_draws(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raised = {
+        "code": "ERR-ENGINE-REFUSED",
+        "params": {
+            "chart_id": "revenue",
+            "message": "table: bad palette",
+            "raised": True,
+        },
+        "chart": "revenue",
+    }
+    rendered, _ = draw(tmp_path, monkeypatch, None, [raised])
+    assert rendered.board_error is None
+    assert [e.code for e in rendered.chart_errors] == ["ERR-ENGINE-REFUSED"]
+    assert 'data-from="engine"' in rendered.output
+
+
+def test_a_dominant_pie_warning_from_the_engine_keeps_the_board_on_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warning = {
+        "code": "WARN-PIE-DOMINANT-SEGMENT",
+        "chart": "split",
+        "params": {"chart_id": "split", "dominant_field": "n", "dominant_share": 0.96},
+        "path": "charts.split.type",
+        "related": [],
+        "field": "n",
+        "message": "One segment is 96% of the pie.",
+        "fix": "Chart the other segments.",
+    }
+    rendered, calls = draw(
+        tmp_path,
+        monkeypatch,
+        None,
+        diagnostics=[warning],
+        yaml=_DOMINANT_PIE,
+        boxes={"split": {"width": 300.0}},
+    )
+    assert len(calls) == 1
+    assert 'data-from="engine"' in rendered.output
+
+
+def test_a_board_with_a_table_goes_to_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rendered, calls = draw(tmp_path, monkeypatch, None, yaml=_TABLE)
+    assert len(calls) == 1
+    assert 'data-from="engine"' in rendered.output
+
+
+def test_a_warning_the_engine_draws_a_chart_with_reaches_the_warning_sink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[tuple[list[dict[str, Any]], set[str | None]]] = []
+    relay = engine_router.record_engine_warnings
+
+    def spy(diagnostics: Any, skipping: Any) -> None:
+        recorded.append((list(diagnostics), set(skipping)))
+        relay(diagnostics, skipping)
+
+    monkeypatch.setattr(engine_router, "record_engine_warnings", spy)
+    warning = {
+        "code": "WARN-AXIS-LABEL-COLLISION",
+        "params": {"chart_id": "revenue"},
+        "chart": "revenue",
+        "path": None,
+        "related": [],
+        "field": None,
+        "message": "Labels overlap.",
+        "fix": "Shorten them.",
+    }
+    rendered, _ = draw(tmp_path, monkeypatch, None, [warning])
+    assert 'data-from="engine"' in rendered.output
+    assert recorded == [([warning], set())]
+
+
+def test_the_dual_axis_warning_the_engine_raises_does_not_refuse_the_board(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine's finished warning is relayed as raised and partitioned against the
+    chart's own `warnings_ignore`, so a warning never refuses the board."""
+    warning = {
+        "code": "WARN-DUAL-AXIS-COMPETING-SCALES",
+        "params": {"chart_id": "@rows[0]"},
+        "chart": "@rows[0]",
+        "path": None,
+        "related": [],
+        "field": None,
+        "message": "The layers compete for the y-axis.",
+        "fix": "Pin a layer to the right axis.",
+    }
+    rendered, calls = draw(tmp_path, monkeypatch, None, [warning])
+    assert len(calls) == 1
+    assert 'data-from="engine"' in rendered.output
+    assert rendered.board_error is None
+
+
+def test_a_finished_warning_is_relayed_whole_and_the_engine_draws_the_board(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine words and anchors every warning; Python relays its message, fix and
+    path as finished."""
+    warning = {
+        "code": "WARN-RESTATED-INFERRED",
+        "params": {
+            "path": "title",
+            "value": "Sales",
+            "source": "the board's title",
+            "why": "the board's title",
+        },
+        "chart": None,
+        "path": "title",
+        "related": [],
+        "field": None,
+        "message": "`title: Sales` is already the board's title; remove it.",
+        "fix": "Delete `title`.",
+    }
+    rendered, calls = draw(tmp_path, monkeypatch, None, [warning])
+    assert len(calls) == 1
+    assert 'data-from="engine"' in rendered.output
+    (relayed,) = [w for w in rendered.warnings if w.code == warning["code"]]
+    assert relayed.message == warning["message"]
+    assert relayed.path == "title"
+    assert relayed.fix == warning["fix"]
+
+
+def test_an_internal_error_flagged_as_the_resolve_stages_is_the_charts_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def internal(**flag: bool) -> dict[str, Any]:
+        params = {"chart_id": "revenue", "message": "ValueError: resolve raised"}
+        return {
+            "code": "ERR-INTERNAL",
+            "params": {**params, **flag},
+            "chart": "revenue",
+        }
+
+    flagged, _ = draw(tmp_path, monkeypatch, None, [internal(raised_by_resolve=True)])
+    assert flagged.board_error is None
+    assert [e.code for e in flagged.chart_errors] == ["ERR-INTERNAL"]
+    assert 'data-from="engine"' in flagged.output
+    unflagged, _ = draw(tmp_path, monkeypatch, None, [internal()])
+    assert unflagged.board_error is not None
+    assert unflagged.board_error.code == "ERR-INTERNAL"
+
+
+def test_a_chart_whose_data_is_wrong_is_that_charts_error_card_and_the_rest_draw(
+    tmp_path: Path,
+) -> None:
+    rendered = real_render(tmp_path, _ONE_CHART_FAILS)
+    assert 'data-chart-id="good"' in rendered.output
+    assert 'data-chart-id="bad"' in rendered.output
+    assert [(d.code, d.fields["chart_id"]) for d in rendered.chart_errors] == [
+        ("ERR-KPI-MULTIROW", "bad")
+    ]
+    assert rendered.board_error is None
+
+
+def real_render(tmp_path: Path, yaml: str, **options: Any) -> Any:
+    run = Run(yaml, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
+    return render(run.ctx, run.ledger, format="svg", **options)
+
+
+@pytest.mark.parametrize(
+    ("held", "wire"),
+    [
+        (
+            ["EMEA"],
+            {"kind": "multiselect", "values": [{"kind": "text", "value": "EMEA"}]},
+        ),
+        ("EMEA", {"kind": "text", "value": "EMEA"}),
+    ],
+)
+def test_a_chart_view_the_caller_holds_reaches_the_engine_as_a_variable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    held: object,
+    wire: dict[str, object],
+) -> None:
+    calls: list[tuple[object, ...]] = []
+
+    def render_board(*args: object, **options: object) -> SimpleNamespace:
+        calls.append(args)
+        return SimpleNamespace(
+            svg=ENGINE_SVG,
+            diagnostics=[],
+            boxes={},
+            charts={},
+            horizontal={},
+            text_lines={},
+            width=1,
+            height=1,
+        )
+
+    monkeypatch.setattr(engine_router._engine, "render_board", render_board)
+    run = Run(_YAML, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
+    render(
+        run.ctx,
+        run.ledger,
+        format="svg",
+        variables={"_dct_legend_revenue": held},
+    )
+    (args,) = calls
+    assert args[0].run.variables.values == {"_dct_legend_revenue": wire}
+
+
+def test_a_cleared_chart_view_is_not_sent_to_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[object, ...]] = []
+
+    def render_board(*args: object, **options: object) -> SimpleNamespace:
+        calls.append(args)
+        return SimpleNamespace(
+            svg=ENGINE_SVG,
+            diagnostics=[],
+            boxes={},
+            charts={},
+            horizontal={},
+            text_lines={},
+            width=1,
+            height=1,
+        )
+
+    monkeypatch.setattr(engine_router._engine, "render_board", render_board)
+    run = Run(_YAML, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
+    render(
+        run.ctx,
+        run.ledger,
+        format="svg",
+        variables={"_dct_legend_revenue": []},
+    )
+    (args,) = calls
+    assert args[0].run.variables.values == {}
+
+
+def test_the_real_engine_draws_a_kpi_board(tmp_path: Path) -> None:
+    rendered = real_render(tmp_path, _YAML)
+    assert rendered.board_error is None, rendered.board_error
+    assert 'data-chart-id="revenue"' in rendered.output
+
+
+def test_a_control_a_runtime_opens_is_drawn_by_the_engine(tmp_path: Path) -> None:
+    yaml = """
+title: Router
+variables:
+  region:
+    input: select
+    options:
+      static: [North, South]
+text: hello
+"""
+    rendered = real_render(tmp_path, yaml, controls=True)
+    assert (
+        'data-dbt-options="[&quot;North&quot;, &quot;South&quot;]"' in rendered.output
+    )
+
+
+def test_a_live_select_with_option_counts_is_drawn_by_the_engine(
+    tmp_path: Path,
+) -> None:
+    yaml = """
+title: Router
+queries:
+  regions:
+    columns: [name, n]
+    values:
+      - [North, 3]
+      - [South, 5]
+variables:
+  region:
+    input: select
+    options:
+      query: regions
+      column: name
+      count_column: n
+text: hello
+"""
+    rendered = real_render(tmp_path, yaml, controls=True)
+    assert rendered.board_error is None, rendered.board_error
+    assert (
+        'data-dbt-option-counts="[[3, &quot;3&quot;], [5, &quot;5&quot;]]"'
+        in rendered.output
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "painted"),
+    [
+        ({"grid": True}, 'fill="url(#grid-pattern)"'),
+        ({"margins": True}, 'stroke="rgba(219, 112, 147, 0.45)"'),
+        ({"spacing": True}, 'class="dbt-debug-spacing"'),
+        ({"background": "#123456"}, 'fill="#123456"'),
+    ],
+)
+def test_a_render_option_is_drawn_by_the_engine(
+    tmp_path: Path, options: dict[str, object], painted: str
+) -> None:
+    rendered = real_render(tmp_path, _YAML, **options)
+    assert painted in rendered.output
+
+
+def test_title_warnings_from_a_nested_board_are_filed_under_public_chart_ids(
+    tmp_path: Path,
+) -> None:
+    rendered = real_render(tmp_path, _NESTED_TITLE_BOARD)
+    paths = [
+        w.path for w in rendered.warnings if w.code == "WARN-CHART-TITLE-TRUNCATED"
+    ]
+    assert len(paths) == 2
+    assert all(re.fullmatch(r"charts\.[^@]+\.title", p) for p in paths), paths
+
+
+def test_a_transparent_background_draws_no_page_rectangle_in_the_engine(
+    tmp_path: Path,
+) -> None:
+    own = real_render(tmp_path, _YAML)
+    transparent = real_render(tmp_path, _YAML, background="transparent")
+    assert 'data-dbt-page-background="' in transparent.output
+    page_rectangle = re.compile(
+        r'<rect x="0" y="0" width="[\d.]+" height="[\d.]+" fill="'
+    )
+    assert page_rectangle.search(own.output)
+    assert not page_rectangle.search(transparent.output)
+
+
+def test_the_engine_embeds_the_faces_the_current_renderer_embeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    drawn: list[str] = []
+    real = _engine.render_board
+
+    def spy(*args: Any, **kwargs: Any) -> _engine.RenderedBoard:
+        rendered = real(*args, **kwargs)
+        drawn.append(rendered.svg)
+        return rendered
+
+    monkeypatch.setattr(_engine, "render_board", spy)
+    real_render(tmp_path, _EMPHASIS_BOARD)
+    real_render(tmp_path, _EMPHASIS_BOARD, standalone=True)
+    plain, standalone = drawn
+    served = board_font_face_css("", "monochrome", set(), embed=False)
+    assert served in plain
+    embedded = board_font_face_css(
+        plain.replace(served, ""),
+        "monochrome",
+        _painted_italic_families_in(plain),
+        embed=True,
+    )
+    assert "data:font/woff2;base64," in embedded
+    expected = plain.replace(served, embedded)
+    assert standalone == expected
+
+
 @pytest.mark.parametrize(
     "board_yaml",
     [_RANGED_BAR, _RANGED_BAR.replace("    x: week\n    y: total\n", "")],
@@ -927,8 +920,6 @@ def test_a_bar_whose_query_filters_its_x_hands_the_engine_the_proven_range(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board_yaml: str
 ) -> None:
     import duckdb
-
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
 
     warehouse = tmp_path / "warehouse.duckdb"
     with duckdb.connect(str(warehouse)) as con:
@@ -961,48 +952,23 @@ def test_a_bar_whose_query_filters_its_x_hands_the_engine_the_proven_range(
 
     monkeypatch.setattr(engine_router._engine, "render_board", render_board)
     monkeypatch.setattr(engine_router._engine, "RunFacts", spy_run_facts)
-    result = compile_board(
-        board_yaml,
-        project_sources=ProjectSourcesConfig(
-            sources={"mem": {"type": "duckdb", "path": str(warehouse)}}
-        ),
+    (tmp_path / "dbt_charts.yml").write_text(
+        f"sources:\n  mem:\n    type: duckdb\n    path: {warehouse}\n"
     )
-    assert result.success and result.board is not None, result.errors
     run = Run(
-        result.board,
+        board_yaml,
         build_exec_env(FilesystemProject(tmp_path)),
         variables={"date_range": [date(2026, 3, 1), date(2026, 3, 31)]},
         clock=_clock,
     )
     render(
-        result.board,
         run.ctx,
         run.ledger,
         format="svg",
         variables={"date_range": [date(2026, 3, 1), date(2026, 3, 31)]},
     )
     assert len(calls) == 1
-    assert facts[0]["x_date_ranges"] == {"c": ("2026-03-01", "2026-03-31")}
-
-
-def test_an_internal_error_flagged_as_the_resolve_stages_is_the_charts_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def internal(**flag: bool) -> dict[str, Any]:
-        params = {"chart_id": "revenue", "message": "ValueError: resolve raised"}
-        return {
-            "code": "ERR-INTERNAL",
-            "params": {**params, **flag},
-            "chart": "revenue",
-        }
-
-    flagged, _ = draw(tmp_path, monkeypatch, None, [internal(raised_by_resolve=True)])
-    assert flagged.board_error is None
-    assert [e.code for e in flagged.chart_errors] == ["ERR-INTERNAL"]
-    assert 'data-from="engine"' in flagged.output
-    unflagged, _ = draw(tmp_path, monkeypatch, None, [internal()])
-    assert unflagged.board_error is not None
-    assert unflagged.board_error.code == "ERR-INTERNAL"
+    assert facts[0]["x_date_ranges"] == {"q": {"week": ("2026-03-01", "2026-03-31")}}
 
 
 def test_a_table_whose_foreign_key_lookup_fails_is_that_charts_error_card_in_the_engine(
@@ -1029,18 +995,6 @@ def test_a_table_whose_foreign_keys_were_not_planned_is_that_charts_error_card_i
     assert "Foreign keys of dw.t were not planned" in rendered.output
 
 
-def test_a_chart_whose_data_is_wrong_is_that_charts_error_card_and_the_rest_draw(
-    tmp_path: Path,
-) -> None:
-    rendered = real_render(tmp_path, _ONE_CHART_FAILS)
-    assert 'data-chart-id="good"' in rendered.output
-    assert 'data-chart-id="bad"' in rendered.output
-    assert [(d.code, d.fields["chart_id"]) for d in rendered.chart_errors] == [
-        ("ERR-KPI-MULTIROW", "bad")
-    ]
-    assert rendered.board_error is None
-
-
 def test_a_run_variable_the_board_does_not_declare_is_interpolated_by_the_engine(
     tmp_path: Path,
 ) -> None:
@@ -1064,18 +1018,16 @@ def test_a_run_variable_of_no_engine_kind_is_interpolated_as_its_text(
 def test_a_bar_with_an_all_null_value_column_is_the_engines_no_results_card() -> None:
     """The engine draws the quiet card production draws for a bar with nothing to plot, as main's
     Rust parity cases hold; this holds that the router keeps the board on the engine."""
-    result = compile_board(_ALL_NULL_BAR)
-    assert result.success and result.board is not None, result.errors
     typed = typed_rows(
         [{"k": "a", "price": None}, {"k": "b", "price": None}],
         {"k": ColumnType(kind="string"), "price": ColumnType(kind="float")},
     )
     run = Run(
-        result.board,
+        _ALL_NULL_BAR,
         env=scripted_env(ScriptedBackend(side_effect=lambda _s, _q: typed)),
         clock=_clock,
     )
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert isinstance(rendered.output, str)
     assert 'data-authored-kind="no_results">No results</text>' in rendered.output

@@ -11,8 +11,8 @@ import pytest
 from dbt_charts.agent_api.board_index import open_board_index
 from dbt_charts.agent_api.search import SearchResult, search_files
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import engine
-from dbt_charts.core.compile.parse import board_text
+from dbt_charts.core.engine import compile as engine
+from dbt_charts.core.parse import board_text
 from dbt_charts.core.project import Project, ProjectPath
 
 REVENUE = """\
@@ -91,9 +91,7 @@ def _forbid_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
             raise AssertionError("a current index parses nothing")
         return real(slug, content, is_markdown=is_markdown)
 
-    monkeypatch.setattr(
-        "dbt_charts.core.compile.parse.board_text.parse_board_text", fail
-    )
+    monkeypatch.setattr("dbt_charts.core.parse.board_text.parse_board_text", fail)
 
 
 def test_a_second_search_parses_no_board(
@@ -148,7 +146,7 @@ def test_an_edit_reparses_only_that_board(
         calls.append(path.relpath)
         return real(path)
 
-    monkeypatch.setattr("dbt_charts.core.compile.engine.engine_index", counting)
+    monkeypatch.setattr("dbt_charts.core.engine.compile.engine_index", counting)
     _search(root)
     # A board the engine refuses is read again each call: another file may be why.
     assert calls == ["charts/broken.yml", "charts/costs.yml"]
@@ -229,9 +227,7 @@ def test_another_version_of_dct_starts_over(
         calls.append(slug)
         return real(slug, content, is_markdown=is_markdown)
 
-    monkeypatch.setattr(
-        "dbt_charts.core.compile.parse.board_text.parse_board_text", counting
-    )
+    monkeypatch.setattr("dbt_charts.core.parse.board_text.parse_board_text", counting)
     _search(root)
     assert calls
 

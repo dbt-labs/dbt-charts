@@ -27,12 +27,22 @@ def _sys_modules_after(import_statement: str) -> set[str]:
     return set(result.stdout.splitlines())
 
 
+# The board infrastructure: still heavy, still lazy.
+_MOVED_COMPILE_STACK = (
+    "dbt_charts.core.engine",
+    "dbt_charts.core.query",
+    "dbt_charts.core.sources",
+    "dbt_charts.core.template",
+    "dbt_charts.core.merge",
+)
+
+
 def test_importing_agent_api_does_not_load_the_compile_execute_stack() -> None:
     modules = _sys_modules_after("import dbt_charts.agent_api")
     heavy = {
         m
         for m in modules
-        if m.startswith("dbt_charts.core.compile")
+        if m.startswith(_MOVED_COMPILE_STACK)
         or m.startswith("dbt_charts.core.execute")
         or m == "dbt_common"
         or m.startswith("dbt_common.")
@@ -40,12 +50,12 @@ def test_importing_agent_api_does_not_load_the_compile_execute_stack() -> None:
     assert not heavy, f"import dbt_charts.agent_api eagerly loaded: {sorted(heavy)}"
 
 
-def test_importing_cli_main_does_not_load_dbt_common_or_core_compile() -> None:
+def test_importing_cli_main_does_not_load_dbt_common_or_the_board_stack() -> None:
     modules = _sys_modules_after("import dbt_charts.cli.main")
     heavy = {
         m
         for m in modules
-        if m.startswith("dbt_charts.core.compile")
+        if m.startswith(_MOVED_COMPILE_STACK)
         or m == "dbt_common"
         or m.startswith("dbt_common.")
     }
@@ -79,9 +89,7 @@ def test_no_lazy_attr_shares_its_source_submodules_own_leaf_name() -> None:
     on `pkg` (the immediate parent of the imported submodule), so a
     `_LAZY_ATTRS` entry is unsafe only when its own package IS that parent
     and its key equals the leaf. (See the regression this test guards:
-    `agent_api.schema_hints`/`validate_query`, `core.compile`/`render` — but
-    `dbt_charts.compile`/`.render` alone are fine, since their side effect
-    lands on `dbt_charts.core`, not on `dbt_charts` itself.)
+    `agent_api.schema_hints`/`validate_query`.)
     """
     for package in (
         "dbt_charts",

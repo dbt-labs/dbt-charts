@@ -62,7 +62,7 @@ def read_aliases_from_file(board_path: ProjectPath) -> list[str]:
     Reads through the owning Project (the file-access seam) so this works against
     a git-blob store as well as the filesystem. Returns an empty list when the
     file has no aliases, cannot be parsed, or is not a genuine board. Non-list and
-    non-string alias values are skipped; shape errors surface at compile/validate.
+    non-string alias values are skipped; shape errors surface at validation.
     """
     if not board_path.exists():
         return []
@@ -78,29 +78,22 @@ def read_aliases_from_file(board_path: ProjectPath) -> list[str]:
             return []
         aliases_raw = raw.get("aliases")
     elif board_path.is_markdown:
-        # Reuse the canonical markdown frontmatter parser — don't duplicate it.
-        from dbt_charts.core.compile.parse.markdown import (
-            is_markdown_board_content,
-            parse_markdown_board,
-        )
+        from dbt_charts import _engine
+        from dbt_charts.core.parse.markdown_board import read_markdown_board
 
         text = board_path.read_text()
         in_boards = _is_under_a_board_root(board_path.relpath)
-        if not is_markdown_board_content(text, in_boards=in_boards, named=False):
+        if not _engine.is_markdown_board_content(text, in_boards, False):
             return []
         try:
-            board_yaml, _ = parse_markdown_board(text)
-        except (ValueError, yaml.YAMLError):
+            board_config = read_markdown_board(text).board
+        except ValueError:
             # The compile/render path reports parse errors with full context.
             return []
-        # Through parse_markdown_board, not the raw frontmatter: `aliases` is a
-        # board field, and markdown.py's contract is that board config lives
-        # exclusively under `board:` — every other frontmatter key is document
-        # metadata. Reading the top level instead would make a markdown claim
-        # resolve here and nowhere else that compiles the same file.
-        board_config = yaml.load(board_yaml, Loader=YAML_LOADER)
-        if not isinstance(board_config, dict):
-            return []
+        # The board, not the raw frontmatter: `aliases` is a board field, and board
+        # config lives exclusively under `board:` — every other frontmatter key is
+        # document metadata. Reading the top level instead would make a markdown
+        # claim resolve here and nowhere else that compiles the same file.
         aliases_raw = board_config.get("aliases")
     else:
         return []
@@ -109,12 +102,12 @@ def read_aliases_from_file(board_path: ProjectPath) -> list[str]:
         return []
     if not isinstance(aliases_raw, list):
         # Non-list aliases: (e.g. a palette's color-alias dict) — skip.
-        # A real board's alias-shape error surfaces at compile/validate.
+        # A real board's alias-shape error surfaces at compile-time validation.
         return []
     for item in aliases_raw:
         if not isinstance(item, str):
             # Non-string item — same rationale as non-list: skip silently.
-            # A real board's alias-shape error surfaces at compile/validate.
+            # A real board's alias-shape error surfaces at compile-time validation.
             return []
     return list(aliases_raw)
 

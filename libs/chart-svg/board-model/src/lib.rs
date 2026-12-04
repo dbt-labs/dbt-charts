@@ -16,69 +16,18 @@
 //! - [`query`], [`variable`], [`sql_analysis`]: the structure phase's query side.
 //! - [`variable_value`]: a variable's resolved value as render holds it (`normalize_render_values`), pure data with a JSON wire form.
 //! - `fixtures` (feature `fixtures`): builders for render's mock board values and for tests.
-//! - [`style`]: one module per Python file under
-//!   `dbt-charts/src/dbt_charts/core/compile/models/style/theme/`.
+//! - [`style`]: one module per group of style fields (legend, axis, table, ...).
 //!
-//! A module is added when its Python file is ported. Each style module's field table is
-//! checked against `tests/fixtures/<module>.json`, which `tests/test_board_model_fixtures.py`
-//! (legend, annotations and axis) and `tests/test_board_model_style_fixtures.py` (the rest,
-//! plus `primitives`) keep equal to the pydantic models. The structure side's field tables
-//! (`query`, `variable`) are checked against `tests/fixtures/{query,variable,constants}.json`
-//! from `tests/test_board_model_query_fixtures.py`. A chart family port adds its module and one
-//! `Chart` variant, and its row in `tests/fixtures/chart.json` from
-//! `tests/test_board_model_chart_fixtures.py`.
+//! `tests/fixtures/*.json` hold the last recorded answers of the Python models this crate
+//! replaced (style field tables, `query`, `variable`, `constants`, `chart`); the Rust tests that read
+//! them pin the model against them.
 //!
 //! The `fixtures` feature adds `board_model::fixtures`; the `cascade` feature (implied by
 //! `fixtures`, and turned on by `normalize`) adds the generated inherit and `fill` and `TABLES`
 //! in `cascade.rs`, which `UPDATE_GENERATED=1 cargo test -p board-model inherit` rewrites after a
 //! port adds a link.
 //!
-//! | Python file (`core/compile/models/...`) | Rust module |
-//! |---|---|
-//! | `models/refs.py` (`VariableRef`, `QueryRef`, `ChartRef`), the id newtypes | `ids` |
-//! | `board/authored.py`, `board/normalized.py` (`Board`, `Layout`, `LayoutItem` as authored meaning), `board/patch.py` | `board`, `board::layout`, `board::value` |
-//! | `chart/authored/{__init__,_base,_type,_tooltip}.py`, `chart/authored/callout.py` | `chart`, `chart::tooltip`, `chart::callout` |
-//! | `chart/authored/_annotation.py`, `_annotations.py` | `chart::annotation` |
-//! | `chart/authored/_layer.py` | `chart::layer` |
-//! | `models/conditional_predicate.py` (`ConditionalPredicate`) | `chart::conditional_formatting` |
-//! | `chart/authored/_support_table.py` | `chart::support_table` |
-//! | `chart/authored/_base.py` (the mixins past `_BaseChartFields` / `_SharedChartFields`; its column facets) | `chart` (mixins), `chart::columns` |
-//! | `vega_lite/contracts.py` (`Projection`, `ProjectionType`) | `chart::projection` |
-//! | `primitives.py` (`NumberLocale`, `TimeLocale`, `RegionalLocale`, `Regional`) | `regional` |
-//! | `style/theme/legend.py` | `style::legend` |
-//! | `style/theme/key.py` | `style::key` |
-//! | `primitives.py` (`FontStyle`, `SingleLineFontStyle`, `SymbolShape`, `NamedFont` only) | `style::font` |
-//! | `primitives.py` (`Curve`, `LineCap`, `StrokeStyle`, `FontColorStrokeStyle`, `BorderStyle`, `CornerStyle`, `DividerStyle`, `SpacingValues`, `TextBaseline`, `Dasharray`, `ToneLiteral` as `Tone`, `ScaleTargetConfig`, `GradientColorStyle`, `ColorStyle`, `CategoricalColorStyle`, `GlyphText`, `FormatConfig`, `Link`, `BoxShadow`) | `primitives` |
-//! | `style/theme/_chart_base.py` | `style::chart_base` |
-//! | `style/theme/annotations.py` | `style::annotations` |
-//! | `style/theme/area.py` | `style::area` |
-//! | `style/theme/axis.py` | `style::axis` |
-//! | `style/theme/bar.py` | `style::bar` |
-//! | `style/theme/board.py` | `style::board` |
-//! | `style/theme/callout.py` | `style::callout` |
-//! | `style/theme/category_colors.py` | `style::category_colors` |
-//! | `style/theme/charts.py` | `style::charts` |
-//! | `style/theme/geoshape.py` | `style::geoshape` |
-//! | `style/theme/heatmap.py` | `style::heatmap` |
-//! | `style/theme/histogram.py` | `style::histogram` |
-//! | `style/theme/kpi.py` | `style::kpi` |
-//! | `style/theme/layout.py` | `style::layout` |
-//! | `style/theme/line.py` | `style::line` |
-//! | `style/theme/marks.py` | `style::marks` |
-//! | `style/theme/page.py` | `style::page` |
-//! | `style/theme/pie.py` | `style::pie` |
-//! | `style/theme/point_map.py` | `style::point_map` |
-//! | `style/theme/scatter.py` | `style::scatter` |
-//! | `style/theme/spark_bar.py` | `style::spark_bar` |
-//! | `style/theme/style.py`, `style/theme/__init__.py` (re-exports only) | `style::style` |
-//! | `style/theme/table.py`, `style/authored/table.py` (`PaginationConfig`, `TableColumnDefaultsConfig`, `TableColumnConfig` and what they hold), `primitives.py` (`ColumnFontStyle`) | `style::table` |
-//! | `style/theme/variables.py` | `style::variables` |
-//! | `models/query/authored.py`, `models/query/normalized.py` | `query` |
-//! | `models/variable/authored.py` | `variable` |
-//! | `template/variables.py` (`normalize_render_values`, what render holds per variable) | `variable_value` |
-//! | `sqlglot` seam results (`sql_guard.py`, `column_lineage.py`; D-18): no Python model | `sql_analysis` |
-//!
-//! Porting rules:
+//! Modeling rules:
 //! - A Python subclass is `#[flatten]` composition; a private base such as
 //!   `_LegendStyleBase` becomes a model of its own.
 //! - `X | None` with `Absent("..")` is `Option<X>` with `absent = ".."`. A bare
@@ -137,20 +86,25 @@ pub mod variable_value;
 /// `TryFrom<&str>` that refuses anything else, and its `Model` (a unit-only
 /// enum whose fields are the spellings, so a hyphenated spelling such as
 /// `triangle-up` is expressible). The enum is a spine leaf replaced wholesale.
+/// An `internal { .. }` list adds spellings that are read but not part of the schema, `VALUES`
+/// or an error's list of what was meant.
 #[macro_export]
 macro_rules! string_enum {
-    ($(#[doc = $doc:literal])* $name:ident { $($variant:ident = $s:literal),+ $(,)? }) => {
+    ($(#[doc = $doc:literal])* $name:ident { $($variant:ident = $s:literal),+ $(,)? } $(internal { $($ivariant:ident = $is:literal),+ $(,)? })?) => {
         $(#[doc = $doc])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum $name { $($variant),+ }
+        pub enum $name { $($variant),+ $(, $($ivariant),+)? }
 
         impl $name {
             /// The spellings an author may write, in declaration order.
             pub const VALUES: &'static [&'static str] = &[$($s),+];
             const ALL: &'static [$name] = &[$($name::$variant),+];
+            /// Spellings read but kept out of the schema.
+            const INTERNAL: &'static [&'static str] = &[$($($is),+)?];
+            const INTERNAL_ALL: &'static [$name] = &[$($($name::$ivariant),+)?];
 
             pub fn as_str(self) -> &'static str {
-                match self { $(Self::$variant => $s),+ }
+                match self { $(Self::$variant => $s),+ $(, $(Self::$ivariant => $is),+)? }
             }
         }
 
@@ -165,6 +119,7 @@ macro_rules! string_enum {
             fn try_from(v: &str) -> Result<Self, Self::Error> {
                 match v {
                     $($s => Ok(Self::$variant),)+
+                    $($($is => Ok(Self::$ivariant),)+)?
                     _ => Err($crate::facet::one_of(Self::VALUES)),
                 }
             }
@@ -172,6 +127,11 @@ macro_rules! string_enum {
 
         impl ::model_core::ReadScalar for $name {
             fn read(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<Self> {
+                if let ::model_core::Kind::Scalar(::model_core::ScalarValue::Str(s)) = &node.kind {
+                    if let Some(at) = Self::INTERNAL.iter().position(|v| v == s) {
+                        return Self::INTERNAL_ALL.get(at).copied();
+                    }
+                }
                 let at = ::model_core::read_enum(node, cx, Self::VALUES)?;
                 Self::ALL.get(at).copied()
             }
@@ -243,7 +203,10 @@ macro_rules! string_enum {
                     string_pattern: None,
                     shorthand_items: None,
                     complete: false,
+                    bare_number: false,
                     read_under: None,
+                    tag_inferred: false,
+                    tag_explicit: &[],
                 };
                 &INFO
             }

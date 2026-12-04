@@ -22,30 +22,18 @@ range so adjacent plateaus at a similar y don't optically weld into one bar.
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
-from pydantic import TypeAdapter
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-    reset_config,
+from dbt_charts.core.config import reset_config
+from dbt_charts.core.diagnostics.codes_compile import (
+    ERR_AREA_STACKED_STROKE_INCOMPLETE,
 )
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.models.chart.normalized import (
-    AreaChart,
-    Chart,
+from dbt_charts.core.diagnostics.codes_render import (
+    ERR_BAND_STEP_MULTI_METRIC,
+    ERR_STEP_BAND_MULTI_SERIES,
 )
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.style.authored import (
-    StylePatch,
-)
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
 
-from ..._engine_render import render_chart_svg
-
-_V2_QUERY_REGISTRY: dict[str, Any] = {"q": SqlQuery(sql="SELECT 1", source="test")}
+from ..._engine_render import render_chart_result
 
 
 @pytest.fixture(autouse=True)
@@ -70,36 +58,14 @@ CONTINUOUS = [
     {"day": 2, "actual": 55, "target": 45},
     {"day": 3, "actual": 20, "target": 50},
 ]
-# ISO-date-shaped x (a typical monthly series) — resolves as a BUCKETED_CALENDAR_UNITS
-# grain via time_unit detection, distinct from BARS's plain "Jan"/"Feb" labels which
-# never exercise that path. Regression fixture for the line/area-always-temporal
+# ISO-date-shaped x (a typical monthly series), distinct from BARS's plain
+# "Jan"/"Feb" labels. Regression fixture for the line/area-always-temporal
 # branch colliding with step-band's band-x requirement.
 MONTHLY_DATES = [
     {"month": "2024-01-01", "actual": 30, "target": 45},
     {"month": "2024-02-01", "actual": 55, "target": 45},
     {"month": "2024-03-01", "actual": 20, "target": 50},
 ]
-
-
-# ── Board builders: set curve/connect on a family mark style ──────────────────
-
-
-def _board_with_mark(family: str, **mark_overrides: Any):
-    """Resolve a board with the given family's mark style overridden.
-
-    family is "line" or "area"; mark_overrides go onto charts.<family>.marks.<family>.
-    halo_multiplier=0 keeps the spec to a single foreground mark for easy assertions.
-
-    Returns (ResolvedStyle, ChartStyleContext) — unpack both at each call site.
-    """
-    compiled = get_theme_style("clarity")
-    fam_style = getattr(compiled.charts, family)
-    base_mark = getattr(fam_style.marks, family)
-    new_mark = base_mark.model_copy(update={"halo_multiplier": 0.0, **mark_overrides})
-    new_marks = fam_style.marks.model_copy(update={family: new_mark})
-    new_fam = fam_style.model_copy(update={"marks": new_marks})
-    charts = compiled.charts.model_copy(update={family: new_fam})
-    return resolve_style_and_context(compiled.model_copy(update={"charts": charts}))
 
 
 # ── curve: step on a temporal/quantitative x falls through to plain VL step ───
@@ -133,27 +99,21 @@ def test_stacked_stroke_without_cap_or_join_raises():
     join would silently drop the SVG attributes; this must fail loudly at
     resolve rather than render a spiked perimeter."""
     # `cap: auto` leaves the stacked recipe without a cap, the state the guard names.
-    board_rs, board_ctx = resolve_style_and_context(
-        get_theme_style("clarity"),
-        StylePatch.model_validate(
-            {"charts": {"marks": {"area": {"stacked": {"stroke": {"cap": "auto"}}}}}}
-        ),
+    result = render_chart_result(
+        {
+            "type": "area",
+            "x": "month",
+            "y": "target",
+            "style": {
+                "stack": "zero",
+                "marks": {"area": {"stacked": {"stroke": {"cap": "auto"}}}},
+            },
+        },
+        BARS,
     )
-    chart = AreaChart(
-        id="stacked-missing-cap",
-        type="area",
-        x="month",
-        y="target",
-        stack="zero",
-        query=SqlQuery(sql="SELECT 1", source="test"),
-        query_name="q",
-    )
-    with pytest.raises(CompilationError) as exc_info:
-        render_chart_svg(
-            chart, BARS, board_style=board_rs, chart_style_context=board_ctx
-        )
-    assert exc_info.value.code is not None
-    assert exc_info.value.code.code == "ERR-AREA-STACKED-STROKE-INCOMPLETE"
+    assert ERR_AREA_STACKED_STROKE_INCOMPLETE.code in {
+        d.code for d in result.chart_errors
+    }
 
 
 # ── band-aware step on a multi-metric (y: [...]) chart raises (no silent degrade)
@@ -161,25 +121,19 @@ def test_stacked_stroke_without_cap_or_join_raises():
 
 @pytest.mark.parametrize("family", ["line", "area"])
 def test_step_on_band_x_multi_metric_chart_raises(family):
-    # Multi-metric charts route through _map_layered_chart, which does not apply
-    # the band-doubling transform. Without a guard the curve→step swap would
-    # silently degrade to a plain centered step; assert it raises instead.
-    board_rs, board_ctx = _board_with_mark(family, curve="step")
-    chart = TypeAdapter(Chart).validate_python(
+    # Multi-metric charts do not apply the band-doubling transform. Without a
+    # guard the curve→step swap would silently degrade to a plain centered step;
+    # assert it is reported instead.
+    result = render_chart_result(
         {
-            "id": "multi",
             "type": family,
             "x": "month",
             "y": ["actual", "target"],
-            "query": SqlQuery(sql="SELECT 1", source="test"),
-            "query_name": "q",
-        }
+            "style": {"marks": {family: {"curve": "step"}}},
+        },
+        BARS,
     )
-    with pytest.raises(ChartDataError, match="multi-metric") as exc_info:
-        render_chart_svg(
-            chart, BARS, board_style=board_rs, chart_style_context=board_ctx
-        )
-    assert exc_info.value.code.code == "ERR-BAND-STEP-MULTI-METRIC"
+    assert ERR_BAND_STEP_MULTI_METRIC.code in {d.code for d in result.chart_errors}
 
 
 # ── band-aware step + a multi-series color encoding raises (no mis-grouped render)
@@ -196,23 +150,17 @@ MULTI_SERIES = [
 def test_step_on_band_x_with_multi_series_color_raises(family):
     # The per-band xOffset/detail grouping assumes a single series; a data-driven
     # color split would render mis-grouped silhouettes. Fail fast instead.
-    board_rs, board_ctx = _board_with_mark(family, curve="step")
-    chart = TypeAdapter(Chart).validate_python(
+    result = render_chart_result(
         {
-            "id": "ms",
             "type": family,
             "x": "month",
             "y": "value",
             "color": "series",
-            "query": SqlQuery(sql="SELECT 1", source="test"),
-            "query_name": "q",
-        }
+            "style": {"marks": {family: {"curve": "step"}}},
+        },
+        MULTI_SERIES,
     )
-    with pytest.raises(ChartDataError, match="multi-series color") as exc_info:
-        render_chart_svg(
-            chart, MULTI_SERIES, board_style=board_rs, chart_style_context=board_ctx
-        )
-    assert exc_info.value.code.code == "ERR-STEP-BAND-MULTI-SERIES"
+    assert ERR_STEP_BAND_MULTI_SERIES.code in {d.code for d in result.chart_errors}
 
 
 # ── Non-band area curve emits interpolate on fill + top-edge line ────────────

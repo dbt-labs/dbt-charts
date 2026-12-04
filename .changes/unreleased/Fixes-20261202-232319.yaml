@@ -1,0 +1,3 @@
+kind: Fixes
+body: A grouped column or bar chart whose columns have a gap between them (three or more series, or an authored gap) now centers each group on its category tick and each value label on its own column.
+time: 2026-12-02T23:23:19.653025-08:00

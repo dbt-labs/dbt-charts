@@ -11,7 +11,6 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -35,13 +34,11 @@ def _svg(chart: dict[str, Any], rows: list[dict[str, Any]] = _ROWS) -> str:
         },
         sort_keys=False,
     )
-    result = compile_board(board)
-    assert result.board is not None, result.errors
     executor = Run(
-        result.board,
+        board,
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    return render(result.board, executor.ctx, executor.ledger, format="svg").output
+    return render(executor.ctx, executor.ledger, format="svg").output
 
 
 def test_authored_rows_follow_the_value_row_and_use_the_resolved_label_and_format() -> (
@@ -111,13 +108,11 @@ def test_a_semicolon_in_a_value_is_escaped_for_the_runtime() -> None:
         },
         sort_keys=False,
     )
-    result = compile_board(board)
-    assert result.board is not None, result.errors
     executor = Run(
-        result.board,
+        board,
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    svg = render(result.board, executor.ctx, executor.ledger, format="svg").output
+    svg = render(executor.ctx, executor.ledger, format="svg").output
     assert f"{EXTRA}Note: Q1\ue000 Q2" in svg
     assert "Q1;" not in svg
 

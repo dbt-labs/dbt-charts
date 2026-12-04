@@ -1,6 +1,5 @@
-//! Python's board warnings (`compile/validate/board_warnings.py`), read off the merged root: the
-//! findings that do not refuse the board. Each detector keeps Python's order and wording; the
-//! live gate (`tests/test_engine_compile_live.py`) pins every code listed in its `PORTED`.
+//! Python's board warnings, read off the merged root: the findings that do not refuse the board.
+//! Each detector keeps Python's order and wording.
 //!
 //! Python runs them on the compiled board, after `chart_focus` has narrowed it. The two
 //! unreferenced detectors read what the board was before (Python records it in `board.meta`), so

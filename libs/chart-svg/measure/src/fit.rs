@@ -51,6 +51,30 @@ pub fn fit_lines<E>(
     }
 }
 
+/// [`fit_lines`], except that text taking two lines never leaves a short word alone on the second: the top line's
+/// last word moves down to join it, and no more than that. A lone word a third of the width or wider reads as a line,
+/// not an orphan, and where the joined line would overflow, the greedy wrap stands.
+pub fn fit_without_orphan<E>(
+    text: &str,
+    width: f64,
+    measure: &dyn Fn(&str) -> Result<f64, E>,
+    max_lines: Option<usize>,
+) -> Result<FittedText, E> {
+    let fitted = fit_lines(text, width, measure, max_lines)?;
+    if fitted.natural_lines != 2 || fitted.cut || fitted.lines[1].contains(' ') || text.split_whitespace().last() != Some(fitted.lines[1].as_str()) {
+        return Ok(fitted);
+    }
+    if measure(&fitted.lines[1])? >= width / 3.0 {
+        return Ok(fitted);
+    }
+    let Some((top, moved)) = fitted.lines[0].rsplit_once(' ') else { return Ok(fitted) };
+    let bottom = format!("{moved} {}", fitted.lines[1]);
+    if measure(&bottom)? > width {
+        return Ok(fitted);
+    }
+    Ok(FittedText { lines: vec![top.to_string(), bottom], ..fitted })
+}
+
 /// [`fit_lines`] against a font measurer at `size`.
 pub fn fit_with(text: &str, width: f64, size: f64, measurer: &FontMeasurer, max_lines: Option<usize>) -> FittedText {
     fit_infallible(text, width, &|t| measure_text_precise(t, size, measurer), max_lines)
@@ -134,6 +158,19 @@ mod tests {
     fn fit(text: &str, width: f64, max_lines: Option<usize>) -> FittedText {
         let measure = |t: &str| Ok::<_, Infallible>(t.chars().count() as f64 * 10.0);
         fit_lines(text, width, &measure, max_lines).unwrap()
+    }
+
+    #[test]
+    fn a_two_line_wrap_pulls_one_word_down_to_a_lone_last_word_and_no_more() {
+        let measure = |t: &str| Ok::<_, Infallible>(t.chars().count() as f64 * 10.0);
+        let f = fit_without_orphan("aaaaaa bbbbbb cc dd", 160.0, &measure, None).unwrap();
+        assert_eq!(f.lines, vec!["aaaaaa bbbbbb", "cc dd"]);
+        let pair = fit_without_orphan("aaaa bbbb cccc dd ee", 140.0, &measure, None).unwrap();
+        assert_eq!(pair.lines, vec!["aaaa bbbb cccc", "dd ee"], "two words below stay as wrapped");
+        let wide = fit_without_orphan("a bbbbbbbbbbbbb ccc", 150.0, &measure, None).unwrap();
+        assert_eq!(wide.lines, vec!["a bbbbbbbbbbbbb", "ccc"], "a joined line that would overflow keeps the greedy wrap");
+        let long = fit_without_orphan("aaaa bbbb cccccccccc", 160.0, &measure, None).unwrap();
+        assert_eq!(long.lines, vec!["aaaa bbbb", "cccccccccc"], "a last word a third of the line or wider is no orphan");
     }
 
     #[test]

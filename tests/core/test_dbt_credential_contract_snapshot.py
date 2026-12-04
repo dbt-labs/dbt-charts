@@ -2,11 +2,11 @@
 
 import json
 
-from dbt_charts.core.compile.models.dbt_credential_contract import (
+from dbt_charts.core.sources.dbt_credential_contract import (
     collect_dbt_credential_contract,
     render_dbt_credential_contract_markdown,
 )
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.sources.models import (
     UNSUPPORTED_DUCKDB_FIELDS,
     BigQuerySourceConfig,
     DuckDBSourceConfig,

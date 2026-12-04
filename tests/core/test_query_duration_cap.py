@@ -18,14 +18,14 @@ import pytest
 from pydantic import ValidationError
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     get_execution_config,
     resolve_max_query_duration_seconds,
 )
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_DURATION_EXCEEDED
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.query_result import resolve_effective_row_limit
+from dbt_charts.core.query.normalized import SqlQuery
 from dbt_charts.core.text.time_zones import UTC
 
 from .conftest import DbtHarness
@@ -69,7 +69,7 @@ class TestExecutionConfigField:
         assert cfg.max_query_duration_seconds > 0
 
     def test_zero_raises_validation_error(self) -> None:
-        from dbt_charts.core.compile.models.config import ExecutionConfig
+        from dbt_charts.core.models.config import ExecutionConfig
 
         with pytest.raises(ValidationError, match="greater than 0"):
             ExecutionConfig.model_validate(
@@ -81,7 +81,7 @@ class TestExecutionConfigField:
             )
 
     def test_negative_raises_validation_error(self) -> None:
-        from dbt_charts.core.compile.models.config import ExecutionConfig
+        from dbt_charts.core.models.config import ExecutionConfig
 
         with pytest.raises(ValidationError, match="greater than 0"):
             ExecutionConfig.model_validate(

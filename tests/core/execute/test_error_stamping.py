@@ -37,7 +37,7 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("query_plan.py", "parse_query_plan"),
         # planned.py — the engine refusing with a code the registry does not
         # hold as an error is the same breach: engine and registry out of step.
-        ("planned.py", "plan_board"),
+        ("planned.py", "plan_board_text"),
         # plan_reader.py — the run-time name of an ad hoc query is chosen by the
         # calling code, never authored; a name the plan already holds is a caller bug.
         ("plan_reader.py", "with_adhoc_query"),

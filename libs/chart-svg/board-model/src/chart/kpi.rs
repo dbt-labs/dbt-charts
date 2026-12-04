@@ -1,4 +1,4 @@
-//! `chart/authored/kpi.py`: a headline number with an optional support line.
+//! A headline number with an optional support line.
 
 use super::ChartBase;
 use crate::facet::{Channel, Color, DisplayText};
@@ -83,7 +83,7 @@ pub struct KpiChart {
     #[model(absent = "no support block")]
     pub support: Option<KpiSupportConfig>,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: KpiChartStyle,
 }
 

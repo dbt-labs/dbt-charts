@@ -23,7 +23,7 @@ from dbt_charts.agent_api.validate import (
     ValidateResult,
 )
 from dbt_charts.core import board as _core_board
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     ProjectSourcesConfig,
     get_export_config,
 )

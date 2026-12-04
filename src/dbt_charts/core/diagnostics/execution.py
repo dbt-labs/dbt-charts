@@ -8,7 +8,7 @@ These errors are raised during:
 - Adapter resolution/execution (AdapterError)
 - Connection failures (ConnectionError)
 - SQL-shape validation, at compile time and execute time (MutatingSqlError,
-  UnparseableSqlError — see dbt_charts.core.compile.sql_guard)
+  UnparseableSqlError — see dbt_charts.core.query.sql_guard)
 
 All errors inherit from ExecutionError → DbtChartsError for easy catching.
 """
@@ -179,7 +179,7 @@ class MutatingSqlError(ExecutionError):
             f"  Statement: {rejected_node_kind}\n"
             f"  Preview:   {fragment_preview}\n\n"
             f"{body}\n"
-            f"  See dbt_charts/core/compile/sql_guard.py for the full allowlist."
+            f"  See dbt_charts/core/query/sql_guard.py for the full allowlist."
         )
         super().__init__(msg)
 

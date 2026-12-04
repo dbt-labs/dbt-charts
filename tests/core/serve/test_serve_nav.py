@@ -9,8 +9,6 @@ anchor links, themed from the board's resolved style via CSS custom properties.
 
 from __future__ import annotations
 
-import importlib.util
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -220,30 +218,6 @@ def test_served_nested_board_includes_breadcrumb(tmp_path: Path) -> None:
     assert "/support/" in response.text
 
 
-def test_static_render_has_no_nav(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
-) -> None:
-    """A plain html render must not carry the serve-injected nav."""
-    from dbt_charts.core.compile import compile
-    from dbt_charts.core.execute.env import build_exec_env
-
-    from ..._run import Run, render_run
-
-    result = compile(_BOARD)
-    assert result.board is not None
-    rendered = render_run(
-        result.board,
-        Run(
-            result.board,
-            env=build_exec_env(local_project(tmp_path)),
-        ),
-        format="html",
-    )
-    html = rendered.output
-    assert isinstance(html, str)
-    assert "dbt-nav" not in html
-
-
 def test_nav_contains_download_control(tmp_path: Path) -> None:
     """Served board HTML must carry the download select and its options."""
     with TestClient(
@@ -272,10 +246,6 @@ def test_download_svg_returns_attachment(tmp_path: Path) -> None:
     assert response.content.startswith(b"<svg") or b"<svg" in response.content[:200]
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("vl_convert") is None,
-    reason="vl-convert not installed in test env",
-)
 def test_download_png_returns_attachment(tmp_path: Path) -> None:
     """GET /<board>?format=png must return PNG bytes with Content-Disposition: attachment."""
     with TestClient(
@@ -515,51 +485,6 @@ def test_nav_html_itself_has_no_style_or_script(tmp_path: Path) -> None:
     assert "<style " not in html
     assert "<script>" not in html
     assert "<script " not in html
-
-
-def test_served_nav_injects_theme_custom_properties(tmp_path: Path) -> None:
-    """Theme values from resolved_style must be injected as page-level :root CSS
-    custom properties, so the nav tracks the board theme without a hardcoded table."""
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve.style.board import (
-        resolve_chart_style_context,
-        resolve_style,
-    )
-
-    # Use the neon theme — its accent / input.background differ visually from
-    # the default, so any propagation failure is obvious.
-    rstyle = resolve_style(get_theme_style("neon"))
-    expected_accent = resolve_chart_style_context(
-        get_theme_style("neon")
-    ).single_series_palette[0]
-    expected_input_bg = rstyle.variables.input.background
-    expected_menu_bg = rstyle.background
-
-    # Write a board with theme: neon so the server renders it under that theme.
-    boards = tmp_path / "charts"
-    boards.mkdir(parents=True)
-    (boards / "themed.yml").write_text(
-        "title: Themed\n"
-        "theme: neon\n"
-        "queries:\n"
-        "  q: {type: values, rows: [{n: 1}]}\n"
-        "charts:\n"
-        "  t: {query: q, type: table}\n"
-        "rows: [t]\n"
-    )
-    with TestClient(
-        create_server(FilesystemProject(tmp_path)),
-        raise_server_exceptions=False,
-    ) as client:
-        response = client.get("/themed")
-    assert response.status_code == 200
-    html = response.text
-    # Theme values are injected as a page-level :root block, not inline on the div.
-    assert ":root{" in html
-    assert 'class="dbt-nav" style=' not in html
-    assert f"--dbt-system-accent: {expected_accent}" in html
-    assert f"--dbt-system-input-background: {expected_input_bg}" in html
-    assert f"--dbt-system-menu-background: {expected_menu_bg}" in html
 
 
 def test_nav_failure_does_not_break_the_board(

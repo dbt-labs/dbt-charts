@@ -20,11 +20,11 @@ from dbt_charts.agent_api.paging import (
     cursor_offset,
     paginate,
 )
-from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.errors import CompilationError
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.config import ProjectSourcesConfig
 
 from dbt_charts.core.project import (
     ALL_FILES_GLOB,
@@ -239,7 +239,7 @@ class SourceEntry(BaseModel):
 def source_entries(config: ProjectSourcesConfig) -> list[SourceEntry]:
     # Deferred: naming a dialect reads the execution config, and `dct search`
     # prints no sources.
-    from dbt_charts.core.compile.sql_guard import dialect_for_source
+    from dbt_charts.core.query.sql_guard import dialect_for_source
 
     entries: list[SourceEntry] = []
     for name in sorted(config.sources):

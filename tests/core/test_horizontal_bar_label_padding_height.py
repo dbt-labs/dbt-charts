@@ -7,7 +7,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -50,14 +49,11 @@ _PADDING = """      axis_x:
 def _board_height(
     yaml_body: str, local_project: Callable[..., FilesystemProject]
 ) -> float:
-    result = compile_board(yaml_body)
-    assert result.success, result.errors
-    assert result.board is not None
     executor = Run(
-        result.board,
+        yaml_body,
         env=build_exec_env(local_project(Path.cwd())),
     )
-    output = render(result.board, executor.ctx, executor.ledger, format="svg").output
+    output = render(executor.ctx, executor.ledger, format="svg").output
     assert isinstance(output, str)
     match = re.search(r'viewBox="0 0 [\d.]+ ([\d.]+)"', output)
     assert match, output[:200]

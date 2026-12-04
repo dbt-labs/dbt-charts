@@ -14,19 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path  # noqa: TID251 — resolves dbt profiles_dir on disk
 from typing import TYPE_CHECKING, Any, Protocol
 
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.source import (
-    FILE_SOURCE_TYPES,
-    LAKECOMPUTE_ADAPTER,
-    VALID_SOURCE_TYPES,
-    BaseSourceConfig,
-    DbtProfileSourceConfig,
-    DbtTargetSourceConfig,
-    ResolvedSourceConfig,
-    SourceConfig,
-    TrinoSourceConfig,
-    parse_source_config,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.base import DbtChartsError
 
 # ERR_SOURCE_INLINE_FORBIDDEN and ERR_SOURCE_NOT_FOUND are compile-owned
@@ -47,6 +35,18 @@ from dbt_charts.core.diagnostics.codes_execute import (
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.project_data_files import unknown_source_advice
 from dbt_charts.core.project_roots import resolve_dbt_profile_name
+from dbt_charts.core.sources.models import (
+    FILE_SOURCE_TYPES,
+    LAKECOMPUTE_ADAPTER,
+    VALID_SOURCE_TYPES,
+    BaseSourceConfig,
+    DbtProfileSourceConfig,
+    DbtTargetSourceConfig,
+    ResolvedSourceConfig,
+    SourceConfig,
+    TrinoSourceConfig,
+    parse_source_config,
+)
 
 if TYPE_CHECKING:
     from dbt_charts.core.project import Project

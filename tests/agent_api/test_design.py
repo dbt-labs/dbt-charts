@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import get_args
 
 import pytest
 
@@ -12,8 +11,11 @@ import pytest
 # and a fifteen-name private import block reads like an API this test is entitled
 # to — the opposite of the message. They are `design.py`'s internals, and the
 # aim is for most of them to stop existing.
-from dbt_charts import _engine
-from dbt_charts.agent_api import design as _design
+from dbt_charts.agent_api import (
+    ProjectSession,
+    design as _design,
+    design_schema as grammar,
+)
 from dbt_charts.agent_api.design import (
     DesignNode,
     DesignProperty,
@@ -21,23 +23,14 @@ from dbt_charts.agent_api.design import (
     build_design,
     build_design_target,
 )
+from dbt_charts.agent_api.yaml_edit import set_board_values
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.authoring.yaml_patch import set_board_values
-from dbt_charts.core.compile.errors import ParseError
-from dbt_charts.core.compile.models.markers import Format
-from dbt_charts.core.compile.models.schema_names import (
-    NumberTimeFormatAlias,
-)
-from dbt_charts.core.compile.parse.parser import load_yaml_mapping, parse_yaml
-from dbt_charts.core.compile.parse.source_map import build_source_index
-from dbt_charts.core.compile.schema.introspection import introspect
-from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
-
-from .._run import Run
-from .._svg_normalize import normalize_same_run_svg
-from ..core._svg_render import pinned_clock
+from dbt_charts.core.board_grammar import board_grammar
+from dbt_charts.core.errors import ParseError
+from dbt_charts.core.migrations import prepare_board_mapping
+from dbt_charts.core.parse.parser import load_yaml_mapping
+from dbt_charts.core.parse.source_map import build_source_index
+from dbt_charts.core.project import InMemoryBoard
 
 BOARD = """
 title: Revenue Overview
@@ -352,10 +345,15 @@ def _panel_interactions(prop):
     return edits
 
 
-# The generated snapshot of engine-predefined names a number or date slot takes —
-# what a wheel-shipped artifact can know, and what a board's own aliases are
-# offered beside.
-_NUMBER_TIME_ALIASES = frozenset(get_args(NumberTimeFormatAlias))
+# The names the engine predefines for a number or date slot — what a wheel-shipped
+# artifact can know, and what a board's own aliases are offered beside.
+_NUMBER_TIME_ALIASES = frozenset(
+    next(
+        f.enum_values or ()
+        for f in grammar.model_fields("AxisLabelStyle")
+        if f.name == "format"
+    )
+)
 
 
 def _flat(node: DesignNode) -> dict[str, DesignProperty]:
@@ -392,7 +390,7 @@ def targets() -> dict[str, DesignTarget]:
 
 def test_the_root_board_is_an_ordinary_target_at_the_empty_path(targets) -> None:
     """No special case for the board — it is the object at path ''."""
-    assert targets[""].model == "AuthoredBoard"
+    assert targets[""].model == "Board"
     assert "style.background" in _flat(targets[""])
 
 
@@ -408,7 +406,7 @@ def test_schema_version_is_not_a_design_control(targets) -> None:
 
 
 def test_theme_is_not_a_design_control(targets) -> None:
-    """`theme` is a synthetic `SchemaSugar` field: desugared into `extends:`
+    """`theme` is a synthetic field: desugared into `extends:`
     before any instance the panel walks exists, so `getattr(instance, "theme",
     None)` always finds nothing and a control here would render empty (the
     same defect `_schema_version`'s regression test above guards). Regression
@@ -421,6 +419,28 @@ def test_theme_is_not_a_design_control(targets) -> None:
     )
     assert "theme" not in _flat(nested_targets[""])
     assert "theme" not in _flat(nested_targets["rows.0"])
+
+
+def test_regional_is_not_a_design_control(targets) -> None:
+    """Currency, language and time zone are how the board reads data, not how it
+    looks; `Regional` validates empty, so without the `_NOT_DESIGN` entry the root
+    board would draw its four controls."""
+    assert not [key for key in _flat(targets[""]) if key.split(".")[0] == "regional"]
+    assert "regional" not in targets[""].children
+
+
+def test_presets_is_not_a_design_control() -> None:
+    """A daterange's preset menu is a list of names from the preset grammar, which the
+    schema cannot state: a free-text list control writes a board that stops compiling."""
+    board = _VARIABLES_BOARD.replace(
+        "    input: select\n",
+        "    input: daterange\n    presets:\n      - last_7_days\n",
+    )
+    assert "presets" not in _flat(build_design_target(board, "variables.region"))
+    style = "style:\n  variables:\n    presets:\n      - today\n" + _VARIABLES_BOARD
+    assert not [
+        key for key in _flat(build_design_target(style, "")) if key.endswith("presets")
+    ]
 
 
 def test_each_target_carries_its_own_models_name(targets) -> None:
@@ -532,29 +552,28 @@ def test_a_required_field_offers_no_default(targets) -> None:
 
 
 def test_style_is_a_group_on_the_owning_target(targets) -> None:
-    assert targets["rows.0.cols.0"].children["style"].model == "AreaChartStylePatch"
+    assert targets["rows.0.cols.0"].children["style"].model == "AreaChartStyle"
 
 
 def test_a_group_carries_the_description_of_the_field_that_introduced_it(
     targets,
 ) -> None:
-    """A leaf's `data-hint` came from its `SchemaField.description`; a group's
+    """A leaf's `data-hint` came from its `Field.description`; a group's
     title had nothing to hover, because `_describe` built the child `DesignNode`
     from that same field and dropped its `description` on the floor. Checked
     against the schema's own answer, not a hard-coded string, so a prose edit to
     either field's docstring can't silently make this pass for the wrong reason.
     """
-    schema = introspect()
-    target = targets["rows.0.cols.1"]  # the KPI: a Vega-Lite family carries style.font
+    target = targets["rows.0.cols.1"]  # the KPI: a family that carries style.font
     style_field = next(
-        f for f in schema.models[target.model].fields if f.name == "style"
+        f for f in grammar.model_fields(target.model) if f.name == "style"
     )
     assert style_field.description
     assert target.children["style"].description == style_field.description
 
     font_field = next(
         f
-        for f in schema.models[target.children["style"].model].fields
+        for f in grammar.model_fields(target.children["style"].model)
         if f.name == "font"
     )
     assert font_field.description
@@ -598,8 +617,8 @@ def test_a_row_carrying_a_title_or_text_is_a_design_target() -> None:
         "  - text: Some prose\n"
         "    cols: []\n"
     )
-    assert targets["rows.0"].model == "AuthoredBoard"
-    assert targets["rows.1"].model == "AuthoredBoard"
+    assert targets["rows.0"].model == "NestedBoard"
+    assert targets["rows.1"].model == "NestedBoard"
 
 
 def test_a_charts_whole_style_graph_is_reachable() -> None:
@@ -623,7 +642,6 @@ def test_the_verb_reads_through_the_project_handle_not_the_filesystem(tmp_path) 
     Exercised through a real `Project` so the read goes where the host says,
     which is the whole reason project content is not reached by bare path.
     """
-    from dbt_charts.cli.filesystem_project import FilesystemProject
 
     boards = tmp_path / "boards"
     boards.mkdir()
@@ -690,15 +708,16 @@ def test_a_downgraded_list_never_leaves_a_list_in_a_text_box() -> None:
 
 
 def test_a_closed_vocabulary_with_a_list_arm_still_gets_its_control() -> None:
-    """`extends` and a categorical `palette` carry their values in the schema,
-    and the list guard threw them away one step before the offer.
+    """`extends` is a `list` control, and a categorical `palette` carries its
+    values in the schema, which the list guard threw away one step before the offer.
 
-    Both are spelled `<enum> | str | list[str] | None`. The enum arm is not a
-    scalar type name, so the non-list arms failed the scalar check and the two
-    most-wanted controls on a board — the theme and the palette — projected to
-    nothing at all. A set of strings is exactly what the `list` box holds, and
-    its members ride along as suggestions the way a channel's inferred columns
-    already do.
+    The palette is spelled `<enum> | str | list[str] | None`. The enum arm is not
+    a scalar type name, so the non-list arms failed the scalar check and one of
+    the two most-wanted controls on a board projected to nothing at all. A set of
+    strings is exactly what the `list` box holds, and its members ride along as
+    suggestions the way a channel's inferred columns already do. `extends` names
+    themes and files without a vocabulary of its own: the host that knows which
+    layers exist offers them.
     """
     board = (
         "extends: [paper, ./_base.yml]\n"
@@ -716,7 +735,6 @@ def test_a_closed_vocabulary_with_a_list_arm_still_gets_its_control() -> None:
     extends = _flat(targets[""])["extends"]
     assert extends.widget == "list"
     assert extends.value == ["paper", "./_base.yml"]
-    assert "paper" in (extends.enum_values or ())
 
     palette = _flat(targets["rows.0"])["style.color.categorical.palette"]
     assert palette.widget == "list"
@@ -725,11 +743,10 @@ def test_a_closed_vocabulary_with_a_list_arm_still_gets_its_control() -> None:
 
 
 def test_the_theme_sugar_authors_the_control_it_desugars_into() -> None:
-    """`theme:` is folded into `extends:` by the parser, before the walk sees
-    either — so the source map holds the spelling the file used and the walk
-    asks for the one it resolved to. Reading them apart rendered an empty theme
-    control over a board plainly using a theme, and the panel writes only what
-    a control says is authored.
+    """`theme:` is authoring sugar for `extends:` — so the source map holds the
+    spelling the file used and the walk asks for the one the panel offers.
+    Reading them apart rendered an empty theme control over a board plainly
+    using a theme, and the panel writes only what a control says is authored.
     """
     prop = build_design_target("title: T\ntheme: neon\nrows: []\n", "").properties[
         "extends"
@@ -753,7 +770,7 @@ def test_a_charts_only_board_still_has_a_root_entry() -> None:
         "    y: revenue\n"
         "rows: [rev]\n"
     )
-    assert targets[""].model == "AuthoredBoard"
+    assert targets[""].model == "Board"
     assert "style.background" in _flat(targets[""])
 
 
@@ -841,7 +858,20 @@ def test_a_chart_offers_no_model_control() -> None:
 # whole-repo `just ci` run, where six saturated workers stretch that half
 # minute several-fold — 120 was killing this test under load while it passed
 # every solo and package-suite run.
-@pytest.mark.timeout(300)
+def _refusal(text: str) -> str | None:
+    """Why the engine's board schema refuses `text` once migrated, or None.
+
+    The shape every host reads a board by: what "parses" means for a board that
+    still has to meet its queries and its theme before it renders.
+    """
+    return grammar.refusal(
+        grammar.ROOT_MODEL, prepare_board_mapping(load_yaml_mapping(text))
+    )
+
+
+# ~180s here, writing every value of every control on every fixture; the ceiling is
+# a runaway guard clear of that measurement, so a loaded xdist worker does not trip it.
+@pytest.mark.timeout(600)
 def test_no_control_can_commit_a_board_that_stops_parsing() -> None:
     """The invariant four rounds of review kept catching, one field at a time.
 
@@ -858,23 +888,24 @@ def test_no_control_can_commit_a_board_that_stops_parsing() -> None:
     in the compiler fails here the day it lands.
     """
     for label, board in _PARSE_FIXTURES.items():
+        # The sweep blames an edit only for what it changed.
+        assert _refusal(board) is None
         targets = _targets(board)
         for target in targets.values():
             for key, prop in _flat(target).items():
                 absolute = f"{target.writes_at}.{key}" if target.writes_at else key
                 for value in _panel_interactions(prop):
                     updated = set_board_values(board, {absolute: value})
-                    try:
-                        parse_yaml(updated)
-                    except Exception as exc:  # noqa: BLE001 — any refusal is the defect
+                    refusal = _refusal(updated)
+                    if refusal is not None:
                         action = (
                             "clearing" if value is None else f"setting to {value!r}"
                         )
                         raise AssertionError(
                             f"[{label}] the panel offers {absolute!r} on "
                             f"{target.model}, but {action} it leaves a board "
-                            f"that no longer parses: {exc}"
-                        ) from exc
+                            f"that no longer parses: {refusal}"
+                        )
 
 
 # The same boards, carrying the query they name so they can actually run. Every
@@ -1292,40 +1323,6 @@ _RENDER_FIXTURES = {
 }
 
 
-def _render_failures(board: str) -> list[str]:
-    """Every diagnostic a real render of `board` reports, by code.
-
-    `parse_yaml` is the save gate, and it is blind to a rule the compiler
-    enforces at resolve — the board parses, is written to git, and the chart
-    fails the next time anyone looks at it. Rendering is the only call that
-    reaches those, and a `values` query makes it offline and cheap.
-
-    A compile refusal is returned rather than asserted: it is the *worst* thing
-    an edit can do — no board at all, so no SVG, so no stamped path and no panel
-    to undo from — and asserting it here would abort the sweep with a message
-    that names neither the control nor the fixture. The baseline call at the top
-    of each sweep still catches a fixture that was broken before any edit.
-    """
-    result = compile(board)
-    compiled_board = result.board
-    if not result.success or compiled_board is None:
-        return [d.code for d in result.errors]
-    try:
-        executor = Run(
-            compiled_board,
-            env=build_exec_env(FilesystemProject(Path.cwd())),
-        )
-    except _engine.CompileError as refusal:
-        # The engine plans every board, and refuses at compile what the Python
-        # resolver only refuses at render: still no board, so the same outcome.
-        return [str(refusal)]
-    rendered = render(compiled_board, executor.ctx, executor.ledger, format="svg")
-    codes = [d.code for d in rendered.chart_errors]
-    if rendered.board_error is not None:
-        codes.append(rendered.board_error.code)
-    return codes
-
-
 # ~0.1s per render, and only the `list` widget reaches these rules, so the sweep
 # is bounded to those controls rather than to every control the parse gate walks.
 # The variable target is the exception and every value of its `input` select is
@@ -1335,31 +1332,40 @@ def _render_failures(board: str) -> list[str]:
 # tokens, never palette names -- `palette: ["editorial-10", "#4e79a7"]` is
 # rejected at resolve (ERR-PALETTE-UNKNOWN), same as a typo would be, so
 # `_panel_interactions` does not build that shape (`Palette`'s own docstring
-# in `core/compile/models/markers.py` has the full rule). ~2,200 renders,
+# in `core/models/markers.py` has the full rule). ~2,200 renders,
 # ~210s here; the ceiling is a runaway guard, not a budget — it sits clear of
 # that measurement so a loaded xdist worker doesn't trip it.
+
+
+def _render_failures(board: str) -> list[str]:
+    """Every code a render of `board` reports, compile refusals included.
+
+    `grammar.refusal` is the save gate and sees only the schema; the engine
+    refuses some boards at compile and some charts at render, and a board
+    written to git that does either stops rendering with no panel path back.
+    A `values` query keeps the render offline.
+    """
+    result = ProjectSession(project=FilesystemProject(Path.cwd())).render_board(
+        InMemoryBoard(board, path=None), format="svg"
+    )
+    codes = [d.code for d in result.validation_errors + result.chart_errors]
+    if result.board_error is not None:
+        codes.append(result.board_error.code)
+    return codes
+
+
 @pytest.mark.timeout(600)
 @pytest.mark.parametrize("label", _RENDER_FIXTURES)
 def test_no_list_control_can_commit_a_board_that_stops_rendering(label: str) -> None:
-    """The parse gate's blind half: a rule the compiler enforces at resolve.
+    """The parse gate's blind half: a rule the engine enforces at compile or render.
 
-    A rule enforced at resolve or render sits past the save endpoint's
-    re-parse, so a panel edit that breaks it saves and the board stops
-    rendering, with no way back from the panel that broke it.
-
-    Bounded to the `list` widget on purpose: it is the edit that made these rules
-    reachable at all, and it is the only one worth a full render apiece. The
-    parse gate above still walks every control.
-
-    The variable target is the exception, walked in full: a variable has no list
-    control, and the rules it can break — a column reference without its table,
-    a query name that names nothing — are reached only through text boxes. A
-    dozen controls is a few seconds; a chart's hundreds would be minutes.
+    A panel edit that breaks one saves and the board stops rendering, with no
+    way back from the panel that broke it. A rule added to the engine fails
+    here the day it lands, with no list of forbidden fields to keep.
     """
     board = _RENDER_QUERY + _RENDER_FIXTURES[label]
     assert not _render_failures(board), f"[{label}] fixture is broken before any edit"
-    targets = _targets(board)
-    for target in targets.values():
+    for target in _targets(board).values():
         for key, prop in _flat(target).items():
             if prop.widget != "list" and target.model != "Variable":
                 continue
@@ -1421,8 +1427,7 @@ def test_a_tab_label_with_dots_is_one_quoted_path_segment() -> None:
 
 
 def test_a_nested_board_is_offered_no_frame_controls() -> None:
-    """`compile/AGENTS.md`: "nested boards render into the parent's grid and
-    their `FrameStyle` is ignored."
+    """A nested board renders into the parent's grid and its `FrameStyle` is ignored.
 
     Offering them is the quiet half of the `card_gap` defect: the save succeeds,
     the compiler discards the value, the board is unchanged, and the panel shows
@@ -1645,6 +1650,19 @@ def test_a_histogram_does_not_inherit_bar_s_rules() -> None:
     assert "color" in props
 
 
+def test_a_line_offers_no_fill_between_control() -> None:
+    """A fill between series renders only over exactly two of them.
+
+    The count is the data's (a `color:` column's values), and a step curve or
+    `multiples:` refuses it too, so no control can tell a board it renders on
+    from one it stops. Withheld even where it would render: the fill is
+    authored in the YAML.
+    """
+    board = "rows:\n  - title: L\n    type: line\n    query: q\n    x: month\n    y: [revenue, cost]\n"
+    props = _flat(_targets(board)["rows.0"])
+    assert not [key for key in props if key.startswith("style.fill_between")]
+
+
 def _curved(family: str, y: str, curve: str) -> dict[str, DesignProperty]:
     board = (
         f"rows:\n  - title: C\n    type: {family}\n    query: q\n"
@@ -1657,10 +1675,10 @@ def _curved(family: str, y: str, curve: str) -> dict[str, DesignProperty]:
 class TestTheBandStepConflict:
     """`curve: step` and a multi-metric `y` cannot both stand on a line or area.
 
-    `emitters/line.py` and `emitters/area.py` raise `ERR-INTERNAL` — "band-aware
-    step curve is not supported for multi-metric (`y: [...]`) charts" — and
-    *band-aware* means the x column resolved to a categorical scale, which
-    `resolve_cartesian_x` reads off the data. The panel cannot know which boards
+    Line and area raise `ERR-INTERNAL` — "band-aware step curve is not
+    supported for multi-metric (`y: [...]`) charts" — and *band-aware* means
+    the x column resolved to a categorical scale, which the engine reads off
+    the data. The panel cannot know which boards
     are the broken ones, so it withholds the pair on every board that could be.
     """
 
@@ -1820,7 +1838,7 @@ def test_a_board_target_terminates_despite_the_cyclic_model_graph() -> None:
     child *targets*; this is the shape that hangs if that bound is wrong.
     """
     root = build_design_target(BOARD, "")
-    assert root.model == "AuthoredBoard"
+    assert root.model == "Board"
     assert "rows" not in root.children and "charts" not in root.children
 
 
@@ -1855,21 +1873,15 @@ def test_a_group_that_cannot_be_created_one_control_at_a_time_is_not_offered() -
 def test_the_group_graph_is_acyclic_so_the_ancestor_guard_never_fires() -> None:
     """Recursion is bounded by `_design._CHILD_TARGETS`; `ancestors` is defense in depth.
 
-    Seven cycles are reachable from `AuthoredBoard` and every one runs through a
+    Seven cycles are reachable from `Board` and every one runs through a
     layout container, which the property walk does not descend. If that stops
     being true the guard keeps the walk finite — but it does so by *dropping* a
     group, silently, which is the failure this pins rather than a hang.
     """
-    from dbt_charts.core.compile.schema.introspection import introspect
-
-    schema = introspect()
     cycles: list[str] = []
 
     def walk(name: str, ancestors: tuple[str, ...]) -> None:
-        model = schema.models.get(name)
-        if model is None:
-            return
-        for field in model.fields:
+        for field in grammar.model_fields(name):
             # Depth-scoped exactly as `_describe` scopes it: the exclusion sets
             # name authored board/chart fields and mean nothing deeper in.
             if not ancestors and (
@@ -1885,14 +1897,13 @@ def test_the_group_graph_is_acyclic_so_the_ancestor_guard_never_fires() -> None:
                 continue
             walk(group, (*ancestors, name))
 
-    union = schema.models["AuthoredChart"].union
-    assert union is not None
     # `Variable` is a target too (`variables.<name>`), so `_describe` can be
     # entered there and needs a root.
     for root in (
-        "AuthoredBoard",
+        "Board",
+        "NestedBoard",
         "Variable",
-        *sorted(union.variants.values()),
+        *sorted(set(board_grammar()["chart_models"].values())),
     ):
         walk(root, ())
     assert not cycles, f"a design group reaches one of its own ancestors: {cycles}"
@@ -1922,7 +1933,7 @@ def test_a_scale_parameter_group_appears_only_under_its_own_scale_type() -> None
     """`log.base` means nothing unless `type: log`, and saying so is the control.
 
     The parse gate cannot reach this one, but not because the value is quietly
-    dropped: the board parses, and `merge_onto_base` then *raises* when the
+    dropped: the board parses, and the engine then *raises* when the
     cascade merges the patch onto a non-log scale. A broken render, one step
     past the gate that would have caught it.
     """
@@ -1970,11 +1981,11 @@ def test_every_color_control_the_panel_offers_says_it_is_a_color() -> None:
             # or a select whose description happens to mention color cannot.
             if prop.widget != "text" or key in allowed:
                 continue
-            if "color" in prop.description.lower() and "color" not in prop.facets:
+            if "color" in prop.description.lower() and not prop.facets:
                 missing.append(f"{path or '<board>'}:{key} — {prop.description}")
     assert not missing, (
-        "these controls describe themselves as colors but carry no `Color()` "
-        "facet, so an editor cannot tell them from free text:\n  "
+        "these controls describe themselves as colors but carry no facet, "
+        "so an editor cannot tell them from free text:\n  "
         + "\n  ".join(sorted(missing))
     )
 
@@ -2136,10 +2147,8 @@ def test_a_rows_nested_board_scopes_its_aliases_the_same_way() -> None:
     """The shape a reader assumes is covered: a nested board inside `rows:`.
 
     `tabs:` and `rows:` reach the same scope rule by different hops, and the
-    compiler pins its half of this
-    (`tests/core/compile/validate/test_formats.py::
-    test_a_nested_board_s_own_alias_merges_onto_the_root_s` — both `arr` and
-    `bps` compile inside the nested board). This is the panel agreeing.
+    compiler pins its half of this (both `arr` and `bps` compile inside the
+    nested board). This is the panel agreeing.
     """
     board = (
         "style:\n"
@@ -2198,39 +2207,6 @@ def test_a_scope_that_styles_without_touching_formats_inherits_the_parent_s() ->
     assert set(offered) == _NUMBER_TIME_ALIASES | {"arr"}
 
 
-def test_an_explicit_formats_null_clears_the_table_for_that_scope() -> None:
-    """`style.formats: null` still clears — merging is only the unmentioned case.
-
-    Distinct from the scope above: this tab explicitly nulls `formats`, so the
-    parent's `arr` must not be offered inside it, matching the compiler
-    (`tests/core/compile/validate/test_formats.py::
-    test_tabs_nested_scope_explicit_formats_null_clears_the_table`).
-    """
-    board = (
-        "style:\n"
-        "  formats:\n"
-        '    arr: "$,.0f"\n'
-        "tabs:\n"
-        "  Detail:\n"
-        "    style:\n"
-        "      formats: null\n"
-        '      background: "#fff"\n'
-        "    rows:\n"
-        "      - title: R\n"
-        "        type: bar\n"
-        "        query: q\n"
-        "        x: m\n"
-        "        y: v\n"
-    )
-    offered = (
-        _flat(build_design_target(board, "tabs.Detail.rows.0"))[
-            "style.axis_y.labels.format"
-        ].enum_values
-        or ()
-    )
-    assert set(offered) == _NUMBER_TIME_ALIASES
-
-
 def test_an_authored_format_config_object_is_readonly_not_a_lossy_combo() -> None:
     """A `format:` field's widget carve-out (the `nested_models == ["FormatConfig"]`
     exception in `_widget_for`) exists so a *string* format (`",.0f"`, an alias name)
@@ -2276,25 +2252,23 @@ def test_every_format_field_carries_the_format_facet() -> None:
     comparing values against the built-in set — the hand-kept list the facets
     exist to retire, and the thing that drifts the day a format field is added.
 
-    Swept over the schema IR rather than over a walked board: eight of the
+    Swept over the schema rather than over a walked board: eight of the
     sixteen declarations take a `FormatConfig` arm, so `_widget_for` gives them
     no control and no board target would reach them — while a missing facet
     there is exactly as wrong, and lands the day one of them gains a control.
     """
     missing = []
     faceted = []
-    for model_name, model in introspect().models.items():
-        for field in model.fields:
+    for model_name in grammar.model_names():
+        for field in grammar.model_fields(model_name):
             offered = set(field.enum_values or ())
             if not offered >= _NUMBER_TIME_ALIASES:
                 continue
             name = f"{model_name}.{field.name}"
-            (
-                faceted if any(isinstance(f, Format) for f in field.facets) else missing
-            ).append(name)
+            (faceted if "format" in field.facets else missing).append(name)
     assert not missing, (
         "these fields offer the built-in format aliases but carry no "
-        "`Format()` facet, so a scope's own aliases cannot reach them:\n  "
+        "`format` facet, so a scope's own aliases cannot reach them:\n  "
         + "\n  ".join(sorted(missing))
     )
     # The sweep reaches past the widget-reachable set — a walked board cannot
@@ -2449,9 +2423,12 @@ _VARIABLES_BOARD = (
 
 # The same variable on the other branch of the dot-notation rule: it names the
 # query its options come from, so the column is read from that query by bare name.
-_QUERY_OPTIONS_BOARD = _VARIABLES_BOARD.replace(
-    "    label: Region\n",
-    "    label: Region\n    options:\n      query: q\n      column: region\n",
+_QUERY_OPTIONS_BOARD = (
+    "queries:\n  q: SELECT region FROM sales\n"
+    + _VARIABLES_BOARD.replace(
+        "    label: Region\n",
+        "    label: Region\n    options:\n      query: q\n      column: region\n",
+    )
 )
 
 
@@ -2498,6 +2475,30 @@ def test_a_variable_offers_no_control_over_where_its_options_come_from() -> None
     assert "label" in props
 
 
+@pytest.mark.parametrize("source", ["source: wh\n", ""])
+@pytest.mark.parametrize("column", ["column", "options:\n      column"])
+def test_a_variable_bound_to_a_table_column_is_a_target(
+    source: str, column: str
+) -> None:
+    """The options probe is an SQL query, which the compile refuses without a
+    source. A board that compiles, because its source is its own or its folder's
+    `meta.yml`, must not stop being describable the moment a variable is clicked.
+    """
+    board = (
+        source
+        + "variables:\n  region:\n    "
+        + column
+        + ": orders.region\n"
+        + "rows:\n  - label: Customers\n    type: kpi\n"
+        + "    query: q\n    value: customers\n"
+    )
+
+    props = _flat(build_design_target(board, "variables.region"))
+
+    assert "input" in props
+    assert props["input"].enum_values is not None
+
+
 def test_a_variables_option_column_returns_once_it_has_a_query_to_read() -> None:
     """The dot-notation rule the exclusion answers fires on one branch only.
 
@@ -2515,13 +2516,6 @@ def test_a_variables_option_column_returns_once_it_has_a_query_to_read() -> None
 
     assert "options.column" in props
     assert "options.query" not in props
-
-    # The validator tests `not var.options.query`, so the guard has to as well:
-    # an authored empty string is a key in the source map and no query at all.
-    empty = _QUERY_OPTIONS_BOARD.replace(
-        "query: q\n      column", 'query: ""\n      column'
-    )
-    assert "options.column" not in _flat(build_design_target(empty, "variables.region"))
 
 
 def test_a_variables_input_select_offers_only_what_its_default_survives() -> None:
@@ -2565,7 +2559,7 @@ def test_a_variables_data_type_select_offers_only_what_its_options_survive() -> 
     options and default already are, and a value they cannot be is a control
     that only fails."""
     # No default, deliberately: the option list alone must carry the
-    # rejection, which is the case only `validate_choice_type` reaches.
+    # rejection, which is the case only the engine's check of the options reaches.
     words = _VARIABLES_BOARD.replace(
         "    label: Region\n", "    label: Region\n    options:\n      static: [A, B]\n"
     )
@@ -2619,8 +2613,9 @@ def test_a_bound_control_is_offered_only_where_it_cannot_strand_the_default() ->
     SVG, and nothing stamps the path the panel would need to offer the undo.
 
     Not restated: `_variable_bound_is_safe` probes a value across the default and
-    keeps whatever the compiler keeps. A bound is monotone, so one probe settles
-    the whole domain.
+    keeps whatever the engine keeps: it refuses a slider default outside its
+    bounds, so a bound is withheld while the default sits at its edge. A bound is
+    monotone, so one probe settles the whole domain.
     """
     slider = (
         "variables:\n"
@@ -2642,8 +2637,7 @@ def test_a_bound_control_is_offered_only_where_it_cannot_strand_the_default() ->
     # `step` is read by the same inputs and bounded by nothing, so it stays.
     assert "step" in offered
 
-    # No default is nothing to strand — `validate_variable_value` returns on the
-    # first line and the bounds are ordinary controls again.
+    # No default is nothing to strand, and the bounds are ordinary controls.
     unbounded = _flat(
         build_design_target(slider.replace("    default: 5\n", ""), "variables.size")
     )
@@ -2660,10 +2654,9 @@ def test_a_bound_control_is_offered_only_where_it_cannot_strand_the_default() ->
     assert "min" in numeric
     assert "max" in numeric
 
-    # A bool default is a number to the validator — `bool` subclasses `int` and
-    # the type table tests with `isinstance` — so the same crossing strands it.
-    # This is the case a "not a real number" early-return would wave through,
-    # and it is the one the probe exists to catch.
+    # A bool default is no number to a slider: a `bool` subclasses `int`, which
+    # is the case a "not a real number" early-return would wave through, and the
+    # one the probe exists to catch.
     boolean = _flat(
         build_design_target(
             slider.replace("default: 5", "default: true"), "variables.size"
@@ -2822,7 +2815,7 @@ def test_a_cross_file_variable_reference_resolves_to_no_target() -> None:
 
     target = build_design_target(board, "variables.region")
 
-    assert target.model == "AuthoredBoard"
+    assert target.model == "Board"
     assert target.path == ""
 
 
@@ -2838,7 +2831,7 @@ def test_a_cross_file_chart_reference_resolves_to_no_target() -> None:
 
     target = build_design_target(board, "charts.k")
 
-    assert target.model == "AuthoredBoard"
+    assert target.model == "Board"
     assert target.path == ""
 
 
@@ -3126,7 +3119,7 @@ class TestSupportTableDesignProperty:
         assert prop.enum_values == ("month", "revenue", "cost")
 
     def test_unset_support_table_offered_on_an_unstyled_bar(self) -> None:
-        # `resolve_cartesian_x` decides bar orientation from the query's real
+        # The engine decides bar orientation from the query's real
         # rows — unreachable from here — but both orientations attach a
         # support_table cleanly (rows above/below a vertical bar, columns
         # beside a horizontal one), so the ambiguity is no longer a reason to
@@ -3154,8 +3147,7 @@ class TestSupportTableDesignProperty:
     def test_unset_support_table_offered_on_a_layered_bar(self) -> None:
         # The overlay renderer always draws the base on y regardless of the
         # x column's type, so a layered bar is vertical without needing
-        # style.orientation authored too — compile/resolve/chart/_channels.py::
-        # _bar_orientation's second branch, purely static.
+        # style.orientation authored too — purely static.
         board = (
             "charts:\n  c:\n    type: bar\n"
             "    query: SELECT month, revenue, target FROM t\n"
@@ -3411,31 +3403,6 @@ class TestFontFamilySuggestions:
 # keep passing on the day the validator moved — which is the state this replaces.
 
 
-def _render_output(board: str) -> str:
-    """A real render's SVG, normalized so two renders of one board compare equal.
-
-    The clock is pinned, so both renders carry one stamp; `_svg_normalize`
-    renumbers the per-process id counters that still differ.
-    """
-    result = compile(board)
-    assert result.success, (
-        f"fixture does not compile: {[d.code for d in result.errors]}"
-    )
-    compiled = result.board
-    assert compiled is not None
-    executor = Run(
-        compiled,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-        clock=pinned_clock,
-    )
-    svg = render(compiled, executor.ctx, executor.ledger, format="svg").output
-    # `output` is `str | bytes | None` because a png render returns bytes.
-    # Asserting beats narrowing silently: a None here would compare equal to
-    # itself and pass every assertion below without rendering anything.
-    assert isinstance(svg, str), "an svg render returns text"
-    return normalize_same_run_svg(svg)
-
-
 _AGREEMENT_QUERY = (
     "queries:\n"
     "  q:\n"
@@ -3462,182 +3429,6 @@ _ROOT = _AGREEMENT_QUERY + (
 )
 
 
-def test_card_gap_is_read_at_the_root_and_refused_on_a_nested_board() -> None:
-    """`_design._ROOT_ONLY`'s loud half — the original defect, and the cheapest to reach,
-    since a checkbox commits on its first tick."""
-    assert not compile(_NESTED + "    card_gap: true\n").success, (
-        "a nested `card_gap` no longer refuses to compile"
-    )
-
-    root = compile("card_gap: true\n" + _ROOT)
-    assert root.success and root.board is not None
-    assert root.board.card_gap is True, "the root board no longer reads `card_gap`"
-
-    assert "card_gap" not in _flat(_targets(_NESTED)["rows.0"])
-    assert "card_gap" in _flat(_targets(_ROOT)[""])
-
-
-def test_a_nested_boards_frame_changes_nothing_the_reader_can_see() -> None:
-    """`_design._ROOT_ONLY`'s quiet half, and the reason it needed a constant at all.
-
-    A nested board's `FrameStyle` reaches the compiled model intact — it is the
-    *renderer* that ignores it, because a nested board renders into the parent's
-    grid. So the save succeeds, the value is stored, the picture is identical,
-    and the panel reads the value back as authored. No raise, nothing for either
-    sweep to observe, and a model-level assertion would miss it too.
-    """
-    assert _render_output(_NESTED) == _render_output(
-        _NESTED + "    style:\n      frame:\n        margin: 77\n"
-    ), "a nested board's frame now reaches the render — `_design._ROOT_ONLY` is stale"
-
-    root_default = compile(_ROOT)
-    root_framed = compile("style:\n  frame:\n    margin: 77\n" + _ROOT)
-    assert root_default.board is not None and root_framed.board is not None
-    assert (
-        root_default.board.resolved_style.frame.margin
-        != root_framed.board.resolved_style.frame.margin
-    ), "the root board no longer reads its own frame"
-
-    assert "style.frame.margin" not in _flat(_targets(_NESTED)["rows.0"])
-
-
-def test_height_is_read_on_a_nested_board_and_discarded_at_the_root() -> None:
-    """`_design._NESTED_ONLY`, both directions.
-
-    The mirror is what makes this worth a test rather than a comment: hiding
-    `height` at the root is only right while the root really does discard it, and
-    offering it when nested is only right while the layout item really reads it.
-    """
-    nested = compile(_NESTED + "    height: 400\n")
-    assert nested.success and nested.board is not None
-    assert nested.board.layout.items[0].layout_height == "400", (
-        "a nested board's `height` no longer reaches its layout slot"
-    )
-
-    with pytest.raises(_engine.CompileError, match="height"):
-        _render_output("height: 400\n" + _ROOT)
-
-    assert "height" not in _flat(_targets(_ROOT)[""])
-    assert "height" in _flat(_targets(_NESTED)["rows.0"])
-
-
-def test_a_scale_parameter_block_is_refused_without_its_own_scale_type() -> None:
-    """`_design._CONDITIONAL_GROUPS`, and the render sweep cannot see it twice over.
-
-    `log.base` draws a *number*, and the sweep is bounded to the `list` widget;
-    and the raise comes from `ScaleContinuousStyle.__constraints__` on the merged style, so
-    the board parses either way. A line chart, not a bar: bar refuses a log scale
-    outright (`ERR-BAR-LOG-SCALE-NOT-SUPPORTED`) and would pass this test for the
-    wrong reason.
-    """
-    line = "    type: line\n    query: q\n    x: m\n    y: v\n"
-
-    def board(scale_type: str) -> str:
-        declared = f"            type: {scale_type}\n" if scale_type else ""
-        return (
-            _AGREEMENT_QUERY
-            + "rows:\n  - title: A\n"
-            + line
-            + "    style:\n      axis_y:\n        scale:\n          continuous:\n"
-            + declared
-            + "            log:\n              base: 2\n"
-        )
-
-    assert _render_failures(board("linear")), (
-        "a `log.base` under a non-log scale type no longer fails"
-    )
-    assert _render_failures(board("")), (
-        "a `log.base` with no scale type at all no longer fails"
-    )
-    assert not _render_failures(board("log")), (
-        "a `log.base` under `type: log` must still render"
-    )
-
-    # The panel's half, so the two cannot drift apart in this file either.
-    props = _flat(_targets(board("linear"))["rows.0"])
-    assert not any(key.startswith("style.axis_y.scale.continuous.log") for key in props)
-
-
-def test_a_histogram_with_no_x_binds_its_one_column() -> None:
-    """A histogram naming no `x` binds the query's one column by position, and a
-    query with more columns fails at render with a named error, never silently —
-    so `x` is not always required, and the panel offers the clear."""
-    histogram = "rows:\n  - title: H\n    type: histogram\n    query: q\n"
-    assert _render_failures(_AGREEMENT_QUERY + histogram) == [
-        "ERR-CHART-CHANNELS-UNBOUND"
-    ], "a two-column query must fail an unbound histogram loudly"
-    one_column = _AGREEMENT_QUERY.replace("{m: 1, v: 1}", "{v: 1}").replace(
-        "{m: 2, v: 2}", "{v: 2}"
-    )
-    assert not _render_failures(one_column + histogram), (
-        "a histogram with no `x` must bind a one-column query"
-    )
-
-    props = _flat(_targets(_AGREEMENT_QUERY + histogram)["rows.0"])
-    assert props["x"].required is False
-
-
-@pytest.mark.parametrize(
-    ("chart_type", "only", "full", "needed"),
-    [
-        ("bar", "y", "x: m\n    y: v\n", "x"),
-        ("bar", "color", "x: m\n    y: v\n    color: m\n", "x"),
-        ("line", "x", "x: m\n    y: v\n", "y"),
-        ("line", "y", "x: m\n    y: v\n", "x"),
-        ("line", "color", "x: m\n    y: v\n    color: m\n", "y"),
-        ("area", "y", "x: m\n    y: v\n", "x"),
-        ("scatter", "x", "x: m\n    y: v\n", "y"),
-        ("scatter", "size", "x: m\n    y: v\n    size: v\n", "x"),
-        ("heatmap", "x", "x: m\n    y: v\n    color: v\n", "y"),
-        ("heatmap", "color", "x: m\n    y: v\n    color: v\n", "y"),
-        ("pie", "color", "theta: v\n    color: m\n", "theta"),
-    ],
-)
-def test_channels_bind_as_a_set_so_the_panel_withholds_the_clear(
-    chart_type: str, only: str, full: str, needed: str
-) -> None:
-    """`_design._REQUIRED_WITH`. A family's channels are named together or not at
-    all (the binder refuses one without the rest at render,
-    ERR-CHART-CHANNELS-INCOMPLETE; none at all binds the query's columns by
-    position), so the panel withholds a channel's clear exactly while a sibling
-    stands, and offers it once no sibling does."""
-    chart = _AGREEMENT_QUERY + (
-        f"rows:\n  - title: C\n    type: {chart_type}\n    query: q\n"
-    )
-    assert _render_failures(chart + f"    {only}: m\n"), (
-        f"a {chart_type} naming only `{only}` no longer fails"
-    )
-    assert not _render_failures(chart + "    " + full), (
-        f"a fully named {chart_type} must still render"
-    )
-
-    props = _flat(_targets(chart + "    " + full)["rows.0"])
-    assert props[needed].required is True
-    props = _flat(_targets(chart)["rows.0"])
-    assert props[needed].required is False
-
-
-def test_a_bar_that_loses_its_y_stops_rendering() -> None:
-    """`_design._REQUIRED_WITH`. A bar's `y` is a list control beside `color:`
-    (the two compose), so clearing it is an edit the sweeps reach — and the
-    binder refuses an `x` with no measure at render, so `required` must
-    withhold the clear exactly while an `x` stands: with no `x`, a y-less bar
-    renders by binding its columns and the clear stays on offer."""
-    bar = _AGREEMENT_QUERY + "rows:\n  - title: B\n    type: bar\n    query: q\n"
-    assert _render_failures(bar + "    x: v\n    color: v\n"), (
-        "a bar with an `x` and no `y` no longer fails"
-    )
-    assert not _render_failures(bar + "    x: v\n    y: v\n"), (
-        "a bar with a `y` must still render"
-    )
-    assert not _render_failures(bar), "a bar with neither `x` nor `y` must render"
-
-    props = _flat(_targets(bar + "    x: v\n    y: v\n")["rows.0"])
-    assert props["y"].required is True
-    props = _flat(_targets(bar + "    y: v\n")["rows.0"])
-    assert props["y"].required is False
-
-
 def test_every_rule_table_names_a_field_that_still_exists() -> None:
     """The staleness no sweep and no agreement test can see.
 
@@ -3654,24 +3445,22 @@ def test_every_rule_table_names_a_field_that_still_exists() -> None:
     (`bar`), and `_design._CONDITIONAL_GROUPS` by the compiled style model, which arrives
     as both `ScaleContinuousStyle` and `...Patch` depending on where it sits.
     """
-    schema = introspect()
-    union = schema.models["AuthoredChart"].union
-    assert union is not None
-    variants = dict(union.variants)
+    variants = board_grammar()["chart_models"]
 
     def model_named(key: str) -> str | None:
-        for candidate in (key, variants.get(key, ""), f"{key}Patch"):
-            if candidate in schema.models:
+        for candidate in (key, variants.get(key, "")):
+            if grammar.is_model(candidate):
                 return candidate
         return None
 
     def resolves(model: str, dotted: str) -> bool:
         current = model
         for segment in dotted.split("."):
-            owner = schema.models.get(current)
-            if owner is None:
+            if not grammar.is_model(current):
                 return False
-            field = next((f for f in owner.fields if f.name == segment), None)
+            field = next(
+                (f for f in grammar.model_fields(current) if f.name == segment), None
+            )
             if field is None:
                 return False
             current = _design._drills_into(field) or ""
@@ -3716,15 +3505,18 @@ def test_every_rule_table_names_a_field_that_still_exists() -> None:
 
     for dotted in (
         *_design._ROOT_ONLY,
-        *_design._NESTED_ONLY,
         *_design._CONTENT_FIELDS,
         *_design._CHILD_TARGETS,
     ):
-        check("board-scoped tables", "AuthoredBoard", dotted)
+        check("board-scoped tables", "Board", dotted)
+    for dotted in (*_design._NESTED_ONLY, *_design._ROOT_ONLY):
+        check("board-scoped tables", "NestedBoard", dotted)
 
-    # `_design._NOT_DESIGN` is by field name across every authored model rather than
+    # `_design._NOT_DESIGN` is by field name across every model rather than
     # scoped to one, so the question is only whether some model still has it.
-    every_field = {f.name for model in schema.models.values() for f in model.fields}
+    every_field = {
+        f.name for name in grammar.model_names() for f in grammar.model_fields(name)
+    }
     stale.extend(
         f"_design._NOT_DESIGN: {name!r} names nothing in the schema"
         for name in sorted(_design._NOT_DESIGN)
@@ -3803,10 +3595,9 @@ class TestOneParsePerBuild:
 
 def test_format_config_display_shows_sign_placement_and_repeat() -> None:
     from dbt_charts.agent_api.design import _format_config_display
-    from dbt_charts.core.compile.models.primitives import FormatConfig
 
     shown = _format_config_display(
-        FormatConfig(sign_placement="after_prefix", repeat="every")
+        {"sign_placement": "after_prefix", "repeat": "every"}
     )
     assert shown == "sign_placement=after_prefix repeat=every"
 

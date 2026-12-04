@@ -3,7 +3,7 @@
 //!
 //! The `meta.yml` chain runs root to leaf; its `lint:` is read apart, not folded; a package board also reads the
 //! host's `charts/meta.yml`. The result is the patch, the themes met (the last is the effective
-//! one), the layers and the notices. `tests/test_normalize_merged_fixture.py` is its oracle; it
+//! one), the layers and the notices. `tests/it/merged.rs` checks it over recorded Python answers; it
 //! also compares the merge-time warnings, `Merged.warnings` and `Merged::restated(default_theme)`
 //! (a replaced layout or tag list, a heading margin in a meta or fragment, a restated theme or
 //! cascaded value).

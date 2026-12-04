@@ -39,7 +39,7 @@ pub struct Tilt {
 /// mean width fits a band; else the first ladder angle whose rotated footprint
 /// `w·cos + font_size·sin` of the widest label fits a band, else the last angle,
 /// colliding; an empty ladder stays flat. The footprint takes the font size as
-/// the text's height, as production decides; where the labels are placed and
+/// the text's height; where the labels are placed and
 /// inked, their height is the face's ascent plus descent (quirk class Q2d).
 pub fn tilt(widths: &[f64], band: f64, overlap: &Overlap, font_size: f64) -> Tilt {
     let flat = Tilt {
@@ -78,7 +78,7 @@ pub struct BandGeometry {
     pub padding_outer: f64,
     pub align: f64,
     pub round: bool,
-    /// A line's lone category: production's fit seats its label ink on the plot's left edge (`pos_at` reads the
+    /// A line's lone category: the fit seats its label ink on the plot's left edge (`pos_at` reads the
     /// fraction of one point as 0), though the label draws at the center, so the gutter counts it there.
     pub lone_at_edge: bool,
     /// Each band's label and tick stand on its start, not its center: the divide where the column begins (`label_divides`).
@@ -89,7 +89,7 @@ pub struct BandGeometry {
 
 impl BandGeometry {
     /// A point scale's: every inner gap and `padding` of a step outside the first and last band. `as_band` lays it out
-    /// as the unpadded band scale production compiles a mirrored text x to: d3's point start term would land a center
+    /// as the unpadded band scale a mirrored text x compiles to: d3's point start term would land a center
     /// an ulp under its pixel, and a tick snaps by `floor`.
     pub fn point(padding: f64, as_band: bool, round: bool, inset: f64) -> Self {
         if as_band {
@@ -162,8 +162,8 @@ pub fn bucket_x(scale: &Band, count: usize, at: f64) -> f64 {
 }
 
 /// A drawn label: its text, its anchor in plot coordinates (the axis line at
-/// `y = 0`), how the text sits on the anchor, its ink, and the room production
-/// reserves for it ([`vega_space`]), which the gutter reads.
+/// `y = 0`), how the text sits on the anchor, its ink, and the room
+/// reserved for it ([`vega_space`]), which the gutter reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedLabel {
     pub text: String,
@@ -208,7 +208,7 @@ pub struct BandAxis {
     align: Option<Align>,
 }
 
-/// Production's crisp half pixel, on which an axis group sits.
+/// The crisp half pixel, on which an axis group sits.
 pub const CRISP: f64 = 0.5;
 
 impl BandAxis {
@@ -314,9 +314,9 @@ impl BandAxis {
     /// The labels on a plot `plot_width` wide: each anchored `offset` below its
     /// band's center, aligned as Vega-Lite aligns a label at its angle, and
     /// inked as a box of its advance by the face's ascent plus descent (quirk
-    /// class Q2d) turned about the anchor. The gutter is the room production
-    /// reserves: the full advance capped at the limit by Vega's line, turned
-    /// as production turns it.
+    /// class Q2d) turned about the anchor. The gutter is the room
+    /// reserved: the full advance capped at the limit by Vega's line, turned
+    /// the same way.
     pub fn place(&self, geometry: &BandGeometry, plot_width: f64) -> Placement {
         self.place_on(geometry, plot_width, false)
     }
@@ -420,7 +420,7 @@ pub struct BandPlan<'a> {
     pub offset: f64,
     /// A beside axis whose labels align on the plot's own side (`labels.align` the axis's side):
     /// each starts at the anchor, `offset` off the plot, and the labels' room is the offset alone
-    /// (production bakes the measured gutter into it, `horizontal.rs::cat_gutters`).
+    /// (the measured gutter is baked into it, `horizontal.rs::cat_gutters`).
     pub flip: bool,
     /// A beside axis whose labels center on the gutter: half the widest label's width, the anchor standing that far plus the breathing room
     /// off the plot (`horizontal.rs`: `cat_center`).
@@ -456,7 +456,7 @@ pub struct BandPlan<'a> {
     /// `labels.visible: false` on an axis below or above the plot: the reach of the tick marks it keeps, which are all it takes
     /// room for, and its title stands past them.
     pub tick_reach: Option<f64>,
-    /// A horizontal bar's base holds no row: production sizes the gutter over the base's own categories, so the labels the layers
+    /// A horizontal bar's base holds no row: the gutter is sized over the base's own categories, so the labels the layers
     /// name hang past the plot's edge unmeasured.
     pub unmeasured: bool,
 }
@@ -590,7 +590,7 @@ impl BandPlan<'_> {
                     let ink = if self.centered.is_some() { side_box(distance - advance / 2.0, false, y, *advance, height) } else { side_box(distance, ends || left != self.flip, y, *advance, height) };
                     (ink, vega_space((ink.x1, ink.x2), (distance, y), Baseline::Middle, self.axis.font_size, 1, 0.0))
                 };
-                PlacedRung {
+                PlacedRung { dx: 0.0,
                     value: index as f64,
                     text: text.clone(),
                     x: distance,
@@ -648,7 +648,7 @@ impl BandPlan<'_> {
             .labels
             .iter()
             .enumerate()
-            .map(|(index, label)| PlacedRung {
+            .map(|(index, label)| PlacedRung { dx: 0.0,
                 value: index as f64,
                 text: label.text.clone(),
                 x: label.x,
@@ -698,7 +698,7 @@ impl BandPlan<'_> {
             .enumerate()
             .map(|(index, label)| {
                 let shift = |b: Bounds| Bounds { x1: b.x1, y1: b.y1 + plot.height + clear, x2: b.x2, y2: b.y2 + plot.height + clear };
-                PlacedRung {
+                PlacedRung { dx: 0.0,
                     value: index as f64,
                     text: label.text.clone(),
                     x: label.x,

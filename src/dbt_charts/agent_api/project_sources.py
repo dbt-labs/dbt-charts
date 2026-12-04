@@ -128,10 +128,10 @@ def _declared_source(name: str, entry: object) -> DeclaredSource:
     raw_type = entry.get("type")
     if not isinstance(raw_type, str) or "{{" in raw_type:
         return DeclaredSource(name=name, type=None, needs_connection=False)
-    # Lazy: core.compile.models.source pulls in core.compile, which `dct
+    # Lazy: core.sources.models pulls in the board models, which `dct
     # cloud` must not load at module-import time -- see the identical note
     # on the agent_api.boards import in cli/commands/cloud.py.
-    from dbt_charts.core.compile.models.source import (
+    from dbt_charts.core.sources.models import (
         FILE_SOURCE_TYPES,
         VALID_SOURCE_TYPES,
     )

@@ -69,7 +69,7 @@ class FormatError(RenderError):
 
     Example:
         >>> try:
-        ...     render(board, executor, format="unknown")
+        ...     render(ctx, ledger, format="unknown")
         ... except FormatError as e:
         ...     print(f"Format error: {e}")
     """

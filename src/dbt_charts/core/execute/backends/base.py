@@ -23,9 +23,9 @@ if TYPE_CHECKING:
     import nanoarrow as na
 
     from dbt_charts.core.column_types import TypedRows
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
     from dbt_charts.core.dialects import SQLDialect
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 # Cheapest statement every warehouse we build answers, used to ask a connection
 # whether it is still there.

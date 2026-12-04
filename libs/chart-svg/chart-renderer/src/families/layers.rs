@@ -2,18 +2,14 @@
 //! resolution, mixed-legend law, and line-layer paint routine bar.rs and
 //! line.rs both call. See `docs/laws-layers.md` for the probe evidence.
 //!
-//! What lives here is what genuinely has two callers today: the `line`
-//! layer's own JSON shape, the cross-query row lookup
-//! (`_overlay.py::_resolve_layer_rows`'s one divergence signal — the query
-//! name, not whether one is authored), the mixed-mark legend's two-entry
-//! law (`_mixed_mark_legend_symbols`), and the shared-scale paint routine
-//! (`paint_layer_marks`/`emit_line_layer`, parameterized by the base's own
-//! x-position law — band centers for bar, the fitted x scale for line).
-//! Bar-only shapes (`type: bar` layers, grouped-base) also have their own
-//! types/helpers here (`OverlayBarLayer`) — only `bar.rs` calls them, but they live alongside
-//! the two-caller machinery rather than in `bar.rs` itself. A layer pinned to
-//! a scale of its own (`ScaledLayer`, `LayerAxis`) is also shared: both
-//! families measure, fit and paint its independent axis through this module.
+//! What lives here is what genuinely has two callers today: the `line` layer's own JSON shape, the
+//! cross-query row lookup, the mixed-mark legend's two-entry law, and the shared-scale paint
+//! routine (`paint_layer_marks`/`emit_line_layer`, parameterized by the base's own x-position law —
+//! band centers for bar, the fitted x scale for line). Bar-only shapes (`type: bar` layers,
+//! grouped-base) also have their own types/helpers here (`OverlayBarLayer`) — only `bar.rs` calls
+//! them, but they live alongside the two-caller machinery rather than in `bar.rs` itself. A layer
+//! pinned to a scale of its own (`ScaledLayer`, `LayerAxis`) is also shared: both families measure,
+//! fit and paint its independent axis through this module.
 
 use ::layout::scene_path::scene_path;
 use std::collections::{HashMap, HashSet};
@@ -54,10 +50,9 @@ pub(crate) struct OverlayLineMark {
     pub curve: Option<String>,
     #[serde(default)]
     pub connect: Option<bool>,
-    /// Baked stroke-linecap for a disconnected band-step's separate
-    /// plateaus (`connect: false`) — replaces `stroke.cap` there. Sibling
-    /// of `connect`, not `stroke`, mirroring `line.rs`'s own `LineMark`
-    /// (`emitters/_layers.py`'s `line_mark.disconnected_cap`).
+    /// Baked stroke-linecap for a disconnected band-step's separate plateaus (`connect: false`) —
+    /// replaces `stroke.cap` there. Sibling of `connect`, not `stroke`, mirroring `line.rs`'s own
+    /// `LineMark`.
     #[serde(default)]
     pub disconnected_cap: Option<String>,
     /// Share of its band a disconnected band-step plateau spans. Absent on an
@@ -97,8 +92,7 @@ pub(crate) struct OverlayPointMark {
     pub labels: MarkLabels,
 }
 
-/// The opacity of every area layer's legend circle: the last area layer's
-/// (`_overlay.py`'s one `area_opacity`).
+/// The opacity of every area layer's legend circle: the last area layer's.
 pub(crate) fn shared_area_opacity<'a>(layers: impl DoubleEndedIterator<Item = &'a OverlayLayer>) -> Option<f64> {
     layers.rev().find_map(|l| match l {
         OverlayLayer::Line(l) => l.area_mark.as_ref().map(|a| a.opacity),
@@ -124,8 +118,7 @@ pub(crate) struct OverlayAxisY {
     /// `labels.format` where the base's format would otherwise apply.
     #[serde(default)]
     pub labels: Option<OverlayAxisLabels>,
-    /// The layer's authored tooltip format, ahead of its label format and the
-    /// base's own (`_overlay.py`'s `layer_tooltip_format`).
+    /// The layer's authored tooltip format, ahead of its label format and the base's own.
     #[serde(default)]
     pub tooltip_format: Option<ResolvedFormat>,
     /// `ticks.count` the layer's own axis asks for, else the base's.
@@ -189,9 +182,8 @@ pub(crate) struct OverlayAxisGrid {
 }
 
 impl OverlayAxisY {
-    /// The format a layer's datum is described in: its own tooltip format,
-    /// else its label format, else the base's (`_overlay.py`'s
-    /// `layer_tooltip_format`).
+    /// The format a layer's datum is described in: its own tooltip format, else its label format,
+    /// else the base's.
     pub(crate) fn tooltip_format_or<'a>(&'a self, base: &'a ResolvedFormat) -> &'a ResolvedFormat {
         self.tooltip_format
             .as_ref()
@@ -216,11 +208,10 @@ pub(crate) fn layer_series_text(name: &str, color_value: Option<&str>) -> String
     }
 }
 
-/// The series row a block whose bar has none borrows from the first layer whose
-/// color splits its rows over the shared scale (`_layer_series`), keyed by that
-/// layer's category: the layer's paint for the row's value, SWATCH-bracketed,
-/// since the hovered mark may be the uncolored bar. A numeric color has no paint
-/// on the shared scale, so it lends nothing.
+/// The series row a block whose bar has none borrows from the first layer whose color splits its
+/// rows over the shared scale, keyed by that layer's category: the layer's paint for the row's
+/// value, SWATCH-bracketed, since the hovered mark may be the uncolored bar. A numeric color has no
+/// paint on the shared scale, so it lends nothing.
 pub(crate) fn layer_series_swatches<'a>(
     layers: impl IntoIterator<Item = (&'a OverlayLayer, &'a [serde_json::Map<String, Value>], &'a LayerClaim)>,
     scale: &LayerScale,
@@ -287,9 +278,8 @@ impl OverlayLineLayer {
         if self.area_mark.is_some() { LayerType::Area } else { LayerType::Line }
     }
 
-    /// Whether any of the layer's rows paints outside `domain`
-    /// (`_overlay.py::paints_outside_domain`): the gate for clipping a layer
-    /// over a normalized base.
+    /// Whether any of the layer's rows paints outside `domain`: the gate for clipping a layer over
+    /// a normalized base.
     pub(crate) fn leaves_domain(&self, rows: &[serde_json::Map<String, Value>], (lo, hi): (f64, f64)) -> bool {
         rows.iter().filter_map(|row| row_num(row, &self.y)).any(|v| !(lo.min(hi)..=lo.max(hi)).contains(&v))
     }
@@ -315,7 +305,7 @@ impl OverlayLineLayer {
 
     /// A band-step line layer's plateau share and stroke reach, where its
     /// plateaus add ink to the fit (`boundStroke`); `None` for anything else.
-    /// An area layer's edge line adds none: production's bounds stop at its fill.
+    /// An area layer's edge line adds none: the engine's bounds stop at its fill.
     pub(crate) fn band_step_ink(&self) -> Result<Option<(f64, f64)>, String> {
         if self.curve_name() != Some("step") || self.area_mark.is_some() {
             return Ok(None);
@@ -362,10 +352,9 @@ impl OverlayLineLayer {
         Ok((!pattern.is_empty()).then_some(pattern))
     }
 
-    /// The slot the layer's value labels read: a line layer's `marks.point.labels`
-    /// aliases `marks.line.labels`, the line slot winning when both are visible
-    /// (`_overlay.py`'s `point_labels`); an area layer reads the line slot alone
-    /// (`_layer_label_slots`).
+    /// The slot the layer's value labels read: a line layer's `marks.point.labels` aliases
+    /// `marks.line.labels`, the line slot winning when both are visible; an area layer reads the
+    /// line slot alone.
     pub(crate) fn visible_labels(&self) -> Option<&MarkLabels> {
         let point = self.area_mark.is_none().then_some(&self.point_mark.labels);
         [Some(&self.line_mark.labels), point].into_iter().flatten().find(|ml| ml.visible)
@@ -463,13 +452,11 @@ fn folded(payload: &Payload) -> bool {
     payload.resolved.get("wide_measures").and_then(Value::as_array).is_some_and(|m| !m.is_empty())
 }
 
-/// A layer's own rows: `payload.datasets[query_name]` whenever the layer's
-/// `query_name` differs from the base's — `_overlay.py::_resolve_layer_
-/// rows`'s one divergence signal (the query name, not whether one is
-/// authored: it defaults to the base's own for nearly every layer) — or the
-/// base [`folded`]; otherwise the base's own already-normalized `payload.rows`.
-/// `family` names the caller in the error message (`"bar"`/`"line"`), matching
-/// each family's own error-message convention.
+/// A layer's own rows: `payload.datasets[query_name]` whenever the layer's `query_name` differs
+/// from the base's — the one divergence signal is the query name, not whether one is authored (it
+/// defaults to the base's own for nearly every layer) — or the base [`folded`]; otherwise the
+/// base's own already-normalized `payload.rows`. `family` names the caller in the error message
+/// (`"bar"`/`"line"`), matching each family's own error-message convention.
 pub(crate) fn resolve_layer_rows<'a>(
     payload: &'a Payload,
     layer_query_name: Option<&str>,
@@ -678,8 +665,8 @@ impl LayerScale {
             .map_err(|value| Diagnostic::refused(format!("a layer's color value {value:?} has no baked ink")))
     }
 
-    /// The glyph a layer's entry draws, keyed by label as production's
-    /// `stroke_datums`/`circle_datums` are. A stroke outranks a circle whatever
+    /// The glyph a layer's entry draws, keyed by label as the
+    /// stroke and circle datums are. A stroke outranks a circle whatever
     /// the layer order, as the symbolType ternary chain does.
     pub(crate) fn set_glyph(&mut self, label: &str, glyph: LegendSymbol<'static>) {
         let kept = self.glyphs.get(label).is_some_and(|held| {
@@ -720,11 +707,9 @@ impl LayerScale {
         self.core.layer_entries().expect("every claimed label is on the scale")
     }
 
-    /// The mixed-mark legend (`_mixed_mark_legend_symbols`, `_overlay.py`):
-    /// `base` as displayed, then the layers' own entries. An entry draws the
-    /// glyph set for its label, else `base_glyph` (`Square` for a bar base,
-    /// `Stroke` for a line base, since `base_symbol` is the base MARK's own
-    /// glyph).
+    /// The mixed-mark legend: `base` as displayed, then the layers' own entries. An entry draws the
+    /// glyph set for its label, else `base_glyph` (`Square` for a bar base, `Stroke` for a line
+    /// base, since `base_symbol` is the base MARK's own glyph).
     pub(crate) fn legend_entries<'s>(
         &'s self,
         base: &'s [(String, String)],
@@ -800,10 +785,9 @@ pub(crate) fn numeric_layer_color(rows: &[serde_json::Map<String, Value>], field
     ::bind::layers::numeric_color_extent(rows, field).map(|(lo, hi)| ContinuousColor::blues(lo, hi))
 }
 
-/// Every layer's claim on the shared scale, in authored order (`_overlay.py`):
-/// a layer grouping by a `color` field claims each value the scale lacks, any
-/// other claims its label; each entry draws its mark's legend glyph. `layers`
-/// pairs each layer with the rows it reads.
+/// Every layer's claim on the shared scale, in authored order: a layer grouping by a `color` field
+/// claims each value the scale lacks, any other claims its label; each entry draws its mark's
+/// legend glyph. `layers` pairs each layer with the rows it reads.
 pub(crate) fn claim_layers(
     scale: &mut LayerScale,
     layers: &[(&OverlayLayer, &[serde_json::Map<String, Value>])],
@@ -885,20 +869,16 @@ pub(crate) struct StepBand {
     pub last: f64,
 }
 
-/// Paints a shared-scale `type: line` layer's own ink: a plain stroked
-/// path through `rows` at `x_of`/`y_of`'s positions (never deduplicated —
-/// production gives this layer no `x`/`xOffset`/`data` override of its
-/// own, so Vega draws it straight through every row in order), then its
-/// own point markers when `point_mark.size` is authored. Halo is never
-/// drawn (`suppress_halo=True`, `_layers.py`) — a layer over a different
-/// base series must not paint a knockout mask over it. `x_of` returns
-/// `None` to skip a row with no position on the base's own domain (a bar
-/// base's category not present there); `y_of` is the shared/independent
-/// linear scale's own `position(val)`, already clamped to the plot.
-/// An area layer's fill spans from zero to each row's own value.
-/// `series_color` is the layer's (or color value's) shared-scale color: the
-/// area fill and the hover targets take it, the path takes an authored
-/// `stroke.color` over it, and the points an authored `point_mark.color`.
+/// Paints a shared-scale `type: line` layer's own ink: a plain stroked path through `rows` at
+/// `x_of`/`y_of`'s positions (never deduplicated — the engine gives this layer no
+/// `x`/`xOffset`/`data` override of its own, so Vega draws it straight through every row in order),
+/// then its own point markers when `point_mark.size` is authored. Halo is never drawn — a layer
+/// over a different base series must not paint a knockout mask over it. `x_of` returns `None` to
+/// skip a row with no position on the base's own domain (a bar base's category not present there);
+/// `y_of` is the shared/independent linear scale's own `position(val)`, already clamped to the
+/// plot. An area layer's fill spans from zero to each row's own value. `series_color` is the
+/// layer's (or color value's) shared-scale color: the area fill and the hover targets take it, the
+/// path takes an authored `stroke.color` over it, and the points an authored `point_mark.color`.
 pub(crate) fn line_layer_marks(
     layer: usize,
     l: &OverlayLineLayer,
@@ -1168,13 +1148,10 @@ pub(crate) fn line_layer_marks(
         group.extend(inline.map(|attrs| Node::path(Role::Chrome, d, attrs)));
         marks.push(crate::contract::connected_group("line", "layer_1_marks", group));
     }
-    // A visible point overlay only draws when `point_mark.size` is authored
-    // (production's `point_size` gate, `_layers.py`); a hollow point
-    // (`filled: false`) paints its own `fill`, else the chart canvas (an
-    // engine default: `_emit_point_mark` leaves it unset), with the series
-    // color as its stroke. The invisible hover target sits over every datum
-    // (`_hover_target_point`); it announces the datum only when no drawn
-    // point does.
+    // A visible point overlay only draws when `point_mark.size` is authored; a hollow point
+    // (`filled: false`) paints its own `fill`, else the chart canvas (an engine default), with the
+    // series color as its stroke. The invisible hover target sits over every datum; it announces
+    // the datum only when no drawn point does.
     let hidden: Vec<bool> = if band_step.is_some() { outside.iter().flat_map(|&o| [o, o]).collect() } else { outside };
     let announced = mark_labels.iter().zip(&hidden).any(|(label, &hidden)| label.is_some() && !hidden);
     let drawn = l.point_mark.size.filter(|s| *s > 0.0);
@@ -1258,8 +1235,8 @@ fn runs_cut_before<P: Copy, const N: usize>(pairs: &[[P; N]], cuts: &[usize]) ->
 }
 
 /// Where an area layer clips: the unclamped value scale its fills are placed
-/// with, the plot's `(width, height)`, and whether production clips the layer
-/// to the plot (`_clip_layer_marks`: a zoomed scale, or a normalized one a
+/// with, the plot's `(width, height)`, and whether the engine clips the layer
+/// to the plot (clip layer marks: a zoomed scale, or a normalized one a
 /// value leaves). An unclipped fill past the plot paints there and grows the fit.
 pub(crate) struct AreaFrame<'a> {
     pub free_y: &'a dyn Fn(f64) -> f64,
@@ -1449,7 +1426,7 @@ pub(crate) struct LayerLabelMark {
 }
 
 /// The layer's value-label text mark set, drawn after the layer's marks the
-/// way production layers it, each at its caption's spot.
+/// way the engine layers it, each at its caption's spot.
 /// An unauthored label takes the canvas color over a mark dark enough to swallow its ink
 /// (`knockout_ink` over `under`, the plot's marks in the labels' frame). A `series` label keeps
 /// its mark's hue at the nearest lightness that clears [`::layout::plot::layer_labels::series_ink`] against what
@@ -1499,8 +1476,8 @@ pub(crate) fn layer_value_labels(
 }
 
 impl OverlayPointMark {
-    /// The ring a hollow point (`filled: false`) draws: its own `fill`, else the chart canvas (an engine default:
-    /// `_emit_point_mark` leaves it unset), at its stroke width.
+    /// The ring a hollow point (`filled: false`) draws: its own `fill`, else the chart canvas (an
+    /// engine default), at its stroke width.
     pub(crate) fn ring<'a>(&'a self, canvas: &'a str) -> Option<(&'a str, f64)> {
         (!self.filled.unwrap_or(true)).then(|| (self.fill.as_deref().unwrap_or(canvas), self.stroke_width))
     }
@@ -1552,7 +1529,7 @@ pub(crate) struct OverlayScatterLayer {
 
 impl OverlayScatterLayer {
     /// A scatter layer's payload: the point IS the whole mark, so the resolve
-    /// always bakes its size (`0` draws a zero-radius point, as production's
+    /// always bakes its size (`0` draws a zero-radius point, as the
     /// `M0,0` symbol does).
     pub(crate) fn parse(raw: &Value, family: &str) -> Result<Self, String> {
         let layer: Self = Deserialize::deserialize(raw).map_err(|e| format!("{family}: layer payload: {e}"))?;
@@ -1575,7 +1552,7 @@ impl OverlayScatterLayer {
 /// point marker per row, wrapped in ONE `layer_N_marks` mark group (Vega's
 /// own `mark-symbol` container holds every point of a `point` mark, unlike
 /// bar's per-datum `mark-rect` wrapper -- probed against the compiled
-/// scenegraph), `N` the scatter layer's own position in production's outer
+/// scenegraph), `N` the scatter layer's own position in the engine's outer
 /// `layer` list (base is `layer_0`), so `layer_index` is `1 +` its authored
 /// position -- `1` for `lollipop` (no layer before it), `2` after a bar layer
 /// (probed against `bullet`'s own reference: its bar layer is `layer_1_marks`,
@@ -1702,7 +1679,7 @@ impl OverlayBarLayer {
 }
 
 /// One authored `chart.layers` entry. Every cartesian family holds its layers as one
-/// ordered list, since production paints and claims palette slots in authored
+/// ordered list, since the engine paints and claims palette slots in authored
 /// order. Boxed so no mark style inflates the enum.
 pub(crate) enum OverlayLayer {
     Bar(Box<OverlayBarLayer>),
@@ -1814,12 +1791,10 @@ impl OverlayLayer {
     }
 }
 
-/// The y-axis plan of a chart whose layers pin a side. Once any layer pins
-/// `axis_y.position`, every layer owns a scale and an axis
-/// (`resolve.scale.y: independent`): a pinned one on its side, the rest on the
-/// free side (left unless every pin is left). The base then takes the right only
-/// when every layer's *resolved* side is left (`_resolved_layer_y_orients`,
-/// `_overlay.py`'s `base_side`).
+/// The y-axis plan of a chart whose layers pin a side. Once any layer pins `axis_y.position`, every
+/// layer owns a scale and an axis (`resolve.scale.y: independent`): a pinned one on its side, the
+/// rest on the free side (left unless every pin is left). The base then takes the right only when
+/// every layer's *resolved* side is left.
 pub(crate) struct YSides {
     pub base: LayerSide,
     pub layers: Vec<LayerSide>,
@@ -1857,9 +1832,9 @@ impl YSides {
     }
 }
 
-/// How a layer's marks meet its own authored domain (`_overlay.py`): within it,
-/// cut off at the plot edge (a value outside while the scale's `clip` holds), or
-/// painted past the plot (`clip: false`), which grows the fit.
+/// How a layer's marks meet its own authored domain: within it, cut off at the plot edge (a value
+/// outside while the scale's `clip` holds), or painted past the plot (`clip: false`), which grows
+/// the fit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DomainCut {
     Within,
@@ -2009,15 +1984,14 @@ impl LayerAxis {
     }
 }
 
-/// The `labelPadding` Vega falls back to once a re-pin pops the base axis's own
-/// padding (`_overlay.py`).
+/// The `labelPadding` Vega falls back to once a re-pin pops the base axis's own padding.
 pub(crate) use ::bind::layers::MOVED_BASE_LABEL_PAD;
 
-/// The y-axis title styles of a chart whose layers own their axes. A dual axis needs
-/// both sides labeled to tell the scales apart: production restores the base
-/// title when the theme hid it (`_overlay.py`), unless an authored `y_label`
-/// with a hidden title suppressed it, and titles the layer axis
-/// unconditionally. A restored title wears the theme's own title style, the one an authored `y_label` draws in.
+/// The y-axis title styles of a chart whose layers own their axes. A dual axis needs both sides
+/// labeled to tell the scales apart: the engine restores the base title when the theme hid it,
+/// unless an authored `y_label` with a hidden title suppressed it, and titles the layer axis
+/// unconditionally. A restored title wears the theme's own title style, the one an authored
+/// `y_label` draws in.
 pub(crate) struct DualAxisTitles {
     restored: Option<::layout::chrome::axis_style::AxisTitleStyle>,
     base_suppressed: bool,
@@ -2067,9 +2041,8 @@ pub(crate) fn never_nan(_: &str) -> bool {
     false
 }
 
-/// Whether the shared value scale pins a domain that excludes the 0 baseline a bar
-/// or area mark paints from (`_baseline_outside_shared_domain`): only a pinned edge
-/// counts, an unpinned one fits the marks.
+/// Whether the shared value scale pins a domain that excludes the 0 baseline a bar or area mark
+/// paints from: only a pinned edge counts, an unpinned one fits the marks.
 pub(crate) fn baseline_outside_shared_domain(ax_y: &crate::common::AxisStyle) -> bool {
     let (lo, hi) = match ax_y.authored_continuous_domain() {
         Some((a, b)) => (Some(a.min(b)), Some(a.max(b))),
@@ -2078,10 +2051,9 @@ pub(crate) fn baseline_outside_shared_domain(ax_y: &crate::common::AxisStyle) ->
     lo.is_some_and(|lo| lo > 0.0) || hi.is_some_and(|hi| hi < 0.0)
 }
 
-/// Whether a layer's marks paint under the plot clip (`clip_layer`, `_overlay.py`). A layer
-/// over a `normalize` base clips when any of its values leaves the pinned domain; a bar or area
-/// layer also clips on any scale pinned away from its 0 baseline. A layer with its own scale
-/// takes neither rule.
+/// Whether a layer's marks paint under the plot clip. A layer over a `normalize` base clips when
+/// any of its values leaves the pinned domain; a bar or area layer also clips on any scale pinned
+/// away from its 0 baseline. A layer with its own scale takes neither rule.
 pub(crate) fn layer_clip(
     kind: LayerType,
     y_field: &str,
@@ -2292,9 +2264,8 @@ pub(crate) fn layers_value_extent(
     extent
 }
 
-/// A layer on its own value scale (`YSides`). A bar or area mark paints from the
-/// value-0 baseline, so its scale always carries the zero rule (`_overlay.py`'s
-/// `layer_should_fire`).
+/// A layer on its own value scale (`YSides`). A bar or area mark paints from the value-0 baseline,
+/// so its scale always carries the zero rule.
 pub(crate) struct ScaledLayer<'a> {
     pub side: LayerSide,
     pub layer_type: LayerType,
@@ -2361,11 +2332,10 @@ impl<'a> ScaledLayer<'a> {
         rows.filter_map(|row| row_num(row, self.y)).fold((0.0_f64, 0.0_f64), |(lo, hi), v| (lo.min(v), hi.max(v)))
     }
 
-    /// The stroke width of the layer's own zero rule (`_overlay.py` nests it
-    /// into the layer's entry): a bar or area paints from zero, so its scale
-    /// always carries one; a line or scatter only where its values reach
-    /// zero. `None` when the grid or its threshold is hidden, and for a layer on
-    /// the base's own side, which relies on the base's rule.
+    /// The stroke width of the layer's own zero rule: a bar or area paints from zero, so its scale
+    /// always carries one; a line or scatter only where its values reach zero. `None` when the grid
+    /// or its threshold is hidden, and for a layer on the base's own side, which relies on the
+    /// base's rule.
     pub(crate) fn zero_rule_width(&self, ax_y: &crate::common::AxisStyle, base_side: LayerSide) -> Option<f64> {
         if self.side == base_side {
             return None;
@@ -2380,10 +2350,8 @@ impl<'a> ScaledLayer<'a> {
         ax_y.grid.threshold.as_ref().map(|z| z.width.unwrap_or(2.0))
     }
 
-    /// The layer's own scale, ladder, labels and title (`_overlay.py`'s
-    /// dual-axis `layer_ay_vl`), from the `(min, max)` extent of its marks:
-    /// the zero union with the layer's values only, never the base's, then
-    /// d3's default nice count.
+    /// The layer's own scale, ladder, labels and title, from the `(min, max)` extent of its marks:
+    /// the zero union with the layer's values only, never the base's, then d3's default nice count.
     pub(crate) fn axis(&self, extent: (f64, f64), frame: &LayerAxisFrame) -> Result<LayerAxis, String> {
         let layer_count = self.axis_y.ticks.as_ref().and_then(|t| t.count);
         self.axis_at(extent, frame, layer_count.or(frame.ax_y.ticks.count).unwrap_or(6.0).max(1.0) as usize)
@@ -2401,19 +2369,15 @@ impl<'a> ScaledLayer<'a> {
             None => d3rs::ticks::d3_nice(layer_min, layer_max, 10),
         };
         let tick_values = d3rs::ticks::d3_ticks(domain_min, domain_max, count);
-        // No ruler, no `tick_label` bake — `_overlay.py`'s own comment on
-        // its `ay_vl = axis_to_vl(axis_y)` seed: "axis_y is the BASE
-        // chart's measure axis, and its ruler (if any) was baked for the
-        // base's own tick ladder ... applying the base's ruler to it would
-        // paint the wrong magnitude". The layer reads only the base's
-        // plain `labels.format` literal (probed: `dual-y-axis-lab`'s base
-        // carries an anchor-mode dollar ruler — reusing it on the layer's
-        // 0..8 conversion values mangled every label), and when the base
-        // bakes a ruler or `tick_label` that ladder owns the affix, so the
-        // layer gets the literal's bare spec (`axis_to_vl`'s
-        // `vl_format_key(fmt.spec)` arm). An authored layer `labels.format`
-        // is the one override the layer's axis dict carries (its own affix
-        // on every non-zero tick).
+        // No ruler, no `tick_label` bake — The layer's axis seed is the BASE chart's measure axis,
+        // and its ruler (if any) was baked for the base's own tick ladder ... applying the base's
+        // ruler to it would paint the wrong magnitude". The layer reads only the base's plain
+        // `labels.format` literal (probed: `dual-y-axis-lab`'s base carries an anchor-mode dollar
+        // ruler — reusing it on the layer's 0..8 conversion values mangled every label), and when
+        // the base bakes a ruler or `tick_label` that ladder owns the affix, so the layer gets the
+        // literal's bare spec (`axis_to_vl`'s `vl_format_key(fmt.spec)` arm). An authored layer
+        // `labels.format` is the one override the layer's axis dict carries (its own affix on every
+        // non-zero tick).
         let own_format = self.axis_y.labels.as_ref().and_then(|lb| lb.format.as_ref());
         let base_bare = own_format.is_none() && (ax_y.ruler.is_some() || ax_y.tick_label.is_some());
         let layer_format = own_format.or(ax_y.labels.format.as_ref());
@@ -2686,9 +2650,9 @@ mod tests {
         ))
     }
 
-    /// `_resolved_layer_y_orients`: no pin shares the base's scale; a pin puts every
-    /// layer on its own scale, the pinned ones on their side and the rest, with the
-    /// base, on the free one (left, unless every pin is on the left).
+    /// No pin shares the base's scale; a pin puts every layer on its own scale, the pinned ones on
+    /// their side and the rest, with the base, on the free one (left, unless every pin is on the
+    /// left).
     #[test]
     fn a_pinned_layer_gives_every_layer_a_scale_on_its_side_or_the_free_one() {
         assert!(YSides::of(&[scatter_at(None), scatter_at(None)]).is_none());

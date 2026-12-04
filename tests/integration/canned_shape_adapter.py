@@ -14,7 +14,7 @@ from typing import Any
 import sqlglot
 import sqlglot.errors
 
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
+from dbt_charts.core.query.normalized import SqlQuery
 
 
 def canned_row_for_sql(

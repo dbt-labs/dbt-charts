@@ -8,36 +8,17 @@ engine's own board, published to the render's error collector. Core reads no env
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Generator, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import NoReturn
+from typing import NoReturn, TypedDict
 
 from dbt_charts import _engine
-from dbt_charts.core.compile.conditions import is_drawn
-from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
-from dbt_charts.core.compile.models.chart.normalized import (
-    AreaChart,
-    BarChart,
-    CalloutChart,
-    Chart,
-    LineChart,
-    ScatterChart,
-)
-from dbt_charts.core.compile.models.variable.authored import Variable
-from dbt_charts.core.compile.template.daterange import (
-    current_board_clock,
-    parse_daterange_preset,
-)
-from dbt_charts.core.compile.template.listings import (
-    extract_listing_calls,
-    listing_pattern_error,
-)
-from dbt_charts.core.compile.template.output_budget import (
-    template_output_state,
-    unmetered,
-)
 from dbt_charts.core.diagnostics import (
     ERR_CHART_COLUMN_NOT_IN_RESULT,
     ERR_INTERNAL,
@@ -48,20 +29,21 @@ from dbt_charts.core.diagnostics.codes_render import (
     ERR_ENGINE_REFUSED,
     ERR_IMAGE_REF_UNRESOLVED,
 )
+from dbt_charts.core.engine.document import DocumentLayout
+from dbt_charts.core.engine.host_facts import HostBoard, HostChart, HostVariable
 from dbt_charts.core.execute.cache_backend import ResultRows
-from dbt_charts.core.execute.chart_columns import raise_missing_chart_column
 from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
 from dbt_charts.core.execute.date_range_axis import x_date_ranges
+from dbt_charts.core.execute.result_refs import ResultRef
 from dbt_charts.core.execute.rows_wire import JsonDict, dumps_rows, json_default
 from dbt_charts.core.fonts import served_font_files
+from dbt_charts.core.render.board_facts import BoardFacts
 from dbt_charts.core.render.board_variables import (
     LEGEND_VIEW_PREFIX,
     current_dropped_variables,
 )
-from dbt_charts.core.render.chart.automatic_link import automatic_link_candidate
-from dbt_charts.core.render.chart.bind_diagnostics import (
-    BOUND_CODES,
-    record_bound_diagnostics,
+from dbt_charts.core.render.chart.automatic_link import (
+    automatic_link_candidate,
 )
 from dbt_charts.core.render.chart.table_text_lines import record_table_text_lines
 from dbt_charts.core.render.chart_diagnostics import stamp_chart_diagnostic
@@ -69,39 +51,185 @@ from dbt_charts.core.render.controls import (
     controls_are_interactive,
     ships_page_runtime,
 )
+from dbt_charts.core.render.drawn_orientation import record_drawn_orientations
 from dbt_charts.core.render.engine import (
     chart_data_error,
     chart_truncation,
-    geo_wire_of_placed,
-    has_chart_sink,
-    has_warning_sink,
     query_cuts,
-    record_engine_warnings,
 )
 from dbt_charts.core.render.engine_cell import (
     EngineBoard,
     bind_failure_wire,
     board_text_images,
-    chart_images,
     current_board,
-    engine_link_context,
     failure_wire,
     shaped_fonts,
     unwired_fields,
 )
-from dbt_charts.core.render.engine_relay import RelayedWarning, record_relayed_warning
+from dbt_charts.core.render.engine_warnings import record_engine_warnings
 from dbt_charts.core.render.errors import RenderError
-from dbt_charts.core.render.variables_resolve import (
-    board_variable_defs,
-    empty_filters,
+from dbt_charts.core.render.geo.sources import geo_wire
+from dbt_charts.core.render.host_checks import callout_images, image_dir
+from dbt_charts.core.render.variables_resolve import empty_filters
+from dbt_charts.core.template.daterange import (
+    current_board_clock,
+    parse_daterange_preset,
 )
-from dbt_charts.core.render.warnings.chart_facts import record_drawn_charts
+from dbt_charts.core.template.listings import (
+    extract_listing_calls,
+    listing_pattern_error,
+)
+from dbt_charts.core.template.output_budget import template_output_state
+from dbt_charts.core.template.variables import VariableValues, coerce_multiselect
 
 logger = logging.getLogger(__name__)
 
 
+class ClockFacts(TypedDict):
+    rendered_at: str
+    data_as_of: str | None
+
+
+class LinkFacts(TypedDict):
+    root: str
+    current_board_slug: str
+    origin: str
+
+
+class HostSettings(TypedDict):
+    page_runtime: bool
+    interactive_controls: bool
+    template_output_bytes: int
+    template_output_consumed: int
+
+
+class RunVariablesFacts(TypedDict):
+    values: JsonDict
+    presets: dict[str, str]
+    overridden: list[str]
+    dropped: list[str]
+
+
+class HostFacts(TypedDict):
+    """Every keyword of `_engine.RunFacts` but the rows (`datasets`, `default_view`), in
+    JSON-native values: the one place a run's host measurements are built, whether the
+    engine draws them here or a browser's engine takes them as JSON."""
+
+    truncations: dict[str, JsonDict]
+    focused_item: int | None
+    chart_errors: dict[str, JsonDict]
+    query_errors: dict[str, str]
+    listings: dict[str, JsonDict]
+    empty_filters: dict[str, list[tuple[str, str]]]
+    automatic_links: dict[str, str]
+    x_date_ranges: dict[str, dict[str, tuple[str, str]]]
+    fk_column_links: Mapping[str, Mapping[str, str]]
+    variables: RunVariablesFacts
+    clock: ClockFacts
+    link_context: LinkFacts | None
+    host: HostSettings
+    images: dict[str, str]
+    image_failures: dict[str, str]
+    builtins: JsonDict
+    derived_formats: dict[str, dict[str, str]]
+    preset_windows: dict[str, list[str]]
+    geo: str
+
+
+@dataclass(frozen=True)
+class CapturedRows:
+    """One query's rows as the run drew them: the limit that cut them for a table (else
+    None) and the digest of their rows document, which a reader of the result cache checks
+    the rows it finds against."""
+
+    cut: str | None
+    digest: str
+
+
+@dataclass
+class RunInputCapture:
+    """What a render hands the caller of the engine's run as it draws it. The render fills
+    `facts` and `routing_key`; `datasets` holds the rows the engine drew from by plan key,
+    and `refs` where the result cache holds each (None: the query is not stored);
+    `default_datasets` and `default_refs` are the same for the default view's rows (None:
+    the run is under the defaults)."""
+
+    facts: HostFacts | None = None
+    routing_key: str | None = None
+    datasets: dict[str, CapturedRows] = field(default_factory=dict)
+    refs: dict[str, ResultRef | None] = field(default_factory=dict)
+    default_datasets: dict[str, CapturedRows] | None = None
+    default_refs: dict[str, ResultRef | None] = field(default_factory=dict)
+
+    def record_default_view(
+        self,
+        rows: Mapping[str, ResultRows],
+        refs: Mapping[str, ResultRef | None],
+    ) -> None:
+        """The rows of the default view the run was given, and where the cache holds each."""
+        self.default_datasets = {
+            key: _rows_digest(result, None) for key, result in rows.items()
+        }
+        self.default_refs = dict(refs)
+
+
+_capture: ContextVar[RunInputCapture | None] = ContextVar("_run_input", default=None)
+
+
+@contextmanager
+def capturing_run_input() -> Generator[RunInputCapture]:
+    """Renders inside the block record the engine's run into the capture as they draw."""
+    capture = RunInputCapture()
+    token = _capture.set(capture)
+    try:
+        yield capture
+    finally:
+        _capture.reset(token)
+
+
+def current_run_input() -> RunInputCapture | None:
+    return _capture.get()
+
+
+def _rows_digest(rows: ResultRows, cut: str | None) -> CapturedRows:
+    document = dumps_rows(rows.rows, rows.schema, cut)
+    return CapturedRows(cut, hashlib.sha256(document.encode()).hexdigest())
+
+
+def _capture_run_input(
+    capture: RunInputCapture,
+    engine: EngineBoard,
+    facts: BoardFacts,
+    results: ResolveDataProvider,
+    values: VariableValues,
+    data_as_of: datetime | None,
+) -> None:
+    """The run the engine is about to draw, held in `capture`."""
+    if engine.routing_key is None:
+        raise RenderError.from_code(
+            ERR_INTERNAL, message="the plan the engine draws carries no routing key"
+        )
+    capture.facts = host_facts(engine, facts, results, values, data_as_of)
+    cuts = _truncations(engine, facts)
+    capture.datasets = {
+        key: _rows_digest(rows, cuts.get(key)) for key, rows in engine.datasets.items()
+    }
+    capture.routing_key = engine.routing_key()
+
+
+def _link_context(engine: EngineBoard) -> LinkFacts | None:
+    context = engine.link_context
+    if context is None:
+        return None
+    return LinkFacts(
+        root=context.root,
+        current_board_slug=context.current_board_slug,
+        origin=context.origin,
+    )
+
+
 def draw_board_svg(
-    compiled: Board,
+    facts: BoardFacts,
     results: ResolveDataProvider,
     values: VariableValues,
     background: str | None,
@@ -116,7 +244,7 @@ def draw_board_svg(
     card in the SVG, and its diagnostic goes to `error_collector`; a refusal or an
     engine error that is no one chart's raises."""
     return _engine_svg(
-        compiled,
+        facts,
         results,
         values,
         background,
@@ -130,7 +258,7 @@ def draw_board_svg(
 
 
 def _engine_svg(
-    compiled: Board,
+    facts: BoardFacts,
     results: ResolveDataProvider,
     values: VariableValues,
     background: str | None,
@@ -142,14 +270,15 @@ def _engine_svg(
     error_collector: list[Diagnostic] | None,
 ) -> str:
     engine = current_board()
-    _require_plan_under(engine, compiled, values)
     unsupported = _partial(engine) or _unwired_error(engine)
     if unsupported is not None:
         _refused(unsupported)
+    if (capture := current_run_input()) is not None:
+        _capture_run_input(capture, engine, facts, results, values, data_as_of)
     try:
         rendered = _render(
             engine,
-            compiled,
+            facts,
             results,
             values,
             data_as_of,
@@ -193,20 +322,20 @@ def _engine_svg(
         engine_failed.add(chart)
         if error.code == ERR_CHART_COLUMN_NOT_IN_RESULT.code:
             columnless.add(chart)
-        if (diagnostic := failure_diagnostic(compiled, engine, chart, error)) is None:
+        if (diagnostic := failure_diagnostic(facts, engine, chart, error)) is None:
             _refused(
                 f"the engine failed the chart {chart!r}, which the board does not hold under that id"
             )
         logger.warning(
             "engine failed chart %s of board %r, drawing its error card: %s: %s",
             chart,
-            compiled.id,
+            engine.plan["board_id"],
             error.code,
             error,
         )
         failures.append(diagnostic)
     # A handed failure of a chart the engine draws nowhere (an inactive tab's) has no card, but it is recorded.
-    drawn = rendered.chart_facts.keys()
+    drawn = rendered.horizontal.keys()
     for chart in sorted(handed.keys() - engine_failed - drawn):
         undrawn = engine_error(ERR_INTERNAL.code, {"message": handed[chart]})
         failures.append(
@@ -216,16 +345,11 @@ def _engine_svg(
         _refused(
             f"the chart {sorted(unfailed)[0]!r} failed unexpectedly and the engine drew it"
         )
-    if (unrecordable := _unrecordable(compiled, rendered)) is not None:
-        _refused(unrecordable)
-    _record_warnings(rendered)
     # Production's missing-column error stops that chart's warnings.
-    record_bound_diagnostics(
-        [d for d in rendered.diagnostics if d["chart"] not in columnless]
-    )
+    record_engine_warnings(rendered.diagnostics, columnless)
+    record_drawn_orientations(rendered.horizontal)
     for chart_id, lines in rendered.text_lines.items():
         record_table_text_lines(chart_id, lines)
-    record_drawn_charts(rendered.chart_facts)
     if error_collector is not None:
         error_collector.extend(failures)
     return rendered.svg
@@ -241,7 +365,7 @@ def engine_error(code: str, params: JsonDict) -> _engine.RenderDiagnosticError:
 
 
 def failure_diagnostic(
-    compiled: Board,
+    facts: BoardFacts,
     engine: EngineBoard,
     chart: str | None,
     error: _engine.RenderDiagnosticError,
@@ -251,8 +375,7 @@ def failure_diagnostic(
     prose image the host could not read) names no chart."""
     if chart is None and error.code == ERR_IMAGE_REF_UNRESOLVED.code:
         return chart_data_error(error).to_diagnostic()
-    placed = _placed(compiled)
-    if chart not in placed:
+    if chart is None or chart not in facts.charts:
         return None
     failure = chart_data_error(error)
     # The fields the code's template does not use (a SQL position) stay with the host, which
@@ -262,24 +385,27 @@ def failure_diagnostic(
         if isinstance(raised, DbtChartsError):
             for name, value in raised.fields.items():
                 failure.fields.setdefault(name, value)
-    return stamp_chart_diagnostic(failure, chart, placed[chart].source_path)
+    return stamp_chart_diagnostic(failure, chart, facts.charts[chart]["source_path"])
 
 
 _PLAN_COMPARABLE = frozenset({"bool", "int", "float", "text", "multiselect"})
 
 
-def _require_plan_under(
-    engine: EngineBoard, compiled: Board, values: VariableValues
+def require_plan_under(
+    engine: EngineBoard, facts: BoardFacts, values: VariableValues
 ) -> None:
     """Raise when the plan was made under other values than the caller passed this
     render: the engine draws the plan's values, so it would silently draw the wrong
     view. A default the render moved itself (a hidden first tab) is not the caller's."""
     render_values = engine.plan["variables"]["render"]
-    defs = board_variable_defs(compiled)
+    defs = facts.variables
     for name in sorted(engine.overridden & defs.keys()):
         value = values.get(name)
         if value is None:
             continue
+        if defs[name]["input"] == "multiselect":
+            # The plan narrows a scalar a control wrote back to the one-member list.
+            value = coerce_multiselect(value)
         planned = render_values[name]
         if not isinstance(planned, dict):
             raise RenderError.from_code(
@@ -290,6 +416,13 @@ def _require_plan_under(
         # run value maps onto one-to-one are compared.
         if planned["kind"] not in _PLAN_COMPARABLE:
             continue
+        if (
+            planned["kind"] == "text"
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+        ):
+            # A text input holds the text of the number a caller passed for it.
+            value = str(value)
         if (passed := _plan_wire(name, value)) != planned:
             raise RenderError.from_code(
                 ERR_INTERNAL,
@@ -353,34 +486,37 @@ def _partial(engine: EngineBoard) -> str | None:
     return None
 
 
-def _drawn_boards(board: Board, values: VariableValues) -> Iterator[Board]:
-    """The board and every nested one whose text is drawn: a hidden item and a collapsed
-    `details:` section draw none (an inactive tab is already empty). A details section whose
-    state the values do not name counts as collapsed, so a text it does draw is left for the
-    engine to refuse by name."""
-    pending = [board]
-    for node in pending:
-        yield node
-        for item in node.layout.items:
-            expanded = not item.details_variable or (
-                str(values.get(item.details_variable)).lower() == "true"
-            )
-            if item.board is None:
+def _drawn_boards(
+    facts: BoardFacts, values: VariableValues, every_tab: bool
+) -> list[HostBoard]:
+    """The boards whose text is drawn, root first: a tabs layout draws the pane its variable
+    names (every pane when `every_tab`), a collapsed `details:` section draws neither itself
+    nor what it nests, nor does a board authored `visible: false`. A section whose state the
+    values do not name counts as collapsed, so a text it does draw is left for the engine to
+    refuse by name. A condition (`visible: <expression>`) is the engine's to decide, so its
+    text is read here."""
+    by_id = {board["id"]: board for board in facts.boards}
+    drawn = [facts.boards[0]]
+
+    def walk(layout: DocumentLayout) -> None:
+        tabs = layout["tabs"]
+        shown = None if tabs is None or every_tab else values[tabs["variable"]]
+        for index, item in enumerate(layout["items"]):
+            if item["kind"] != "board":
                 continue
-            # The engine draws the condition down itself, as the render pass does.
-            with unmetered():
-                drawn = is_drawn(item.visible, values)
-            if drawn and expanded:
-                pending.append(item.board)  # noqa: B909 — queue growth: BFS over the board tree
+            if tabs is not None and shown is not None and tabs["slugs"][index] != shown:
+                continue
+            board = by_id[item["id"]]
+            if board["hidden"] or (
+                board["details_variable"]
+                and str(values.get(board["details_variable"])).lower() != "true"
+            ):
+                continue
+            drawn.append(board)
+            walk(item["layout"])
 
-
-def _placed(compiled: Board) -> dict[str, Chart]:
-    """Each chart as the layout places it, with its channels bound (`prepare_board` binds
-    them on the placed charts, not on `Board.charts`), by id, first placement winning."""
-    placed: dict[str, Chart] = {}
-    for chart in compiled.placed_charts():
-        placed.setdefault(chart.id, chart)
-    return placed
+    walk(facts.document["layout"])
+    return drawn
 
 
 def _route_error(exc: _engine.RenderDiagnosticError) -> NoReturn:
@@ -404,30 +540,22 @@ def _loaded(
 
 
 def _listings(
-    boards: Iterable[Board], provider: ResolveDataProvider
+    boards: Iterable[HostBoard], provider: ResolveDataProvider
 ) -> dict[str, JsonDict]:
     """What each board's `glob_boards` / `glob_folders` calls return, by board id: the
     provider answers each text as the directory of the file it was written in reads it, so
     one text in two directories is two lists."""
     listings: dict[str, JsonDict] = {}
     for board in boards:
-        calls = extract_listing_calls(board.text)
+        calls = extract_listing_calls(board["text"])
         if not calls:
             continue
-        if board.base_dir is None:
+        if board["base_dir"] is None:
             raise listing_pattern_error(min(calls), "the text has no file location")
-        listings[board.id] = provider.text_listings(
-            board.base_dir, frozenset(calls)
+        listings[board["id"]] = provider.text_listings(
+            board["base_dir"], frozenset(calls)
         ).model_dump()
     return listings
-
-
-def _boards(board: Board) -> Iterator[Board]:
-    """The board and every board nested below it."""
-    yield board
-    for item in board.layout.items:
-        if item.board is not None:
-            yield from _boards(item.board)
 
 
 def _refused(reason: str) -> NoReturn:
@@ -435,7 +563,7 @@ def _refused(reason: str) -> NoReturn:
 
 
 def _carried(
-    engine: EngineBoard, defs: Mapping[str, Variable], values: VariableValues
+    engine: EngineBoard, defs: Mapping[str, HostVariable], values: VariableValues
 ) -> dict[str, object]:  # type-state: object_annotation — run values
     """The run variables the plan does not hold that the engine interpolates beside
     the board's own: a viewer's URL parameter, and a chart's legend view."""
@@ -467,24 +595,8 @@ def _chart_failure(error: DbtChartsError) -> JsonDict:
     return bind_failure_wire(None, error)
 
 
-def _page_background(compiled: Board, background: str | None) -> _engine.PageBackground:
-    """What paints the page's rectangle: the board's own background when `background` is it
-    (no rectangle for a transparent one), else none (`None`) or the fill the caller names."""
-    own = (
-        None
-        if compiled.resolved_style.background == "transparent"
-        else compiled.resolved_style.background
-    )
-    if background == own:
-        return _engine.PageBackground.Own()
-    if background is None:
-        return _engine.PageBackground.Transparent()
-    return _engine.PageBackground.Override(background)
-
-
 def _request(
     engine: EngineBoard,
-    compiled: Board,
     run: _engine.RunFacts,
     background: str | None,
     grid: bool,
@@ -499,8 +611,8 @@ def _request(
         engine.compiled,
         run=run,
         chrome=_engine.Chrome(
-            emoji_mode=compiled.resolved_style.emoji_mode,
-            background=_page_background(compiled, background),
+            engine.compiled,
+            background=background,
             grid=grid,
             margins=margins,
             spacing=spacing,
@@ -512,7 +624,7 @@ def _request(
 
 def _render(
     engine: EngineBoard,
-    compiled: Board,
+    facts: BoardFacts,
     results: ResolveDataProvider,
     values: VariableValues,
     data_as_of: datetime | None,
@@ -523,11 +635,9 @@ def _render(
     embed_fonts: bool,
 ) -> _engine.RenderedBoard:
     """`_engine.render_board` over this render's run."""
-    run = _run_facts(engine, compiled, results, values, data_as_of)
+    run = _run_facts(engine, facts, results, values, data_as_of)
     rendered = _engine.render_board(
-        _request(
-            engine, compiled, run, background, grid, margins, spacing, embed_fonts
-        ),
+        _request(engine, run, background, grid, margins, spacing, embed_fonts),
         shaped_fonts(),
     )
     if engine.formats:
@@ -537,83 +647,137 @@ def _render(
 
 def _run_facts(
     engine: EngineBoard,
-    compiled: Board,
+    facts: BoardFacts,
     results: ResolveDataProvider,
     values: VariableValues,
     data_as_of: datetime | None,
     *,
     bind_only: bool = False,
 ) -> _engine.RunFacts:
-    """This render's run as the engine reads it. `data_as_of` is the stalest cache hit
+    """This render's run as the engine reads it: `host_facts` over the engine's own
+    rows, which `render_board` draws."""
+    host = host_facts(engine, facts, results, values, data_as_of, bind_only=bind_only)
+    clock = host["clock"]
+    link = host["link_context"]
+    return _engine.RunFacts(
+        datasets=_loaded(engine.datasets, _truncations(engine, facts)),
+        truncations={
+            key: _engine.QueryCut(**cut) for key, cut in host["truncations"].items()
+        },
+        focused_item=host["focused_item"],
+        chart_errors=host["chart_errors"],
+        query_errors=host["query_errors"],
+        listings=host["listings"],
+        empty_filters=host["empty_filters"],
+        automatic_links=host["automatic_links"],
+        x_date_ranges=host["x_date_ranges"],
+        fk_column_links=host["fk_column_links"],
+        variables=_engine.RunVariables(**host["variables"]),
+        clock=_engine.Clock(
+            rendered_at=clock["rendered_at"],
+            data_as_of=_engine.DataAsOf.NoCacheHit()
+            if clock["data_as_of"] is None
+            else _engine.DataAsOf.At(clock["data_as_of"]),
+        ),
+        link_context=_engine.LinkContext.Unserved()
+        if link is None
+        else _engine.LinkContext.Served(**link),
+        host=_engine.Host(**host["host"]),
+        images=host["images"],
+        image_failures=host["image_failures"],
+        builtins=host["builtins"],
+        derived_formats=host["derived_formats"],
+        preset_windows=host["preset_windows"],
+        geo=host["geo"],
+        default_view=engine.default_view,
+    )
+
+
+def host_facts(
+    engine: EngineBoard,
+    facts: BoardFacts,
+    results: ResolveDataProvider,
+    values: VariableValues,
+    data_as_of: datetime | None,
+    *,
+    bind_only: bool = False,
+) -> HostFacts:
+    """What the host measured about this render's run: every keyword of
+    `_engine.RunFacts` but the rows (`datasets`, `default_view`), in JSON-native values.
+    `data_as_of` is the stalest cache hit
     among the board's queries, which the root's timestamp prints (the render's own instant
     when none hit one). The images are the charts' own and the board text's (read, or reported
-    unreadable in `image_failures`), and the engine writes the `<style>` from the
-    board's emoji mode, its `@font-face` block naming the files a host serves, or carrying the
-    bytes of the faces it paints when `embed_fonts` makes the render a standalone export.
+    unreadable in `image_failures`).
     A `bind_only` run draws nothing, so a chart whose image or link cannot be built is failed
     alone instead of raising."""
     render_values = engine.plan["variables"]["render"]
-    defs = board_variable_defs(compiled)
+    defs = facts.variables
+    dependencies = {
+        chart_id: chart["variable_dependencies"]
+        for chart_id, chart in facts.document_charts.items()
+    }
+    drawn = facts.drawn(engine.plan)
     filters = {
         chart_id: found
-        for chart_id, chart in _placed(compiled).items()
-        if (
-            found := empty_filters(
-                chart,
-                defs,
-                values,
-                compiled.resolved_style.variables,
-            )
-        )
+        for chart_id in drawn
+        if (found := empty_filters(dependencies[chart_id], defs, values))
     }
     images: dict[str, str] = {}
     chart_errors = engine.bind_chart_errors if bind_only else engine.chart_errors
-    for chart_id, chart in _placed(compiled).items():
+    for chart_id, chart in drawn.items():
         try:
-            images.update(chart_images(chart))
+            images.update(callout_images(chart, facts.document_charts[chart_id]))
         except DbtChartsError as error:
             # Production fails that chart alone, as an error card.
             chart_errors = {**chart_errors, chart_id: _chart_failure(error)}
     text_images, image_failures = board_text_images(
         [
-            (text, nested.base_dir)
-            for nested in _drawn_boards(compiled, values)
-            for text in (nested.title, nested.text)
+            (text, image_dir(nested["base_dir"]))
+            for nested in _drawn_boards(facts, values, bool(engine.formats))
+            for text in (nested["title"], nested["text"])
         ]
     )
     images.update(text_images)
-    chart_errors = {**_missing_columns(compiled, results, values), **chart_errors}
     link_failures: dict[str, JsonDict] = {}
-    links = _links(compiled, results, values, link_failures)
+    links = _links(facts, drawn, results, values, link_failures)
     chart_errors = {**chart_errors, **link_failures}
     geo, geo_failures = (
-        ("{}", {}) if bind_only else geo_wire_of_placed(_placed(compiled), chart_errors)
+        ("{}", {})
+        if bind_only
+        else geo_wire(
+            {
+                chart_id: source
+                for chart_id, source in facts.host["geo_sources"].items()
+                if chart_id in drawn
+            },
+            chart_errors,
+        )
     )
     chart_errors = {
         **chart_errors,
         **{id: failure_wire(None, error) for id, error in geo_failures.items()},
     }
     template_output_ceiling, template_output_consumed = template_output_state()
-    return _engine.RunFacts(
-        datasets=_loaded(engine.datasets, _truncations(engine, compiled)),
+    return HostFacts(
         truncations=query_cuts(engine.plan["queries"]),
         focused_item=engine.item_focus,
         chart_errors=chart_errors,
         query_errors={key: str(error) for key, error in engine.errors.items()},
         listings=_listings(
-            _boards(compiled) if engine.formats else _drawn_boards(compiled, values),
+            facts.boards if engine.formats else _drawn_boards(facts, values, False),
             results,
         ),
         empty_filters=filters,
         automatic_links=links,
         x_date_ranges={
-            chart_id: (start.isoformat(), end.isoformat())
-            for chart_id, (start, end) in x_date_ranges(
-                results, values, _x_range_columns(compiled)
-            ).items()
+            key: {
+                column: (start.isoformat(), end.isoformat())
+                for column, (start, end) in columns.items()
+            }
+            for key, columns in x_date_ranges(results, values).items()
         },
         fk_column_links=engine.fk_column_links,
-        variables=_engine.RunVariables(
+        variables=RunVariablesFacts(
             values={
                 **{
                     k: v
@@ -629,14 +793,12 @@ def _run_facts(
             overridden=sorted(engine.overridden),
             dropped=sorted(current_dropped_variables()),
         ),
-        clock=_engine.Clock(
+        clock=ClockFacts(
             rendered_at=engine.rendered_at.isoformat(),
-            data_as_of=_engine.DataAsOf.NoCacheHit()
-            if data_as_of is None
-            else _engine.DataAsOf.At(data_as_of.isoformat()),
+            data_as_of=None if data_as_of is None else data_as_of.isoformat(),
         ),
-        link_context=engine_link_context(engine),
-        host=_engine.Host(
+        link_context=_link_context(engine),
+        host=HostSettings(
             page_runtime=ships_page_runtime(),
             interactive_controls=controls_are_interactive(),
             template_output_bytes=template_output_ceiling,
@@ -654,68 +816,25 @@ def _run_facts(
             )
         ),
         derived_formats=engine.derived_formats,
-        preset_windows=_preset_windows(compiled, defs, engine),
+        preset_windows=_preset_windows(facts, defs, engine),
         geo=geo,
-        default_view=engine.default_view,
     )
 
 
-def _x_range_columns(compiled: Board) -> dict[str, str]:
-    """The bound x column of each bar whose layers read no query or x of their own: the
-    charts whose x range a filtered query can prove."""
-    return {
-        chart_id: chart.x
-        for chart_id, chart in _placed(compiled).items()
-        if isinstance(chart, BarChart)
-        and chart.x is not None
-        and chart.query_name is not None
-        and not any(
-            layer.query is not None or layer.x not in (None, chart.x)
-            for layer in chart.layers
-        )
-    }
-
-
-def _truncations(engine: EngineBoard, compiled: Board) -> dict[str, str]:
+def _truncations(engine: EngineBoard, facts: BoardFacts) -> dict[str, str]:
     """The limit that cut each query a table reads, by plan key: its pager says so."""
     cuts: dict[str, str] = {}
-    for chart_id, chart in _placed(compiled).items():
+    for chart_id, chart in facts.drawn(engine.plan).items():
         key = engine.plan["chart_queries"][chart_id]["query"]
-        cut = chart_truncation(key) if chart.type == "table" else None
+        cut = chart_truncation(key) if chart["type"] == "table" else None
         if cut is not None and key is not None:
             cuts[key] = str(cut["reason"])
     return cuts
 
 
-def _missing_columns(
-    compiled: Board, results: ResolveDataProvider, values: VariableValues
-) -> dict[str, JsonDict]:
-    """The wire of each chart whose channel names a column its query's rows lack, by chart id:
-    production fails that chart alone, as an error card."""
-    failed: dict[str, JsonDict] = {}
-    for chart_id, chart in _placed(compiled).items():
-        if chart.query_name is None:
-            continue
-        try:
-            rows = results.execute_query(chart.query_name, values)
-            cartesian = isinstance(
-                chart, (BarChart, LineChart, AreaChart, ScatterChart)
-            )
-            layers = {
-                layer.query: results.execute_query(layer.query, values)
-                for layer in (chart.layers if cartesian else ())
-                if layer.query
-            }
-            raise_missing_chart_column(chart, rows, layers)
-        except DbtChartsError as error:
-            # A chart whose query failed resolved to its error card, which this check does not own.
-            if error.code is ERR_CHART_COLUMN_NOT_IN_RESULT:
-                failed[chart_id] = _chart_failure(error)
-    return failed
-
-
 def _links(
-    compiled: Board,
+    facts: BoardFacts,
+    drawn: Mapping[str, HostChart],
     results: ResolveDataProvider,
     values: VariableValues,
     failed: dict[str, JsonDict],
@@ -724,32 +843,32 @@ def _links(
     else the auto-link the board's `links.auto` synthesizes from its data. A link that cannot
     be built fails that chart alone, into `failed`."""
     links: dict[str, str] = {}
-    for chart_id, chart in _placed(compiled).items():
-        if isinstance(chart, CalloutChart) or chart.link is False:
+    for chart_id, chart in drawn.items():
+        link = chart["link"]
+        if chart["type"] == "callout" or link is False:
             continue
-        link = chart.link
         if link is None:
             try:
                 rows = (
-                    results.execute_query(chart.query_name, values)
-                    if chart.query_name
+                    results.execute_query(chart["query"], values)
+                    if chart["query"]
                     else []
                 )
             except DbtChartsError:
                 # A chart whose query failed resolved to its error card, which carries no link.
                 continue
             try:
-                link = automatic_link_candidate(chart, rows, results)
+                link = automatic_link_candidate(chart_id, facts, rows, results)
             except DbtChartsError as error:
                 failed[chart_id] = _chart_failure(error)
                 continue
-        if link:
+        if isinstance(link, str) and link:
             links[chart_id] = link
     return links
 
 
 def _preset_windows(
-    compiled: Board, defs: Mapping[str, Variable], engine: EngineBoard
+    facts: BoardFacts, defs: Mapping[str, HostVariable], engine: EngineBoard
 ) -> dict[str, list[str]]:
     """Each daterange preset a live menu lists, or a range holds, with the window it
     resolves to today: the date math a runtime does not do."""
@@ -757,11 +876,11 @@ def _preset_windows(
         return {}
     clock = current_board_clock()
     names: set[str] = set(engine.plan["variables"]["presets"].values())
-    for var_def in defs.values():
+    for variable in defs.values():
         names.update(
-            compiled.resolved_style.variables.presets
-            if var_def.presets is None
-            else var_def.presets
+            facts.document["variable_presets"]
+            if variable["presets"] is None
+            else variable["presets"]
         )
     return {
         name: [
@@ -770,70 +889,3 @@ def _preset_windows(
         ]
         for name in sorted(names)
     }
-
-
-def _recorded(rendered: _engine.RenderedBoard) -> list[_engine.CellDiagnostic]:
-    """The engine's warnings the host records: a chart's error is its card, published apart."""
-    return [
-        d
-        for d in rendered.diagnostics
-        if d["code"].startswith("WARN-") and d["code"] not in BOUND_CODES
-    ]
-
-
-def _unrecordable(compiled: Board, rendered: _engine.RenderedBoard) -> str | None:
-    """Why the host cannot record the engine's warnings, or None: a warning with no
-    sink and no detector, or for no chart where its sink is a chart's, or for a chart the board and the engine's
-    boxes do not both hold under that id (an inline chart's box is keyed by its
-    position, its warning by its public id), cannot be recorded: the board is refused
-    (`ERR-ENGINE-REFUSED`)."""
-    for warning in _recorded(rendered):
-        chart = warning["chart"]
-        if not has_warning_sink(warning["code"]):
-            return f"the engine warning {warning['code']} has no host sink"
-        if chart is None and has_chart_sink(warning["code"]):
-            return f"the engine warned {warning['code']} for no chart"
-        if chart is not None and (
-            chart not in _placed(compiled) or chart not in rendered.boxes
-        ):
-            return (
-                f"the engine warned {warning['code']} for chart {chart!r}, "
-                "which the board does not hold under that id"
-            )
-    return None
-
-
-def _record_warnings(rendered: _engine.RenderedBoard) -> None:
-    """Each chart's warnings into the warning sinks, after
-    `_unrecordable` found every one has a sink and a chart."""
-    by_chart: dict[str, list[_engine.CellDiagnostic]] = {}
-    for diagnostic in _recorded(rendered):
-        if (chart := diagnostic["chart"]) is None:
-            record_relayed_warning(
-                RelayedWarning(
-                    code=diagnostic["code"],
-                    chart=None,
-                    params=diagnostic["params"],
-                    path=diagnostic["path"],
-                    field=diagnostic["field"],
-                )
-            )
-        else:
-            # A chart placed twice is drawn once per placement; each warning speaks once.
-            seen = by_chart.setdefault(chart, [])
-            if not any(
-                (d["code"], d["path"], d["field"])
-                == (diagnostic["code"], diagnostic["path"], diagnostic["field"])
-                for d in seen
-            ):
-                seen.append(diagnostic)
-    for chart_id, diagnostics in by_chart.items():
-        record_engine_warnings(
-            chart_id,
-            rendered.boxes[chart_id]["width"],
-            diagnostics,
-            None,
-            record_warnings=True,
-            measuring=False,
-            fallback=False,
-        )

@@ -1,4 +1,4 @@
-//! `vega_lite/contracts.py` `Projection` and `ProjectionType`: a map projection, spelled as Vega
+//! A map projection, spelled as Vega
 //! spells it (`clipAngle`), so the authored object is the one Vega receives. Closed: an unknown
 //! type or key is an authoring error.
 

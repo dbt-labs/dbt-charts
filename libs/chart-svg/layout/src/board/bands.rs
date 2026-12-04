@@ -2,11 +2,11 @@
 //! intrinsic width and its band height ([`own`]), and the root's footer and timestamp row
 //! ([`footer_height`], [`draw`]).
 //!
-//! The footer's laws are production's, cited per item: `compile/sizing.py` (`board_own_width`,
-//! `footer_text_width`, `_footer_row_width`) for the width a board asks for, and `chart-renderer/src/board.rs`
-//! (`footer_attribution_svg`, `render_board_in_scope`) for the row it draws.
+//! The footer's laws: `board_own_width` and `footer_text_width` for the width a board asks for,
+//! and `chart-renderer/src/board.rs` (`footer_attribution_svg`, `render_board_in_scope`) for the row it
+//! draws.
 //!
-//! The timestamp prints through `d3rs::py_strftime`, production's `portable_strftime`.
+//! The timestamp prints through `d3rs::py_strftime`.
 
 use board_model::style::page::{TimestampAlign, TimestampPosition};
 use board_model::style::style::Style;
@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 use crate::board::assemble::Own;
 use crate::board::width::IntrinsicWidth;
 
-/// `FOOTER_BRAND_WORD_RE` (`compile/sizing.py`): ASCII neighbors only, since a translated footer may
+/// `FOOTER_BRAND_WORD_RE`: ASCII neighbors only, since a translated footer may
 /// run the brand into non-Latin text.
 static BRAND: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?<![A-Za-z0-9_])dbt charts(?![A-Za-z0-9_])").expect("the brand pattern compiles")
@@ -28,7 +28,7 @@ static BRAND: LazyLock<Regex> = LazyLock::new(|| {
 /// Python's `\d`: any Unicode decimal digit, so a locale's own numerals (`ar-SY`'s `ت١`) swap too.
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d").expect("the digit pattern compiles"));
 
-/// `_SAMPLE_TIMESTAMPS` (`compile/sizing.py`): fixed instants, so the floor never depends on when the
+/// Fixed instants, so the floor never depends on when the
 /// board renders. Every month (both sides of any DST switch), a run of days covering every weekday,
 /// and two hours 12 apart (one AM, one PM in any zone), each at :22 UTC.
 static SAMPLE_INSTANTS: LazyLock<Vec<jiff::Timestamp>> = LazyLock::new(|| {
@@ -56,8 +56,8 @@ pub fn own(root: bool, style: &Style, book: &FontBook) -> Result<Own, Diagnostic
     Ok(Own { width })
 }
 
-/// `_footer_row_width`: the attribution, plus the timestamp and its gap when it shares the row. The
-/// width is measured in the board's font, as production does, not the footer's own.
+/// The attribution, plus the timestamp and its gap when it shares the row. The
+/// width is measured in the board's font, not the footer's own.
 fn row_width(style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
     let footer = &style.footer;
     if !footer.visible {
@@ -204,10 +204,10 @@ pub fn footer_height(style: &Style, book: &FontBook, page_width: f64, stamp: &st
     Ok(footer.y_offset + footer.font.size + rule_gap + wrap_step(style, book, page_width, stamp)?)
 }
 
-/// `boards.py::_render_board_svg`'s `footer_wrap_step`: an authored width wins over the footer row's
+/// The wrap step: an authored width wins over the footer row's
 /// floor, so a timestamp and credit that cannot share the row wrap, the credit keeping the last
 /// line and the timestamp taking the line above it. The row is measured in the timestamp's family
-/// for the stamp and the footer's for the credit, as production does.
+/// for the stamp and the footer's for the credit.
 fn wrap_step(style: &Style, book: &FontBook, page_width: f64, stamp: &str) -> Result<f64, Diagnostic> {
     let (footer, stamp_style) = (&style.footer, &style.timestamp);
     if !(footer.visible && stamp_style.visible && stamp_style.position == TimestampPosition::Footer) {

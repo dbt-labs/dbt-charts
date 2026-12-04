@@ -1,5 +1,5 @@
 //! A temporal cell's formatting — `format_table_cell_value`'s temporal path
-//! (`table_support.py`) over an ISO date or timestamp, painted through
+//! (`table_support`) over an ISO date or timestamp, painted through
 //! `portable_strftime` (`text/format_d3.py`). Month, day and period names and
 //! the `%c %x %X` patterns come from the board's time locale; a directive that
 //! depends on the host time zone refuses by name.
@@ -20,8 +20,8 @@ const C_LOCALE_SHORT_MONTHS: [&str; 12] = [
 const COMPOSITE_ROUNDS: usize = 8;
 
 /// Why a regex-accepted timestamp does not parse: `Invalid` is what
-/// production's `fromisoformat` rejects with a `ValueError` (its message is
-/// the text); `Unported` is a shape production fails on in some other way.
+/// the engine's `fromisoformat` rejects with a `ValueError` (its message is
+/// the text); `Unported` is a shape the engine fails on in some other way.
 #[derive(Debug)]
 pub enum TemporalError {
     Invalid(String),
@@ -37,7 +37,7 @@ pub const NUMERIC_REMEDY: &str =
 
 /// `format_table_cell_value`'s temporal path once `spec` is a strftime spec: the
 /// parsed cell painted inside the format's affixes, `Ok(None)` for a cell that
-/// holds no date (printed verbatim). `Invalid` is production's
+/// holds no date (printed verbatim). `Invalid` is the engine's
 /// `ERR_*_TEMPORAL_FORMAT_INVALID` reason (the spec's directive, then the parse);
 /// `Unported` a timestamp shape or directive the port does not reach. Each caller
 /// owns the kind check before it and the codes it raises.
@@ -56,8 +56,8 @@ pub fn paint_cell(
     Ok(Some(format!("{prefix}{date}{suffix}")))
 }
 
-/// `find_unsupported_directive` (`text/format_d3.py`) as production's
-/// `_validate_strftime_spec` words it.
+/// `find_unsupported_directive` (`text/format_d3.py`) as the engine's
+/// The strftime validation words it.
 pub fn validate_spec(spec: &str) -> Result<(), String> {
     let stripped = spec.replace("%%", "");
     let mut chars = stripped.chars();
@@ -210,7 +210,7 @@ impl Moment {
     }
 }
 
-/// A cell as a moment: `format_temporal_value`'s parse (`_ISO_TEMPORAL_RE`,
+/// A cell as a moment: `format_temporal_value`'s parse (the ISO temporal pattern,
 /// the `date.fromisoformat(value[:10])` calendar check, and for a timestamp
 /// `datetime.fromisoformat`, an offset normalized to UTC). A declared date,
 /// datetime or datetime_tz column decides what its text is; a `string` column
@@ -295,7 +295,7 @@ pub fn parse_iso(value: &str) -> Result<Option<Moment>, TemporalError> {
             - i64::from(offset);
         let (y, m, d) = civil_from_days(minutes.div_euclid(1440));
         if !(1..=9999).contains(&y) {
-            // Production raises an uncoded `OverflowError` here.
+            // The engine raises an uncoded `OverflowError` here.
             return Err(TemporalError::Unported(format!(
                 "the timestamp {value:?} is outside years 1-9999 in UTC"
             )));
@@ -398,7 +398,7 @@ fn padded_numeric(m: Moment, letter: char) -> Option<String> {
         'M' => format!("{:02}", m.minute),
         'q' => ((m.month - 1) / 3 + 1).to_string(),
         'Q' => m.epoch_millis().to_string(),
-        // glibc's `%s` reads the wall fields as the process zone's local time, which production pins to UTC.
+        // glibc's `%s` reads the wall fields as the process zone's local time, which the engine pins to UTC.
         's' => m.epoch_millis().div_euclid(1000).to_string(),
         'S' => format!("{:02}", m.second),
         'u' => (m.weekday() + 1).to_string(),
@@ -706,11 +706,11 @@ mod tests {
             .unwrap_or_else(|| panic!("{s} is not temporal"))
     }
 
-    /// `format_temporal_value(input, spec)` run through the production module
+    /// `format_temporal_value(input, spec)` run through the engine module
     /// over every directive, each padding modifier, the ISO-week edge dates and
     /// the offset shapes.
     #[test]
-    fn strftime_matches_production_over_the_golden_table() {
+    fn strftime_matches_the_golden_table() {
         let golden = include_str!("table_dates_golden.jsonl");
         assert!(golden.lines().count() > 700);
         for line in golden.lines() {
@@ -724,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn a_directive_production_rejects_refuses() {
+    fn a_directive_the_recording_rejects_refuses() {
         // `PYTHON_STRFTIME_DIRECTIVES` holds no `t`, `E` or `O`.
         for spec in ["%t", "%E", "%Oe"] {
             assert!(en_strftime(moment("2024-03-05"), spec).is_err(), "{spec}");

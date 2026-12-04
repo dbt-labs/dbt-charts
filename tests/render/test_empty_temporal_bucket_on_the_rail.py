@@ -7,9 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
 
 from .._run import Run
 
@@ -43,14 +41,12 @@ def _render(y: str, tmp_path: Path) -> str:
     values = "\n".join(
         f"      - ['2026-11-{day:02d}', {10 + day}, {20 + 2 * day}]" for day in _DAYS
     )
-    result = compile_board(_BOARD.format(values=values, y=y))
-    assert result.success and result.board is not None, result.errors
     run = Run(
-        result.board,
+        _BOARD.format(values=values, y=y),
         build_exec_env(FilesystemProject(tmp_path)),
         clock=lambda: datetime(2026, 11, 11, tzinfo=UTC),
     )
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    rendered = run.render(format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert isinstance(rendered.output, str)
     assert "ERR-ENGINE-REFUSED" not in rendered.output, rendered.output[:400]

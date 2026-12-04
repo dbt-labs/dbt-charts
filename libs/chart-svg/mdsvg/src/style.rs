@@ -4,10 +4,10 @@
 //! order, and defaults match the Python `Style` dataclass exactly. Not
 //! ported: `with_updates` (Python `**kwargs` has no Rust equivalent; callers
 //! use Rust struct-update syntax `Style { field: x, ..Style::default() }`
-//! instead — production always builds a full kwargs dict via
+//! instead — the host always builds a full kwargs dict via
 //! `compact_style_kwargs`, never a partial update), `merge_styles`,
 //! `StylePresets`/`LIGHT_THEME`/`DARK_THEME`/`GITHUB_THEME` (theme/preset
-//! constants no production call path reaches — `get_compact_style` always
+//! constants no call path reaches — `get_compact_style` always
 //! builds every field from the resolved board theme).
 
 use d3rs::invariant::{broken, Invariant};

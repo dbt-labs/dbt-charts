@@ -14,7 +14,6 @@ row, not adding an accessor.
 from __future__ import annotations
 
 import base64
-import re
 import threading
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
@@ -187,7 +186,6 @@ TEXT_SUBSET_RANGES: tuple[tuple[int, int], ...] = (
     (0x2200, 0x22FF),  # Mathematical Operators
 )
 
-INTER_FONT_FAMILY = "Inter"
 INTER_VARIABLE_FONT_FAMILY = "Inter Variable"
 DBT_SANS_TABULAR_FONT_FAMILY = "dbt Sans Tabular"
 DBT_SERIF_OLDSTYLE_TABULAR_FONT_FAMILY = "dbt Serif Oldstyle Tabular"
@@ -378,41 +376,6 @@ FONT_REGISTRY: tuple[VendoredFace, ...] = (
 )
 
 
-AUTHORED_FONT_STACK_PATTERN = r'^[^;{}<>"\\*\x00-\x1f\x7f]*$'
-_AUTHORED_FONT_STACK_RE = re.compile(AUTHORED_FONT_STACK_PATTERN)
-_CSS_IDENT_WORD = re.compile(r"^-?[A-Za-z_][A-Za-z0-9_-]*$")
-
-
-def check_authored_font_stack(stack: str) -> str:
-    """Return ``stack`` with every entry that is not a valid CSS identifier quoted.
-
-    A word cannot start with a digit, so ``Source Serif 4`` is written
-    ``'Source Serif 4'``; a browser would drop the whole declaration otherwise.
-    Raises ``ValueError`` on a forbidden character, an empty entry, or a stray quote.
-    """
-    if not _AUTHORED_FONT_STACK_RE.fullmatch(stack):
-        raise ValueError(
-            f'{stack!r} is not a font family: remove any of ; {{ }} < > " \\ * '
-            "or a control character"
-        )
-    if not stack.strip():
-        return stack
-    entries = []
-    for raw in stack.split(","):
-        entry = raw.strip()
-        if not entry:
-            raise ValueError(f"{stack!r} has an empty entry")
-        if entry[0] == "'":
-            if len(entry) < 3 or entry[-1] != "'" or "'" in entry[1:-1]:
-                raise ValueError(f"{entry!r} in {stack!r} is not a quoted family name")
-        elif "'" in entry:
-            raise ValueError(f"{entry!r} in {stack!r} has a stray quote")
-        elif not all(_CSS_IDENT_WORD.match(word) for word in entry.split()):
-            entry = f"'{entry}'"
-        entries.append(entry)
-    return ", ".join(entries)
-
-
 def registry_family(font_family: str) -> str:
     """The registry family name a CSS font stack resolves to.
 
@@ -447,21 +410,6 @@ def get_face(font_family: str, style: str = "normal") -> VendoredFace:
     )
 
 
-def font_is_tabular(font_family: str | None) -> bool:
-    """Whether ``font_family`` guarantees tabular (fixed-advance) digits.
-
-    A yes/no capability check, not a measurement lookup — an unset or
-    unvendored family (a system font the browser resolves that we cannot
-    read) degrades to False rather than raising the way ``get_face`` does,
-    since there is no file to fail to find here, only a guarantee that
-    cannot be made.
-    """
-    if not font_family:
-        return False
-    primary = font_family.split(",", 1)[0].strip().strip("'\"")
-    return any(face.family == primary and face.tabular for face in FONT_REGISTRY)
-
-
 def get_font_path(font_family: str | None = None, *, numeric: bool = False) -> str:
     """Return the file to measure for a rendered font family.
 
@@ -477,11 +425,6 @@ def get_font_path(font_family: str | None = None, *, numeric: bool = False) -> s
         return str(get_face(DBT_SANS_TABULAR_FONT_FAMILY).measure_path)
 
     return str(get_face(INTER_VARIABLE_FONT_FAMILY).measure_path)
-
-
-def get_mono_font_path() -> str:
-    """Return the monospace file used for strict code measurement."""
-    return str(get_face(SOURCE_CODE_PRO_FONT_FAMILY).measure_path)
 
 
 FONT_FACE_CSS_HEADER = (

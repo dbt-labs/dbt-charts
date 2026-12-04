@@ -72,7 +72,7 @@ class TestAliasIndexInMemoryBoards:
     ) -> None:
         """A board with a non-string item in aliases: list is silently skipped (not raised).
 
-        Consistent with non-list skipping — shape errors surface at compile/validate.
+        Consistent with non-list skipping — shape errors surface at validation.
         """
         # aliases: list contains an integer, not a string.
         index = _build(

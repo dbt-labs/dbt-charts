@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.config import ProjectSourcesConfig
+from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
+from dbt_charts.core.sources.models import (
     DuckDBSourceConfig,
     PostgresSourceConfig,
 )
-from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
 
 
 def _project_sources(**sources: dict[str, Any]) -> ProjectSourcesConfig:

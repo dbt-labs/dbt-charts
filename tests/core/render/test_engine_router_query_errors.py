@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute import run as run_stage
 from dbt_charts.core.execute.env import ExecEnv, build_exec_env
@@ -54,10 +53,8 @@ def _same_error_card(
     board_yaml: str, local_project: Callable[..., Project], code: str
 ) -> None:
     project = local_project(_SOURCES_DIR)
-    result = compile_board(board_yaml, project_sources=project.sources)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=build_exec_env(project))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(board_yaml, env=build_exec_env(project))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert [e.code for e in rendered.chart_errors] == [code]
     assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
@@ -88,10 +85,8 @@ def test_a_failed_query_no_chart_reads_fails_neither_the_board_nor_a_chart(
         "  unused:\n    sql: select n from a_table_that_is_not_there\ncharts:\n  ok:",
     ).replace("  - broken\n", "")
     project = local_project(_SOURCES_DIR)
-    result = compile_board(board, project_sources=project.sources)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=build_exec_env(project))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(board, env=build_exec_env(project))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert rendered.chart_errors == []
 
@@ -101,8 +96,6 @@ def test_a_query_that_failed_unexpectedly_is_its_error_card_the_engine_draws_and
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = local_project(_SOURCES_DIR)
-    result = compile_board(_BOARD, project_sources=project.sources)
-    assert result.success and result.board is not None, result.errors
     run_planned = run_stage.run_planned
 
     def timing_out(env: ExecEnv, plan: QueryPlan, name: str, **options: Any) -> Any:
@@ -111,8 +104,8 @@ def test_a_query_that_failed_unexpectedly_is_its_error_card_the_engine_draws_and
         return run_planned(env, plan, name, **options)
 
     monkeypatch.setattr(run_stage, "run_planned", timing_out)
-    run = Run(result.board, env=build_exec_env(project))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(_BOARD, env=build_exec_env(project))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert [e.code for e in rendered.chart_errors] == ["ERR-INTERNAL"]
     assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output

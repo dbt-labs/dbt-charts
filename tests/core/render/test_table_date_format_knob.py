@@ -2,7 +2,7 @@
 
 The knob a migrated board needs to carry its source's date format is
 ``style.columns.<col>.format`` with a strftime spec -- ``columns`` is one of
-``_TIME_CAPABLE_FIELDS`` in ``compile/validate/formats.py``, so a ``%``-spec is
+``_TIME_CAPABLE_FIELDS`` in compile-time format validation, so a ``%``-spec is
 compile-accepted there, and ``format_table_cell_value`` routes it to strftime.
 There is deliberately no second ``date_format`` field: a board that wants
 ``2026-04-10`` instead of the ``date_short`` default writes it here.

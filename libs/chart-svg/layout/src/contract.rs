@@ -12,7 +12,7 @@ use scene::{Attrs, Node, PathData, Role, Shape, Transform};
 /// A Vega mark-set's `.role-mark` group, holding `children`: `chart_interactivity.js`'s
 /// `isDataMark` classifies an element by its NEAREST ancestor carrying
 /// `role-mark`/`role-axis`/`role-legend`/`role-title`, so wrapping the datum here is what makes
-/// its own `aria-label` readable as a data mark (`chart_svg_dev/contract.py::_group_role`).
+/// its own `aria-label` readable as a data mark.
 /// `kind` is Vega's own mark tag ("rect", "rule"); `name` is cosmetic -- the extractor never
 /// reads the group's third class token.
 pub fn mark_group(kind: &str, name: &str, children: Vec<Node>) -> Result<Node, String> {
@@ -124,8 +124,7 @@ pub fn grid_group(children: Vec<Node>) -> Node {
 }
 
 /// The attributes of the group Vega draws around an axis title, stamped with the authored key it
-/// edits (`x_label` or `y_label`) when the chart's channels pin it unambiguously
-/// (`converters/chart.py::_stamp_axis_title_kinds`).
+/// edits (`x_label` or `y_label`) when the chart's channels pin it unambiguously.
 pub fn axis_title_attrs(authored: Option<&str>) -> Attrs {
     let attrs = Attrs::new().set("class", "mark-text role-axis-title").set("pointer-events", "none");
     match authored {
@@ -208,8 +207,7 @@ impl ItemRole {
 
 /// The attributes a datum's first drawn element carries: its `aria-label` plus the
 /// `role="graphics-symbol"` / `aria-roledescription` pair Vega stamps on every item that has a
-/// description. Empty when the shape wires no label (an unlabeled mark is bare in production
-/// too, never an approximation).
+/// description. Empty when the shape wires no label (an unlabeled mark is bare, never an approximation).
 pub fn aria_attrs(label: Option<&str>, role: ItemRole) -> Result<Attrs, String> {
     let Some(label) = label else { return Ok(Attrs::new()) };
     let (description_id, key) = role.description_id_and_key();
@@ -225,7 +223,7 @@ pub fn cell_label_attrs(label: &str) -> Result<Attrs, String> {
     aria_attrs((!label.is_empty()).then_some(label), ItemRole::TextMark)
 }
 
-/// `_tooltip.py:56-73`'s exact codepoints -- `chart_interactivity.js` mirrors these; keep the two in sync.
+/// The exact tooltip-role codepoints -- `chart_interactivity.js` mirrors these; keep the two in sync.
 pub use bind::bound::ROLE_HEADER;
 pub const ROLE_HEADER_SWATCHED: char = '\u{2064}'; // INVISIBLE PLUS -- header IS the color dim (pie)
 pub const ROLE_SERIES: char = '\u{2062}'; // INVISIBLE TIMES
@@ -252,7 +250,7 @@ pub fn series_label_attrs(color_field: &str, series: &str) -> Result<Attrs, Stri
     aria_attrs(Some(&format!("{color_field}: {series}")), ItemRole::TextMark)
 }
 
-/// A layer's point marker (`vl_field_maps.py::_emit_point_mark`), the one a line layer's point overlay and a
+/// A layer's point marker, the one a line layer's point overlay and a
 /// scatter layer's points share: a filled circle in `color`, or with a `ring` (`filled: false`) its interior
 /// fill under a stroke of `color` and the ring's width. `label` is the datum's description, which also stamps
 /// the opacity Vega writes beside one.
@@ -399,7 +397,7 @@ pub const CATEGORY_KEY: &str = "data-dbt-category";
 /// The group Vega draws around legend label text (`role-legend-label`): the
 /// runtime reads a legend's labels from it. A gradient legend has one for all
 /// its tick labels, a symbol legend one per entry. `series_key` is the
-/// `data-dbt-series` join key (`_stamp_series_keys`), `None` when none is baked.
+/// `data-dbt-series` join key, `None` when none is baked.
 pub fn legend_label_attrs(series_key: Option<&str>, linked: bool) -> Attrs {
     let attrs = Attrs::new().set("class", LEGEND_LABEL_CLASS).set_if(!linked, "pointer-events", "none");
     match series_key {
@@ -429,7 +427,7 @@ pub fn linked_receded(href: Option<&bind::bound::Href>, open: LinkOpen, recede: 
     }
 }
 
-/// An `<a>` around `children` as production's `Anchor::attrs` prints it: its `attrs` (the href, a table
+/// An `<a>` around `children`: its `attrs` (the href, a table
 /// row's label), how it opens (a page link says nothing) and the `_blank` target of a new tab.
 pub fn link(attrs: Attrs, open: LinkOpen, children: Vec<Node>) -> Node {
     let (opens, target) = match open {

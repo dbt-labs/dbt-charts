@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from dbt_charts.core.compile.file_refs import INLINE_FILE_SOURCE_SUFFIXES
+from dbt_charts.core.file_refs import INLINE_FILE_SOURCE_SUFFIXES
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

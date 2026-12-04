@@ -21,17 +21,14 @@ from google.api_core.exceptions import BadRequest, Forbidden, NotFound
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType, literal_schema
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.engine import engine_compile
-from dbt_charts.core.compile.models.source import (
-    BigQuerySourceConfig,
-    DbtTargetSourceConfig,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.codes_execute import (
+    ERR_IDENTIFIER_OPTIONS_UNAVAILABLE,
     ERR_WAREHOUSE_CONNECTION,
     ERR_WAREHOUSE_RUNTIME,
 )
-from dbt_charts.core.diagnostics.execution import QueryError
+from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
+from dbt_charts.core.engine.compile import engine_compile
 from dbt_charts.core.execute import (
     run as run_stage,
     warehouse_check as warehouse_check_module,
@@ -52,6 +49,10 @@ from dbt_charts.core.execute.warehouse_check import (
     warehouse_check,
 )
 from dbt_charts.core.project import Project
+from dbt_charts.core.sources.models import (
+    BigQuerySourceConfig,
+    DbtTargetSourceConfig,
+)
 from dbt_charts.core.text.time_zones import UTC
 
 from ..._scripted_env import ScriptedBackend, backend_of, scripted_env
@@ -199,6 +200,7 @@ class TestWarehouseCheckDuckDB:
             compiled,
             "my_query",
             source_config=resolve_planned_source(compiled, "my_query", registry),
+            probed={},
         )
         assert query_result.error is not None
         assert query_result.error.detail is not None
@@ -978,7 +980,7 @@ class TestWarehouseCheckFileSource:
     DESCRIBE answers it too — see the dispatch branch in warehouse_check.py."""
 
     def _csv_registry(self, result: QueryResult) -> ExecEnv:
-        from dbt_charts.core.compile.models.source import CsvSourceConfig
+        from dbt_charts.core.sources.models import CsvSourceConfig
 
         return scripted_env(
             ScriptedBackend(),
@@ -1076,7 +1078,7 @@ class TestWarehouseCheckLakeCompute:
     DESCRIBE whose rows are the result schema."""
 
     def test_valid_query_reads_columns_from_describe(self):
-        from dbt_charts.core.compile.models.source import LakeComputeTokenSource
+        from dbt_charts.core.sources.models import LakeComputeTokenSource
 
         registry = scripted_env(
             ScriptedBackend(
@@ -1101,7 +1103,7 @@ def _sqlserver_registry(
     result: QueryResult, prepared_sql: str = "SELECT month, revenue FROM orders"
 ):
     """Registry that resolves a SQL Server source and prepares SQL without I/O."""
-    from dbt_charts.core.compile.models.source import DbtTargetSourceConfig
+    from dbt_charts.core.sources.models import DbtTargetSourceConfig
 
     registry = scripted_env(
         ScriptedBackend(),
@@ -1752,3 +1754,75 @@ def test_strip_trailing_semicolon_is_linear_on_adversarial_input(n: int) -> None
     started = time.perf_counter()
     assert _strip_trailing_semicolon_for_script_join(sql) == sql
     assert time.perf_counter() - started < 1.0
+
+
+_PICK_VARIABLES = (
+    "variables:\n  pick:\n    default: t\n    options:\n      query: names\n"
+    "      column: n\n"
+)
+_PICK_NAMES = "  names:\n    sql: SELECT 't' AS n\n"
+
+
+def _pick_board(dialect: str | None = None) -> str:
+    dialect_line = "" if dialect is None else f"    dialect: {dialect}\n"
+    return (
+        "title: T\nsource: testdb\n"
+        + _PICK_VARIABLES
+        + "queries:\n"
+        + _PICK_NAMES
+        + "  my_query:\n    sql: SELECT * FROM {{ identifier(pick) }}\n"
+        + dialect_line
+        + "charts:\n  c:\n    query: my_query\n    type: table\n"
+    )
+
+
+class TestWarehouseCheckIdentifier:
+    """identifier() over an options query this check does not run is `unchecked`,
+    never an invalid query and never a project-level fault, on every path."""
+
+    def test_direct_path(self, tmp_path: Path) -> None:
+        compiled, registry = _duckdb_project(tmp_path, board_yml=_pick_board())
+        result = _check(compiled, registry)
+        assert result.status == "unchecked"
+        assert "identifier(pick)" in result.reason
+
+    def test_translated_path(self, tmp_path: Path) -> None:
+        compiled, registry = _duckdb_project(
+            tmp_path, board_yml=_pick_board("bigquery")
+        )
+        result = _check(compiled, registry)
+        assert result.status == "unchecked"
+        assert "identifier(pick)" in result.reason
+
+    @pytest.mark.parametrize("make", ["bigquery", "sqlserver"])
+    def test_bigquery_and_sqlserver_paths(
+        self, make: str, fake_bigquery_client: MagicMock
+    ) -> None:
+        registry = (
+            _bigquery_registry()
+            if make == "bigquery"
+            else _sqlserver_registry(_result([]))
+        )
+        warehouse_check_module.compose_query.return_value = None
+        warehouse_check_module.compose_query.side_effect = ExecutionError.from_code(
+            ERR_IDENTIFIER_OPTIONS_UNAVAILABLE, variable="pick"
+        )
+        plan = _plan_of_board(
+            {
+                "source": "s",
+                "variables": {
+                    "pick": {
+                        "default": "t",
+                        "options": {"query": "names", "column": "n"},
+                    }
+                },
+                "queries": {
+                    "names": "SELECT 't' AS n",
+                    "q": "SELECT * FROM {{ identifier(pick) }}",
+                },
+                "charts": {"c": {"query": "q", "type": "table"}},
+            }
+        )
+        result = _check(plan, registry, query_name="q")
+        assert result.status == "unchecked"
+        assert "identifier(pick)" in result.reason

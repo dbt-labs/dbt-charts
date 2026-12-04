@@ -1,7 +1,7 @@
 //! A map's join: each feature's key text, and the numeric-key contract a lookup column must keep.
 //!
 //! Ported from `chart-renderer/src/families/geo/geoshape.rs` (`join_keys`, `check_lookup_key`) and
-//! production's `utils.is_integer_key_value`; that copy goes at the routing cutover.
+//! the engine's `utils.is_integer_key_value`; that copy goes at the routing cutover.
 
 use diagnostic::{diag, Diagnostic};
 use serde_json::{Map, Value};

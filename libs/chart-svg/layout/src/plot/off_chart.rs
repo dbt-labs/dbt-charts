@@ -1,4 +1,6 @@
-//! Off-the-chart bars (`bar/off_chart.rs`, whose measuring runs on the production font book, which layout has not: the two copies stay apart until it is deleted): a bar past a value-axis maximum runs to its card's top
+//! Off-the-chart bars (`bar/off_chart.rs`, whose measuring runs on chart-renderer's font book,
+//! which layout has not: the two copies stay apart until it is deleted): a bar past a value-axis
+//! maximum runs to its card's top
 //! edge (a horizontal bar's, the right one) and ends in a torn edge, so the outlier never shrinks the plot. Its value reads upward inside the bar from just
 //! inside the plot's top, ending in an arrow, so the header above stays clear for the title: the tear and the arrow say
 //! the bar goes on. The header content over the bars is lifted onto a band of the card's color, which paints over them.
@@ -135,8 +137,9 @@ impl<'a> OffChart<'a> {
     /// instead. With `row_above`, a row
     /// sits on the plot's top in every category (a top axis's labels, a top table), so all drop.
     /// A floating legend wins over the label: one it would cover moves down its bar's column to
-    /// just under the legend, and is left out where it cannot clear the legend above the bar's foot.
-    pub fn labels(&mut self, fonts: &FontBook) -> Result<Vec<Node>, Diagnostic> {
+    /// just under the legend, and is left out where it cannot clear the legend above the bar's foot. `texts` is what each cut bar
+    /// prints, as `with_runs` repaints it.
+    pub fn labels(&mut self, texts: &[(f64, String)], fonts: &FontBook) -> Result<Vec<Node>, Diagnostic> {
         if self.bars.is_empty() {
             return Ok(Vec::new());
         }
@@ -148,7 +151,7 @@ impl<'a> OffChart<'a> {
         };
         let mut nodes = Vec::new();
         for bar in &self.bars {
-            let name = style.texts.iter().find(|(value, _)| *value == bar.value).map(|(_, text)| text).ok_or_else(|| diag::err_internal(format!("an off-chart bar at {} with no label text", bar.value)))?;
+            let name = texts.iter().find(|(value, _)| *value == bar.value).map(|(_, text)| text).ok_or_else(|| diag::err_internal(format!("an off-chart bar at {} with no label text", bar.value)))?;
             let text = format!("{name} \u{2192}");
             let length = fonts.weighted_advance(&text, &Font { family: &style.family, size, weight: Some(BOLD), italic: false }).map_err(diag::err_internal)?;
             if self.horizontal {

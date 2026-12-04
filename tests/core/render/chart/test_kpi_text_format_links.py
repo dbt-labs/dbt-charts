@@ -5,9 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.compiler import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
 
 from ...._run import Run
 from ..._svg_render import render_board_to_svg
@@ -66,15 +64,10 @@ def test_number_under_email_is_an_error_even_with_a_chart_link() -> None:
 def test_yaml_output_emits_no_link_for_a_format_implied_one() -> None:
     chart = "    type: kpi\n    value: email\n"
     rows = "      - {email: 'ann@example.com'}\n"
-    result = compile_board(
-        text_format_board(rows, chart, formats="      email: email\n")
-    )
-    board = result.board
-    assert board is not None
-    executor = Run(
-        board,
+    run = Run(
+        text_format_board(rows, chart, formats="      email: email\n"),
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    out = render(board, executor.ctx, executor.ledger, format="yaml").output
+    out = run.render(format="yaml").output
     assert "link:" not in out
     assert "mailto" not in out

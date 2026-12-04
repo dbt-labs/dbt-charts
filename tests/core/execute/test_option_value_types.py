@@ -10,9 +10,7 @@ import pytest
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.agent_api.query import query_board
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.execute.lookup import lookup_names
-from dbt_charts.core.execute.run import Failed, run_misses
+from dbt_charts.core.execute.run import Failed
 from dbt_charts.core.project import InMemoryBoard
 
 from ..._run import Run as BoardRun
@@ -126,11 +124,12 @@ def test_a_failed_options_query_is_not_stored_as_the_consumers_failure(
         tmp_path, local_project, options="(true)) AS x(value) JOIN missing"
     )
     with ProjectSession.from_project(project) as session:
-        loaded = compile_board(project.read_text("charts/b.yml")).board
-        assert loaded is not None
-        run = BoardRun(loaded, env=session.env, variables={"flag": "true"})
-        found = lookup_names(run.ctx, run.ledger, ["q"], resume_incremental=False)
-        outcome = run_misses(run.ctx, run.ledger, found, None)["q"]
+        run = BoardRun(
+            project.read_text("charts/b.yml"),
+            env=session.env,
+            variables={"flag": "true"},
+        )
+        outcome = run.run_misses(run.lookup(["q"]), None)["q"]
     assert isinstance(outcome, Failed)
     assert outcome.record is None
 
@@ -142,12 +141,11 @@ def test_an_options_query_reading_no_variable_runs_once_as_its_own_probe(
     with ProjectSession.from_project(project) as session:
         runs: list[str] = []
         session.env.observers.append(lambda _type, status, _ms: runs.append(status))
-        loaded = compile_board(project.read_text("charts/b.yml")).board
-        assert loaded is not None
-        run = BoardRun(loaded, env=session.env, variables={"flag": "true"})
-        found = lookup_names(
-            run.ctx, run.ledger, ["q", "flag_options"], resume_incremental=False
+        run = BoardRun(
+            project.read_text("charts/b.yml"),
+            env=session.env,
+            variables={"flag": "true"},
         )
-        outcomes = run_misses(run.ctx, run.ledger, found, None)
+        outcomes = run.run_misses(run.lookup(["q", "flag_options"]), None)
     assert not any(isinstance(o, Failed) for o in outcomes.values()), outcomes
     assert runs == ["success", "success"]

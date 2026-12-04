@@ -1,5 +1,5 @@
 //! Scatter family — a quantitative x against either a quantitative y or a
-//! categorical one (production's dot plot: a `point`-scale band per
+//! categorical one (the engine's dot plot: a `point`-scale band per
 //! category), OR a categorical x against a quantitative y (a `point`-scale
 //! band per category on x, `scale.padding` read from the resolved axis —
 //! the theme bakes `axis_x.scale.padding: 0`, unlike the dot plot's
@@ -304,9 +304,8 @@ struct ScatterResolved {
     annotations: Vec<::layout::plot::annotation::Annotation>,
     /// The query the chart reads; a layer reading another one draws its own rows.
     query_name: Option<String>,
-    /// The field name a size channel binds — a quantitative-only encoding
-    /// (`emitters/scatter.py`'s `field_encoding(chart.size, "quantitative")`,
-    /// unconditional), so it's read as a field name, never a literal value.
+    /// The field name a size channel binds — a quantitative-only encoding (unconditional), so it's
+    /// read as a field name, never a literal value.
     size: Option<String>,
     /// The field name a shape channel binds — a nominal-only encoding.
     shape: Option<String>,
@@ -342,7 +341,7 @@ struct ScatterResolved {
     /// wide chart.
     #[serde(skip)]
     link_y: String,
-    /// The x holds labeled buckets (`2024-Q1`), which production rewrites to real dates.
+    /// The x holds labeled buckets (`2024-Q1`), which the engine rewrites to real dates.
     #[serde(skip)]
     link_x_labeled: bool,
     #[serde(default)]
@@ -361,11 +360,11 @@ struct ScatterStyle {
     /// `style.conditional`: per-column rules restyling a base-layer point by its own row.
     #[serde(default)]
     conditional: Option<std::collections::BTreeMap<String, Vec<crate::point_conditional::PointRule>>>,
-    /// Width-resolved title font (production's `chart_title_spec` output) —
+    /// Width-resolved title font (`chart_title_spec` output) —
     /// always preferred over the un-tiered `title_style.font`.
     #[serde(default)]
     title_font: Option<Font>,
-    /// Fill for a scatter with no color channel — production's
+    /// Fill for a scatter with no color channel — the engine's
     /// `emit_scatter_layer` paints this, never `palette[0]` (the two
     /// coincide on neon/vivid, differ on clarity). Required: a payload
     /// lacking it refuses rather than falling back to the palette.
@@ -1017,7 +1016,7 @@ fn point_scale_domain(
     ::bind::rows::min_ranked_domain(domain, &source, |row| category_text(row, field), sort).map_err(|e| format!("scatter: {e}"))
 }
 
-/// `legend.label.padding` (VL's `labelOffset`) as production always
+/// `legend.label.padding` (VL's `labelOffset`) as the engine always
 /// compiles it, the size legend's gap from its per-row symbol cell
 /// (`size_legend_grid`) to the label.
 const SIZE_LEGEND_LABEL_OFFSET: f64 = 8.0;
@@ -1430,7 +1429,7 @@ enum PlainXScale {
 
 impl PlainXAxis {
     /// The axis over the rows Vega keeps, its categories' tilt decided against
-    /// `crowd_w`, the width production's crowding pass measures.
+    /// `crowd_w`, the width the crowding pass measures.
     fn resolve(
         r: &ScatterResolved,
         types: &column_types::ColumnTypes,
@@ -1756,11 +1755,9 @@ pub(crate) enum FacetX<'a> {
 }
 
 /// The dates of a date x axis, as `(ladder, scale)`, left for the axis to order and dedupe:
-/// production labels the axis from a ladder over every row's dates
-/// (`emitters/_cartesian.py:416-418`, `emitters/_channels.py:1030-1031`) but
-/// scales it to the rows Vega-Lite keeps (`filterinvalid.ts:36-55` runs after
-/// it), so a date only a dropped row carries labels the axis without ever
-/// placing a mark.
+/// the engine labels the axis from a ladder over every row's dates but scales it to the rows
+/// Vega-Lite keeps (`filterinvalid.ts:36-55` runs after it), so a date only a dropped row carries
+/// labels the axis without ever placing a mark.
 fn axis_dates(
     rows: &[serde_json::Map<String, Value>],
     drawn: &[&serde_json::Map<String, Value>],
@@ -1820,9 +1817,8 @@ fn x_time_axis(
     Ok(time)
 }
 
-/// Whether a layer needs a band x scale, which Vega-Lite then compiles under the
-/// base's marks too: a bar layer, or a literal-`step` line or area layer, which
-/// doubles its rows onto the band edges (`_apply_layer_step_band`).
+/// Whether a layer needs a band x scale, which Vega-Lite then compiles under the base's marks too:
+/// a bar layer, or a literal-`step` line or area layer, which doubles its rows onto the band edges.
 fn needs_band(overlay: &OverlayLayer) -> bool {
     match overlay {
         OverlayLayer::Bar(_) => true,
@@ -1832,7 +1828,7 @@ fn needs_band(overlay: &OverlayLayer) -> bool {
 }
 
 /// A literal-`step` layer over a band x doubles its rows onto the band edges, which under a facet
-/// reads the whole chart's rows rather than the panel's (`_apply_layer_step_band`).
+/// reads the whole chart's rows rather than the panel's.
 fn reads_chart_rows(overlay: &OverlayLayer, x_is_band: bool) -> bool {
     x_is_band && matches!(overlay, OverlayLayer::Line(l) if l.curve_name() == Some("step"))
 }
@@ -1930,7 +1926,13 @@ fn date_axis(
     // dates join the ladder; the extent takes the days themselves.
     let mut extra_days: Vec<i64> = Vec::new();
     if !matches!(law.grain, ::bind::x_type::Grain::Part(_)) {
-        extra_days.extend(::layout::plot::annotation::x_day_bounds(&r.annotations));
+        let mut data_days = Vec::with_capacity(ladder.len());
+        for date in &ladder {
+            time.add(date).map_err(unreadable)?;
+            data_days.extend(time.get(date).map(|instant| instant.at));
+        }
+        let data = ::bind::annotation::extent_of(&data_days);
+        extra_days.extend(::layout::plot::annotation::x_day_bounds(&r.annotations, data));
         for &days in &extra_days {
             let (y, m, d) = d3rs::calendar::civil_from_days(days);
             ladder.push(format!("{y:04}-{m:02}-{d:02}"));
@@ -1983,12 +1985,11 @@ fn date_axis(
     Ok(axis)
 }
 
-/// The raw `(min, max)` of a numeric column across every payload row —
-/// production's `numeric_column_values` scan (`baseline.py`), unconditioned
-/// on any other channel parsing. `(f64::INFINITY, f64::NEG_INFINITY)` when
-/// nothing parses. Shared by the y zero/unity gate and the x-threshold gate,
-/// and by both `render_fit` and `render_legacy`, which must draw the SAME
-/// rules production would, from the same raw extent.
+/// The raw `(min, max)` of a numeric column across every payload row — the engine's
+/// `numeric_column_values` scan, unconditioned on any other channel parsing. `(f64::INFINITY,
+/// f64::NEG_INFINITY)` when nothing parses. Shared by the y zero/unity gate and the x-threshold
+/// gate, and by both `render_fit` and `render_legacy`, which must draw the SAME rules
+/// from the same raw extent.
 ///
 /// The legacy arm's drawn scale domain is the same scan over the rows Vega
 /// keeps (`legacy_measure_domain`): it passes only the rows that carry both
@@ -2022,15 +2023,12 @@ fn rule_aria(tooltip_labels: bool, spec: &str, title: &str, datum: f64) -> Resul
     Ok(Some(format!("{title}: {v}")))
 }
 
-/// Production's `BaselineFeature._insert_zero_rule` non-bar verdict for
-/// scatter (`non_bar_zero_rule_should_fire`, combined with the log/grid/
-/// authored-domain guards `build_zero_rule_if_applicable` shares across
-/// every family — both in `baseline.py`). `y_data_min`/`y_data_max` are the
-/// measure y's own raw extent (`column_extent`, unconditioned on x) —
-/// production's shared-domain union, which collapses to this since scatter
-/// carries no `layers` or fold/wide-measure path. Shared between
-/// `render_fit` and `render_legacy` so the two arms cannot drift on the
-/// same gate.
+/// The non-bar zero-rule verdict for scatter (`non_bar_zero_rule_should_fire`, combined with the
+/// log/grid/ authored-domain guards `build_zero_rule_if_applicable` shares across every family).
+/// `y_data_min`/`y_data_max` are the measure y's own raw extent (`column_extent`, unconditioned on
+/// x) — the shared-domain union, which collapses to this since scatter carries no `layers` or
+/// fold/wide-measure path. Shared between `render_fit` and `render_legacy` so the two arms cannot
+/// drift on the same gate.
 fn y_zero_rule_fires(ax_y: &AxisStyle, y_data_min: f64, y_data_max: f64, layered: bool) -> bool {
     let zero_in_shared_domain = || -> bool { y_data_min <= 0.0 && 0.0 <= y_data_max };
     let authored_y_domain = ax_y.authored_continuous_domain();
@@ -2124,13 +2122,10 @@ fn ranked_by_y(r: &ScatterResolved, color_domain: &[String], rows: &[serde_json:
     free.then(|| ::bind::stack::ranked_series(color_domain, rows, field, &r.y, r.style.axis_y.rank_by(true)))
 }
 
-/// The color legend's entries as indices into `color_domain`, in drawn order.
-/// An authored `legend.values` (`apply_legend_entry_order`,
-/// `emitters/scatter.py:416-420`, and the wide fold's `_wide.py:206-210`)
-/// picks and orders them; each keeps the palette slot its place in the
-/// domain gave it. `raw_measures` are a wide fold's measure names, one per
-/// domain entry, which resolve to their humanized labels
-/// (`wide_legend_aliases`).
+/// The color legend's entries as indices into `color_domain`, in drawn order. An authored
+/// `legend.values` picks and orders them; each keeps the palette slot its place in the domain gave
+/// it. `raw_measures` are a wide fold's measure names, one per domain entry, which resolve to their
+/// humanized labels (`wide_legend_aliases`).
 fn legend_entry_order(
     legend: &legend::LegendConfig,
     color_domain: &[String],
@@ -2155,12 +2150,11 @@ fn legend_entry_order(
     }
 }
 
-/// The color legend's drawn texts and layout: the shared Vega symbol legend
-/// of unstroked points, which bounds the bare 10px glyph (every Vega symbol
-/// at size 100 fits the r-5 circle's box, so a shape channel merged into the
-/// legend keeps the circle's grid). The wide fold paints no title
-/// (`_wide.py::fold_wide_measures` bakes `title: None`, which
-/// `legend_title_text` reads off its synthetic color field).
+/// The color legend's drawn texts and layout: the shared Vega symbol legend of unstroked points,
+/// which bounds the bare 10px glyph (every Vega symbol at size 100 fits the r-5 circle's box, so a
+/// shape channel merged into the legend keeps the circle's grid). The wide fold paints no title
+/// (the wide fold bakes `title: None`, which `legend_title_text` reads off its synthetic color
+/// field).
 fn color_legend_layout(
     r: &ScatterResolved,
     color_domain: &[String],
@@ -2350,7 +2344,7 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
         facet_compose::LegendOrient::Top
     };
     let independent = mc.scale == "independent";
-    // Production's own compile fails on a layer that owns a value scale inside small
+    // The engine's own compile fails on a layer that owns a value scale inside small
     // multiples (vl-convert: unrecognized scale `child_layer_0_y`), a categorical y's
     // layers included.
     if YSides::of(overlays).is_some() || (shape.y_nominal && !overlays.is_empty()) {
@@ -2376,10 +2370,9 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
     // every panel and by the composite's footer.
     let drawn = rows_at(&payload.rows, &bound.drawn);
     let naive_panel_w = budget::facet_panel_width(payload.width, panel_cols_n, has_mirror, 0.0);
-    // A categorical y narrows to each panel's own categories once some panel
-    // holds a proper subset of them (`_domain_subset_narrowing_candidates`),
-    // never beside a mirror and, beside columns, only while the extra axis
-    // each panel then draws still leaves a legible panel.
+    // A categorical y narrows to each panel's own categories once some panel holds a proper subset
+    // of them, never beside a mirror and, beside columns, only while the extra axis each panel then
+    // draws still leaves a legible panel.
     let y_extra_axis_px = if shape.y_nominal && !has_mirror && panel_cols_n > 1 {
         let every: Vec<(f64, &serde_json::Map<String, Value>)> = drawn.iter().map(|&row| (0.0, row)).collect();
         let domain = point_scale_domain(&payload.rows, &every, &r.y, r.sort.as_ref())?;
@@ -2507,7 +2500,7 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
         TitleLayout::Untitled => None,
     };
     // The legend is one row above the grid. The mirror layer's invisible
-    // `rule` mark makes production's legend symbols stroke-bearing; without
+    // `rule` mark makes the engine's legend symbols stroke-bearing; without
     // it a point's symbol is fill only.
     let color_domain = &bound.color_domain;
     let category_scale = r.color.as_deref().and_then(|cf| crate::common::category_scale_for(&r.category_colors, cf));
@@ -3214,11 +3207,9 @@ mod tests {
         assert_eq!(svg.matches("M3.87,0A3.87").count(), 3, "one per datum: {svg}");
     }
 
-    /// A scatter with no color channel paints every point production's
-    /// `single_series_fill` (`emitters/scatter.py`'s `emit_scatter_layer`),
-    /// never `palette[0]` — the two coincide on the neon/vivid themes and
-    /// differ on clarity, which is why the payload here pins a distinct
-    /// value from `palette[0]`.
+    /// A scatter with no color channel paints every point the `single_series_fill`, never
+    /// `palette[0]` — the two coincide on the neon/vivid themes and differ on clarity, which is why
+    /// the payload here pins a distinct value from `palette[0]`.
     #[test]
     fn no_color_channel_paints_single_series_fill_not_palette_zero() {
         let svg = render_json(make_scatter_payload(false));
@@ -3386,7 +3377,7 @@ mod tests {
     /// A two-line title with NO subtitle takes the same
     /// `wrap_title_block`/`emit_title_block_vega` path: both wrapped lines
     /// paint, one `fontSize + 2` apart, and the plot top moves by exactly
-    /// the second line's advance over the one-line title (production's
+    /// the second line's advance over the one-line title (the engine's
     /// title block reserves `offset + ink_h` whatever the line count,
     /// the Title wrap law in `docs/laws-shared.md`).
     #[test]
@@ -3477,7 +3468,7 @@ mod tests {
     }
 
     /// The legacy arm must paint the SAME axis title text `render_fit` and
-    /// production do — `common::axis_title_text` (lowercase, tokenized),
+    /// the other arms do — `common::axis_title_text` (lowercase, tokenized),
     /// never a second `slug_to_display(field, case="title")` reading that
     /// humanizes the field name into Title Case.
     #[test]
@@ -3542,7 +3533,7 @@ mod tests {
     }
 
     /// A dot-plot y row carries its own tooltip, title included (a real
-    /// `_row_expr`, not a bare header/series role) — `charts/point-
+    /// row expr, not a bare header/series role) — `charts/point-
     /// charts_2/team_response_dots`'s own shape.
     #[test]
     fn tooltip_format_labels_a_dot_plot_by_its_own_row() {
@@ -3552,11 +3543,10 @@ mod tests {
         assert!(svg.contains("aria-label=\"Team: Bravo; Hours: 3\""), "{svg}");
     }
 
-    /// `_series_order_role`: a colored dot plot whose color scale carries an
-    /// explicit domain (the board's `category_colors`) adds a `ROLE_ORDER`
-    /// rank row — the series' index in the sorted domain — to its tooltip,
-    /// ahead of the measure row. The row lives only in the tooltip, so the
-    /// same chart with no tooltip draws no labels at all.
+    /// A colored dot plot whose color scale carries an explicit domain (the board's
+    /// `category_colors`) adds a `ROLE_ORDER` rank row — the series' index in the sorted domain —
+    /// to its tooltip, ahead of the measure row. The row lives only in the tooltip, so the same
+    /// chart with no tooltip draws no labels at all.
     #[test]
     fn a_dot_plot_with_a_board_color_scale_ranks_its_series_in_the_tooltip() {
         let colored = |tooltip_format: &str| {
@@ -3577,7 +3567,7 @@ mod tests {
         assert!(crate::contract::has_no_mark_labels(&svg), "{svg}");
     }
 
-    /// `_value_tooltip_field`'s own type inference would call an
+    /// value tooltip field's own type inference would call an
     /// all-date-like dot-plot y "temporal" and reformat it — this port has
     /// no ported detection for that, so it skips the tooltip wiring
     /// silently (same posture as line/area's own unmodeled shapes) rather
@@ -3696,9 +3686,8 @@ mod tests {
         render_json(json)
     }
 
-    /// A reserved strip's centered gradient legend slides along the right edge
-    /// the way `legend_align.py` shifts it, by `(plot_h - block) / 2` from the
-    /// start-aligned origin. (`end` on a reserved strip is refused upstream.)
+    /// A reserved strip's centered gradient legend slides along the right edge by `(plot_h - block)
+    /// / 2` from the start-aligned origin. (`end` on a reserved strip is refused upstream.)
     #[test]
     fn a_gradient_legend_slides_along_the_right_edge() {
         let at = |align: &str| {
@@ -3909,11 +3898,9 @@ mod tests {
         assert!(descending > ascending + 50.0, "400 sits at the bottom: {ascending} vs {descending}");
     }
 
-    /// An authored ascending `scale.continuous.domain` reaches Vega verbatim
-    /// (`emitters/scatter.py:354-369` via `emit_resolved_scale_vl`), and
-    /// resolve leaves `domain_min`/`domain_max` unbaked beside it while the
-    /// baked ladder spans the authored pair. The ladder rungs past the data
-    /// extent therefore draw.
+    /// An authored ascending `scale.continuous.domain` reaches Vega verbatim, and resolve leaves
+    /// `domain_min`/`domain_max` unbaked beside it while the baked ladder spans the authored pair.
+    /// The ladder rungs past the data extent therefore draw.
     #[test]
     fn ascending_authored_y_domain_draws_the_authored_range() {
         let mut json = make_scatter_payload(false);
@@ -3954,10 +3941,9 @@ mod tests {
         json
     }
 
-    /// Neither y edge baked: production compiles `{zero: true, nice: true}`
-    /// (`emitters/scatter.py:354-358`) and Vega nices the zero-joined extent,
-    /// so y -37..43 over a baked ladder -40..40 draws -40..50 and keeps the
-    /// -40 rung (probed through `vl_convert`; `fixtures/scatter-specifics/
+    /// Neither y edge baked: the engine applies `{zero: true, nice: true}` and Vega nices the
+    /// zero-joined extent, so y -37..43 over a baked ladder -40..40 draws -40..50 and keeps the -40
+    /// rung (probed through `vl_convert`; `fixtures/scatter-specifics/
     /// unbaked-y-domain-crossing-zero`).
     #[test]
     fn an_unbaked_y_domain_crossing_zero_draws_the_niced_extent() {
@@ -4231,7 +4217,7 @@ mod tests {
 
     /// Visible y tick marks reserve their length in the right-side ink and
     /// draw as 6px lines between the plot edge and the label gutter
-    /// (production's label x = tickSize + labelPadding).
+    /// (the engine's label x = tickSize + labelPadding).
     #[test]
     fn visible_y_ticks_reserve_and_draw() {
         let base = render_json(make_scatter_payload(false));
@@ -4265,7 +4251,7 @@ mod tests {
             .split('"').next().unwrap().parse().unwrap();
         assert!((x2 - x1 - 6.0).abs() < 1e-9, "tick spans its 6px length: {x1} {x2}");
     }
-    /// Production's dot-plot shape: the measure on x with its authored
+    /// The engine's dot-plot shape: the measure on x with its authored
     /// label and format, a categorical y on the right axis (a `point`
     /// scale — no baked ladder), and the chart `sort` that orders its
     /// domain.
@@ -4483,7 +4469,7 @@ mod tests {
         );
     }
 
-    /// A flip-aligned right value axis sizes its gutter (production's baked
+    /// A flip-aligned right value axis sizes its gutter (the engine's baked
     /// `labelPadding`) from the DRAWN ladder — `axis.drawn_tick_values`, the
     /// baked rungs inside the domain. A baked rung past the domain max is
     /// never drawn and never sizes the gutter.
@@ -4511,7 +4497,7 @@ mod tests {
     }
 
     /// A scatter payload with `size` bound to `deals` — reuses
-    /// `make_scatter_payload`'s color/legend/style, since production's size
+    /// `make_scatter_payload`'s color/legend/style, since the size
     /// legend rides the SAME `chart.legend` config as the color legend
     /// (`apply_color_legend(size_enc, chart.legend)`). Row values span the
     /// exact `[0, 156]` domain `legend.rs`'s `size_legend_grid_matches_vega`
@@ -5103,7 +5089,7 @@ mod tests {
     }
 
     /// The `!x_nominal` half of the widened title-overflow gate: a nominal-x
-    /// scatter with a title/subtitle production wraps to two lines takes the
+    /// scatter with a title/subtitle the engine wraps to two lines takes the
     /// SAME fit-arm two-line law the nominal-y dot plot does, never the
     /// legacy fallback — whose point loop reads a numeric x and would draw
     /// no marks and no category labels at all (this file's own dispatch
@@ -5213,12 +5199,10 @@ mod tests {
         );
     }
 
-    /// Legend entries read the HUMANIZED measure name (`wide_measure_
-    /// labels_for`, mirrors production's `_label_expression`), never the
-    /// raw column identity or the synthetic fold field name — and the
-    /// fold's own legend title is always empty (`_wide.py::fold_wide_
-    /// measures` bakes `title: None` unconditionally), never a
-    /// `slug_to_display` guess off `WIDE_LABEL_FIELD`.
+    /// Legend entries read the HUMANIZED measure name (`wide_measure_labels_for`, mirrors
+    /// the label expression), never the raw column identity or the synthetic fold field
+    /// name — and the fold's own legend title is always empty, never a `slug_to_display` guess off
+    /// `WIDE_LABEL_FIELD`.
     #[test]
     fn wide_measures_legend_shows_humanized_labels_and_no_title() {
         let svg = render_json(make_wide_dot_band_payload());
@@ -5238,12 +5222,10 @@ mod tests {
         assert_eq!(svg.matches("d=\"M5,0A5,5").count(), 2, "{svg}");
     }
 
-    /// A wide scatter's `StructuredTooltipFeature` refuses outright in
-    /// production (`features/structured_tooltip.py`), so its per-mark aria
-    /// falls back to Vega's own default `encoding.tooltip` join: plain
-    /// "title: value" rows, x then the folded value then `Series: <label>`,
-    /// joined "; " — never the swatched `ROLE_HEADER_SWATCHED` marker the
-    /// structured branch stamps on an authored `color:` field.
+    /// A wide scatter's `StructuredTooltipFeature` refuses outright in the engine, so its per-mark
+    /// aria falls back to Vega's own default `encoding.tooltip` join: plain "title: value" rows, x
+    /// then the folded value then `Series: <label>`, joined "; " — never the swatched
+    /// `ROLE_HEADER_SWATCHED` marker the structured branch stamps on an authored `color:` field.
     #[test]
     fn wide_measures_point_aria_label_is_vegas_plain_tooltip_join() {
         let mut json = make_wide_dot_band_payload();
@@ -5560,7 +5542,7 @@ mod tests {
     }
 
     /// `ladder/sizing/25-scatter-nominal-x-tilt-refuses`'s exact shape:
-    /// eight realistic department names at a width production's own
+    /// eight realistic department names at a width the engine's own
     /// `resolve_axis_x_overlap` tilts — this arm reuses bar's own tilt
     /// ladder (`vega_fit::category_label_layout`/`vl_x_label_anchor`)
     /// rather than refusing. At −90° `vl_x_label_anchor` picks
@@ -5713,33 +5695,25 @@ mod tests {
         assert!((title_y - expected).abs() < 0.01, "title y: {title_y} vs {expected} in {svg}");
     }
 
-    /// `resolve_axis_x_overlap` (`emitters/_label_overlap.py:718-731`)
-    /// short-circuits on an AUTHORED `labels.angle` before the crowding
-    /// ladder ever runs — bar's own category axis reads it the same way
-    /// (`bar.rs`'s `cat_angle` match, `Some(angle) => angle` first) — so a
-    /// payload with no `labels.overlap`/`tilt_increments` at all still
-    /// rotates once `labels.angle` is set. At −45° (normalized 315°)
-    /// `vl_x_label_anchor` picks (`"right"`, `"top"`) — anchor `"end"`,
-    /// `dy = baseline_shift("top", 11) = round(0.79·11) = 9`. The reserved
-    /// bottom band has a closed form: `text_ink`'s box for
-    /// align="right"/baseline="top" is `[cx−w, row_y] … [cx, row_y+11]`
-    /// (`dy_ink = 9 − round(0.8·11) = 0`), and rotating it 315° about
-    /// `(cx, row_y)` puts the deepest corner at
-    /// `row_y + sin(45°)·(w + 11)` (the `(cx−w, row_y+11)` corner) —
-    /// `ceil(7 + sin(45°)·(w + 11)) == 41` for "Charlie" (the widest
-    /// of the three) with the title hidden; the visible title below adds
-    /// `x_title_extra` on top (`10 + 11 + 9 − 9 = 21`), landing
-    /// `ceil(7 + sin(45°)·(w + 11) + 21) == 62`. `tx_c` drops by the same one px the
-    /// tilt test's `plot_w` gains: "Alpha" (leftmost, cx=0) has `ink.x1 =
-    /// cx − cos(45°)·w`, no ±0.5 expand on this point-scale axis, so
-    /// `left_margin = pad_l(16) + ceil(cos(45°)·w) = 16+21 = 37` and
-    /// `plot_w = width(600) − 37 − pad_r(16) = 547`, one wider than the
-    /// pre-fix 546 — `tx_c = 522.5`. The title itself sits at `anchor_y +
-    /// sin(45°)·(w+11) + title.padding(10) + baseline_shift("top",
-    /// 11)(9)`, `anchor_y` read off the render's own negotiated `plot_h`
-    /// the same way as the tilt test above (the title's own reserve moves
-    /// it too); `w` (both "Charlie"'s and "Alpha"'s) is `FontBook::
-    /// measure_shaped`, the width Vega measures the label at.
+    /// `resolve_axis_x_overlap` short-circuits on an AUTHORED `labels.angle` before the crowding
+    /// ladder ever runs — bar's own category axis reads it the same way (`bar.rs`'s `cat_angle`
+    /// match, `Some(angle) => angle` first) — so a payload with no
+    /// `labels.overlap`/`tilt_increments` at all still rotates once `labels.angle` is set. At −45°
+    /// (normalized 315°) `vl_x_label_anchor` picks (`"right"`, `"top"`) — anchor `"end"`, `dy =
+    /// baseline_shift("top", 11) = round(0.79·11) = 9`. The reserved bottom band has a closed form:
+    /// `text_ink`'s box for align="right"/baseline="top" is `[cx−w, row_y] … [cx, row_y+11]`
+    /// (`dy_ink = 9 − round(0.8·11) = 0`), and rotating it 315° about `(cx, row_y)` puts the
+    /// deepest corner at `row_y + sin(45°)·(w + 11)` (the `(cx−w, row_y+11)` corner) — `ceil(7 +
+    /// sin(45°)·(w + 11)) == 41` for "Charlie" (the widest of the three) with the title hidden; the
+    /// visible title below adds `x_title_extra` on top (`10 + 11 + 9 − 9 = 21`), landing `ceil(7 +
+    /// sin(45°)·(w + 11) + 21) == 62`. `tx_c` drops by the same one px the tilt test's `plot_w`
+    /// gains: "Alpha" (leftmost, cx=0) has `ink.x1 = cx − cos(45°)·w`, no ±0.5 expand on this
+    /// point-scale axis, so `left_margin = pad_l(16) + ceil(cos(45°)·w) = 16+21 = 37` and `plot_w =
+    /// width(600) − 37 − pad_r(16) = 547`, one wider than the pre-fix 546 — `tx_c = 522.5`. The
+    /// title itself sits at `anchor_y + sin(45°)·(w+11) + title.padding(10) + baseline_shift("top",
+    /// 11)(9)`, `anchor_y` read off the render's own negotiated `plot_h` the same way as the tilt
+    /// test above (the title's own reserve moves it too); `w` (both "Charlie"'s and "Alpha"'s) is
+    /// `FontBook::measure_shaped`, the width Vega measures the label at.
     #[test]
     fn nominal_x_authored_angle_is_drawn_rotated() {
         let mut json = make_scatter_payload(false);
@@ -5929,7 +5903,7 @@ mod tests {
     }
 
     /// A time `labels.format` on a categorical y routes through a UTC labelExpr
-    /// over date bands; over any other value production's `gate_label_format`
+    /// over date bands; over any other value the label-format gate
     /// raises `ERR-TIME-FORMAT-NOT-TEMPORAL` instead of painting "Invalid Date".
     #[test]
     fn a_time_label_format_on_a_categorical_y_raises_the_gate() {
@@ -5938,7 +5912,7 @@ mod tests {
         let err = render_err(json);
         assert!(err.starts_with("ERR-TIME-FORMAT-NOT-TEMPORAL"), "{err}");
         assert!(err.contains("axis_y.labels.format"), "{err}");
-        // A number format is dropped by production, not routed — the
+        // A number format is dropped by the engine, not routed — the
         // category strings render as themselves.
         let mut ok = make_dot_plot_payload(dot_rows("Charlie"));
         ok["resolved"]["style"]["axis_y"]["labels"]["format"] = serde_json::json!(".3~s");
@@ -6006,7 +5980,7 @@ mod tests {
         assert!(attr(tag, "x2") >= plot_w && attr(tag, "x1") <= 0.0, "spans full plot width: {tag}");
         assert!((attr(tag, "y1") - plot_h).abs() < 1e-6, "datum 0 at the domain floor: {tag}");
         assert!((attr(tag, "y2") - plot_h).abs() < 1e-6, "{tag}");
-        // `_insert_rule` routes a scatter's rule to `spec.underlays`
+        // insert rule routes a scatter's rule to `spec.underlays`
         // (#8343) — it paints BENEATH the points, not on top of them.
         // Pin the z-order itself, not just the rule's presence: a mutant
         // that moves the emission below the point loop leaves every other
@@ -6016,10 +5990,9 @@ mod tests {
         assert!(rule_at < first_point, "the rule paints beneath the points: {svg}");
     }
 
-    /// `_y_carries_the_measure`: a rotated scatter (dot plot — categorical
-    /// y, `is_quantitative: false` on the resolved axis) never draws the
-    /// rule, even with `zero_anchored` and a zero grid style both set —
-    /// there is no position for `datum: 0` on a categorical axis.
+    /// A rotated scatter (dot plot — categorical y, `is_quantitative: false` on the resolved axis)
+    /// never draws the rule, even with `zero_anchored` and a zero grid style both set — there is no
+    /// position for `datum: 0` on a categorical axis.
     #[test]
     fn zero_rule_does_not_fire_on_a_rotated_dot_plot() {
         let mut json = make_dot_plot_payload(dot_rows("Charlie"));
@@ -6029,9 +6002,9 @@ mod tests {
         assert!(zero_rule_tag(&svg).is_none(), "{svg}");
     }
 
-    /// `_y_carries_the_measure` reads the RESOLVED `is_quantitative` flag,
+    /// y carries the measure reads the RESOLVED `is_quantitative` flag,
     /// never this file's own `y_nominal` channel-kind heuristic — the two
-    /// agree on every swept case, but production's law names the field, not
+    /// agree on every swept case, but the engine's law names the field, not
     /// the port's own re-derivation. A measure-shaped scatter (all-numeric
     /// y, so the port's own heuristic would enter the measure branch) with
     /// `is_quantitative: false` still refuses the rule.
@@ -6046,7 +6019,7 @@ mod tests {
     }
 
     /// Regression (#8343 generalize): `grid.threshold.visible` is an
-    /// independent off-switch from `grid.visible` — production silences the
+    /// independent off-switch from `grid.visible` — the engine silences the
     /// rule without hiding this axis's other gridlines.
     #[test]
     fn zero_rule_suppressed_by_threshold_visible_false_even_with_grid_visible() {
@@ -6163,11 +6136,10 @@ mod tests {
         svg.split("<line ").skip(1).find(|t| t.contains(UNITY_RULE_COLOR))
     }
 
-    /// A fit-shaped scatter payload whose measure y is percent-formatted
-    /// with a pinned domain reaching 1.0 — production's `_apply_unity` gate
-    /// (`baseline.py`). Same domain/tick/row numbers as `line.rs`'s own
-    /// `percent_payload` fixture, so the two families' unity tests read off
-    /// identical gate math.
+    /// A fit-shaped scatter payload whose measure y is percent-formatted with a pinned domain
+    /// reaching 1.0 — the unity-rule gate. Same domain/tick/row numbers as `line.rs`'s
+    /// own `percent_payload` fixture, so the two families' unity tests read off identical gate
+    /// math.
     fn unity_payload(mutate: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
         let mut json = make_scatter_payload(false);
         json["rows"] = serde_json::json!([
@@ -6186,10 +6158,10 @@ mod tests {
         json
     }
 
-    /// Production's `_apply_unity` fires wherever a percent-formatted
+    /// The unity rule fires wherever a percent-formatted
     /// measure axis with a visible grid has a pinned domain reaching 1.0 —
     /// same gate `line.rs` ports as `unity_rule_fires`, reused verbatim via
-    /// `common::unity_rule_fires`. `_insert_rule` routes a scatter's rule to
+    /// `common::unity_rule_fires`. insert rule routes a scatter's rule to
     /// `spec.underlays` (#8343), same as the zero rule.
     #[test]
     fn unity_rule_fires_for_a_percent_axis_whose_pinned_domain_reaches_one() {
@@ -6224,9 +6196,8 @@ mod tests {
         assert!(unity_rule_tag(&svg).is_none(), "{svg}");
     }
 
-    /// The percent gate reads `axis_y.labels.format` alone
-    /// (`_resolved_percent_format(axis)`, `baseline.py:119`): a chart carries
-    /// no format of its own to fall back on.
+    /// The percent gate reads `axis_y.labels.format` alone: a chart carries no format of its own to
+    /// fall back on.
     #[test]
     fn unity_rule_reads_the_axis_format_alone() {
         let bare = render_json(unity_payload(|p| {
@@ -6267,7 +6238,7 @@ mod tests {
         );
     }
 
-    /// `_y_carries_the_measure` (`ax_y.is_quantitative`): a rotated scatter
+    /// y carries the measure (`ax_y.is_quantitative`): a rotated scatter
     /// (dot plot — categorical y) never draws the unity rule, even with a
     /// percent-formatted axis and a visible zero-styled grid — there is no
     /// position for `datum: 1` on a categorical axis.
@@ -6282,7 +6253,7 @@ mod tests {
         assert!(unity_rule_tag(&svg).is_none(), "{svg}");
     }
 
-    /// `_y_carries_the_measure` reads the RESOLVED `is_quantitative` flag,
+    /// y carries the measure reads the RESOLVED `is_quantitative` flag,
     /// never this file's own `y_nominal` channel-kind heuristic — mirrors
     /// `zero_rule_reads_is_quantitative_not_the_ports_own_y_nominal_guess`.
     /// A measure-shaped scatter (all-numeric y, so the port's own heuristic
@@ -6324,10 +6295,10 @@ mod tests {
         );
     }
 
-    /// `apply()` calls `_apply_zero_or_top` before `_apply_unity`, and
-    /// `_insert_rule` routes BOTH scatter rules to `spec.underlays` — so
+    /// `apply()` calls apply zero or top before apply unity, and
+    /// insert rule routes BOTH scatter rules to `spec.underlays` — so
     /// when the data straddles 0 as well as reaching 1.0, the unity rule
-    /// paints after the zero rule (and both beneath the points). Production
+    /// paints after the zero rule (and both beneath the points). The engine
     /// styles both rules from the SAME `axis_y.grid.threshold`, so they
     /// share one color, and a count-only assertion cannot tell the two
     /// apart — swapping the emission order would leave every prior
@@ -6381,12 +6352,10 @@ mod tests {
 
     // ── Front-end contract: baseline-rule mark-group ids ──────────────────
 
-    /// `translate.py`'s `_translate_standard` composes `[*under_layers,
-    /// main_layer, *rule_layers]` — a scatter's single fired rule is the
-    /// sole underlay, so it lands at `layer_0`, and the points (the main
-    /// layer) land at `layer_1`. The port used to stamp `layer_1_marks` on
-    /// the rule and a bare `marks` on the points, so the rule wore the id
-    /// that belongs to the points.
+    /// The layers compose as `[*under_layers, main_layer, *rule_layers]` — a scatter's single fired
+    /// rule is the sole underlay, so it lands at `layer_0`, and the points (the main layer) land at
+    /// `layer_1`. Stamping `layer_1_marks` on the rule and a bare `marks` on the points would give
+    /// the rule the id that belongs to the points.
     #[test]
     fn single_baseline_rule_is_layer_0_and_points_are_layer_1() {
         let mut json = unity_payload(|_| {});
@@ -6403,7 +6372,7 @@ mod tests {
     }
 
     /// Same law with both rules firing: `spec.underlays` holds `[zero,
-    /// unity]` in that order (`_apply_zero_or_top` before `_apply_unity`),
+    /// unity]` in that order (apply zero or top before apply unity),
     /// so the points fall out at `layer_2`.
     #[test]
     fn both_baseline_rules_are_layer_0_and_layer_1_and_points_are_layer_2() {
@@ -6473,7 +6442,7 @@ mod tests {
     /// The color scale reads the filtered dataset too (`filterinvalid.ts`
     /// filters the unit's data source ahead of every scale): a series that
     /// appears only on a dropped null-coordinate row keeps no legend entry
-    /// and no palette slot. Probed against production with series S, A, B
+    /// and no palette slot. Probed against the recording with series S, A, B
     /// plus (null, 300, "Z"): the legend lists S, A, B.
     #[test]
     fn fit_arm_legend_omits_a_series_only_on_a_dropped_row() {
@@ -6509,15 +6478,14 @@ mod tests {
         assert_eq!(symbol_centers(&svg).len(), 2, "{svg}");
     }
 
-    // ── X-threshold rules (`_apply_x_threshold`) ───────────────────────────
+    // ── X-threshold rules ───────────────────────────
 
     const X_RULE_COLOR: &str = "#abcdef";
 
-    /// A fit-shaped scatter whose x is percent-formatted and whose data
-    /// reaches both 0.0 and 1.0 — production's `_apply_x_threshold`'s two
-    /// gates (`baseline.py`). The base fixture's own `axis_y.grid.threshold`
-    /// stays `null` (unset by `axis_json`), so the y rules never fire here —
-    /// this isolates the new x-side gate from the already-tested y one.
+    /// A fit-shaped scatter whose x is percent-formatted and whose data reaches both 0.0 and 1.0 —
+    /// the x-threshold rule's two gates. The base fixture's own
+    /// `axis_y.grid.threshold` stays `null` (unset by `axis_json`), so the y rules never fire here
+    /// — this isolates the new x-side gate from the already-tested y one.
     fn x_threshold_payload(mutate: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
         let mut json = make_scatter_payload(false);
         json["rows"] = serde_json::json!([
@@ -6550,7 +6518,7 @@ mod tests {
     /// Both `datum: 0` and `datum: 1` fire at their exact scale positions —
     /// the domain floor and ceiling respectively, since the data touches
     /// both edges exactly. Also pins paint order: beneath the points, same
-    /// as the y rules (`_insert_rule` routes every scatter rule to
+    /// as the y rules (insert rule routes every scatter rule to
     /// `spec.underlays`).
     #[test]
     fn x_threshold_rules_fire_at_zero_and_one_when_the_x_domain_reaches_both() {
@@ -6584,9 +6552,8 @@ mod tests {
         assert!(attr(tags[0], "x1").abs() < 1e-2, "{tags:?}");
     }
 
-    /// `_domain_reaches`: neither datum fires when the x domain (here the
-    /// raw data extent, since nothing authors an x domain) never reaches
-    /// it — independent of the percent-format gate, which stays satisfied
+    /// Neither datum fires when the x domain (here the raw data extent, since nothing authors an x
+    /// domain) never reaches it — independent of the percent-format gate, which stays satisfied
     /// throughout.
     #[test]
     fn x_threshold_does_not_fire_when_the_domain_never_reaches_the_datum() {
@@ -6605,11 +6572,10 @@ mod tests {
 
     /// `effective_measure_domain`'s branch 3: an authored
     /// `scale.continuous.zero: true` pins the domain floor even when the
-    /// data never reaches it — production draws the x=0 rule for
+    /// data never reaches it — the engine draws the x=0 rule for
     /// `x: [100, 150, 200]` with `zero: true` authored
-    /// (`test_scatter_x_far_from_zero_skips_x_rule`'s own fixture in
-    /// `dbt-charts/tests/core/render/chart/test_quantitative_x_baseline.py`,
-    /// but WITH `zero: true` added — confirmed live against `_spec`).
+    /// (the retired Python test `test_scatter_x_far_from_zero_skips_x_rule`'s
+    /// own fixture, but WITH `zero: true` added — confirmed live against `_spec`).
     /// `x_scale_untouched` never reads `zero`, so this payload stays on
     /// the fit arm.
     #[test]
@@ -6712,11 +6678,9 @@ mod tests {
         assert!(x_rule_tags(&svg).is_empty(), "{svg}");
     }
 
-    /// Regression (`charts/extensibility_0::bubble_scatter`): a baseline rule
-    /// nulls the `size` it would inherit (`full_rule_at`,
-    /// `emitters/_cartesian.py:1410-1412`), so a size-channel scatter draws the
-    /// y rule and the x rule exactly as one without a size channel does, both
-    /// beneath the points.
+    /// Regression (`charts/extensibility_0::bubble_scatter`): a baseline rule nulls the `size` it
+    /// would inherit, so a size-channel scatter draws the y rule and the x rule exactly as one
+    /// without a size channel does, both beneath the points.
     #[test]
     fn baseline_rules_draw_on_a_size_channel_scatter() {
         let mut json = make_scatter_payload_with_size(true);
@@ -6747,10 +6711,9 @@ mod tests {
 
     // ── A resolved format's affix on the tooltip and the axes ────────────
 
-    /// Oracle: production's scatter tooltip (`axis_y.labels.format: usd`,
-    /// `{spec: integer, prefix: "US$"}`, x quantitative) reads
-    /// `v: US$140; s: 18`: the y row wears the slot, the x row keeps its digits
-    /// alone (`_scatter_roles`, `structured_tooltip.py:567-580`).
+    /// Oracle: the recorded scatter tooltip (`axis_y.labels.format: usd`, `{spec: integer, prefix:
+    /// "US$"}`, x quantitative) reads `v: US$140; s: 18`: the y row wears the slot, the x row keeps
+    /// its digits alone.
     #[test]
     fn a_tooltip_row_paints_its_affix_on_y_and_not_on_a_quantitative_x() {
         let mut p = make_scatter_payload(true);
@@ -6770,9 +6733,7 @@ mod tests {
         assert!(svg.contains("aria-label=\"⁤SMB; Pipeline: US$140; Spend: 18 k\""), "{svg}");
     }
 
-    /// Oracle: production's wide scatter card (`NativeTooltipAffixFeature`,
-    /// `native_tooltip.py:213`, `y: [v, w]` under `{spec: integer, prefix:
-    /// "US$"}`) reads `s: 18; v, w: US$140; Series: v`.
+    /// Oracle: the recorded wide scatter card reads `s: 18; v, w: US$140; Series: v`.
     #[test]
     fn a_wide_scatter_value_row_paints_its_affix() {
         let mut p = make_wide_dot_band_payload();
@@ -6886,9 +6847,8 @@ mod tests {
         p
     }
 
-    /// `_stamp_series_keys` (`converters/chart.py:467-488`) stamps every
-    /// `.role-legend-label` group with its untruncated series key when a
-    /// tooltip names a `ROLE_SERIES` row and none ranks it with a `ROLE_ORDER`.
+    /// stamp series keys stamps every `.role-legend-label` group with its untruncated series key
+    /// when a tooltip names a `ROLE_SERIES` row and none ranks it with a `ROLE_ORDER`.
     #[test]
     fn a_dot_plot_legend_stamps_each_entry_with_its_series_key() {
         let svg = render_json(tooltip_dot_plot_payload());
@@ -6903,9 +6863,9 @@ mod tests {
         }
     }
 
-    /// Vega ellipsizes a label past `labelLimit`, but production stamps the
-    /// scenegraph's pre-truncation text (`converters/chart.py:457-461`): two
-    /// long series sharing a drawn prefix must still carry distinct join keys.
+    /// Vega ellipsizes a label past `labelLimit`, but the engine stamps the scenegraph's
+    /// pre-truncation text: two long series sharing a drawn prefix must still carry distinct join
+    /// keys.
     #[test]
     fn a_truncated_legend_label_is_stamped_with_its_full_series_key() {
         let long_a = "Quarterly enterprise segment with a very long account tier name A";
@@ -6997,9 +6957,8 @@ mod tests {
         }
     }
 
-    /// An authored `legend.values` (`apply_legend_entry_order`,
-    /// `emitters/scatter.py:416-420`) picks and orders the entries drawn; each
-    /// keeps the swatch its place in the sorted domain gave it.
+    /// An authored `legend.values` picks and orders the entries drawn; each keeps the swatch its
+    /// place in the sorted domain gave it.
     #[test]
     fn authored_legend_values_reorder_the_plain_color_legend_keeping_each_swatch() {
         let mut p = make_scatter_payload(true);
@@ -7211,7 +7170,7 @@ mod tests {
         assert_eq!(label_x(None), label_x(Some("other")));
     }
 
-    /// Production fails to compile a facet whose layer owns a value scale: a pinned
+    /// The engine fails to compile a facet whose layer owns a value scale: a pinned
     /// layer, and a categorical y's layer (`child_layer_0_y`) alike.
     #[test]
     fn a_facet_whose_layer_owns_a_value_scale_is_refused() {

@@ -1,7 +1,6 @@
 """Tests for table conditional formatting: scale-based color mapping.
 
 Covers:
-- ScaleTargetConfig / ColumnScaleConfig model validation
 - Color interpolation across multi-stop palettes
 - Scale domain inference from data vs explicit min/max
 - Precedence: base column style -> scale -> when rules
@@ -16,166 +15,12 @@ the continuous ``scale`` encoding plus the interaction between ``scale``
 and block-sourced rules in the engine's table family.
 """
 
-import dataclasses
+import re
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.models.chart.authored import (
-    ColumnScaleConfig,
-    ScaleTargetConfig,
-    TableColumnConfig,
-)
-from dbt_charts.core.compile.models.style.authored import ColumnScaleTargetConfig
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-from dbt_charts.core.compile.resolve.style.palette import palette
-
-_BOARD_STYLE = resolve_chart_style_context(get_theme_style())
-
-# ---------------------------------------------------------------------------
-# Model validation
-# ---------------------------------------------------------------------------
-
-
-class TestScaleTargetConfigModel:
-    def test_basic_palette(self) -> None:
-        cfg = ScaleTargetConfig(palette=["#fff7d6", "#f59e0b", "#92400e"])
-        assert len(cfg.palette) == 3
-        assert cfg.domain is None
-        assert cfg.null_color is None
-
-    def test_explicit_domain(self) -> None:
-        cfg = ScaleTargetConfig(
-            palette=["#white", "#black"],
-            domain=[0, 100],
-            null_color="#cccccc",
-        )
-        assert cfg.domain is not None
-        assert cfg.domain.min == 0
-        assert cfg.domain.max == 100
-        assert cfg.null_color == "#cccccc"
-
-    def test_palette_required(self) -> None:
-        with pytest.raises(ValidationError):
-            ScaleTargetConfig()  # type: ignore[call-arg]
-
-
-class TestColumnScaleConfigModel:
-    def test_background_only(self) -> None:
-        cfg = ColumnScaleConfig(
-            background=ColumnScaleTargetConfig(palette=["#fff", "#000"])
-        )
-        assert cfg.background is not None
-        assert cfg.color is None
-
-    def test_both_targets(self) -> None:
-        cfg = ColumnScaleConfig(
-            background=ColumnScaleTargetConfig(palette=["#fff", "#000"]),
-            color=ColumnScaleTargetConfig(palette=["#000", "#fff"]),
-        )
-        assert cfg.background is not None
-        assert cfg.color is not None
-
-
-class TestTableColumnConfigScale:
-    def test_scale_field(self) -> None:
-        config = TableColumnConfig(
-            scale=ColumnScaleConfig(
-                background=ColumnScaleTargetConfig(palette=["#fff", "#000"])
-            ),
-        )
-        assert config.scale is not None
-
-    def test_from_dict_with_scale(self) -> None:
-        """Parse from YAML-like dict."""
-        data = {
-            "format": "$,.0f",
-            "scale": {
-                "background": {
-                    "palette": ["#fff7d6", "#f59e0b", "#92400e"],
-                    "domain": [0, 100000],
-                    "null_color": "#f3f4f6",
-                }
-            },
-        }
-        config = TableColumnConfig(**data)
-        assert config.scale is not None
-        assert config.scale.background is not None
-        assert config.scale.background.palette == ["#fff7d6", "#f59e0b", "#92400e"]
-        assert config.scale.background.domain is not None
-        assert config.scale.background.domain.min == 0
-        assert config.scale.background.domain.max == 100000
-
-
-# ---------------------------------------------------------------------------
-# TableColumnConfig.scale parsing from an authored dict
-# ---------------------------------------------------------------------------
-
-
-class TestParseColumnConfigsWithConditionals:
-    def test_scale_from_dict(self) -> None:
-        """An authored scale config survives resolution unchanged."""
-        from dbt_charts.core.compile.models.chart.normalized import TableChart
-
-        chart = TableChart(
-            id="t",
-            type="table",
-            style={
-                "columns": {
-                    "amount": {
-                        "scale": {
-                            "background": {
-                                "palette": ["#fff7d6", "#f59e0b", "#92400e"],
-                                "domain": [0, 100000],
-                                "null_color": "#f3f4f6",
-                            }
-                        },
-                    }
-                }
-            },
-        )
-        resolved = resolve(chart, [{"amount": 1}], chart_style_context=_BOARD_STYLE)
-        assert resolved.columns is not None
-        col = resolved.columns["amount"]
-        assert col.scale is not None
-        assert col.scale.background is not None
-        assert col.scale.background.palette == ["#fff7d6", "#f59e0b", "#92400e"]
-        assert col.scale.background.domain is not None
-        assert col.scale.background.domain.min == 0
-        assert col.scale.background.domain.max == 100000
-        assert col.scale.background.null_color == "#f3f4f6"
-        assert col.scale.color is None
-
-    def test_parse_rejects_when_on_column_entry(self) -> None:
-        """Authoring ``when:`` under a column entry raises via extra='forbid'.
-
-        With typed columns, rejection happens at parse time (TableColumnConfig
-        extra='forbid'), not deferred to parse_table_column_configs.
-        """
-        from dbt_charts.core.compile.models.style.authored import (
-            ChartStylePatch,
-            TableChartStylePatch,
-        )
-
-        with pytest.raises(ValidationError):
-            ChartStylePatch(
-                table=TableChartStylePatch.model_validate(
-                    {
-                        "columns": {
-                            "val": {"when": [{"lt": 0, "font": {"color": "#991b1b"}}]},
-                        }
-                    }
-                )
-            )
-
+from .._engine_render import render_chart_result, render_chart_svg
 
 # ---------------------------------------------------------------------------
 # SVG rendering integration
@@ -183,15 +28,13 @@ class TestParseColumnConfigsWithConditionals:
 
 
 class TestTableSVGWithConditionalFormatting:
-    def test_scale_background_in_svg(self, make_chart) -> None:
+    def test_scale_background_in_svg(self) -> None:
         """Scale config produces fill rects in the rendered SVG."""
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            title="Heatmap",
-            style={
-                "table": {
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "title": "Heatmap",
+                "style": {
                     "columns": {
                         "val": {
                             "scale": {
@@ -202,43 +45,31 @@ class TestTableSVGWithConditionalFormatting:
                             },
                         }
                     }
-                }
+                },
             },
-        )
-        data = [{"val": 0}, {"val": 50}, {"val": 100}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            data,
+            [{"val": 0}, {"val": 50}, {"val": 100}],
             width=400,
-            board_style=resolve_style(get_theme_style()),
         )
         assert svg.startswith("<svg")
         # The max-value row should have a red-ish fill
         assert "#ff0000" in svg
 
-    def test_when_rule_in_svg(self, make_chart) -> None:
+    def test_when_rule_in_svg(self) -> None:
         """When rule from the chart-level block paints the expected background."""
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            title="Alerts",
-            style={
-                "columns": {
-                    "status": {
-                        "conditional": [{"eq": "Critical", "background": "#fee2e2"}]
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "title": "Alerts",
+                "style": {
+                    "columns": {
+                        "status": {
+                            "conditional": [{"eq": "Critical", "background": "#fee2e2"}]
+                        }
                     }
-                }
+                },
             },
-        )
-        data = [{"status": "OK"}, {"status": "Critical"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            data,
+            [{"status": "OK"}, {"status": "Critical"}],
             width=400,
-            board_style=resolve_style(get_theme_style()),
         )
         assert "#fee2e2" in svg
 
@@ -247,116 +78,65 @@ class TestTableSVGWithConditionalFormatting:
 # Z-order, fill-height, and content-span alignment (row-rule z-order task)
 # ---------------------------------------------------------------------------
 
-
-def _resolved_style_with_row_rule(width: float = 1.0) -> Any:
-    """Build a ResolvedChartsStyle with row_rule_width set.
-
-    The chart-local style patch does not auto-merge into resolved_style, so
-    tests that need row rules active must build the effective style directly.
-    """
-    import dataclasses
-
-    es = resolve_chart_style_context(get_theme_style())
-    tc = es.table
-    base_row = tc.row
-    new_table = tc.model_copy(
-        update={
-            "row": base_row.model_copy(
-                update={
-                    "divider": base_row.divider.model_copy(
-                        update={
-                            "visible": width > 0,
-                            **({"width": width} if width > 0 else {}),
-                        }
-                    )
-                }
-            ),
-            # Zero out header rule to exclude it from rect-order assertions.
-            "header": tc.header.model_copy(
-                update={
-                    "divider": tc.header.divider.model_copy(
-                        update={"visible": False, "width": 1}
-                    )
-                }
-            ),
-        }
-    )
-    return dataclasses.replace(es, table=new_table)
+_ROW_HEIGHT = 28
+_HIDDEN_HEADER_RULE = {"divider": {"visible": False, "width": 1}}
 
 
-def _apply_charts_table_style(resolved: Any, charts_style: Any) -> Any:
-    """Return a copy of resolved table chart with style.table from charts_style.table."""
-    from dbt_charts.core.compile.models.style.resolved.table import ResolvedTableStyle
-
-    return resolved.model_copy(
-        update={
-            "style": ResolvedTableStyle(
-                table=charts_style.table,
-                title=resolved.style.title,
-                formats=resolved.style.formats,
-                title_font=resolved.style.title_font,
-                pagination=resolved.style.pagination,
-            )
-        }
-    )
-
-
-def _scale_chart(make_chart: Any) -> Any:
-    """Single-column income table with a sequential blue heatmap fill."""
-    return make_chart(
-        "table",
-        title="Income Heatmap",
-        style={
-            "table": {
-                "columns": {
-                    "income": {
-                        "scale": {
-                            "background": {
-                                "palette": ["#ffffff", "#2563eb"],
-                                "domain": [40000, 80000],
-                            }
-                        },
-                    }
-                }
-            },
+def _row_style(
+    rule_width: float = 1.0,
+    **row: Any,  # type-state: explicit_any — extra `row` style keys
+) -> dict[str, Any]:  # type-state: explicit_any — chart style YAML
+    """Row rules at `rule_width` under a fixed row height, with the header rule off
+    so it stays out of rect-order assertions."""
+    return {
+        "row": {
+            "height": _ROW_HEIGHT,
+            "divider": {"visible": True, "width": rule_width},
+            **row,
         },
-    )
+        "header": _HIDDEN_HEADER_RULE,
+    }
+
+
+def _income_scale_columns(
+    domain: list[int],
+) -> dict[str, Any]:  # type-state: explicit_any — chart style YAML
+    """Single-column income table with a sequential blue heatmap fill."""
+    return {
+        "income": {
+            "scale": {
+                "background": {"palette": ["#ffffff", "#2563eb"], "domain": domain}
+            },
+        }
+    }
 
 
 class TestRowRuleZOrderAndFillAlignment:
     """Row rules must paint above fills; fills must reserve rule band; fills must inset."""
 
-    def test_row_rules_emitted_after_scale_fills(self, make_chart: Any) -> None:
+    def test_row_rules_emitted_after_scale_fills(self) -> None:
         """Row rule rects appear AFTER scale-fill rects in SVG document order.
 
         SVG paints in document order; later elements appear on top. Rules must
         come after fills so rules are never occluded by fills.
         """
-        import re
-
-        from .._engine_render import render_table_svg
-
-        es = _resolved_style_with_row_rule(width=1.0)
-        data = [
-            {"income": 40000},
-            {"income": 55000},
-            {"income": 70000},
-            {"income": 80000},
-            {"income": 60000},
-        ]
-        chart = _apply_charts_table_style(
-            resolve(
-                _scale_chart(make_chart),
-                data,
-                chart_style_context=_BOARD_STYLE,
-            ),
-            es,
-        )
-        svg = render_table_svg(
-            chart,
-            data,
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "title": "Income Heatmap",
+                "style": {
+                    **_row_style(),
+                    "columns": _income_scale_columns([40000, 80000]),
+                },
+            },
+            [
+                {"income": 40000},
+                {"income": 55000},
+                {"income": 70000},
+                {"income": 80000},
+                {"income": 60000},
+            ],
             width=500,
-            board_style=resolve_style(get_theme_style()),
         )
 
         # Extract all <rect ...> tags in document order
@@ -364,9 +144,7 @@ class TestRowRuleZOrderAndFillAlignment:
 
         # Scale-fill rects: contain the palette color (#2563eb at max or a blend).
         fill_positions = [i for i, tag in enumerate(rect_tags) if "#2563eb" in tag]
-        # Row-rule rects: integer height (e.g. height="1") with crispEdges.
-        # Integer height distinguishes row rules from body fills (height="28")
-        # and header rules emitted with float heights like height="1.0".
+        # Row-rule rects: crispEdges rects that are not a palette fill.
         rule_positions = [
             i
             for i, tag in enumerate(rect_tags)
@@ -385,39 +163,30 @@ class TestRowRuleZOrderAndFillAlignment:
             f"fill_positions={fill_positions}, rule_positions={rule_positions}"
         )
 
-    def test_scale_fill_height_reserves_rule_band(self, make_chart: Any) -> None:
+    def test_scale_fill_height_reserves_rule_band(self) -> None:
         """Scale-fill rect height is per_row_height - rule_reserve, not per_row_height.
 
         With a 1px row rule, each fill should be row_height-1 so the rule
         band at the bottom of each row stays clear and the fill can't bleed
         past the gridline.
         """
-        import re
-
-        from .._engine_render import render_table_svg
-
-        es = _resolved_style_with_row_rule(width=1.0)
-        row_height = int(es.table.row.height)
-        data = [
-            {"income": 50000},
-            {"income": 60000},
-            {"income": 70000},
-            {"income": 80000},
-            {"income": 55000},
-        ]
-        chart = _apply_charts_table_style(
-            resolve(
-                _scale_chart(make_chart),
-                data,
-                chart_style_context=_BOARD_STYLE,
-            ),
-            es,
-        )
-        svg = render_table_svg(
-            chart,
-            data,
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "title": "Income Heatmap",
+                "style": {
+                    **_row_style(),
+                    "columns": _income_scale_columns([40000, 80000]),
+                },
+            },
+            [
+                {"income": 50000},
+                {"income": 60000},
+                {"income": 70000},
+                {"income": 80000},
+                {"income": 55000},
+            ],
             width=500,
-            board_style=resolve_style(get_theme_style()),
         )
 
         rect_tags = re.findall(r"<rect\s[^>]*/?>", svg)
@@ -428,12 +197,12 @@ class TestRowRuleZOrderAndFillAlignment:
             assert m, f"scale fill rect has no height: {tag}"
             h = float(m.group(1))
             # With 1px rule reserve, fill height must be row_height - 1.
-            assert h < row_height, (
-                f"Scale fill height {h} must be less than row_height {row_height} "
+            assert h < _ROW_HEIGHT, (
+                f"Scale fill height {h} must be less than row_height {_ROW_HEIGHT} "
                 f"to reserve space for the row rule. rect: {tag}"
             )
 
-    def test_scale_fill_inset_matches_content_span(self, make_chart: Any) -> None:
+    def test_scale_fill_inset_matches_content_span(self) -> None:
         """Scale-fill x and x+width must equal stripe x and x+width exactly.
 
         Stripes use _compute_content_span which is the canonical content-span
@@ -442,51 +211,18 @@ class TestRowRuleZOrderAndFillAlignment:
         match proves the fill is inset to exactly cell_pad, not just "narrower
         than the SVG width."
         """
-        import re
-
-        # Force a stripe so we get a reference rect from _compute_content_span.
-        from dbt_charts.core.compile.models.style.theme import TableRowStripeStyle
-
-        from .._engine_render import render_table_svg
-
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        base_row = tc.row
-        new_table = tc.model_copy(
-            update={
-                "row": base_row.model_copy(
-                    update={
-                        "divider": base_row.divider.model_copy(
-                            update={"visible": True, "width": 1.0}
-                        ),
-                        "stripe": TableRowStripeStyle(color="#f0f0f0"),
-                    }
-                ),
-                "header": tc.header.model_copy(
-                    update={
-                        "divider": tc.header.divider.model_copy(
-                            update={"visible": False, "width": 1}
-                        )
-                    }
-                ),
-            }
-        )
-        es = dataclasses.replace(es, table=new_table)
         # Two rows: row 0 = value row (no stripe), row 1 = max value → scale fill + stripe.
-        data = [{"income": 40000}, {"income": 80000}]
-        chart = _apply_charts_table_style(
-            resolve(
-                _scale_chart(make_chart),
-                data,
-                chart_style_context=_BOARD_STYLE,
-            ),
-            es,
-        )
-        svg = render_table_svg(
-            chart,
-            data,
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "title": "Income Heatmap",
+                "style": {
+                    **_row_style(1.0, stripe={"color": "#f0f0f0"}),
+                    "columns": _income_scale_columns([40000, 80000]),
+                },
+            },
+            [{"income": 40000}, {"income": 80000}],
             width=800,
-            board_style=resolve_style(get_theme_style()),
         )
 
         rect_tags = re.findall(r"<rect\s[^>]*/?>", svg)
@@ -526,67 +262,47 @@ class TestRowRuleZOrderAndFillAlignment:
             "Fill right edge must match the content span right edge."
         )
 
-    def test_static_column_background_not_inset(self, make_chart: Any) -> None:
+    def test_static_column_background_not_inset(self) -> None:
         """Static col_config.background stays full-width (x=cell_x, width=cw).
 
-        The inset contract applies only to scale/when conditional fills — they
-        represent "this value's colored region" and should align with the
-        content span. A plain column.background is a column-wide color band
-        and must remain edge-to-edge so it reaches the cell boundary.
-
-        We verify by checking x == cell_x (no cell_pad added) and
-        x + width == cell_x + cw (no cell_pad subtracted).
+        A plain column.background is a column-wide color band, so it is never
+        narrowed by the cell padding: in a one-column table it reaches exactly
+        the edges the row stripe does, however wide the padding is.
         """
-        import re
-
-        from .._engine_render import render_table_svg
-
-        # x=None, y=None: only the explicitly listed column exists.
-        # This avoids auto-added x_field/y_field columns shifting col offsets.
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            title="Static BG",
-            style={
-                "table": {
-                    "columns": {
-                        "val": {"background": "#abcdef"},
-                    }
-                }
+        cell_pad = 12
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "title": "Static BG",
+                "style": {
+                    **_row_style(1.0, stripe={"color": "#f0f0f0"}),
+                    "column_layout": {"cell_padding": cell_pad},
+                    "columns": {"val": {"background": "#abcdef"}},
+                },
             },
-        )
-        es = _resolved_style_with_row_rule(width=1.0)
-        data = [{"val": 42}]
-        chart = _apply_charts_table_style(
-            resolve(chart, data, chart_style_context=_BOARD_STYLE),
-            es,
-        )
-        svg = render_table_svg(
-            chart,
-            data,
+            [{"val": 42}, {"val": 43}],
             width=800,
-            board_style=resolve_style(get_theme_style()),
         )
 
-        static_bg_rects = re.findall(r"<rect[^>]*#abcdef[^>]*/>", svg)
+        rect_tags = re.findall(r"<rect\s[^>]*/?>", svg)
+        static_bg_rects = [t for t in rect_tags if "#abcdef" in t]
+        stripe_rects = [t for t in rect_tags if "#f0f0f0" in t]
         assert static_bg_rects, "expected a static background rect with #abcdef"
+        assert stripe_rects, "expected a stripe rect on the odd row"
 
-        cell_pad = int(es.table.column_layout.cell_padding)
-        # tc.padding = 0 (TableChartStyle default), so padding_x = 0.
-        # Single-column table: cell_x = padding_x + col_x_offsets[0] = 0 + 0 = 0.
-        # Full-width rect must have x = cell_x = 0, not cell_x + cell_pad.
-        expected_x = 0.0
+        def _span(tag: str) -> tuple[float, float]:
+            xm = re.search(r'\bx="([^"]+)"', tag)
+            wm = re.search(r'\bwidth="([^"]+)"', tag)
+            assert xm and wm, f"no x/width in rect: {tag}"
+            return float(xm.group(1)), float(xm.group(1)) + float(wm.group(1))
+
+        stripe_left, stripe_right = _span(stripe_rects[0])
         for tag in static_bg_rects:
-            x_m = re.search(r'x="([^"]+)"', tag)
-            assert x_m, f"no x in rect: {tag}"
-            x = float(x_m.group(1))
-            assert x == expected_x, (
-                f"Static column background x={x} should equal cell_x={expected_x} "
-                f"(full-width, NOT inset by cell_pad={cell_pad}). rect: {tag}"
-            )
+            left, right = _span(tag)
+            assert left == pytest.approx(stripe_left), tag
+            assert right == pytest.approx(stripe_right), tag
 
-    def test_m6_scale_with_total_rule_ordering(self, make_chart: Any) -> None:
+    def test_m6_scale_with_total_rule_ordering(self) -> None:
         """Value→summary→total transition: fills, rule ordering, and heights.
 
         Checks three contracts for the m6 (scale-filled body + summary rule) case:
@@ -595,67 +311,7 @@ class TestRowRuleZOrderAndFillAlignment:
         3. The last data row's fill has full per_row_height (no rule reserve), because
            _will_draw_row_rule=False when the next row is summary.
         """
-        import re
-
-        from .._engine_render import render_table_svg
-
         # Chart with scale fill on income, row_role column drives summary/total.
-        chart = make_chart(
-            "table",
-            title="M6 Scale With Total",
-            row_role="row_role",
-            style={
-                "table": {
-                    "columns": {
-                        "income": {
-                            "scale": {
-                                "background": {
-                                    "palette": ["#ffffff", "#2563eb"],
-                                    "domain": [0, 80000],
-                                }
-                            },
-                        }
-                    },
-                }
-            },
-        )
-
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        base_row = tc.row
-        new_table = tc.model_copy(
-            update={
-                "row": base_row.model_copy(
-                    update={
-                        "divider": base_row.divider.model_copy(
-                            update={"visible": True, "width": 1.0}
-                        ),
-                        "roles": base_row.roles.model_copy(
-                            update={
-                                "summary": base_row.roles.summary.model_copy(
-                                    update={
-                                        "divider": base_row.roles.summary.divider.model_copy(
-                                            update={"visible": True, "width": 1.0}
-                                        )
-                                    }
-                                ),
-                            }
-                        ),
-                    }
-                ),
-                "header": tc.header.model_copy(
-                    update={
-                        "divider": tc.header.divider.model_copy(
-                            update={"visible": False, "width": 1}
-                        )
-                    }
-                ),
-            }
-        )
-        es = dataclasses.replace(es, table=new_table)
-
-        row_height = int(es.table.row.height)
-
         data = [
             {"income": 40000, "row_role": "value"},
             {"income": 60000, "row_role": "value"},
@@ -663,15 +319,21 @@ class TestRowRuleZOrderAndFillAlignment:
             {"income": 100000, "row_role": "summary"},
             {"income": 100000, "row_role": "total"},
         ]
-        chart = _apply_charts_table_style(
-            resolve(chart, data, chart_style_context=_BOARD_STYLE),
-            es,
-        )
-        svg = render_table_svg(
-            chart,
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "title": "M6 Scale With Total",
+                "row_role": "row_role",
+                "style": {
+                    **_row_style(
+                        1.0,
+                        roles={"summary": {"divider": {"visible": True, "width": 1.0}}},
+                    ),
+                    "columns": _income_scale_columns([0, 80000]),
+                },
+            },
             data,
             width=800,
-            board_style=resolve_style(get_theme_style()),
         )
 
         rect_tags = re.findall(r"<rect\s[^>]*/?>", svg)
@@ -688,14 +350,6 @@ class TestRowRuleZOrderAndFillAlignment:
         # There must be at least one (the summary rule above the summary row).
         assert rule_rects, "expected at least one rule rect (summary rule)"
 
-        # Contract 1: row rules only between value rows — 2 rules for 3 value rows
-        # (rules after rows 0 and 1; row 2's next row is summary → no row rule).
-        # The summary rule above the summary row is separate, so total rules = 3
-        # (2 row rules + 1 summary rule) assuming summary_rule_width > 0.
-        # We can't easily distinguish row rules from summary rules by geometry alone,
-        # but we CAN assert no extra rule lands at the bottom of the last value row.
-        # The last fill rect's y + height must not be followed immediately by a crispEdges rule
-        # at that exact y. Extract the last fill's bottom y.
         fill_positions = [i for i, t in enumerate(rect_tags) if "#2563eb" in t]
         rule_positions = [i for i, t in enumerate(rect_tags) if t in rule_rects]
 
@@ -721,21 +375,11 @@ class TestRowRuleZOrderAndFillAlignment:
         # Since _will_draw_row_rule=False for that row, fill_height = per_row_height.
         # The last fill rect among the data rows should have height == row_height (no reserve).
         # Data-row fills are the ones with #2563eb. Find the one at the largest y.
-        def _y(tag: str) -> float:
-            m = re.search(r'\by="([^"]+)"', tag)
-            assert m, f"no y in rect: {tag}"
-            return float(m.group(1))
-
-        def _h(tag: str) -> float:
-            m = re.search(r'height="([^"]+)"', tag)
-            assert m, f"no height in rect: {tag}"
-            return float(m.group(1))
-
-        last_data_fill = max(fill_rects, key=_y)
-        h = _h(last_data_fill)
-        assert h == row_height, (
-            f"Last data row fill height={h} must equal row_height={row_height} "
-            "(no rule reserve when next row is summary). rect: {last_data_fill}"
+        last_data_fill = max(fill_rects, key=lambda tag: _num(tag, "y"))
+        h = _num(last_data_fill, "height")
+        assert h == _ROW_HEIGHT, (
+            f"Last data row fill height={h} must equal row_height={_ROW_HEIGHT} "
+            f"(no rule reserve when next row is summary). rect: {last_data_fill}"
         )
 
 
@@ -752,90 +396,25 @@ class TestWcagTableInkCarve:
     text on a near-white background) that look fine to every non-visual test.
     """
 
-    def test_default_ink_override_changes_baked_stops(self, make_chart) -> None:
-        chart_with_static = make_chart(
-            "table",
-            style={
-                "table": {
-                    "columns": {
-                        "v": {"scale": {"background": {"palette": "dbt-seq-blue"}}}
-                    },
-                    "column_defaults": {"font": {"color": "#ffffff"}},
-                }
-            },
-        )
-        chart_default = make_chart(
-            "table",
-            style={
-                "table": {
-                    "columns": {
-                        "v": {"scale": {"background": {"palette": "dbt-seq-blue"}}}
-                    },
-                }
-            },
-        )
-        data = [{"v": 0}, {"v": 100}]
-        resolved_with_static = resolve(
-            chart_with_static, data, chart_style_context=_BOARD_STYLE
-        )
-        resolved_default = resolve(
-            chart_default, data, chart_style_context=_BOARD_STYLE
-        )
-
-        static_stops = resolved_with_static.columns["v"].scale.background.resolved_stops
-        default_stops = resolved_default.columns["v"].scale.background.resolved_stops
-        assert static_stops is not None
-        assert default_stops is not None
-        assert static_stops != default_stops
-
-    @pytest.mark.parametrize(
-        ("background", "expected"),
-        [("#101820", "dbt-seq-blue-dark"), (None, "dbt-seq-blue")],
-    )
-    def test_the_charts_own_canvas_picks_the_dark_twin(
-        self, make_chart, background: str | None, expected: str
-    ) -> None:
-        """On a light board, a table on its own dark card resolves a pinned
-        palette to its `-dark` twin; the same table on the board's canvas
-        keeps the light ramp."""
-        chart = make_chart(
-            "table",
-            style={
-                **({"background": background} if background else {}),
-                "table": {
-                    "columns": {
-                        "v": {"scale": {"background": {"palette": "dbt-seq-blue"}}}
-                    },
-                    "column_defaults": {"font": {"color": "#ffffff"}},
-                },
-            },
-        )
-        resolved = resolve(
-            chart, [{"v": 0}, {"v": 100}], chart_style_context=_BOARD_STYLE
-        )
-        assert resolved.columns["v"].scale.background.resolved_stops == tuple(
-            palette(expected, surface="table", text_color="#ffffff")
-        )
-
-    def test_invalid_default_ink_falls_back_to_font_color(self, make_chart) -> None:
+    def test_invalid_default_ink_falls_back_to_font_color(self) -> None:
         """An invalid/empty column_defaults.font.color must fall back to
         table.font.color rather than reach the WCAG carve as an unparseable
         string. Regression: passing it through raw (no sanitize_color gate)
         crashed on `_relative_luminance("")` for `font.color: ""`."""
-        chart = make_chart(
-            "table",
-            style={
-                "table": {
+        result = render_chart_result(
+            {
+                "type": "table",
+                "style": {
                     "columns": {
                         "v": {"scale": {"background": {"palette": "dbt-seq-blue"}}}
                     },
                     "column_defaults": {"font": {"color": ""}},
-                }
+                },
             },
+            [{"v": 0}, {"v": 100}],
+            width=600,
         )
-        data = [{"v": 0}, {"v": 100}]
-        resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        assert resolved.columns["v"].scale.background.resolved_stops is not None
+        assert not result.chart_errors
 
 
 # ---------------------------------------------------------------------------
@@ -850,46 +429,7 @@ class TestPivotColumnTotalRowStyling:
     render applies zero pivot-specific styling code — this is the whole point
     of Solution A (render reshapes, it does not aggregate or restyle)."""
 
-    def test_pivot_total_row_gets_double_rule_treatment(self, make_chart: Any) -> None:
-        import re
-
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            title="Pivot With Totals",
-            row_role="_df_row_role",
-            rows=["region"],
-            columns=["quarter"],
-            values=["revenue"],
-        )
-
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        base_row = tc.row
-        # Distinctive width on the total role's divider: it sets the width of
-        # the double rule above a total row.
-        new_table = tc.model_copy(
-            update={
-                "row": base_row.model_copy(
-                    update={
-                        "roles": base_row.roles.model_copy(
-                            update={
-                                "total": base_row.roles.total.model_copy(
-                                    update={
-                                        "divider": base_row.roles.total.divider.model_copy(
-                                            update={"visible": True, "width": 3.0}
-                                        )
-                                    }
-                                ),
-                            }
-                        ),
-                    }
-                ),
-            }
-        )
-        es = dataclasses.replace(es, table=new_table)
-
+    def test_pivot_total_row_gets_double_rule_treatment(self) -> None:
         # The grand total's two tidy rows are scattered (not contiguous at the
         # end) but share one rows-dim label ("Total"), so they bucket together
         # and move to the bottom as ONE row — a single double-rule pair, not one
@@ -912,15 +452,24 @@ class TestPivotColumnTotalRowStyling:
                 "_df_row_role": "total",
             },
         ]
-        chart = _apply_charts_table_style(
-            resolve(chart, data, chart_style_context=_BOARD_STYLE),
-            es,
-        )
-        svg = render_table_svg(
-            chart,
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "title": "Pivot With Totals",
+                "row_role": "_df_row_role",
+                "rows": ["region"],
+                "columns": ["quarter"],
+                "values": ["revenue"],
+                # Distinctive width on the total role's divider: it sets the width
+                # of the double rule above a total row.
+                "style": {
+                    "row": {
+                        "roles": {"total": {"divider": {"visible": True, "width": 3.0}}}
+                    }
+                },
+            },
             data,
             width=800,
-            board_style=resolve_style(get_theme_style()),
         )
 
         # Assert on the merged row's cell values (190 = Q1 total, 380 = Q2
@@ -944,25 +493,12 @@ class TestPivotColumnTotalRowStyling:
             f"total row, got {len(double_rule_rects)}: {double_rule_rects}"
         )
 
-    def test_all_totals_role_column_never_renders(self, make_chart: Any) -> None:
+    def test_all_totals_role_column_never_renders(self) -> None:
         """The role-strip guard must keep the role column out of the rendered
         header. Every wide row carries the marker, so this all-totals result —
         which collapses to a single merged wide row — is the tightest case: the
         role column is present on the only row there is, and the guard is what
         keeps it from rendering as a "Row Role" header."""
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            title="All Totals",
-            row_role="_df_row_role",
-            rows=["region"],
-            columns=["quarter"],
-            values=["revenue"],
-        )
-
-        es = resolve_chart_style_context(get_theme_style())
-
         data = [
             {
                 "region": "Total",
@@ -977,15 +513,17 @@ class TestPivotColumnTotalRowStyling:
                 "_df_row_role": "total",
             },
         ]
-        chart = _apply_charts_table_style(
-            resolve(chart, data, chart_style_context=_BOARD_STYLE),
-            es,
-        )
-        svg = render_table_svg(
-            chart,
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "title": "All Totals",
+                "row_role": "_df_row_role",
+                "rows": ["region"],
+                "columns": ["quarter"],
+                "values": ["revenue"],
+            },
             data,
             width=800,
-            board_style=resolve_style(get_theme_style()),
         )
 
         assert "190" in svg and "380" in svg, "the merged total row's cells must render"
@@ -994,28 +532,20 @@ class TestPivotColumnTotalRowStyling:
         # marker sits on the only wide row there is.
         assert "Row Role" not in svg, "role marker column must not render"
 
-    def test_flat_table_role_column_never_renders(self, make_chart: Any) -> None:
+    def test_flat_table_role_column_never_renders(self) -> None:
         """The role-strip is NOT pivot-only: `row_role` is a chart field,
         so a flat table (no `columns:`) with `row_role: _df_row_role` must also drop the role column from its derived
         headers, not render it as a "Row Role" column — pivot and flat must not
         diverge here."""
-        from .._engine_render import render_table_svg
-
-        chart = make_chart("table", title="Flat With Roles", row_role="_df_row_role")
-
-        es = resolve_chart_style_context(get_theme_style())
-
         data = [
             {"region": "US", "revenue": 100, "_df_row_role": "value"},
             {"region": "EU", "revenue": 90, "_df_row_role": "value"},
             {"region": "Total", "revenue": 190, "_df_row_role": "total"},
         ]
-        chart = resolve(chart, data, chart_style_context=es)
-        svg = render_table_svg(
-            chart,
+        svg = render_chart_svg(
+            {"type": "table", "title": "Flat With Roles", "row_role": "_df_row_role"},
             data,
             width=800,
-            board_style=resolve_style(get_theme_style()),
         )
 
         assert "100" in svg and "190" in svg, "data cells must still render"

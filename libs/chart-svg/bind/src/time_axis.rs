@@ -17,7 +17,7 @@ pub use d3rs::calendar::{clock_fields, date_text_day};
 /// A date cell's calendar date on the board's wall clock, `(year, month, day)`: a timestamp carrying `Z` or an
 /// offset is an instant, read in the board zone (`crate::time_zone`); a bare date or a naive timestamp is already
 /// a wall-clock reading. Accepts `"YYYY-MM-DD"`, `"YYYY-MM"` (day 1), `"YYYY"` (January 1) and a datetime
-/// `"YYYY-MM-DD[T ]…"` (production's `_ISO_DATETIME_RE` in time_unit_detect.py). `None` for any other shape, a
+/// `"YYYY-MM-DD[T ]…"`. `None` for any other shape, a
 /// day the month does not have, and an instant whose clock does not parse or that lies outside the years the
 /// zone converts.
 pub fn parse_iso_date(s: &str) -> Option<(i32, u8, u8)> {
@@ -53,7 +53,7 @@ impl Unreadable {
                     ("x_field", serde_json::json!(x_field)),
                 ],
             ),
-            // Production's draw raises on the instant, which is that chart's error card.
+            // The engine's draw raises on the instant, which is that chart's error card.
             Self::OutsideYears(_) => Diagnostic::from(format!(
                 "{family}: a timestamp whose UTC instant falls outside years 0001 to 9999 on a time x axis is not supported"
             ))
@@ -738,8 +738,8 @@ mod tests {
 
     #[test]
     fn parse_datetime_takes_date_part() {
-        // Production's _ISO_DATETIME_RE accepts "YYYY-MM-DD" followed by "T"
-        // or " " (time_unit_detect.py); grain detection uses the date part.
+        // The ISO datetime pattern accepts "YYYY-MM-DD" followed by "T"
+        // or " "; grain detection uses the date part.
         assert_eq!(parse_iso_date("2025-01-06 00:00:00"), Some((2025, 1, 6)));
         assert_eq!(parse_iso_date("2025-01-06T12:30:00"), Some((2025, 1, 6)));
     }

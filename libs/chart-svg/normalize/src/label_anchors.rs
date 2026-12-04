@@ -1,4 +1,4 @@
-//! `validate/label_anchors.py`: `labels.visible` anchors (`first`, `last`, `min`, `max`) pick marks
+//! `labels.visible` anchors (`first`, `last`, `min`, `max`) pick marks
 //! from each series, so a scatter chart and its layers (no ordered series) and a bar layer (no
 //! anchor path) refuse them; a line, area or scatter layer over a line, area or bar chart takes them.
 

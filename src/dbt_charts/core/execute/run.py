@@ -41,34 +41,6 @@ from dbt_charts.core.column_types import (
     TruncatedReason,
     declared_literal_cells,
 )
-from dbt_charts.core.compile.format import missing_format_columns
-from dbt_charts.core.compile.models.board.normalized import VariableValues
-from dbt_charts.core.compile.models.primitives import Regional
-from dbt_charts.core.compile.models.query.normalized import (
-    AnyQuery,
-    SchemaQuery,
-    SqlQuery,
-    ValuesQuery,
-)
-from dbt_charts.core.compile.models.source import (
-    AttributedSourceConfig,
-    CsvSourceConfig,
-    DbtTargetSourceConfig,
-    JsonSourceConfig,
-    ParquetSourceConfig,
-    ResolvedSourceConfig,
-    is_file_source,
-)
-from dbt_charts.core.compile.sql_guard import sqlglot_dialect
-from dbt_charts.core.compile.template.daterange import (
-    BoardClock,
-    board_clock,
-    board_clock_in_scope,
-)
-from dbt_charts.core.compile.template.variables import (
-    option_member_type,
-    option_value_column,
-)
 from dbt_charts.core.diagnostics.base import DbtChartsError, Operation
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BINDER_UNKNOWN_RELATION,
@@ -117,6 +89,7 @@ from dbt_charts.core.execute.plan_reader import (
     board_clock as planned_clock,
     compose_fields,
     expanded_sql,
+    identifier_options,
     local_name,
     plan_variables,
     reachable,
@@ -153,6 +126,34 @@ from dbt_charts.core.execute.sql_translate import (
     dialect_differs,
     dialect_unsupported,
     translate_sql,
+)
+from dbt_charts.core.models.primitives import Regional
+from dbt_charts.core.query.column_match import missing_format_columns
+from dbt_charts.core.query.normalized import (
+    AnyQuery,
+    SchemaQuery,
+    SqlQuery,
+    ValuesQuery,
+)
+from dbt_charts.core.query.sql_guard import sqlglot_dialect
+from dbt_charts.core.sources.models import (
+    AttributedSourceConfig,
+    CsvSourceConfig,
+    DbtTargetSourceConfig,
+    JsonSourceConfig,
+    ParquetSourceConfig,
+    ResolvedSourceConfig,
+    is_file_source,
+)
+from dbt_charts.core.template.daterange import (
+    BoardClock,
+    board_clock,
+    board_clock_in_scope,
+)
+from dbt_charts.core.template.variables import (
+    VariableValues,
+    option_member_type,
+    option_value_column,
 )
 from dbt_charts.core.text.time_zones import UTC as UTC_ZONE, TimeZoneName
 
@@ -379,7 +380,7 @@ def execute_miss(ctx: ExecContext, ledger: Ledger, miss: Miss) -> Outcome:
 
     # An options query's failure propagates: run() records it uncached, as
     # that query's failure, not this one's.
-    member_types = _option_member_types(ctx, ledger, planned)
+    member_types, probed = _option_probes(ctx, ledger, planned)
     try:
         query_plan = typed_plan(ctx.plan, member_types)
     except DbtChartsError as e:
@@ -395,7 +396,7 @@ def execute_miss(ctx: ExecContext, ledger: Ledger, miss: Miss) -> Outcome:
     if planned.upstreams:
         assert entry["type"] == "sql"
         composed, reason = _execute_cache_ref_query(
-            ctx, ledger, entry, planned.upstreams, query_name, query_plan
+            ctx, ledger, entry, planned.upstreams, query_name, query_plan, probed
         )
         for upstream in planned.upstreams:
             if (cut := ledger.truncations.get(upstream)) is not None:
@@ -441,6 +442,7 @@ def execute_miss(ctx: ExecContext, ledger: Ledger, miss: Miss) -> Outcome:
                     query_name,
                     source_config=source_config,
                     row_limit=ctx.row_limit,
+                    probed=probed,
                 ),
             )
             return Rows(limited, None, truncation=truncation)
@@ -457,6 +459,7 @@ def execute_miss(ctx: ExecContext, ledger: Ledger, miss: Miss) -> Outcome:
             query_name,
             source_config=source_config,
             row_limit=ctx.row_limit,
+            probed=probed,
         )
     except Exception as e:  # noqa: BLE001 — an adapter may raise anything
         return failed(e)
@@ -478,14 +481,14 @@ def execute_miss(ctx: ExecContext, ledger: Ledger, miss: Miss) -> Outcome:
     )
 
 
-def _option_member_types(
+def _option_probes(
     ctx: ExecContext, ledger: Ledger, planned: QueryRun
-) -> dict[str, str]:
-    """The member type each untyped choice variable *planned* binds takes from
-    its options column, as its type probe declares it; a text column types nothing."""
-    if not planned.option_types:
-        return {}
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """What each untyped choice variable *planned* binds reads off its type probe, as the
+    probe declares it: the member type its options column types the value as (a text column
+    types nothing), and the column's text values, the names ``identifier()`` may write."""
     member_types: dict[str, str] = {}
+    texts: dict[str, list[str]] = {}
     for variable, options in planned.option_types.items():
         result = _probe_rows(ledger, options)
         column = option_value_column(
@@ -497,7 +500,10 @@ def _option_member_types(
         member_type = option_member_type(result.schema[column].kind)
         if member_type is not None:
             member_types[variable] = member_type
-    return member_types
+        texts[variable] = [
+            cell for row in result.rows if isinstance(cell := row[column], str)
+        ]
+    return member_types, texts
 
 
 def run_and_settle(
@@ -659,6 +665,7 @@ def _execute_cache_ref_query(
     upstreams: Mapping[str, QueryRun],
     query_name: str,
     query_plan: QueryPlan,
+    probed: Mapping[str, Sequence[str]],
 ) -> tuple[ResultRows, TruncatedReason | None]:
     """Execute a ``{{ queries.X.cache }}`` composing query in an isolated engine.
 
@@ -681,6 +688,7 @@ def _execute_cache_ref_query(
         upstreams: The run of each referenced X.
         query_name: Name of the composing query (for error messages).
         query_plan: The plan whose variable values it binds.
+        probed: The text values of each variable's options query, for ``identifier()``.
 
     Returns:
         The isolated composition engine's rows with their declared schema, cut
@@ -713,10 +721,10 @@ def _execute_cache_ref_query(
     # the query namespace; we then swap each sentinel for the bare upstream
     # name so it resolves against the registered rows (matching the inline
     # `(sql) AS name` shape).
-    from dbt_charts.core.compile.template.parameterized import (
+    from dbt_charts.core.execute.cache_composition import compose_over_named_rows
+    from dbt_charts.core.template.parameterized import (
         render_parameterized_with_queries,
     )
-    from dbt_charts.core.execute.cache_composition import compose_over_named_rows
 
     # An unset `dialect:` is SQL written for the engine that runs it.
     read = "duckdb" if entry["dialect"] is None else entry["dialect"]
@@ -726,6 +734,7 @@ def _execute_cache_ref_query(
         queries=reachable(ctx.plan, query_name),
         dialect=INLINE_PLACEHOLDERS,
         warehouse=get_dialect(read),
+        identifier_options=identifier_options(ctx.plan, probed),
     )
     try:
         translated = translate_sql(rendered.sql, read, "duckdb")
@@ -965,6 +974,7 @@ def run_route(
                             queries=queries,
                             time_zone=time_zone,
                             variables=variables,
+                            identifier_options={},
                             params=params,
                             source_config=source_config,
                             render_dialect=get_dialect("duckdb"),
@@ -1208,6 +1218,7 @@ def run_planned(
     rewrite: Callable[[str], str] | None = None,
     lenient_variables: bool = False,
     row_limit: RowFetchLimit | None = None,
+    probed: Mapping[str, Sequence[str]],
 ) -> QueryResult:
     """Run the query *name* of *plan*, observed, down the route its source decides.
 
@@ -1217,7 +1228,9 @@ def run_planned(
     composed SQL right before it is sent, on either SQL route (a ``DESCRIBE``
     or ``EXPLAIN`` wrap); the params stay aligned. *source_config* is the
     resolved source (``resolve_planned_source``). Runs under the caller's board
-    clock.
+    clock. *probed* holds the text values of each variable's options query that the
+    caller ran, empty when it ran none: the names ``identifier()`` may write beside the
+    plan's static ones.
 
     Raises:
         KeyError: The plan holds no query *name*.
@@ -1254,7 +1267,12 @@ def run_planned(
             )
         limit = resolve_effective_row_limit(None) if row_limit is None else row_limit
         fields = compose_fields(
-            plan, name, entry, strict=not lenient_variables, limit=limit
+            plan,
+            name,
+            entry,
+            strict=not lenient_variables,
+            limit=limit,
+            probed=probed,
         )
         if is_file_source(source_config):
             return run_file_source(

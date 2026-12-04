@@ -154,7 +154,7 @@ pub(crate) struct HorizontalFacetOpts<'a> {
     /// Where the category domain comes from: every panel's rows when the
     /// category scale is shared, this panel's own when it is narrowed.
     pub(crate) cat_rows: &'a [serde_json::Map<String, Value>],
-    /// `emitters/bar.py::_is_color_1to1_with_x`, folded over the panels.
+    /// Color 1:1 with x, folded over the panels.
     pub(crate) color_one_to_one: bool,
     /// The rows the value axis' domain reads: every panel's under a shared
     /// scale, this panel's own under an independent one.
@@ -238,7 +238,7 @@ pub(super) fn render_horizontal_panel(
     let color_field = r.color.as_deref();
     // Once-per-chart domains/series-order/palette — see `build_chart_domains`.
     // Horizontal: legend/scale domain display order IS the stack order
-    // (production's `apply_legend_entry_order(encoding["color"], order)` —
+    // (the legend entry order —
     // no reversal, see `bind::stack::sorted_by_series_order`).
     let state = build_chart_domains(
         facet.map_or(r.whole_rows.as_deref().unwrap_or(rows), |f| f.chart_rows),
@@ -286,7 +286,7 @@ pub(super) fn render_horizontal_panel(
     // below) since the legend's own `data-dbt-series` stamp gate needs it.
     // See the module doc above `tooltip_header_text` for the full law. The
     // category axis is a band axis regardless of content, but the tooltip
-    // header still reads the x as production does: formatted by the grain its
+    // header still reads the x as the engine does: formatted by the grain its
     // dates detect.
     let tooltip_labels = !r.style.tooltip_format.spec.is_empty();
     // A wide fold names its series by the measure's display label.
@@ -312,10 +312,8 @@ pub(super) fn render_horizontal_panel(
     // the series rank reads back.
     let order_domain =
         order_domain.or_else(|| (is_grouped && !r.wide_measures.is_empty()).then(|| color_domain.clone()));
-    // `_stamp_series_keys` (converters/chart.py:367-385): a promoted series
-    // row with NO `ROLE_ORDER` rank baked alongside it. Stacked always
-    // ranks (`order_domain` is `Some`), so this reduces to "grouped, no
-    // board category-color scale".
+    // A promoted series row with NO `ROLE_ORDER` rank baked alongside it. Stacked always ranks
+    // (`order_domain` is `Some`), so this reduces to "grouped, no board category-color scale".
     let stamp_legend_series = tooltip_labels && is_grouped && order_domain.is_none();
 
     // ── Canvas height derivation ───────────────────────────────────────────
@@ -333,16 +331,15 @@ pub(super) fn render_horizontal_panel(
     let n_categories = ::bind::rows::count_horizontal_bar_categories(r.whole_rows.as_deref().unwrap_or(rows), cat_field);
 
     // ── Layout geometry ────────────────────────────────────────────────────
-    // r.legend.visible is already the final decision: production folds
-    // endpoint-label-vs-legend suppression into it at resolve
-    // (compile/resolve/chart/_axes.py:723-731, _kwargs.py:122-124) — an
+    // r.legend.visible is already the final decision: the engine folds
+    // endpoint-label-vs-legend suppression into it at resolve — an
     // author who overrides the suppression (`style.legend.visible: true` on
     // a stacked bar) gets `legend.visible == true` from the payload, and
     // re-deriving the suppression here would silently override that choice.
     // A layer forces the legend on even off a colorless single-series base
     // (`force_legend_visible`); a stacked bar's per_series columns name every
     // series by their own headers, so the legend they would repeat is
-    // suppressed (`apply_chart_support_table_post_pass`'s `_suppress_series_legend`)
+    // suppressed (`apply_chart_support_table_post_pass`'s suppress series legend)
     // — see `build_legend_state`'s own doc comment.
     let has_per_series = support_table.is_some_and(|c| c.entries.iter().any(|e| e.per_series.is_some()));
     // A linked legend lists its variable's options in their order, not the stack's.
@@ -415,7 +412,7 @@ pub(super) fn render_horizontal_panel(
         &r.legend,
     );
 
-    // Endpoint-label top rail: production's `endpoint_rail_layout` fires
+    // Endpoint-label top rail: the endpoint rail layout fires
     // "top_rail" for every horizontal-orientation stacked bar with a series
     // color, unconditionally — it never falls back to a side pane the way
     // line/area do, and `r.legend.visible` above already reflects the
@@ -560,7 +557,7 @@ pub(super) fn render_horizontal_panel(
         };
         ax_x.labels.cased(&text)
     };
-    // An authored expr drops the flip gutter production measured in
+    // An authored expr drops the flip gutter the engine measured in
     // Python, so Vega's own (shaped) text measure sizes the labels.
     let cat_text_w = |text: &str| {
         if h_labels_expr.is_some() {
@@ -602,9 +599,8 @@ pub(super) fn render_horizontal_panel(
             RangedBars::new(start_field, &r.field_labels, starts, &data_map, date_axis.is_some())
         })
         .transpose()?;
-    // Scatter layers over a ranged bar share its rows, so bar and dots all
-    // carry the one combined block (`_span_values`); a layer with its own
-    // query leaves the bar its own span label and the dots none.
+    // Scatter layers over a ranged bar share its rows, so bar and dots all carry the one combined
+    // block; a layer with its own query leaves the bar its own span label and the dots none.
     let block_layers: Vec<(&OverlayLayer, &LayerClaim)> = layers.iter().zip(&claims).map(|((layer, _), claim)| (*layer, claim)).collect();
     let shares_rows = |query: Option<&str>| query.is_none() || query == r.query_name.as_deref();
     let span_block = match &ranged {
@@ -665,23 +661,20 @@ pub(super) fn render_horizontal_panel(
         &tier_depth,
         center_stack.as_ref(),
     );
-    // Value-label ink for the fit closure — production's `autosize: fit`
+    // Value-label ink for the fit closure — the engine's `autosize: fit`
     // unions every mark's bounds, including the value-label TEXT marks, so
-    // a positive bar's label (production's `dx: 4, align: left` at the
+    // a positive bar's label (the engine's `dx: 4, align: left` at the
     // value's own scale position) can be the rightmost ink on the whole
     // arm whenever the last visible tick sits short of a headroom-driven
     // domainMax. Grouped/stacked shapes never reach here (`mark_labels`
     // draws single-series labels only).
     let zero_text = zero_label(&r, rows, &Continuous::linear([linear_domain_min, linear_domain_max], [0.0, w]))?;
-    // Axis titles: category (VL y, chart.x) on the left, measure (VL x,
-    // chart.y) on the bottom — see common.rs's axis_title_band for the
-    // measured constant. Horizontal-bar channel flip: category title uses
-    // ax_x (chart.x's own axis style), matching production's
-    // resolve_xy_titles(measure_field, cat_field, ..., ay, ax, ...) call in
-    // emitters/bar.py, which threads chart.style.axis_x to the category
-    // (VL-y) title and chart.style.axis_y to the measure (VL-x) title.
-    // The end of a bar that rounds is the one away from the zero line: the right for a rising
-    // value on a normal axis, the left on a reversed one.
+    // Axis titles: category (VL y, chart.x) on the left, measure (VL x, chart.y) on the bottom —
+    // see common.rs's axis_title_band for the measured constant. Horizontal-bar channel flip:
+    // category title uses ax_x (chart.x's own axis style), so chart.style.axis_x styles the
+    // category (VL-y) title and chart.style.axis_y the measure (VL-x) title. The end of a bar that
+    // rounds is the one away from the zero line: the right for a rising value on a normal axis, the
+    // left on a reversed one.
     let far_end = |value: f64| Rounded::by_sign(if reversed { -value } else { value });
     let cat_title_text = axis_title_text(cat_field, r.x_label.as_deref(), &r.field_labels)?;
     // A folded val has no single measure field to title from — fall back to
@@ -689,12 +682,12 @@ pub(super) fn render_horizontal_panel(
     // `y_label` always would override either fallback.
     let val_title_text = crate::common::measure_title(val_field, r.y_label.as_deref(), &r.wide_measures, &r.field_labels)?;
     // Grouped-bar outer band padding does NOT apply to a stacked (color +
-    // stack != "none") band — production's `_resolve_overlap_fraction` early-
+    // stack != "none") band — the overlap-fraction resolution early-
     // returns for any stack != "none", leaving the band at the plain
     // single-series padding (0/0). Stacked bars therefore reuse
     // `(0.0, 0.0)`, the same constants the single-series branch already uses.
-    // A color 1:1 with the category is not grouped either: production's
-    // `_is_color_1to1_with_x` suppresses the offset channel, so the band
+    // A color 1:1 with the category is not grouped either: the engine's
+    // is color 1to1 with x suppresses the offset channel, so the band
     // stays plain and each category's one bar takes its own color.
     let one_to_one = is_grouped
         && !is_stacked
@@ -751,7 +744,7 @@ pub(super) fn render_horizontal_panel(
     };
     let shown_cats: Vec<String> = base_cat_domain.iter().map(|c| shown_cat(c)).collect::<Result<_, _>>()?;
     let cat_labels_hidden = ax_x.labels.visible == Some(false);
-    // A label aligned to the axis's own side is the flip model; production maps
+    // A label aligned to the axis's own side is the flip model; the engine maps
     // every other align, and an absent one, to the default.
     let own_side = if cat_on_right { "right" } else { "left" };
     let cat_flip = ax_x.labels.align_kept(own_side) == Some(own_side);
@@ -819,27 +812,20 @@ pub(super) fn render_horizontal_panel(
     let val_pad = if val_labels_hidden { 0.0 } else { ax_y.labels.padding.unwrap_or(6.0) };
     let val_family = ax_y.labels.font.family.as_deref().unwrap_or("sans-serif");
 
-    // ── Plot-rect negotiation ──────────────────────────────────────────────
-    // Vega's own fit-margin algebra (vega_fit) on the resolved inputs — the
-    // same negotiation vl-convert performs on the compiled spec, so margins
-    // land on the identical ceil'd pixels. The endpoint-rail concat is the
-    // `TopRail` pane layout on that same arm.
-    // Assumed on the fit path (present in the payload, not read): no
-    // authored category labels.expr (production drops the flip gutter for
-    // one — see `cat_gutter`).
-    // Production bakes the measured flip-aligned label gutter straight into
-    // VL `labelPadding` — max label width (capped at the 180px label
-    // limit) plus breathing room, the labels left-aligned at it — only
-    // when `labels.align` is the axis's own side (`emitters/bar.py`:
-    // `cat_align == cat_orient`). Otherwise the labels take Vega-Lite's
-    // default, right-aligned at −labelPadding with their ink extending
-    // left by the measured width (probe: margins 23 and 69 at padding 6
-    // against the flip model's 21). The category axis also carries the
-    // themed `axis.offset` (ticks.offset). Category ticks are not modeled
-    // on this arm in either case (Vega shifts both label models out by
-    // tickSize when they draw; no swept theme draws them).
-    // Every stack segment's and grouped bar's span: what each bar is drawn
-    // from and each value label anchors to.
+    // ── Plot-rect negotiation ────────────────────────────────────────────── Vega's own fit-margin
+    // algebra (vega_fit) on the resolved inputs — the same negotiation vl-convert performs on the
+    // compiled spec, so margins land on the identical ceil'd pixels. The endpoint-rail concat is
+    // the `TopRail` pane layout on that same arm. Assumed on the fit path (present in the payload,
+    // not read): no authored category labels.expr (the engine drops the flip gutter for one — see
+    // `cat_gutter`). The engine bakes the measured flip-aligned label gutter straight into VL
+    // `labelPadding` — max label width (capped at the 180px label limit) plus breathing room, the
+    // labels left-aligned at it — only when `labels.align` is the axis's own side. Otherwise the
+    // labels take Vega-Lite's default, right-aligned at −labelPadding with their ink extending left
+    // by the measured width (probe: margins 23 and 69 at padding 6 against the flip model's 21).
+    // The category axis also carries the themed `axis.offset` (ticks.offset). Category ticks are
+    // not modeled on this arm in either case (Vega shifts both label models out by tickSize when
+    // they draw; no swept theme draws them). Every stack segment's and grouped bar's span: what
+    // each bar is drawn from and each value label anchors to.
     let category_totals_all =
         if is_stacked { category_totals(rows, cat_field, val_field) } else { HashMap::new() };
     let painted_grouped = (is_grouped && !is_stacked).then(|| {
@@ -1129,17 +1115,16 @@ pub(super) fn render_horizontal_panel(
 
 
     // Vega's parity overlap on the value labels (`labelSeparation` is the
-    // theme's min_gap; production forwards none when unset, Vega's 0). The
+    // theme's min_gap; the engine forwards none when unset, Vega's 0). The
     // fit closure records the visible mask on every pass; the legacy arms
     // draw every label.
     let val_separation = ax_y.labels.min_gap.unwrap_or(0.0);
     let val_visible: RefCell<Option<Vec<bool>>> = RefCell::new(None);
-    // Production compiles one title BLOCK for both orientations
-    // (`resolve/chart/bar.py` sets `subtitle_present` with no orientation
-    // branch) and runs it through `apply_title_overflow_to_spec` against the
-    // padded card — this arm's vconcat top rail included, since production
-    // stamps the width on the concat ROOT and defers only the hconcat pane
-    // basis (`vega_lite.py`'s `if "hconcat" not in vl`).
+    // One title BLOCK serves both orientations (the bar resolve sets
+    // `subtitle_present` with no orientation branch) and runs it through
+    // `apply_title_overflow_to_spec` against the padded card — this arm's vconcat top rail
+    // included, since the engine stamps the width on the concat ROOT and defers only the hconcat
+    // pane basis.
     let title = FrameTitle::new(
         r.title.as_deref(),
         r.subtitle.as_deref(),
@@ -1250,10 +1235,7 @@ pub(super) fn render_horizontal_panel(
                 (h, (sub_step - h) / 2.0)
             }
             Some(f) => {
-                let b = (1.0 + f).max(0.05);
-                let h = band_thickness(b * sub_step, r.style.mark.size, r.style.mark.max_size);
-                let centered = f > 0.0 || r.style.mark.size.is_some() || r.style.mark.max_size.is_some();
-                (h, if centered { (sub_step - h) / 2.0 } else { (1.0 - b) / 2.0 * outer_bw })
+                ::layout::plot::bar_labels::grouped_column(sub_step, (1.0 + f).max(0.05), (r.style.mark.size, r.style.mark.max_size))
             }
         };
         // Patterned bars on the chart's own ground close the gaps between them and share one ink edge.
@@ -1582,8 +1564,8 @@ pub(super) fn render_horizontal_panel(
             }
         }
         if m.plot_w <= 0.0 && top_rail.is_some() {
-            // `_correct_concat_overshoot`: the rail concat's pane gives up the
-            // width its ink overshoots the target by; none left is a bug signal.
+            // The rail concat's pane gives up the width its ink overshoots the target by; none left
+            // is a bug signal.
             let mut probe = vega_fit::Bounds::new(0.0, 0.0, w, h);
             ink(&tick_values, &val_label_ws, w, h, &mut probe);
             let overshoot = pad_l + pad_r + (-probe.x1).ceil().max(0.0) + (probe.x2 - w).ceil().max(0.0);
@@ -1948,21 +1930,16 @@ pub(super) fn render_horizontal_panel(
     } else if is_grouped {
         let outer_bw = band.bandwidth();
         // 1:1 color: one full-band bar per category (`one_to_one`) at the
-        // theme's band_width. Otherwise the sub-band mark takes production's
-        // overlap fraction: `height: {band: 1 + f}` (a gap or touching),
-        // which Vega-Lite offsets by `(1 − band)/2` of the CATEGORY scale's
-        // bandwidth — not the sub-step's — or, for a positive overlap, a
-        // `(1 + f) × bandwidth('yOffset')` size centered on the sub-band.
+        // theme's band_width. Otherwise the sub-band mark takes the
+        // overlap fraction, `(1 + f) × bandwidth('yOffset')` thick (a gap,
+        // touching or an overlap), centered on its sub-band.
         let sub_step = support_table::sub_band_step(outer_bw, layout_domain.len(), one_to_one);
         let (mark_h, sub_pad) = if one_to_one {
             let h = band_thickness((sub_step * mark_band_width).min(sub_step), r.style.mark.size, r.style.mark.max_size);
             (h, (sub_step - h) / 2.0)
         } else {
             let f = grouped_overlap_fraction(r.style.overlap.as_ref(), leader)?;
-            let b = (1.0 + f).max(0.05);
-            let h = band_thickness(b * sub_step, r.style.mark.size, r.style.mark.max_size);
-            let centered = f > 0.0 || r.style.mark.size.is_some() || r.style.mark.max_size.is_some();
-            (h, if centered { (sub_step - h) / 2.0 } else { (1.0 - b) / 2.0 * outer_bw })
+            ::layout::plot::bar_labels::grouped_column(sub_step, (1.0 + f).max(0.05), (r.style.mark.size, r.style.mark.max_size))
         };
         // Patterned bars on the chart's own ground close the gaps between them and share one ink edge.
         let (mark_h, sub_step) = if !one_to_one && mark_h < sub_step && r.patterns.is_active() {
@@ -2329,7 +2306,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: position, fonts },
         }
     }
 
-    // Zero line, painted OVER the bars: production compiles it as its own
+    // Zero line, painted OVER the bars: the engine compiles it as its own
     // layer AFTER the bar layer (`layer[0] = {mark: bar}`, `layer[1] =
     // {mark: rule, x.datum: 0}`), so Vega's rule covers the bars' white
     // stroke instead of sitting under it. Same gates as the margin ink

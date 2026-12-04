@@ -1659,40 +1659,6 @@ rows:
         assert result.board_error is not None
         assert "WARN-SCHEMA-MIGRATED" in {w.code for w in result.warnings}
 
-    @pytest.mark.parametrize("ignored", [False, True])
-    def test_compile_failure_partitions_warnings(
-        self,
-        ignored: bool,
-        tmp_path: Path,
-        local_project: Callable[..., FilesystemProject],
-    ) -> None:
-        from dbt_charts.core.execute.env import build_exec_env
-
-        board_yaml = (
-            "theme: solid\n"
-            "charts:\n"
-            "  c:\n"
-            "    query: nope\n"
-            "    type: kpi\n"
-            "    value: v\n"
-            "rows:\n"
-            "  - c\n"
-        )
-        project = local_project(tmp_path)
-        result = render_dashboard(
-            board=InMemoryBoard(board_yaml, path=project.path("charts/_t.yml")),
-            env=build_exec_env(project, read_only=False),
-            project=project,
-            result_cache=None,
-            ignore_codes={"WARN-SCHEMA-MIGRATED"} if ignored else None,
-        )
-
-        assert result.status == "failed"
-        active = {w.code for w in result.warnings}
-        suppressed = {w.code for w in result.suppressed_warnings}
-        assert ("WARN-SCHEMA-MIGRATED" in active) is not ignored
-        assert ("WARN-SCHEMA-MIGRATED" in suppressed) is ignored
-
     def test_missing_required_variables_preserves_label_in_structured_error(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
@@ -1739,6 +1705,40 @@ rows:
         assert len(missing_list) == 1
         assert missing_list[0]["key"] == "region"
         assert missing_list[0]["label"] == "Region Selector"
+
+    @pytest.mark.parametrize("ignored", [False, True])
+    def test_compile_failure_partitions_warnings(
+        self,
+        ignored: bool,
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+    ) -> None:
+        from dbt_charts.core.execute.env import build_exec_env
+
+        board_yaml = (
+            "theme: solid\n"
+            "charts:\n"
+            "  c:\n"
+            "    query: nope\n"
+            "    type: kpi\n"
+            "    value: v\n"
+            "rows:\n"
+            "  - c\n"
+        )
+        project = local_project(tmp_path)
+        result = render_dashboard(
+            board=InMemoryBoard(board_yaml, path=project.path("charts/_t.yml")),
+            env=build_exec_env(project, read_only=False),
+            project=project,
+            result_cache=None,
+            ignore_codes={"WARN-SCHEMA-MIGRATED"} if ignored else None,
+        )
+
+        assert result.status == "failed"
+        active = {w.code for w in result.warnings}
+        suppressed = {w.code for w in result.suppressed_warnings}
+        assert ("WARN-SCHEMA-MIGRATED" in active) is not ignored
+        assert ("WARN-SCHEMA-MIGRATED" in suppressed) is ignored
 
 
 class TestDashboardErrorsAreDiagnostics:

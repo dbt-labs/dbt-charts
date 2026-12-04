@@ -1,0 +1,3 @@
+kind: Features
+body: Bar charts take a `group` field beside `color` for grouped-and-stacked bars, drawing one stacked bar per group value side by side at each x value. When every color value belongs to one group, the legend lists the colors in sections under each group's name.
+time: 2026-12-01T20:00:00.000000-08:00

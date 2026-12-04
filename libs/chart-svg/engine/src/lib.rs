@@ -9,26 +9,32 @@
 //! `render_board(&Board, &ChartStyles, &RunResult, &FontBook, &mut impl EngineFacts)` returns a `Rendered`
 //! (`svg` and `report`): bind, `layout::board::assemble::lay_out`, the board's frame composed on
 //! nodes (`compose`), and one `print`. The board's language and time locale are open for all of it
-//! (`scope`); `compose` prints each markdown rule once per `<svg>`. Nothing in production calls it.
+//! (`scope`); `compose` prints each markdown rule once per `<svg>`.
 //!
 //! The engine draws only what it models, and anything else is refused by name rather than
 //! approximated: failed charts, KPI cards, callout cards, plain tables of text columns and
 //! pies and donuts, the hybrid and full-table modes beside or under their table included (`slot`). `Slots` and layout's `Facts` are keyed by placement
 //! `ItemId`, and each chart is drawn at every placement in the style of the body that places it.
-//! A failed chart reports its error at each placement, as production does.
+//! A failed chart reports its error at each placement.
 
 mod anchors;
+pub mod compile_context;
 mod compose;
 mod custom_card;
 pub mod documents;
 pub mod drawn;
 pub mod drawn_words;
+pub mod finish;
 pub mod placed;
 pub mod embed;
 mod facts;
 pub mod host;
 pub mod plan;
+pub mod style_facts;
+pub mod routing_key;
+pub mod run_input;
 pub mod theme_chrome;
+pub mod wire_render;
 mod plot;
 mod scope;
 mod slot;
@@ -72,9 +78,8 @@ pub struct Rendered {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     /// Each failed placement's error, the execute error or the one bind found in the data (a chart
-    /// placed twice fails, and is reported, at both, as production reports it), then the layout's
-    /// own findings, then the data warnings bind raised (production adds its restated-key warnings
-    /// last too).
+    /// placed twice fails, and is reported, at both), then the layout's
+    /// own findings, then the data warnings bind raised.
     pub diagnostics: Vec<Diagnostic>,
     /// Every drawn chart's cell, in the frame sizing lays the board out in: its placement in its
     /// board's layout area plus each enclosing nested board's own, with none of the chrome the
@@ -135,8 +140,9 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
         })
         .collect();
     diagnostics.extend(laid.diagnostics.iter().cloned());
-    // A chart that raised production's error at its card's width draws nothing else, and no warning of its own; a render-time
-    // detector that reads only the resolved chart (`WARN-BAR-CENTERED-NO-BASELINE`) still runs, so a centered stack keeps its.
+    // A chart that raised its error at its card's width draws nothing else, and no warning of its
+    // own; a render-time detector that reads only the resolved chart
+    // (`WARN-BAR-CENTERED-NO-BASELINE`) still runs, so a centered stack keeps its.
     let raised: Vec<&str> = drawn.iter().filter(|d| [&codes::ERR_MULTIPLES_ENDPOINT_LABELS, &codes::ERR_ENDPOINT_LABELS_UNORDERABLE_SORT, &codes::ERR_ENDPOINT_LABELS_NEGATIVE_STACK].iter().any(|code| d.code == code.id)).filter_map(|d| d.params.get("chart_id")?.as_str()).collect();
     diagnostics.extend(bound.diagnostics.iter().filter(|d| !d.params.get("chart_id").and_then(serde_json::Value::as_str).is_some_and(|id| raised.contains(&id))).cloned());
     diagnostics.extend(drawn);
@@ -237,8 +243,8 @@ fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Bo
     let pictures = layout::board::prose::Pictures { uris: &run.images, failures: &run.image_failures, templated };
     let laid = layout::board::assemble::lay_out(board, bound.drawn(), &mut slots.facts(facts, book, pictures))?;
     let mut boxes = compose::boxes(board, &laid, &slots, bound.drawn());
-    // Layout raises its geometry warnings into the diagnostic sink as it paints; production reports the painted
-    // render's alone, never what the slot plan or the sizing measured at another width.
+    // Layout raises its geometry warnings into the diagnostic sink as it paints; the report keeps
+    // the painted render's alone, never what the slot plan or the sizing measured at another width.
     let ((painted, sunk), text_lines) = diagnostic::collect_text_lines(|| {
         diagnostic::collect(|| {
             compose::board(board, bound, &slots, &laid, run, pictures, facts, book)
@@ -253,9 +259,9 @@ fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Bo
     Ok((laid, boxes, nodes, drawn, plot_heights, sunk, text_lines))
 }
 
-/// The nested boards a cols row moves down (`_shifts_a_board`), from a layout of the board as bound. Production sizes a chart that
-/// raises as its error card, in both of its sizing passes, so a placement-scoped error cards its chart here as the render's retry
-/// loop does; any other error is the render's too.
+/// The nested boards a cols row moves down, from a layout of the board as bound. A chart that
+/// raises is sized as its error card, in both of its sizing passes, so a placement-scoped error
+/// cards its chart here as the render's retry loop does; any other error is the render's too.
 #[allow(clippy::too_many_arguments)]
 fn shifted_by_layout(board: &Board, styles: &ChartStyles, bound: &mut bind::bound::Board, reads_data: &BTreeMap<ItemId, texts::ReadsData>, templated: &BTreeMap<String, String>, run: &RunResult, book: &FontBook, facts: &impl EngineFacts) -> Result<std::collections::BTreeSet<ItemId>, Diagnostic> {
     fn collect(laid: &layout::board::assemble::LaidBoard, out: &mut std::collections::BTreeSet<ItemId>) {
@@ -283,7 +289,8 @@ fn shifted_by_layout(board: &Board, styles: &ChartStyles, bound: &mut bind::boun
     }
 }
 
-/// The charts the template output budget failed while production sized them: each is that chart's error card, at every placement.
+/// The charts the template output budget failed while they were sized: each is that chart's error
+/// card, at every placement.
 fn fail_charts(board: &Board, styles: &ChartStyles, bound: &mut bind::bound::Board, failures: std::collections::BTreeMap<board_model::ids::ChartId, charges::Failure>) -> Result<(), Diagnostic> {
     for (id, charges::Failure { error, after }) in failures {
         let failure = bind::board::refusal_failure(styles, &id, error)?;
@@ -295,8 +302,9 @@ fn fail_charts(board: &Board, styles: &ChartStyles, bound: &mut bind::bound::Boa
     Ok(())
 }
 
-/// The error tagged with one placement (`slot::scoped`), made that chart's failure at every placement: production
-/// fails a chart by its id, so once it fails anywhere it fails everywhere. An error with no placement is the board's.
+/// The error tagged with one placement (`slot::scoped`), made that chart's failure at every
+/// placement: a chart fails by its id, so once it fails anywhere it fails everywhere. An error with
+/// no placement is the board's.
 fn refuse_chart(board: &Board, styles: &ChartStyles, bound: &mut bind::bound::Board, refusal: Diagnostic) -> Result<(), Diagnostic> {
     let placement = match refusal.params.get("placement") {
         Some(serde_json::Value::String(placement)) => placement.clone(),
@@ -304,7 +312,7 @@ fn refuse_chart(board: &Board, styles: &ChartStyles, bound: &mut bind::bound::Bo
     };
     let drawn = bound.drawn().charts(board);
     let (_, id) = drawn.iter().find(|(at, _)| at.to_string() == placement).ok_or_else(|| diagnostic::diag::err_internal(format!("no chart is placed at {placement}")))?;
-    // The placement only routes the error here; production's error carries none.
+    // The placement only routes the error here; the error itself carries none.
     let mut refusal = refusal;
     if refusal.code != diagnostic::codes::ERR_ENGINE_REFUSED.id {
         refusal.params.remove("placement");

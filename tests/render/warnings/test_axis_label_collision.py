@@ -1,52 +1,53 @@
-"""Tests for the AXIS_LABEL_COLLISION render-warning detector.
+"""WARN-AXIS-LABEL-COLLISION reaches RenderResult.warnings, anchored on the x key.
 
-Policy-only: reads the collision fact the render captured
-(``WarningContext.geometry_warnings``). Capturing that fact from a real
-render is covered by ``tests/core/render/chart/test_axis_label_collision_capture.py``.
+The engine decides the collision where it lays out the x axis, after skipping
+and tilting labels has run out of room; these tests render a board and read the
+finished warning.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.models.chart.normalized import LineChart
-from dbt_charts.core.diagnostics import WARN_AXIS_LABEL_COLLISION
-from dbt_charts.core.render.warnings import (
-    WarningContext,
-    axis_label_collision as detector,
-)
+from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.render import render
 
-from ...core._board_utils import make_test_resolved_chart
+from ..._run import Run
+from ..._scripted_env import ScriptedBackend, scripted_env
+
+_CODE = "WARN-AXIS-LABEL-COLLISION"
+
+_BOARD = """
+queries:
+  q:
+    sql: SELECT * FROM t
+    source: test_source
+charts:
+  c1:
+    query: q
+    type: scatter
+    x: segment
+    y: revenue
+rows:
+  - c1
+width: 600
+"""
 
 
-def _ctx(collisions: dict[str, tuple[str, int]]) -> WarningContext:
-    chart = LineChart(id="c1", type="line", query_name="q", x="week", y="revenue")
-    resolved = make_test_resolved_chart(chart, [])
-    return WarningContext(
-        chart_results={resolved.id: []},
-        geometry_warnings={
-            chart_id: {
-                WARN_AXIS_LABEL_COLLISION.code: [
-                    {"chart_id": chart_id, "field": field, "label_count": count}
-                ]
-            }
-            for chart_id, (field, count) in collisions.items()
-        },
-    )
+def _warnings(n_segments: int) -> list[Diagnostic]:
+    rows = [
+        {"segment": f"Segment {i:02}", "revenue": i * 10} for i in range(n_segments)
+    ]
+    run = Run(_BOARD, env=scripted_env(ScriptedBackend(rows)))
+    return list(render(run.ctx, run.ledger, format="svg").warnings)
 
 
 def test_fires_when_axis_labels_collide() -> None:
-    ctx = _ctx({"c1": ("week", 13)})
-    warnings = detector.detect(ctx)
-    assert len(warnings) == 1
-    w = warnings[0]
-    assert w.code == WARN_AXIS_LABEL_COLLISION.code
-    assert w.chart == "c1"
-    assert w.path == "charts.c1.x"
-    assert w.field == "week"
-    assert "13" in w.message
-    assert "week" in w.message
-    assert w.fix is not None
+    (warning,) = [w for w in _warnings(80) if w.code == _CODE]
+    assert warning.chart == "c1"
+    assert warning.path == "charts.c1.x"
+    assert warning.field == "segment"
+    assert "segment" in warning.message
+    assert warning.fix
 
 
-def test_no_fire_when_no_collision_recorded() -> None:
-    ctx = _ctx({})
-    assert detector.detect(ctx) == []
+def test_no_fire_when_the_labels_fit() -> None:
+    assert _CODE not in {w.code for w in _warnings(3)}

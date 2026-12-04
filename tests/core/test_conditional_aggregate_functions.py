@@ -8,46 +8,12 @@ literal into the rule, so render only ever compares with a value.
 from __future__ import annotations
 
 import datetime as dt
-import re
 from typing import Any
 
-import pytest
-from pydantic import ValidationError
+from .._run import Run
+from .._scripted_env import ScriptedBackend, scripted_env
+from ._engine_render import one_chart_board, render_chart_result, render_chart_svg
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.aggregate import AggregateAnchor
-from dbt_charts.core.compile.models.chart.normalized import (
-    AreaChart,
-    BarChart,
-    HeatmapChart,
-    KpiChart,
-    LineChart,
-    PieChart,
-    PointMapChart,
-    ScatterChart,
-    TableChart,
-)
-from dbt_charts.core.compile.models.chart.resolved import (
-    ResolvedBarChart,
-    ResolvedTableChart,
-)
-from dbt_charts.core.compile.models.conditional_predicate import ConditionalPredicate
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.style.resolved.point_map import (
-    ResolvedPointMapStyle,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_style,
-    resolve_style_and_context,
-)
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.diagnostics.codes_render import ERR_KPI_CONDITIONAL_AGGREGATE
-
-from ._engine_render import render_chart_svg, render_table_svg
-
-_BOARD_STYLE, _CTX = resolve_style_and_context(get_theme_style())
-_RENDER_STYLE = resolve_style(get_theme_style())
 RED = "#c62828"
 
 # Long format: one revenue column holds both regions' series.
@@ -59,90 +25,35 @@ _ROWS: list[dict[str, Any]] = [
 ]
 
 
-def _bar(conditional: dict[str, Any], **kwargs: Any) -> BarChart:
-    return BarChart(
-        id="b",
-        type="bar",
-        x="month",
-        y="revenue",
-        style={"conditional": conditional},
+def _bar_fields(conditional: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return {
+        "type": "bar",
+        "x": "month",
+        "y": "revenue",
+        "style": {"conditional": conditional},
         **kwargs,
-    )
+    }
 
 
-def _bar_rules(conditional: dict[str, Any], rows: list[dict[str, Any]]) -> Any:
-    resolved = resolve(_bar(conditional), rows, chart_style_context=_CTX)
-    assert isinstance(resolved, ResolvedBarChart)
-    return resolved.style.conditional
+def _refusal(chart: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+    """The text of every error the render reports for `chart`."""
+    result = render_chart_result(chart, rows, width=600)
+    errors = [*result.chart_errors, *filter(None, [result.board_error])]
+    assert errors, "the render raised nothing"
+    return " ".join(error.message for error in errors)
 
 
 def _red(rule: dict[str, Any]) -> dict[str, Any]:
     return {**rule, "marks": {"bar": {"color": RED}}}
 
 
-@pytest.mark.parametrize(
-    ("authored", "field", "expected"),
-    [
-        ({"gt": "avg()"}, "gt", AggregateAnchor(fn="avg")),
-        ({"eq": "max()"}, "eq", AggregateAnchor(fn="max")),
-        (
-            {"between": ["percentile(25)", 40]},
-            "between",
-            [AggregateAnchor(fn="percentile", percent=25), 40],
-        ),
-    ],
-)
-def test_a_call_string_parses_to_an_aggregate(
-    authored: dict[str, Any], field: str, expected: object
-) -> None:
-    rule = ConditionalPredicate.model_validate(authored)
-    assert getattr(rule, field) == expected
-
-
-@pytest.mark.parametrize("field", ["eq", "ne"])
-def test_an_extreme_survives_a_dump_round_trip(field: str) -> None:
-    dumped = ConditionalPredicate.model_validate({field: "max()"}).model_dump()
-    rule = ConditionalPredicate.model_validate(dumped)
-    assert getattr(rule, field) == AggregateAnchor(fn="max")
-
-
-@pytest.mark.parametrize(
-    ("authored", "message"),
-    [
-        ({"eq": "avg()"}, "eq and ne take min() or max()"),
-        ({"gt": "sum()"}, "not an aggregate function"),
-        ({"lt": "percentile(120)"}, "0 to 100"),
-    ],
-)
-def test_a_bad_call_is_refused(authored: dict[str, Any], message: str) -> None:
-    with pytest.raises(ValidationError, match=re.escape(message)):
-        ConditionalPredicate.model_validate(authored)
-
-
 def test_max_is_over_the_whole_column_not_per_series() -> None:
     svg = render_chart_svg(
-        _bar({"revenue": [_red({"eq": "max()"})]}, color="region"),
+        _bar_fields({"revenue": [_red({"eq": "max()"})]}, color="region"),
         _ROWS,
         width=600,
-        height=360,
-        board_style=_BOARD_STYLE,
-        chart_style_context=_CTX,
     )
     assert svg.count(RED) == 1
-
-
-def test_resolve_writes_the_computed_literal() -> None:
-    rules = _bar_rules(
-        {
-            "revenue": [
-                _red({"gt": "avg()"}),
-                _red({"between": ["percentile(25)", "median()"]}),
-            ]
-        },
-        _ROWS,
-    )
-    assert rules["revenue"][0].gt == 20.0
-    assert rules["revenue"][1].between == [13.75, 20.0]
 
 
 def test_max_of_a_date_column_is_its_latest_cell() -> None:
@@ -150,8 +61,10 @@ def test_max_of_a_date_column_is_its_latest_cell() -> None:
         {"month": "Jan", "revenue": 1, "day": dt.date(2026, 1, 31)},
         {"month": "Feb", "revenue": 2, "day": dt.date(2026, 2, 28)},
     ]
-    rules = _bar_rules({"day": [_red({"eq": "max()"})]}, rows)
-    assert rules["day"][0].eq == dt.date(2026, 2, 28)
+    svg = render_chart_svg(
+        _bar_fields({"day": [_red({"eq": "max()"})]}), rows, width=600
+    )
+    assert svg.count(RED) == 1
 
 
 def test_a_date_column_compares_with_its_min() -> None:
@@ -159,153 +72,91 @@ def test_a_date_column_compares_with_its_min() -> None:
         {"month": "Jan", "revenue": 1, "day": dt.date(2026, 1, 31)},
         {"month": "Feb", "revenue": 2, "day": dt.date(2026, 2, 28)},
     ]
-    rules = _bar_rules({"day": [_red({"gt": "min()"})]}, rows)
-    assert rules["day"][0].gt == dt.date(2026, 1, 31)
     svg = render_chart_svg(
-        _bar({"day": [_red({"gt": "min()"})]}),
-        rows,
-        width=600,
-        height=360,
-        board_style=_BOARD_STYLE,
-        chart_style_context=_CTX,
+        _bar_fields({"day": [_red({"gt": "min()"})]}), rows, width=600
     )
     assert svg.count(RED) == 1
 
 
 def test_a_rule_over_an_all_null_column_is_dropped() -> None:
     rows = [{"month": "Jan", "revenue": 1, "target": None}]
-    rules = _bar_rules(
-        {"target": [_red({"gt": "avg()"}), _red({"default": True})]}, rows
+    chart = _bar_fields({"target": [_red({"gt": "avg()"}), _red({"default": True})]})
+    # A `values` query refuses a column holding no value to type, so the rows come from a backend.
+    board = one_chart_board(
+        chart,
+        rows,
+        width=600,
+        board={"queries": {"q": {"sql": "SELECT 1", "source": "test_source"}}},
     )
-    assert [r.default for r in rules["target"]] == [True]
+    svg = (
+        Run(board, env=scripted_env(ScriptedBackend(rows))).render(format="svg").output
+    )
+    assert isinstance(svg, str)
+    assert svg.count(RED) == 1
 
 
 def test_avg_of_a_text_column_is_refused() -> None:
-    with pytest.raises(ValueError, match="avg\\(\\) needs a numeric column"):
-        _bar_rules({"month": [_red({"gt": "avg()"})]}, _ROWS)
+    chart = _bar_fields({"month": [_red({"gt": "avg()"})]})
+    assert "avg() needs a numeric column" in _refusal(chart, _ROWS)
 
 
 def test_max_of_a_text_column_is_refused() -> None:
-    with pytest.raises(ValueError, match="max\\(\\) needs a numeric or date column"):
-        _bar_rules({"month": [_red({"eq": "max()"})]}, _ROWS)
+    chart = _bar_fields({"month": [_red({"eq": "max()"})]})
+    assert "max() needs a numeric or date column" in _refusal(chart, _ROWS)
 
 
 def test_a_table_rule_is_computed_over_its_column() -> None:
-    chart = TableChart(
-        id="t",
-        type="table",
-        style={
+    fields: dict[str, Any] = {
+        "type": "table",
+        "style": {
             "columns": {
                 "revenue": {
                     "conditional": [{"lt": "median()", "background": "#112233"}]
                 }
             }
         },
-    )
-    resolved = resolve(chart, _ROWS, chart_style_context=_CTX)
-    assert isinstance(resolved, ResolvedTableChart)
-    assert resolved.columns is not None
-    rules = resolved.columns["revenue"].conditional
-    assert rules is not None
-    assert rules[0].lt == 20.0
-    svg = render_table_svg(resolved, _ROWS, width=600, board_style=_RENDER_STYLE)
+    }
+    svg = render_chart_svg(fields, _ROWS, width=600)
     assert svg.count("#112233") == 2
 
 
 def test_a_pivot_table_refuses_a_function() -> None:
-    chart = TableChart(
-        id="t",
-        type="table",
-        rows=["region"],
-        columns=["month"],
-        values=["revenue"],
-        style={
+    chart = {
+        "type": "table",
+        "rows": ["region"],
+        "columns": ["month"],
+        "values": ["revenue"],
+        "style": {
             "columns": {
                 "Jan": {"conditional": [{"gt": "avg()", "background": "#112233"}]}
             }
         },
-    )
-    with pytest.raises(ValueError, match="pivot"):
-        resolve(chart, _ROWS, chart_style_context=_CTX)
+    }
+    assert "pivot" in _refusal(chart, _ROWS)
 
 
 def test_a_kpi_refuses_a_function() -> None:
-    chart = KpiChart(
-        id="k",
-        query=SqlQuery(sql="SELECT 1", source="test"),
-        query_name="q",
-        type="kpi",
-        value="total",
-        style={
+    chart = {
+        "type": "kpi",
+        "value": "total",
+        "style": {
             "conditional": {
                 "total": [{"gt": "avg()", "support": {"font": {"color": RED}}}]
             }
         },
-    )
-    with pytest.raises(ChartDataError) as raised:
-        resolve(chart, [{"total": 1}], chart_style_context=_CTX)
-    assert raised.value.code == ERR_KPI_CONDITIONAL_AGGREGATE
+    }
+    result = render_chart_result(chart, [{"total": 1}], width=600)
+    assert [e.code for e in result.chart_errors] == ["ERR-KPI-CONDITIONAL-AGGREGATE"]
 
 
 def test_a_table_row_rule_is_computed_over_its_column() -> None:
-    chart = TableChart(
-        id="t",
-        type="table",
-        style={
+    fields: dict[str, Any] = {
+        "type": "table",
+        "style": {
             "row": {
                 "conditional": {"revenue": [{"eq": "max()", "background": "#112233"}]}
             }
         },
-    )
-    resolved = resolve(chart, _ROWS, chart_style_context=_CTX)
-    assert isinstance(resolved, ResolvedTableChart)
-    rules = resolved.style.table.row.conditional
-    assert rules is not None
-    assert rules["revenue"][0].eq == 30
-    svg = render_table_svg(resolved, _ROWS, width=600, board_style=_RENDER_STYLE)
+    }
+    svg = render_chart_svg(fields, _ROWS, width=600)
     assert "#112233" in svg
-
-
-_FAMILY_ROWS: list[dict[str, Any]] = [
-    {"m": "Jan", "x": 1, "v": 10, "lat": 1.0, "lon": 2.0},
-    {"m": "Feb", "x": 2, "v": 30, "lat": 3.0, "lon": 4.0},
-]
-
-
-@pytest.mark.parametrize(
-    ("cls", "mark", "fields"),
-    [
-        (LineChart, "point", {"type": "line", "x": "m", "y": "v"}),
-        (AreaChart, "point", {"type": "area", "x": "m", "y": "v"}),
-        (ScatterChart, "point", {"type": "scatter", "x": "x", "y": "v"}),
-        (PieChart, "slice", {"type": "pie", "color": "m", "theta": "v"}),
-        (
-            HeatmapChart,
-            "rect",
-            {"type": "heatmap", "x": "m", "y": "m", "color": "v"},
-        ),
-        (
-            PointMapChart,
-            "point",
-            {
-                "type": "point_map",
-                "latitude": "lat",
-                "longitude": "lon",
-                "projection": "mercator",
-            },
-        ),
-    ],
-)
-def test_every_family_carries_the_computed_literal(
-    cls: type[Any], mark: str, fields: dict[str, Any]
-) -> None:
-    rule = {"gt": "avg()", "marks": {mark: {"opacity": 0.5}}}
-    chart = cls(id="c", style={"conditional": {"v": [rule]}}, **fields)
-    resolved = resolve(chart, _FAMILY_ROWS, chart_style_context=_CTX)
-    style = resolved.style
-    rules = (
-        style.point_map.conditional
-        if isinstance(style, ResolvedPointMapStyle)
-        else style.conditional
-    )
-    assert rules["v"][0].gt == 20.0

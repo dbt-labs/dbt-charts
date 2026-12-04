@@ -50,7 +50,7 @@ use board_model::board::BoardBodyAuthored;
 use board_model::board::Board;
 use board_model::cache::CacheLayer;
 use board_model::chart::{Chart, ChartAuthored, ChartQuery, LayerQuery};
-use board_model::ids::{ChartId, ChartRef, ItemId, Step};
+use board_model::ids::{ChartId, ItemId, Step};
 use board_model::ids::{QueryId, QueryName};
 use board_model::query::{
     literal_text, Incremental, Query, QueryAuthored, QueryBaseAuthored, SourceName,
@@ -158,6 +158,24 @@ impl HoistError {
         Self::Refused(Box::new(d))
     }
 
+    /// A refused field with the one-edit fix of the value the author wrote.
+    pub(crate) fn hinted(
+        self,
+        board: &yaml::Node,
+        text: &str,
+        files: &dyn crate::files::ProjectFiles,
+    ) -> Self {
+        match self {
+            Self::FieldInvalid(d) => match crate::custom::available(files) {
+                Ok(templates) => Self::FieldInvalid(Box::new(crate::extra_field::special(
+                    *d, board, text, &templates,
+                ))),
+                Err(e) => e.into(),
+            },
+            other => other,
+        }
+    }
+
     /// The registered diagnostics; an error Python raises without a code is `ERR-INTERNAL`.
     pub(crate) fn diagnostics(&self) -> Vec<Diagnostic> {
         match self {
@@ -212,6 +230,25 @@ impl fmt::Display for HoistError {
 
 impl std::error::Error for HoistError {}
 
+/// How the two declarations of one name are named in the refusal: the files when they sit in
+/// different ones (a placed file is read after the root's own names are known, so it is the later
+/// declaration, and the root's file goes by its own path), else the authoring paths.
+fn named_sites(
+    first: (String, Option<String>),
+    second: (String, Option<String>),
+    root: &ProjectPath,
+) -> (String, String) {
+    match (first.1, second.1) {
+        (None, None) => (first.0, second.0),
+        (first_file, Some(second_file)) | (Some(second_file), first_file @ None)
+            if first_file.as_ref() != Some(&second_file) =>
+        {
+            (first_file.unwrap_or_else(|| root.as_str().to_string()), second_file)
+        }
+        _ => (first.0, second.0),
+    }
+}
+
 /// Moves every inline chart of `patch`'s layout, and the charts its nested boards declare, into
 /// `patch.body.charts`. `imports` names the charts a ref brought in from another file, whose
 /// query names are that file's. Returns the public id of every chart of the root's map
@@ -241,6 +278,7 @@ pub fn hoist_charts(
         declared: Vec::new(),
         declared_in: BTreeMap::new(),
         charts: Vec::new(),
+        board_files: imports.board_files.clone(),
         queries: Vec::new(),
         names: declared_names(patch),
         used: BTreeSet::new(),
@@ -283,25 +321,25 @@ pub fn hoist_charts(
         (n, options_slot, query_slot)
     });
     hoist_variable_queries(&mut root_vars, &[], &mut found)?;
-    let mut declared_at: BTreeMap<String, String> = patch
+    let mut declared_at: BTreeMap<String, (String, Option<String>)> = patch
         .body
         .charts
         .keys()
-        .map(|n| (n.clone(), format!("charts.{n}")))
+        .map(|n| (n.clone(), (format!("charts.{n}"), None)))
         .collect();
-    for (name, at, chart) in found.charts {
-        if let Some(first) = declared_at.insert(name.clone(), at.clone()) {
+    for (name, at, file, chart) in found.charts {
+        if let Some((first_at, first_file)) = declared_at.insert(name.clone(), (at.clone(), file.clone())) {
+            let (first, second) = named_sites((first_at, first_file), (at, file), found.file);
             return Err(HoistError::DuplicateChart(Box::new(
-                diag::err_duplicate_chart_name(name.as_str(), first, at),
+                diag::err_duplicate_chart_name(name.as_str(), first, second),
             )));
         }
         patch.body.charts.insert(name, chart);
     }
-    // A layout item names a chart of the board; one spelled as a chart ref is no chart (Python
-    // resolves refs only under `charts:`), and an undeclared plain name is none either.
+    // A layout item names a chart of the board or a board file; any other name is no chart (Python
+    // resolves refs only under `charts:`), and a file that was left as a name has its own refusal.
     if let Some((missing, _, at)) = found.scopes.placed.iter().find(|(n, ..)| {
-        !patch.body.charts.contains_key(n.as_str())
-            && (!is_special(n) || ChartRef::try_from(n.as_str()).is_ok())
+        !patch.body.charts.contains_key(n.as_str()) && !crate::index::is_board_file(n)
     }) {
         return Err(HoistError::UnresolvedReference(Box::new(
             diag::err_unresolved_reference(missing.as_str(), " in layout item")
@@ -312,22 +350,23 @@ pub fn hoist_charts(
         )));
     }
     let query_boards = found.declared_in;
-    let mut first_at: BTreeMap<String, String> = patch
+    let mut first_at: BTreeMap<String, (String, Option<String>)> = patch
         .body
         .queries
         .keys()
-        .map(|name| (name.clone(), format!("queries.{name}")))
+        .map(|name| (name.clone(), (format!("queries.{name}"), None)))
         .collect();
-    for (name, at, query) in found.declared {
+    for (name, at, file, query) in found.declared {
         if patch.body.queries.insert(name.clone(), query).is_some() {
             let first = first_at.get(&name).cloned().unwrap_or_default();
+            let (first, second) = named_sites(first, (at, file), found.file);
             return Err(HoistError::refused(diag::err_duplicate_query_name(
                 name.as_str(),
                 first,
-                at,
+                second,
             )));
         }
-        first_at.insert(name, at);
+        first_at.insert(name, (at, file));
     }
     // Declared charts (the root's and the lifted ones); the inline ones are done.
     for (name, chart) in patch.body.charts.iter_mut() {
@@ -449,6 +488,12 @@ pub fn hoist_charts(
             text_queries: elsewhere.text_queries,
             query_refs: elsewhere.query_refs,
             default_source: root_scope.as_ref().map(|s| s.as_str().to_string()),
+            board_dirs: imports.board_dirs.clone(),
+            chart_dirs: imports
+                .charts
+                .iter()
+                .map(|(name, origin)| (name.clone(), origin.dir().to_string()))
+                .collect(),
             ..BoardIndex::default()
         },
         inline,
@@ -785,11 +830,12 @@ fn resolve_each(
                                     name.as_str(),
                                     known.iter().cloned().collect::<Vec<String>>(),
                                 )
-                                .at_path(diagnostic::ModelPath(vec![
-                                    "charts".to_string(),
-                                    chart_name.to_string(),
-                                    "query".to_string(),
-                                ]))])
+                                .at_path(diagnostic::ModelPath(
+                                    chart_path(chart_name.as_str())
+                                        .into_iter()
+                                        .chain(["query".to_string()])
+                                        .collect(),
+                                ))])
                             };
                             let source = scopes.query_if_sql(chart_name, &name)?;
                             let id = match resolve(
@@ -923,7 +969,7 @@ struct Elsewhere {
     query_refs: BTreeMap<String, String>,
 }
 
-/// Python's `_is_lexically_scoped_query_name`: an imported chart's `query:` that is read in the
+/// An imported chart's `query:` that is read in the
 /// chart's own file is any that is neither SQL text nor a `<file>.queries.<name>` ref.
 fn is_lexical(text: &str) -> bool {
     let text = text.trim();
@@ -986,12 +1032,6 @@ fn sql_query(text: &str) -> Result<<Query as Leaf>::Patch, HoistError> {
     }
 }
 
-/// A layout name that is no chart of the board: a partial (`_x`) or a file (`a.yml`, `dir/b`),
-/// which normalization resolves (Python's `_is_special_reference`).
-fn is_special(name: &str) -> bool {
-    name.starts_with('_') || name.contains(['.', '/'])
-}
-
 /// What the walk gathers: charts to add to the root's map, and the queries hoisted out of them.
 struct Found<'f> {
     /// Every chart name any board declares: Python's one registry, which each board's ids are
@@ -1014,11 +1054,13 @@ struct Found<'f> {
     /// Declared charts' inline queries, stamped once every placement is known.
     pending: Vec<Pending>,
     /// Queries nested boards declare under their own `queries:`, by authored name.
-    declared: Vec<(String, String, <Query as Leaf>::Patch)>,
+    declared: Vec<(String, String, Option<String>, <Query as Leaf>::Patch)>,
     /// The position of the nested board that declared each of `declared`, by query name.
     declared_in: BTreeMap<String, String>,
     /// Each lifted chart with the authoring path of its declaration.
-    charts: Vec<(String, String, <Chart as Leaf>::Patch)>,
+    charts: Vec<(String, String, Option<String>, <Chart as Leaf>::Patch)>,
+    /// The file each placed board was read from, by its position.
+    board_files: BTreeMap<ItemId, ProjectPath>,
     queries: Vec<(String, <Query as Leaf>::Patch)>,
     /// The names of the queries hoisted from a variable's `options.query` text.
     synthetic: BTreeSet<String>,
@@ -1219,6 +1261,19 @@ fn default_rows<'k>(names: impl Iterator<Item = &'k String>) -> Result<LayoutAut
     Ok(LayoutAuthored::Rows(items))
 }
 
+/// Where a chart is authored: under `charts:` by its name, or, for an inline chart (named by its
+/// position, `@grid.items[0].item`), at that position.
+fn chart_path(id: &str) -> Vec<String> {
+    match id.strip_prefix('@') {
+        Some(position) => position
+            .split(['.', '[', ']'])
+            .filter(|step| !step.is_empty())
+            .map(str::to_string)
+            .collect(),
+        None => vec!["charts".to_string(), id.to_string()],
+    }
+}
+
 fn layout<'a>(
     l: &'a mut LayoutAuthored,
     at: &mut Vec<Step<'a>>,
@@ -1332,7 +1387,7 @@ fn item<'a>(
                     .insert(id.as_str().to_string(), found.board.clone());
                 found
                     .charts
-                    .push((id.as_str().to_string(), String::new(), chart.into()));
+                    .push((id.as_str().to_string(), String::new(), None, chart.into()));
             }
         }
         LayoutItemAuthored::Board(nested) => nested_board(&mut nested.body, at, found)?,
@@ -1402,12 +1457,17 @@ fn nested_board<'a>(
             .insert(name.clone(), found.scope.clone());
     }
     let board_at: String = at.iter().map(step_loc).collect::<Vec<_>>().join(".");
+    // The placed file holding this board, the one a duplicate is named by.
+    let file = (0..=at.len())
+        .rev()
+        .find_map(|n| found.board_files.get(&ItemId::at(at.get(..n)?)))
+        .map(|file| file.as_str().to_string());
     found
         .charts
         .extend(std::mem::take(&mut body.charts).into_iter().map(
             |(name, chart)| {
                 let at = format!("{board_at}.charts.{name}");
-                (name, at, chart)
+                (name, at, file.clone(), chart)
             },
         ));
     for (name, mut query) in std::mem::take(&mut body.queries) {
@@ -1417,7 +1477,7 @@ fn nested_board<'a>(
             name.clone(),
             board_model::ids::ItemId::at(at).as_str().to_string(),
         );
-        found.declared.push((name.clone(), format!("{board_at}.queries.{name}"), query));
+        found.declared.push((name.clone(), format!("{board_at}.queries.{name}"), file.clone(), query));
     }
     found.variable_boards.extend(
         body

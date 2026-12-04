@@ -1,6 +1,6 @@
-//! The authoring warnings that read the board file as written (Python's `authoring_warnings.py`):
+//! The authoring warnings that read the board file as written (Python's `authoring_warnings`):
 //! a Title Case label, a heading ending in a period, and a flat `cols:` row of too many unsized
-//! cells; and the one that reads the merged root (`board_warnings.py`): a name board text reads
+//! cells; and the one that reads the merged root (Python's `board_warnings`): a name board text reads
 //! that no variable declares.
 //!
 //! The first three walk the file's own node, so a `meta.yml` or `extends:` layer is never judged
@@ -9,8 +9,10 @@
 
 use crate::board_warnings::{authored, placed, text_of};
 use crate::deps::text_variables;
+use crate::merge_warnings::{MARGIN_BOTTOM, MARGIN_TOP};
 use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
 use board_model::board::BoardBodyAuthored;
+use board_model::chart::ChartAuthored;
 use board_model::ids::ItemId;
 use diagnostic::{diag, py_str_repr, Diagnostic, ModelPath};
 use std::collections::{BTreeMap, BTreeSet};
@@ -253,6 +255,36 @@ fn only_value(node: &Node) -> Option<&Node> {
     }
 }
 
+/// An authored `style.text.heading` margin, whose meaning moved in place, on the board or any board below it.
+fn heading_margins(node: &Node, path: &mut Vec<String>, out: &mut Vec<Diagnostic>) {
+    match &node.kind {
+        Kind::Seq(items) => {
+            for (index, item) in items.iter().enumerate() {
+                path.push(index.to_string());
+                heading_margins(item, path, out);
+                path.pop();
+            }
+        }
+        Kind::Map(entries) => {
+            let in_heading = path.ends_with(&["style".into(), "text".into(), "heading".into()]);
+            for (key, entry) in entries.iter().filter(|(k, _)| !DATA_KEYS.contains(&k.as_str())) {
+                path.push(key.clone());
+                let meaning = match (in_heading, key.as_str()) {
+                    (true, "margin_top") => Some(MARGIN_TOP),
+                    (true, "margin_bottom") => Some(MARGIN_BOTTOM),
+                    _ => None,
+                };
+                out.extend(meaning.map(|m| {
+                    diag::warn_heading_margin_redefined("", key.as_str(), m).at_path(ModelPath(path.clone()))
+                }));
+                heading_margins(&entry.value, path, out);
+                path.pop();
+            }
+        }
+        Kind::Scalar(_) => {}
+    }
+}
+
 /// The Title Case label, trailing-period and flat-`cols:` findings of the board file `root`.
 pub(crate) fn of_file(root: &Node) -> Result<Vec<Diagnostic>, String> {
     let small = [
@@ -270,6 +302,7 @@ pub(crate) fn of_file(root: &Node) -> Result<Vec<Diagnostic>, String> {
     walk.collect_chart_types(root);
     walk.board_like(root, &mut Vec::new());
     walk.casing(root, &mut Vec::new());
+    heading_margins(root, &mut Vec::new(), &mut walk.out);
     Ok(walk.out)
 }
 
@@ -332,6 +365,48 @@ fn line_reading(text: &str, name: &str) -> Option<String> {
         .zip(text.lines())
         .find(|(masked, _)| reads(masked))
         .map(|(_, line)| line.to_string())
+}
+
+/// The fields the board file pins under `style.charts.category_colors`, on the board or any board
+/// below it, in file order.
+fn own_pins(node: &Node, path: &mut Vec<String>, out: &mut Vec<String>) {
+    match &node.kind {
+        Kind::Seq(items) => items.iter().for_each(|item| own_pins(item, path, out)),
+        Kind::Map(entries) => {
+            for (key, entry) in entries.iter().filter(|(k, _)| !DATA_KEYS.contains(&k.as_str())) {
+                if key == "category_colors" && path.ends_with(&["style".into(), "charts".into()]) {
+                    if let Kind::Map(pins) = &entry.value.kind {
+                        out.extend(pins.keys().cloned());
+                    }
+                }
+                path.push(key.clone());
+                own_pins(&entry.value, path, out);
+                path.pop();
+            }
+        }
+        Kind::Scalar(_) => {}
+    }
+}
+
+/// WARN-CATEGORY-COLOR-PIN-ORPHAN for each `category_colors` pin the board file writes whose field no
+/// chart of the tree colors by. A pin inherited from a `meta.yml` is a shared default most boards
+/// never draw, and a custom chart reads pins by any of its columns, so a board with one judges none.
+pub(crate) fn orphan_pins(as_written: &Node, patch: &Patch) -> Vec<Diagnostic> {
+    let charts = || patch.body.charts.values().flatten();
+    if charts().any(|c| matches!(c, ChartAuthored::Custom(_))) {
+        return Vec::new();
+    }
+    let colored: BTreeSet<&str> = charts().filter_map(ChartAuthored::categorical_color_field).collect();
+    let mut pins = Vec::new();
+    own_pins(as_written, &mut Vec::new(), &mut pins);
+    let mut seen = BTreeSet::new();
+    pins.into_iter()
+        .filter(|field| !colored.contains(field.as_str()) && seen.insert(field.clone()))
+        .map(|field| {
+            let at = ModelPath(["style", "charts", "category_colors", field.as_str()].map(str::to_string).to_vec());
+            diag::warn_category_color_pin_orphan(field).at_path(at)
+        })
+        .collect()
 }
 
 /// Each name a board's `title:` or `text:` reads that no variable declares (`declared`) and that

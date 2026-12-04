@@ -1,5 +1,5 @@
 //! The chart: what every family shares, and the tagged family enum
-//! (`core/compile/models/chart/authored/{__init__,_base,_type,_tooltip}.py`).
+//! (the authored chart models).
 //!
 //! A [`Chart`] is one of its families, read by `type:` first (an unknown tag lists the valid
 //! tags and the nearest). The enum is declared with the families whose module exists; a family
@@ -407,30 +407,29 @@ impl ChartAuthored {
     /// its support label, a callout's title and message, any other family's title and subtitle,
     /// and a cartesian layer's label.
     pub fn display_texts(&self) -> Vec<&str> {
+        self.named_display_texts().into_iter().map(|(_, text)| text).collect()
+    }
+
+    /// [`Self::display_texts`], each with the dotted path Python names it by.
+    pub fn named_display_texts(&self) -> Vec<(String, &str)> {
         use model_core::{first_set, Tri};
         fn text(t: Tri<&DisplayText>) -> Option<&str> {
             first_set([t]).map(DisplayText::as_str)
         }
+        fn named<'a>(fields: [(&str, Option<&'a str>); 2]) -> Vec<(String, &'a str)> {
+            fields.into_iter().filter_map(|(field, text)| Some((field.to_string(), text?))).collect()
+        }
         let mut out = match self {
-            Self::Kpi(c) => [
-                text(c.label.as_ref()),
-                first_set([c.support.as_ref()]).and_then(|s| text(s.label.as_ref())),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-            Self::Callout(c) => [
-                text(c.title.as_ref()),
-                c.message.as_ref().map(DisplayText::as_str),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            Self::Kpi(c) => named([
+                ("label", text(c.label.as_ref())),
+                ("support.label", first_set([c.support.as_ref()]).and_then(|s| text(s.label.as_ref()))),
+            ]),
+            Self::Callout(c) => named([
+                ("title", text(c.title.as_ref())),
+                ("message", c.message.as_ref().map(DisplayText::as_str)),
+            ]),
             _ => self.shared().map_or_else(Vec::new, |s| {
-                [text(s.title.as_ref()), text(s.subtitle.as_ref())]
-                    .into_iter()
-                    .flatten()
-                    .collect()
+                named([("title", text(s.title.as_ref())), ("subtitle", text(s.subtitle.as_ref()))])
             }),
         };
         let layers = match self {
@@ -440,14 +439,14 @@ impl ChartAuthored {
             Self::Area(c) => &c.layers,
             _ => return out,
         };
-        out.extend(layers.iter().flatten().filter_map(|layer| {
+        out.extend(layers.iter().flatten().enumerate().filter_map(|(at, layer)| {
             let label = match layer {
                 layer::CartesianLayerAuthored::Bar(l) => &l.base.label,
                 layer::CartesianLayerAuthored::Line(l) => &l.base.label,
                 layer::CartesianLayerAuthored::Area(l) => &l.base.label,
                 layer::CartesianLayerAuthored::Scatter(l) => &l.base.label,
             };
-            first_set([label.as_ref()]).map(String::as_str)
+            Some((format!("layers[{at}].label"), first_set([label.as_ref()]).map(String::as_str)?))
         }));
         out
     }
@@ -711,10 +710,11 @@ pub struct CartesianChartFields {
 }
 
 impl CartesianChartFields {
-    /// `_validate_support_table`: how a `support_table:` reads `y:` and `color:`. The entry
+    /// How a `support_table:` reads `y:` and `color:`. The entry
     /// variants and `by_measure` flags and the length of `y:` are not field values, so no
-    /// `constraint` kind tests them. `y` and `color` are the chart's, as authored.
+    /// `constraint` kind tests them. `y` and `color` are the chart's, as authored; `field` is the path the errors name.
     pub fn support_table_rules(
+        field: &str,
         support: &SupportTableSpec,
         y: Option<&Columns>,
         color: Option<&ColorColumn>,
@@ -728,13 +728,13 @@ impl CartesianChartFields {
                 .iter()
                 .all(|e| matches!(e, PerSeries(p) if p.by_measure == Some(true)))
         {
-            out.push(err("support_table", "Value error, chart.support_table is not supported on charts with a multi-field `y:` list unless every entry is a `per_series:` entry with `by_measure: true`. Collapse `y:` to one field, or use `{per_series: <alias>, by_measure: true}` entries."));
+            out.push(err(field, "Value error, chart.support_table is not supported on charts with a multi-field `y:` list unless every entry is a `per_series:` entry with `by_measure: true`. Collapse `y:` to one field, or use `{per_series: <alias>, by_measure: true}` entries."));
         }
         if support.names_series() && color.is_none_or(|c| c.as_str().is_empty()) {
-            out.push(err("support_table", "Value error, chart.support_table per_series: entries require the chart to have a color: channel. Add `color: <field>` to the chart."));
+            out.push(err(field, "Value error, chart.support_table per_series: entries require the chart to have a color: channel. Add `color: <field>` to the chart."));
         }
         for message in support.shape() {
-            out.push(err("support_table", format!("Value error, {message}")));
+            out.push(err(field, format!("Value error, {message}")));
         }
         out
     }

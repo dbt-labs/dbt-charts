@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.compile.host_facts import (
+from dbt_charts.core.engine.host_facts import (
     DataHostQuery,
     SchemaHostQuery,
     SqlHostQuery,

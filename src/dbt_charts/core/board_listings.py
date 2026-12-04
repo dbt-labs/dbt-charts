@@ -8,16 +8,7 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
-from dbt_charts.core.compile.parse.board_text import BoardText, parse_board_text
-from dbt_charts.core.compile.template.listings import (
-    GLOB_BOARDS,
-    BoardListing,
-    FolderListing,
-    ListingCall,
-    TextListings,
-    extract_listing_calls,
-    listing_pattern_error,
-)
+from dbt_charts.core.parse.board_text import BoardText, parse_board_text
 from dbt_charts.core.project import (
     INDEX_CANDIDATE_NAMES,
     BoardRoot,
@@ -29,6 +20,15 @@ from dbt_charts.core.project import (
     board_slug,
     glob_to_regex,
     is_board_candidate,
+)
+from dbt_charts.core.template.listings import (
+    GLOB_BOARDS,
+    BoardListing,
+    FolderListing,
+    ListingCall,
+    TextListings,
+    extract_listing_calls,
+    listing_pattern_error,
 )
 
 

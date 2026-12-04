@@ -30,7 +30,6 @@ from dbt_charts.core.fonts import (
     NOTO_EMOJI_FONT_FAMILY,
     TEXT_SUBSET_RANGES,
     VendoredFace,
-    font_is_tabular,
     get_face,
     get_fonts_dir,
     render_embedded_font_face_css,
@@ -93,37 +92,6 @@ def test_families_without_a_webfont_are_the_known_set() -> None:
     """
     unserved = {f.family for f in FONT_REGISTRY if f.web_file is None}
     assert unserved == _UNSERVED_FAMILIES
-
-
-@pytest.mark.parametrize("theme", ["clarity", "paper", "stark"])
-def test_body_prose_measures_every_run_against_a_real_face(theme: str) -> None:
-    """No board falls through to mdsvg's ratio estimate for bold or italic.
-
-    mdsvg keeps a constant-ratio fallback for callers who supply a single font file.
-    dbt charts must never land there: those constants assume bold is ~21% wider and
-    italic ~8% wider, while the real faces measure bold at ~3% wider and Source Serif
-    italic ~14% *narrower*. If a future change drops a face from the registry, prose
-    would quietly revert to wrapping against invented numbers — so fail loudly here
-    instead.
-    """
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-    from dbt_charts.core.compile.resolve.style.markdown_style import (
-        body_text_font_family,
-        get_compact_style,
-    )
-    from dbt_charts.core.font_measure import markdown_font_faces
-
-    resolved = resolve_style(get_theme_style(theme))
-    style = get_compact_style(resolved)
-    faces = markdown_font_faces(body_text_font_family(resolved), style)
-
-    missing = [
-        name
-        for name in ("regular", "bold", "italic", "bold_italic", "mono")
-        if getattr(faces, name) is None
-    ]
-    assert not missing, f"{theme} prose would ratio-estimate these runs: {missing}"
 
 
 def test_serif_italic_measures_narrower_than_upright() -> None:
@@ -243,33 +211,6 @@ def test_served_text_faces_paint_the_chart_vocabulary(face: VendoredFace) -> Non
         f"{face.family} ({face.style}) cannot paint {''.join(missing)!r} — "
         f"{face.web_file} is missing {len(missing)} of the chart vocabulary."
     )
-
-
-def test_font_is_tabular_true_for_the_vendored_tabular_family() -> None:
-    assert font_is_tabular(DBT_SANS_TABULAR_FONT_FAMILY) is True
-
-
-def test_font_is_tabular_reads_the_primary_family_of_a_css_stack() -> None:
-    assert (
-        font_is_tabular(f"'{DBT_SANS_TABULAR_FONT_FAMILY}', Inter, sans-serif") is True
-    )
-
-
-def test_font_is_tabular_false_for_a_proportional_vendored_family() -> None:
-    assert font_is_tabular(INTER_VARIABLE_FONT_FAMILY) is False
-
-
-def test_font_is_tabular_false_for_an_unvendored_family() -> None:
-    """A system font we don't measure can't be guaranteed tabular — degrades
-    to False (not a KeyError like ``get_face``) since this is a yes/no
-    capability check, not a measurement lookup that must resolve to a real
-    file.
-    """
-    assert font_is_tabular("Comic Sans MS") is False
-
-
-def test_font_is_tabular_false_for_none() -> None:
-    assert font_is_tabular(None) is False
 
 
 def test_curated_emoji_faces_expose_identical_cmaps() -> None:

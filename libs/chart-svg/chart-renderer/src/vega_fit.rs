@@ -79,20 +79,15 @@ pub struct CategoryLabels {
     pub collision: Option<usize>,
 }
 
-/// Production's ordinal branch of `resolve_axis_x_overlap`
-/// (`emitters/_label_overlap.py`), reached once an authored
-/// `labels.angle` and a date-valued axis are ruled out: labels measured in
-/// the Inter stand-in plus one word space are tested flat — the widest
-/// adjacent pair's mean advance against one band of `chart_width ×
-/// label_usable_ratio` — and, failing that, with `overlap.tilt` the theme's
-/// `tilt_increments` are walked to the first angle whose rotated footprint
-/// fits the band (the last rung when none does). The labels and the space
-/// are measured at the axis labels' painted weight
-/// (`_label_overlap.py:907`: `get_weighted_font_measurer(font.family,
-/// font.weight)`), so a bold category is not fitted flat at its regular
-/// width. An absent `overlap` stays flat. Shared by bar's category axis; moved
-/// here so line/area's native temporal generic layout (L1) can reuse the
-/// same `fits_flat`/`pick_tilt` primitives without duplicating them.
+/// The ordinal branch of the x-axis overlap resolution, reached once an authored `labels.angle` and
+/// a date-valued axis are ruled out: labels measured in the Inter stand-in plus one word space are
+/// tested flat — the widest adjacent pair's mean advance against one band of `chart_width ×
+/// label_usable_ratio` — and, failing that, with `overlap.tilt` the theme's `tilt_increments` are
+/// walked to the first angle whose rotated footprint fits the band (the last rung when none does).
+/// The labels and the space are measured at the axis labels' painted weight, so a bold category is
+/// not fitted flat at its regular width. An absent `overlap` stays flat. Shared by bar's category
+/// axis; moved here so line/area's native temporal generic layout (L1) can reuse the same
+/// `fits_flat`/`pick_tilt` primitives without duplicating them.
 pub fn category_label_layout(
     labels: &crate::common::AxisLabels,
     cats: &[String],
@@ -123,11 +118,9 @@ pub fn category_label_layout(
     Ok(CategoryLabels { angle: tilt.angle, collision: (!tilt.fits).then_some(widths.len()) })
 }
 
-/// The category labels' advances at the axis labels' painted weight, each
-/// padded by one word space when `with_gap` (the tilt resolver's measure; an
-/// authored angle measures them bare, `_pinned_angle_block_height`). The one
-/// reading of those widths: the tilt pick and a bottom strip's tilted axis gap
-/// both come from here.
+/// The category labels' advances at the axis labels' painted weight, each padded by one word space
+/// when `with_gap` (the tilt resolver's measure; an authored angle measures them bare). The one
+/// reading of those widths: the tilt pick and a bottom strip's tilted axis gap both come from here.
 pub fn category_label_widths(
     labels: &crate::common::AxisLabels,
     cats: &[String],
@@ -284,14 +277,14 @@ pub fn fit_passes(
     margins
 }
 
-/// Lay out `autosize: {type: pad, contains: padding}` — the mode production
+/// Lay out `autosize: {type: pad, contains: padding}` — the mode the engine
 /// switches a chart to when it attaches a support-table strip. The plot rect
 /// is the spec's own `width`/`height` verbatim and never negotiated, so a
 /// single layout pass settles it: each margin is the ceil'd ink overhang past
 /// the plot on that side, and the canvas is `padding + margins + plot`.
 ///
-/// `ink` and `title` carry the same contract as [`fit_plot`]'s. Production's
-/// `fix_title_alignment` clamp has nothing to bite on here: it exists because
+/// `ink` and `title` carry the same contract as [`fit_plot`]'s. The
+/// title-alignment clamp has nothing to bite on here: it exists because
 /// a fit's DRAWN bounds can sit left of the ones that fixed the margins two
 /// passes earlier, and a single-pass layout places the title against the very
 /// bounds its own margin was ceil'd from — `pad_l + left + title_x` is
@@ -358,9 +351,8 @@ mod tests {
         assert!(space > 0.0 && ((padded - bare) - space).abs() < 1e-9, "{bare} {padded} {space}");
     }
 
-    /// `_label_overlap.py:907`: the ordinal crowding test measures the labels at
-    /// the weight they paint at, so a band that holds the regular labels flat
-    /// tilts the bold ones.
+    /// The ordinal crowding test measures the labels at the weight they paint at, so a band that
+    /// holds the regular labels flat tilts the bold ones.
     #[test]
     fn a_bold_category_axis_tilts_in_a_band_that_holds_regular_labels_flat() {
         let fonts = shipped_fonts();
@@ -499,7 +491,7 @@ mod tests {
     }
 
     // Oracle: charts/bar-charts_0 `product_revenue_bars` (bc0), pinned
-    // against `vl_convert.vega_to_scenegraph` on the production-compiled
+    // against `vl_convert.vega_to_scenegraph` on the compiled
     // spec: origin [70, 46], plot 512×353 on a 600×432 canvas with 16px
     // padding. Contributors measured from the scenegraph:
     // - left band axis: labels at x = −52.474 (labelPadding = max label
@@ -699,7 +691,7 @@ mod tests {
     /// MOVES with the plot size and the fit sequence need not converge.
     /// `mid`, the label widths (Vega's own text measurement, bisected
     /// through a text mark's `limit`) and the arc stroke come off the
-    /// production-compiled spec.
+    /// the engine-compiled spec.
     struct WheelLabel {
         mid: f64,
         width: f64,
@@ -764,8 +756,8 @@ mod tests {
     /// 33,44 / plot 460×372) and the fit diverges leftward, so the FINAL
     /// layout at 460×372 puts the title's ink `x1` at −24.483 — absolute
     /// 8.517, which `vl_convert.vegalite_to_svg` reproduces to the pixel
-    /// (8.52) on the raw Vega render. Production then post-processes the SVG
-    /// with `fix_title_alignment`, which moves any title whose absolute x is
+    /// (8.52) on the raw Vega render. The engine then post-processes the SVG
+    /// with the title-alignment pass, which moves any title whose absolute x is
     /// below `padding.left` out to exactly `padding.left`; the committed
     /// reference carries the result as `translate(-17.00,…)`.
     #[test]
@@ -790,13 +782,11 @@ mod tests {
         assert!((tx - -0.48285954529922037).abs() < 1e-9, "final-pass ink x1, got {tx}");
     }
 
-    /// `converters/chart.py` runs `fix_title_alignment` only
-    /// `if padding_left > 0`, so a chart with no left padding keeps whatever
-    /// x Vega gave its title — even a title hanging off the left edge of the
-    /// canvas. The same wheel on a 422×300 card diverges far enough to make
-    /// the gate observable: the drawn ink `x1` is −54.607 against `left = 44`,
-    /// so a clamp that ignored the gate would move the title 10.6px right, to
-    /// a padding.left that production never applies.
+    /// The title alignment fix runs only if `padding_left > 0`, so a chart with no left padding
+    /// keeps whatever x Vega gave its title — even a title hanging off the left edge of the canvas.
+    /// The same wheel on a 422×300 card diverges far enough to make the gate observable: the drawn
+    /// ink `x1` is −54.607 against `left = 44`, so a clamp that ignored the gate would move the
+    /// title 10.6px right, to a padding.left that is never applied.
     #[test]
     fn no_left_padding_means_no_clamp() {
         let m = fit_plot(422.0, 300.0, (0.0, 16.0, 16.0, 16.0), donut_example_ink, Some(&donut_example_title()));

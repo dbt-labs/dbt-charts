@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 from dbt_charts.core.connections import bulk_schema_for_config
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.source import SourceConfig
     from dbt_charts.core.inspect.bulk_schema import SchemaTree
+    from dbt_charts.core.sources.models import SourceConfig
 
 
 _Payload = dict[str, Any]  # type-state: explicit_any — the resolver's JSON-ish payload

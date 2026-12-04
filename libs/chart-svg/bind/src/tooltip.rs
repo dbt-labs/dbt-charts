@@ -1,6 +1,6 @@
 //! A chart's `tooltip:` columns: the rows each adds to a mark's hover card, after the mark's own.
 //!
-//! [`resolve`] is production's `resolve_tooltip` (`compile/resolve/chart/_tooltip.py`): each entry's
+//! [`resolve`] is the engine's `resolve_tooltip`: each entry's
 //! label (its own, else the chart's `field_labels` entry, else the column's derived title) and format,
 //! decided by the column's values: all numbers take a number format, all dates a time format, and
 //! anything else prints as the text it is. [`Tooltip::rows`] is `tooltip_extra::rows_for`: one row's
@@ -24,7 +24,7 @@ use crate::kpi::{authored_format, declared_column_format, declared_named_format}
 use crate::table_text_format;
 use crate::table_dates::{parse_temporal, strftime, TemporalError};
 
-/// `ROLE_EXTRA` (`_tooltip.py`): the invisible code point that marks an authored row of a hover card.
+/// `ROLE_EXTRA`: the invisible code point that marks an authored row of a hover card.
 pub const ROLE_EXTRA: char = '\u{200D}';
 /// `ROLE_LINK`: follows `ROLE_EXTRA` on a row whose value is a link's href, which the runtime draws as a link a pinned card can follow.
 pub const ROLE_LINK: char = '\u{206F}';
@@ -127,7 +127,7 @@ pub fn resolve(
     Ok(Tooltip { fields })
 }
 
-/// `_link_format`: `url` or `email` when the entry's format (its own, else the one the query declares for the column) links its values.
+/// `url` or `email` when the entry's format (its own, else the one the query declares for the column) links its values.
 fn link_name(own: Option<&crate::formats::AuthoredFormat>, board: &Board, query: Option<&QueryId>, column: &str, formats: Formats) -> Result<Option<&'static str>, Diagnostic> {
     let declared;
     let name = match own {
@@ -142,7 +142,7 @@ fn link_name(own: Option<&crate::formats::AuthoredFormat>, board: &Board, query:
     Ok(TEXT_NAMES.iter().copied().find(|text| *text == resolved))
 }
 
-/// A tooltip error production raises as the chart's own card: a link beside the chart's `link:`, a number under a text name, a value
+/// A tooltip error the engine raises as the chart's own card: a link beside the chart's `link:`, a number under a text name, a value
 /// that is no absolute URL.
 pub fn is_chart_error(error: &Diagnostic) -> bool {
     [diagnostic::codes::ERR_TOOLTIP_LINK_BESIDE_CHART_LINK.id, diagnostic::codes::ERR_TABLE_FORMAT_KIND_MISMATCH.id, diagnostic::codes::ERR_URL_VALUE_NOT_ABSOLUTE.id].contains(&error.code)

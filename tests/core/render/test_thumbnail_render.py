@@ -5,7 +5,6 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -71,15 +70,11 @@ def classes(svg: str) -> set[str]:
 
 
 def render_board(fmt: str, board: str = BOARD, **options: object) -> str:
-    result = compile(board)
-    assert result.success
     executor = Run(
-        result.board,
+        board,
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    out = render(
-        result.board, executor.ctx, executor.ledger, format=fmt, **options
-    ).output
+    out = render(executor.ctx, executor.ledger, format=fmt, **options).output
     assert isinstance(out, str)
     return out
 

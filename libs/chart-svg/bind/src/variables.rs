@@ -21,7 +21,7 @@ use board_model::ids::QueryId;
 use column_types::Dataset;
 use board_model::preset::{self, Kind, Preset};
 use board_model::style::variables::PresetsDisplay;
-use board_model::variable::{refine_options, DefaultValue, Enabled, InputType, OptionsQuery, StaticOptions, Variable, VariableQuery};
+use board_model::variable::{refine_options, DefaultValue, Enabled, InputType, OptionsQuery, Variable, VariableQuery};
 use std::collections::BTreeMap;
 use board_model::variable_value::{Atom, VariableValue};
 use d3rs::py_float::float_repr;
@@ -144,7 +144,7 @@ pub struct Unset {
     pub label: String,
 }
 
-/// One button of a button row (`variables_resolve.py::Segment`): the value it commits, its text and
+/// One button of a button row (`Segment`): the value it commits, its text and
 /// its link, `None` when the button does nothing (the selected button of a required variable).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
@@ -164,7 +164,7 @@ pub struct Control {
     pub label: String,
     /// The text the field draws; a checkbox draws none.
     pub value: String,
-    /// The value in the form a host commits it (`_committed_value`), not the drawn text.
+    /// The value in the form a host commits it, not the drawn text.
     pub committed: String,
     pub checked: bool,
     /// False for a control the board gated off: `enabled: false`, or an expression or query probe that settles false.
@@ -188,7 +188,7 @@ pub struct Control {
     pub calendar: Option<Calendar>,
 }
 
-/// A live calendar's payload, each a JSON text as Python's `json.dumps` writes it (`variables_strip.py::_draw_control`).
+/// A live calendar's payload, each a JSON text as Python's `json.dumps` writes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Calendar {
     /// The month and day names and first weekday the calendar prints.
@@ -320,7 +320,7 @@ fn control(
     };
     // Every select, radio and multiselect reads its options (`resolve_options`), an options query that fails included.
     let options = match widget {
-        Widget::Select | Widget::Radio | Widget::Multiselect => Some(match static_options(variable) {
+        Widget::Select | Widget::Radio | Widget::Multiselect => Some(match variable.static_options() {
             Some(statics) => statics.spelled(),
             None => query_option_values(name, variable, run, &styles.root_queries)?,
         }),
@@ -342,7 +342,7 @@ fn control(
         }
         None => widget,
     };
-    // A gated-off control is dimmed and says so (`_draw_control`); it moves no box.
+    // A gated-off control is dimmed and says so; it moves no box.
     let enabled = match &variable.enabled {
         None | Some(Enabled::Static(true)) => true,
         Some(Enabled::Static(false)) => false,
@@ -367,19 +367,12 @@ fn control(
             )))
         }
     };
-    let label = match variable
-        .label
-        .as_ref()
-        .map(|label| label.as_str())
-        .filter(|label| !label.is_empty())
-    {
-        Some(label) => label.to_string(),
-        None => {
-            let words = display_text::slug_to_text(name).map_err(diag::err_internal)?;
-            display_text::case::apply_case(&words, style.variables.label.font.case.as_str())
-                .map_err(diag::err_internal)?
-        }
-    };
+    let label = display_text::variable_label(
+        name,
+        variable.label.as_ref().map(|label| label.as_str()),
+        style.variables.label.font.case.as_str(),
+    )
+    .map_err(diag::err_internal)?;
     let placeholder = variable.placeholder.clone().filter(|p| !p.is_empty());
     let blank = current.is_none_or(|atom| matches!(atom, Atom::Text(text) if text.is_empty()));
     let committed = current.map_or_else(String::new, text_of);
@@ -390,13 +383,13 @@ fn control(
             None => tr(id, None, &[]).map_err(diag::err_internal),
         }
     };
-    let option_counts = match (&options, static_options(variable)) {
+    let option_counts = match (&options, variable.static_options()) {
         (Some(_), None) => query_option_counts(name, variable, run, &styles.root_queries, style)?,
         _ => Vec::new(),
     };
     let mut option_list: Vec<String> = Vec::new();
     if run.env.interactive_controls {
-        for option in options.clone().or_else(|| static_options(variable).map(|statics| statics.spelled())).unwrap_or_default() {
+        for option in options.clone().or_else(|| variable.static_options().map(|statics| statics.spelled())).unwrap_or_default() {
             if !option_list.contains(&option) {
                 option_list.push(option);
             }
@@ -487,7 +480,7 @@ fn control(
             };
         }
         Widget::Select | Widget::Radio | Widget::Multiselect => {
-            let statics = static_options(variable);
+            let statics = variable.static_options();
             if widget == Widget::Radio {
                 // `_segments`: a radio draws buttons with static options and a field otherwise, and
                 // `_refine` leaves it as it is whatever its options are.
@@ -567,7 +560,7 @@ fn control(
     Ok(control)
 }
 
-/// `_draw_control`'s `data-dbt-time-locale`, `data-dbt-presets` and `data-dbt-preset-off-menu`: the names the calendar
+/// The control's `data-dbt-time-locale`, `data-dbt-presets` and `data-dbt-preset-off-menu`: the names the calendar
 /// prints and each preset with its label and the window the host resolved for it, so the runtime does no date math.
 fn calendar(name: &str, variable: &Variable, widget: Widget, run: &RunResult, style: &Style) -> Result<Calendar, Diagnostic> {
     let list = |items: &[String]| format!("[{}]", items.iter().map(|item| d3rs::py_str::json_string(item)).collect::<Vec<_>>().join(", "));
@@ -627,7 +620,7 @@ fn segments(run: &RunResult, name: &str, entries: impl Iterator<Item = (String, 
         .collect()
 }
 
-/// `controls.py::preset_label`: the picker's text for a preset in the board's language.
+/// `preset_label`: the picker's text for a preset in the board's language.
 fn preset_label(preset: Preset) -> Result<String, Diagnostic> {
     let unit = if preset.fiscal { format!("fiscal_{}", preset.unit.name()) } else { preset.unit.name().to_string() };
     let words = match preset.kind {
@@ -643,7 +636,7 @@ fn preset_label(preset: Preset) -> Result<String, Diagnostic> {
     words.map_err(diag::err_internal)
 }
 
-/// `controls.py::compact_preset_label`: the button row's ticker text (1D 5D 3M YTD), the same in every
+/// `compact_preset_label`: the button row's ticker text (1D 5D 3M YTD), the same in every
 /// language; forms without a ticker spelling (fiscal, `previous_`, `yesterday`) keep `preset_label`.
 fn compact_preset_label(preset: Preset) -> Result<String, Diagnostic> {
     let letter = match preset.unit {
@@ -665,7 +658,7 @@ fn compact_preset_label(preset: Preset) -> Result<String, Diagnostic> {
     }
 }
 
-/// `board_variables.py::variable_link`: a `?` link that sets one variable and keeps every other set
+/// `variable_link`: a `?` link that sets one variable and keeps every other set
 /// one as it is (a preset daterange by its preset id, any other range as its committed pair), an
 /// existing parameter updated in place and a new one appended last. An empty `value` is how a link
 /// unsets `name`.
@@ -736,8 +729,8 @@ fn committed_list(members: &[Option<&Atom>]) -> String {
     out
 }
 
-/// A daterange's drawn text and the value a host commits (`format_variable_display_value`,
-/// `_committed_value`). The text always reads the resolved dates. A preset-valued range commits its
+/// A daterange's drawn text and the value a host commits (`format_variable_display_value`).
+/// The text always reads the resolved dates. A preset-valued range commits its
 /// preset id (`RunResult::presets`), which keeps a link to it rolling; any other range commits its
 /// pair of ends, empty ends included; a control holding no value commits nothing, or the blank text
 /// it was given.
@@ -835,14 +828,6 @@ fn options_queried(variable: &Variable) -> bool {
     variable.query.is_some() || named(&variable.column) || variable.options.as_ref().is_some_and(|o| named(&o.column))
 }
 
-/// The non-empty static options of a variable.
-pub(crate) fn static_options(variable: &Variable) -> Option<&StaticOptions> {
-    variable.options.as_ref().and_then(|o| o.r#static.as_ref()).filter(|options| match options {
-        StaticOptions::Strings(v) => !v.is_empty(),
-        StaticOptions::Numbers(v) => !v.is_empty(),
-    })
-}
-
 /// The option values of a select whose options a query answers, as `resolve_options` reads them: the
 /// `option_value_column` of the rows, each cell as Python's `str` spells it, repeats dropped. The band never prints the
 /// options, so only what they would do to the control is kept: no options at all read as none.
@@ -892,7 +877,7 @@ pub fn option_value_column<'a>(columns: &[&'a str], query: &str, variable: &str,
     Ok(columns.first().copied())
 }
 
-/// The query a select's options come from and its rows (`_option_query`, `query_option_rows`): `options.query`, else the
+/// The query a select's options come from and its rows (`query_option_rows`): `options.query`, else the
 /// variable's own `query:` (compile hoists an inline one to a name). None when no query answers them.
 fn option_rows<'a>(name: &str, variable: &Variable, run: &'a RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Option<(String, &'a Dataset)>, Diagnostic> {
     let named = match (variable.options.as_ref().and_then(|o| o.query.as_ref()), &variable.query) {
@@ -1071,9 +1056,24 @@ mod tests {
         }
     }
 
-    /// `controls.py::compact_preset_label` of `parse_daterange_preset(name)`, as production draws it.
+    /// The words the page's controls runtime prints are the board language's, placeholders left for the runtime to fill.
     #[test]
-    fn a_preset_button_reads_as_production_labels_it() {
+    fn the_controls_runtime_words_are_the_board_languages() {
+        let words = |language: &str| -> serde_json::Value {
+            let language = display_text::language::Language::new(language).unwrap();
+            serde_json::from_str(&display_text::language::with_language(language, || controls_language().unwrap())).unwrap()
+        };
+        let (german, english) = (words("de"), words("en"));
+        assert_eq!(german["today"], "Heute");
+        assert_eq!(german["apply"], "Anwenden");
+        assert_eq!(german["calendar_day"], "{weekday}, {day}. {month} {year}");
+        assert_eq!(english["today"], "Today");
+        assert_eq!(german.as_object().unwrap().len(), RUNTIME_WORDS.len());
+    }
+
+    /// `compact_preset_label` of `parse_daterange_preset(name)`.
+    #[test]
+    fn a_preset_button_reads_as_recorded() {
         for (name, label) in [
             ("today", "1D"),
             ("yesterday", "Yesterday"),

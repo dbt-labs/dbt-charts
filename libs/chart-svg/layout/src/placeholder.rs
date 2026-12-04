@@ -1,5 +1,5 @@
 //! The placeholder fade: a chart drawn over placeholder data fades its whole drawing and lays the
-//! board's overlay (`placeholder.py::add_placeholder_overlay`) over the canvas. One copy for every
+//! board's overlay (`add_placeholder_overlay`) over the canvas. One copy for every
 //! family that fades; each hands in its overlay's resolved style.
 
 use board_model::facet::FontWeightValue;
@@ -21,7 +21,7 @@ pub struct Overlay<'a> {
     pub text: String,
 }
 
-/// The overlay's `font-weight` as production prints it: a number as Python's `repr` of the float it
+/// The overlay's `font-weight` as printed: a number as Python's `repr` of the float it
 /// resolves to (`500.0`), a keyword as authored.
 pub fn weight_attr(weight: &FontWeightValue) -> String {
     match weight {

@@ -56,7 +56,7 @@ def parse_sql(sql: str, dialect: str | None) -> _SqlglotExpression | None:
     import sqlglot
     import sqlglot.errors
 
-    from dbt_charts.core.compile.sql_guard import as_expression
+    from dbt_charts.core.query.sql_guard import as_expression
 
     stripped = re.sub(r"\{\{.*?\}\}", "1", sql, flags=re.DOTALL)
     stripped = re.sub(r"\{%.*?%\}", "", stripped, flags=re.DOTALL)

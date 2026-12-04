@@ -16,7 +16,7 @@ import duckdb
 
 from dbt_charts.agent_api.validate import validate_paths
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import ProjectSourcesConfig, load_project_sources
+from dbt_charts.core.config import ProjectSourcesConfig, load_project_sources
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
@@ -492,8 +492,8 @@ class TestWarehouseValidateUnresolvableSource:
 def _postgres_registry() -> ExecEnv:
     """A registry whose mechanism is EXPLAIN: validity only, no result schema."""
     from dbt_charts.core.column_types import literal_schema
-    from dbt_charts.core.compile.models.source import parse_source_config
     from dbt_charts.core.execute.query_result import QueryResult
+    from dbt_charts.core.sources.models import parse_source_config
 
     source = parse_source_config(
         {
@@ -546,7 +546,7 @@ class TestWarehouseValidateUncheckedAdapter:
         entry in ``_PREFIX_CHECKS`` and no dry run, unlike a csv/json/parquet
         file source, which resolves to DuckDB's own DESCRIBE.
         """
-        from dbt_charts.core.compile.models.source import DbtTargetSourceConfig
+        from dbt_charts.core.sources.models import DbtTargetSourceConfig
 
         source = DbtTargetSourceConfig(type="trino")
         return scripted_env(

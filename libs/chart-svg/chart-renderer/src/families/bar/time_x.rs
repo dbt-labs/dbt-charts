@@ -29,7 +29,7 @@ use super::{continuous_pad_px, x_resolution, BarResolved, ContinuousWidth, MarkS
 
 type Row = Map<String, Value>;
 
-/// The date `row` carries in `field`, as production's tooltip names it: the one before any bucket floored it.
+/// The date `row` carries in `field`, as the tooltip names it: the one before any bucket floored it.
 pub(super) fn tooltip_date(row: &Row, field: &str) -> String {
     row_str(row, if row.contains_key(RAW_X) { RAW_X } else { field })
 }
@@ -61,7 +61,7 @@ pub(super) struct LayerX {
 }
 
 pub(super) struct TimeX {
-    /// The rows production plots with a measure: the gap-filled scaffold where a fill ran, each x keyed to its
+    /// The rows the engine plots with a measure: the gap-filled scaffold where a fill ran, each x keyed to its
     /// bucket's start.
     pub(super) rows: Vec<Row>,
     /// The distinct x of the plotted rows in time order: a bucket's start, or the instant itself where no
@@ -81,7 +81,7 @@ pub(super) struct TimeX {
     /// A point scale holds only the dates a bar's width is measured between: where the first date and the
     /// closest one it is measured against are not neighbors the width is NaN and nothing paints.
     pub(super) width_is_nan: bool,
-    /// The grain production's tooltip detects over the rows' own dates, which an authored `time_unit` on the
+    /// The grain the tooltip detects over the rows' own dates, which an authored `time_unit` on the
     /// axis does not change.
     pub(super) tooltip_grain: Option<TimeUnit>,
     /// The rows' and layers' own dates, read for a time of day.
@@ -134,7 +134,7 @@ pub(super) fn at_bucket_starts<'a>(axis: &mut TimeAxis, rows: Cow<'a, [Row]>, fi
 }
 
 /// Vega's `timeunit` transform yields NaN for a year below 100, so no bar of the chart has a position and
-/// production raises `ERR-CHART-PAINTED-NO-MARKS`.
+/// the engine raises `ERR-CHART-PAINTED-NO-MARKS`.
 pub(super) fn has_year_below_100(axis: &mut TimeAxis, rows: &[Row], x: &str) -> bool {
     rows.iter().any(|row| row.get(x).and_then(Value::as_str).and_then(|text| axis.civil(text).ok()).is_some_and(|(year, _, _)| year < 100))
 }
@@ -153,7 +153,7 @@ fn in_time_order(axis: &mut TimeAxis, keys: impl IntoIterator<Item = String>) ->
     Ok(out)
 }
 
-/// `rows` as production's time scale plots them: the plain-dated rows, each keyed to its bucket's start (a gap
+/// `rows` as the time scale plots them: the plain-dated rows, each keyed to its bucket's start (a gap
 /// fill's scaffold where one ran), in time order, with the dates they carried before any bucket folded them.
 fn plot_rows(
     axis: &mut TimeAxis,
@@ -272,7 +272,7 @@ impl TimeX {
             layer_starts.push(starts);
         }
         let mut cat_keys: Vec<String> = ladder.clone();
-        // Production's ticks sit on the rows' own dates, not on the bucket starts the marks floor to.
+        // The engine's ticks sit on the rows' own dates, not on the bucket starts the marks floor to.
         let mut label_keys: Vec<String> = range_dates.clone();
         for (layer, starts) in layer_x.iter().zip(&layer_starts) {
             for start in starts {
@@ -605,7 +605,7 @@ impl TimeX {
             // The layer's own dates size its bars.
             Sizing::Instant { .. } => Sizing::Instant { width: continuous_width(&mark.sizing())?, closest: closest_pair(&self.axis, own_dates) },
             Sizing::Stepped { .. } => Sizing::Stepped { width: ContinuousWidth::stepped(mark.size) },
-            Sizing::Band { .. } => unreachable!("production paints no marks for a bar layer over grouped bars, which the chart refuses before it paints"),
+            Sizing::Band { .. } => unreachable!("the engine paints no marks for a bar layer over grouped bars, which the chart refuses before it paints"),
         };
         Ok(self.columns_sized(&sizing, axis, pw, None))
     }
@@ -624,7 +624,7 @@ impl TimeX {
             .zip(extents)
             .map(|(cat, (_, span))| {
                 let columns = match (sizing, split) {
-                    (Sizing::Band { .. }, _) => unreachable!("production paints no marks for a bar layer over grouped bars, which the chart refuses before it paints"),
+                    (Sizing::Band { .. }, _) => unreachable!("the engine paints no marks for a bar layer over grouped bars, which the chart refuses before it paints"),
                     (Sizing::Instant { .. } | Sizing::Stepped { .. }, None) => BandColumns::unsplit(span, 0.0, span, if axis.knows(cat) { span / 2.0 } else { 0.0 }),
                     (Sizing::Instant { .. } | Sizing::Stepped { .. }, Some(_)) => BandColumns::coincident(span),
                     (Sizing::Bucket { size: Some(size), .. }, None) => BandColumns::centered(span, *size),

@@ -1,5 +1,6 @@
 # Theme: stark
-# A minimal, achromatic theme: one black ink on every text and chrome slot.
+# A minimal, achromatic theme: one pure black ink (#000000) on every mark, text
+# and chrome slot, gridlines included.
 # A leaf like its siblings (clarity, vivid, neon): shared defaults live in
 # `_base`, so a choice made here reaches stark and nothing else.
 #
@@ -20,11 +21,12 @@ style:
   # annotations). Stark is single-tier: muted is the same ink as every other
   # text slot; multi-tier themes bind it to a rung of their own ladders.
   roles:
-    muted: chrome[10]
+    ink: chrome.black
+    muted: chrome.black
   background: dbt-grays.white
 
   font:
-    color: &color_ink chrome[10]
+    color: &color_ink dbt-grays.black
 
   border:
     color: *color_ink
@@ -148,7 +150,7 @@ style:
 
     support_table:
       neutral_color: *color_ink
-      ribbon_color: chrome[10]
+      ribbon_color: *color_ink
       divider:
         color: *color_ink
       row:

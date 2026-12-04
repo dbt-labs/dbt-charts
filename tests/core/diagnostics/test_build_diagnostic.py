@@ -145,8 +145,8 @@ class TestToDiagnostic:
         build_diagnostic must thread `.column` into `range.columns`, not just
         `.line` into `start_line`/`end_line`.
         """
-        from dbt_charts.core.compile.errors import ParseError
         from dbt_charts.core.diagnostics.diagnostic import ColumnSpan
+        from dbt_charts.core.errors import ParseError
 
         exc = ParseError("bad syntax", line=5, column=3)
         d = exc.to_diagnostic(file="f.yaml")
@@ -158,7 +158,7 @@ class TestToDiagnostic:
 
     def test_line_without_column_leaves_columns_none(self) -> None:
         """No column on the exception means no ColumnSpan — never a fabricated 0/1."""
-        from dbt_charts.core.compile.errors import ParseError
+        from dbt_charts.core.errors import ParseError
 
         exc = ParseError("bad syntax", line=5)
         d = exc.to_diagnostic(file="f.yaml")

@@ -16,9 +16,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from dbt_charts.core.board_listings import listing_dependencies
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.file_refs import resolve_ref
-from dbt_charts.core.compile.template.custom_template import (
+from dbt_charts.core.errors import CompilationError
+from dbt_charts.core.file_refs import resolve_ref
+from dbt_charts.core.template.custom_template import (
     TEMPLATE_FILE_SUFFIX,
     TEMPLATES_DIR,
 )

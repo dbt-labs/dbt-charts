@@ -1,4 +1,4 @@
-//! Production's `portable_strftime` (`core/text/format_d3.py`) on its hosts, the one copy of the law.
+//! The Python `portable_strftime` (`core/text/format_d3.py`) on its hosts, the one copy of the law.
 //!
 //! Python takes four passes over the format, each ported here in its order:
 //!
@@ -10,18 +10,18 @@
 //! 3. `datetime.strftime`'s `wrap_strftime`: `%z`, `%:z`, `%Z` and `%f` become the instant's offset,
 //!    zone name and microseconds.
 //! 4. `time.strftime`: each run of ASCII characters is `wcsftime`d, and a run from a non-ASCII
-//!    character up to the next `%` is copied as written. Production runs on Linux, so this is
+//!    character up to the next `%` is copied as written. The host runs on Linux, so this is
 //!    glibc's `__strftime_internal` (`time/strftime_l.c`, 2.39) in the wide build, under the `C`
 //!    LC_TIME locale (Python never sets it), over the `struct tm` of `timetuple()`: no zone name and
 //!    no offset, so a flagged `%Z` reads the host's zone name and a flagged `%z` an offset of zero,
-//!    and `%s` reads the wall clock in the host's zone. Production's hosts run in UTC ([`HOST_ZONE`]).
+//!    and `%s` reads the wall clock in the host's zone. The hosts run in UTC ([`HOST_ZONE`]).
 //!
 //! A year before 1000 is not modeled (`wrap_strftime` pads it): a board's timestamp is a recent instant.
 
 use crate::calendar::{civil_from_days, days_from_civil, is_leap_year};
 use crate::time_format::Locale;
 
-/// The zone of production's hosts, which glibc reads for a flagged `%Z` and `%s`.
+/// The zone of the hosts, which glibc reads for a flagged `%Z` and `%s`.
 pub const HOST_ZONE: &str = "UTC";
 
 /// One instant as `portable_strftime` is handed it: an aware `datetime` in a zone.

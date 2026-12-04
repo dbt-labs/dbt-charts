@@ -4,17 +4,16 @@ Stage: RENDER
 Purpose: Render compiled boards to various output formats.
 
 Entry Points:
-    - render(board, ctx, ledger, format, variables, **options) -> str | bytes
+    - render(ctx, ledger, format, variables, **options) -> RenderResult
     - render_chart(chart, data, **options) -> str
 
 This is the main rendering orchestration module. It:
-1. Takes a Board from compile stage
+1. Reads the engine's compile of the board and its plan from the context
 2. Delegates SVG rendering to boards.py
 3. Delegates format conversion to converters/
 4. Produces output in requested format
 
 Dependencies:
-    - dbt_charts.compile (for Board, Chart)
     - dbt_charts.execute (for ExecContext, Ledger)
     - .boards (for SVG rendering)
     - .charts (for chart rendering)
@@ -24,32 +23,16 @@ Dependencies:
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import time
 from collections.abc import Generator
-from typing import Any, NamedTuple
+from typing import Any
 
 from dbt_charts import _engine
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     get_rendering_config,
     resolve_max_workers,
-)
-from dbt_charts.core.compile.models.board.normalized import (
-    Board,
-    Layout,
-    VariableValues,
-)
-from dbt_charts.core.compile.template.daterange import (
-    BoardClock,
-    board_clock,
-    current_board_clock,
-)
-from dbt_charts.core.compile.template.variables import (
-    check_option_values,
-    normalize_render_values,
-    parse_variable_json_strings,
-    stale_option_values,
-    variable_value_is_absent,
 )
 from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
 from dbt_charts.core.diagnostics.base import DbtChartsError
@@ -58,41 +41,22 @@ from dbt_charts.core.execute.cache_backend import ResultRows
 from dbt_charts.core.execute.column_formats import dbt_column_formats
 from dbt_charts.core.execute.lookup import Ledger, lookup_names
 from dbt_charts.core.execute.plan import ExecContext
-from dbt_charts.core.execute.query_results import QueryResults, collect
+from dbt_charts.core.execute.plan_reader import (
+    board_clock as plan_clock,
+    plan_variables,
+)
+from dbt_charts.core.execute.query_results import collect
+from dbt_charts.core.execute.result_refs import result_refs
 from dbt_charts.core.execute.run import Failed, run_misses
+from dbt_charts.core.render.board_facts import BoardFacts
 from dbt_charts.core.render.board_variables import (
-    board_variables,
-    context_variables,
     daterange_presets,
     dropped_variables,
-    overridden_variables,
-    variable_defs,
-    variable_options,
 )
 from dbt_charts.core.render.boards import (
     engine_board_svg,
 )
 from dbt_charts.core.render.chart.automatic_link import with_link_schema
-from dbt_charts.core.render.chart.bind_diagnostics import (
-    BoundDiagnostics,
-    collect_bound_diagnostics,
-)
-from dbt_charts.core.render.chart.geometry_warnings import (
-    GeometryWarnings,
-    collect_geometry_warnings,
-)
-from dbt_charts.core.render.chart.table_align import (
-    collect_table_align_no_visible_effects,
-    collect_table_numeric_align_lefts,
-)
-from dbt_charts.core.render.chart.table_overflow import (
-    TableOverflow,
-    collect_table_overflows,
-)
-from dbt_charts.core.render.chart.table_page_squeeze import (
-    TablePageSqueeze,
-    collect_table_page_squeezes,
-)
 from dbt_charts.core.render.chart.table_text_lines import collect_table_text_lines
 from dbt_charts.core.render.controls import (
     interactive_controls,
@@ -100,13 +64,16 @@ from dbt_charts.core.render.controls import (
 )
 from dbt_charts.core.render.converters import to_html, to_pdf, to_png
 from dbt_charts.core.render.dir_context import engine_values
-from dbt_charts.core.render.engine import engine_draws, query_truncations
+from dbt_charts.core.render.engine import query_truncations
 from dbt_charts.core.render.engine_cell import (
     EngineBoard,
     engine_board,
     fk_table_links,
+    note_derived_formats,
+    note_format_errors,
 )
-from dbt_charts.core.render.engine_relay import RelayedWarning, collect_relayed_warnings
+from dbt_charts.core.render.engine_router import current_run_input, require_plan_under
+from dbt_charts.core.render.engine_warnings import collect_engine_warnings
 from dbt_charts.core.render.errors import (
     FormatError,
     MissingRequiredVariablesError,
@@ -117,27 +84,16 @@ from dbt_charts.core.render.font_selection import collect_painted_italic_familie
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.rows_cap import NO_ROW_CAP
 from dbt_charts.core.render.svg_utils import strip_pagination_chrome
-from dbt_charts.core.render.tab_scope import drop_hidden_tabs, scope_tabs
 from dbt_charts.core.render.thumbnail import cartoonize
-from dbt_charts.core.render.variables_resolve import (
-    board_variable_defs,
-    linked_variable_options,
-    resolve_option_cells,
+from dbt_charts.core.render.variables_resolve import host_option_cells
+from dbt_charts.core.template.absent import variable_value_is_absent
+from dbt_charts.core.template.daterange import board_clock
+from dbt_charts.core.template.variables import (
+    VariableValues,
+    check_option_values,
+    parse_variable_json_strings,
+    stale_option_values,
 )
-from dbt_charts.core.render.warnings import (
-    WarningContext,
-    registry as _warnings_registry,
-    run_all,
-)
-from dbt_charts.core.render.warnings.chart_facts import (
-    ChartFacts,
-    DrawnCharts,
-    chart_facts_of,
-    collect_drawn_charts,
-    with_drawn_charts,
-)
-from dbt_charts.core.text.format_d3 import regional_scope
-from dbt_charts.core.utils import Rows
 
 _logger = logging.getLogger(__name__)
 
@@ -160,203 +116,33 @@ _ENGINE_DOCUMENTS = {
 }
 
 
-def _tab_variables(layout: Layout) -> set[str]:
-    """Every tab variable in ``layout`` and the boards nested in it."""
-    names = {layout.tab_variable} if layout.tab_variable else set()
-    for item in layout.items:
-        if item.board is not None:
-            names |= _tab_variables(item.board.layout)
-    return names
-
-
-class _DrawCaptures(NamedTuple):
-    """What a draw recorded into its capture sinks."""
-
-    table_overflows: dict[str, TableOverflow]
-    table_numeric_align_lefts: dict[str, list[str]]
-    table_align_no_visible_effects: dict[str, list[str]]
-    table_text_lines: dict[str, list[str]]
-    table_page_squeezes: dict[str, TablePageSqueeze]
-    engine_relayed: list[RelayedWarning]
-
-
-def _nothing_captured() -> _DrawCaptures:
-    """The captures of a draw that never ran."""
-    return _DrawCaptures({}, {}, {}, {}, {}, [])
-
-
 @contextlib.contextmanager
-def _draw_captures(format: str, controls: bool) -> Generator[_DrawCaptures]:
-    """The sinks one draw records into: each table's real post-cascade column overflow,
-    all text truncations, each table's static-export paging, and any endpoint-label rail
-    that couldn't fit its intended gap, so warnings are finalized against what actually
-    rendered."""
+def _draw_captures(format: str, controls: bool) -> Generator[dict[str, list[str]]]:
+    """The sinks one draw records into: the lines each table adds to the plain-text rendering."""
     with (
-        collect_table_overflows() as table_overflows,
-        collect_table_numeric_align_lefts() as table_numeric_align_lefts,
-        collect_table_align_no_visible_effects() as table_align_no_visible_effects,
         collect_table_text_lines() as table_text_lines,
-        collect_table_page_squeezes() as table_page_squeezes,
-        collect_relayed_warnings() as engine_relayed,
         collect_painted_italic_families(),
         interactive_controls(controls),
         page_runtime(format == "html"),
     ):
-        yield _DrawCaptures(
-            table_overflows,
-            table_numeric_align_lefts,
-            table_align_no_visible_effects,
-            table_text_lines,
-            table_page_squeezes,
-            engine_relayed,
-        )
-
-
-def _collect_render_warnings(
-    results: QueryResults,
-    variables: VariableValues,
-    captured: _DrawCaptures,
-    geometry_warnings: GeometryWarnings,
-    charts: dict[str, ChartFacts],
-    charts_failed: dict[str, str],
-    drawn: DrawnCharts,
-    bound: BoundDiagnostics,
-) -> list[Diagnostic]:
-    """Build WarningContext from cached query results and run all detectors.
-
-    Called after queries have been collected into ``results``, so the warning
-    detectors read rows and errors from it and run no query.
-
-    This is warning diagnostics only, not the board render path — but a
-    *geometry* detector must judge a chart against the width it actually
-    renders at, so each chart's real layout width (from the already-computed
-    ``board.layout`` tree) is passed through rather than falling back to the
-    unrelated theme-family default; a *data* detector runs off the query
-    result alone and does not care whether the chart has a width at all. See
-    ``render/warnings/registry.py``'s module docstring for the split.
-    """
-    # Fast path: skip all spec/query work when no detectors are registered.
-    # Avoids double-building vega specs on every SVG render for zero benefit.
-    if not _warnings_registry.DETECTORS:
-        return []
-
-    # Charts the plan shows: the ones the layout actually renders, whose queries the
-    # pre-render pass collected.
-    shown = results.plan["chart_queries"]
-
-    chart_results: dict[str, Rows] = {}
-    for chart_id, queries in shown.items():
-        if queries["query"] is None:
-            continue
-        # Unconditional on width: chart_results feeds data detectors, which
-        # must run whether or not this chart is currently on-screen.
-        # Omit failed charts so detectors can distinguish failure from genuine
-        # zero rows: absent from chart_results = failed execute.
-        with contextlib.suppress(Exception):  # noqa: BLE001 — query failure already recorded elsewhere
-            # Read the collected rows; nothing is re-executed.
-            chart_results[chart_id] = results.execute_query(queries["query"], variables)
-
-    # What each chart was drawn with: the engine's export. An engine draw that raised drew nothing.
-    charts = with_drawn_charts(charts, {} if drawn.charts is None else drawn.charts)
-
-    # chart id → layer query name → rows, for typed overlay layers whose own
-    # `query:` differs from the base chart's (the shape the deterministic
-    # migrator emits: one query per layer). chart_results holds only the base
-    # query's rows, so a detector comparing series across layers has nowhere
-    # else to read them. Every read here is of collected rows — the
-    # pre-execution pass runs the plan's queries, which include
-    # layers, so every layout-reachable layer query has already run.
-    layer_results: dict[str, dict[str, Rows]] = {}
-    for chart_id in chart_results:
-        for key in shown[chart_id]["layers"]:
-            if key is None or key == shown[chart_id]["query"]:
-                continue
-            with contextlib.suppress(Exception):  # noqa: BLE001 — query failure already recorded elsewhere
-                layer_results.setdefault(chart_id, {})[key] = results.execute_query(
-                    key, variables
-                )
-
-    # chart id → truncation record, for every chart whose query was cut by
-    # execution.max_rows/max_result_bytes this render; the zero-rows detector reads it.
-    chart_truncations = {
-        chart_id: results.truncations[key]
-        for chart_id, queries in shown.items()
-        if (key := queries["query"]) is not None and key in results.truncations
-    }
-
-    if bound.found is None:
-        raise RenderError.from_code(
-            ERR_INTERNAL,
-            message="no route recorded the engine's bind diagnostics for this render",
-        )
-    ctx = WarningContext(
-        charts=charts,
-        charts_failed=charts_failed,
-        bound_diagnostics=bound.found,
-        chart_results=chart_results,
-        layer_results=layer_results,
-        geometry_warnings=geometry_warnings,
-        table_overflows=captured.table_overflows,
-        table_numeric_align_lefts=captured.table_numeric_align_lefts,
-        table_align_no_visible_effects=captured.table_align_no_visible_effects,
-        table_page_squeezes=captured.table_page_squeezes,
-        engine_relayed=captured.engine_relayed,
-        chart_truncations=chart_truncations,
-    )
-    return run_all(ctx)
-
-
-def _render_variables(
-    board: Board,
-    parsed_variables: VariableValues,
-    builtin_variables: VariableValues | None,
-    clock: BoardClock,
-) -> VariableValues:
-    """The variable values a render runs every query and template with."""
-    variable_registry = (
-        board.variable_registry  # type-state: silent_fallback — a board without variables has an empty registry
-        or {}
-    )
-
-    # Merge variables: start with None for all vars, then defaults, then user values
-    all_variables: VariableValues = dict.fromkeys(variable_registry)
-    all_variables.update(board.variable_defaults)  # Pre-computed by normalizer
-    merged_variables = {**all_variables, **parsed_variables}
-
-    # Inject caller-supplied built-in variables (e.g. dir-navigation context
-    # computed by render_dashboard).  Builtins sit UNDER user-declared
-    # variables so merged_variables can shadow any name.
-    if builtin_variables is not None:
-        merged_variables = {**builtin_variables, **merged_variables}
-
-    # A multiselect is a list on every path. The seed above is `None` for any
-    # variable without a default, and markdown/title Jinja reads this dict
-    # directly — so without this, `{{ v | join(', ') }}` on an unset multiselect
-    # raises and the whole board renders as an error. Queries get the same
-    # narrowing from coerce_variable_values; this is the render half.
-    return normalize_render_values(merged_variables, variable_registry, clock)
+        yield table_text_lines
 
 
 def _collect_default_view(
-    board: Board,
+    ctx: ExecContext,
     default_ctx: ExecContext | None,
-    view_keys: list[str],
-    merged_variables: VariableValues,
-    builtin_variables: VariableValues | None,
     query_names: set[str],
     max_workers: int,
 ) -> _engine.DefaultView:
-    """The rows of *view_keys* (the plan's ``default_view``) under the board's variable
-    defaults, as the engine ranks category colors from them; ``SameAsRun`` when there is
-    no second view to read: no context for it, or the render already runs under the
-    defaults (then the one collection is the cached call). A query whose default read
-    fails is left out: its chart ranks from the rows it draws."""
+    """The rows of the plan's ``default_view`` under the board's variable defaults, as the
+    engine ranks category colors from them; ``SameAsRun`` when there is no second view to
+    read: no context for it, or the render already runs under the defaults (then the one
+    collection is the cached call). A query whose default read fails is left out: its chart
+    ranks from the rows it draws."""
     if default_ctx is None:
         return _engine.DefaultView.SameAsRun()
-    default_variables = _render_variables(
-        board, {}, builtin_variables, current_board_clock()
-    )
-    if default_variables == merged_variables:
+    default_variables = plan_variables(default_ctx.plan)
+    if default_variables == plan_variables(ctx.plan):
         return _engine.DefaultView.SameAsRun()
     ledger = Ledger()
     names = query_names & set(default_ctx.plan["queries"])
@@ -364,11 +150,13 @@ def _collect_default_view(
     outcomes = run_misses(default_ctx, ledger, found, max_workers)
     collected = collect(default_ctx, ledger, found, outcomes, default_variables)
     rows: dict[str, ResultRows] = {}
-    for key in view_keys:
+    for key in ctx.plan["default_view"]:
         try:
             rows[key] = collected.execute_query_result(key, default_variables)
         except DbtChartsError:
             continue
+    if (capture := current_run_input()) is not None:
+        capture.record_default_view(rows, result_refs(default_ctx, names))
     return _engine.DefaultView.Rows(
         _engine.Datasets({key: result.engine_rows for key, result in rows.items()})
     )
@@ -405,7 +193,6 @@ def prefetch_tab_queries(
 
 
 def render(
-    board: Board,
     ctx: ExecContext,
     ledger: Ledger,
     format: str = "svg",
@@ -420,28 +207,15 @@ def render(
     dropped: frozenset[str] = frozenset(),
     **options: Any,
 ) -> RenderResult:
-    overrides = variables or {}  # type-state: silent_fallback — None: no overrides
-    registry = board.variable_registry or {}  # type-state: silent_fallback — none
-    injected_context = (
-        frozenset() if builtin_variables is None else frozenset(builtin_variables)
-    )
+    facts = BoardFacts.of(ctx.compiled)
     with (
-        regional_scope(
-            board.regional.format_locale,
-            board.regional.time_locale,
-            board.regional.week_start,
-            board.regional.zone,
-            language=board.regional.resolved_language,
-            stated_week_start=board.regional.stated_week_start,
-        ),
+        facts.regional(),
         daterange_presets(ctx.plan["variables"]["presets"]),
-        overridden_variables(frozenset(overrides)),
         dropped_variables(dropped),
-        context_variables(injected_context - registry.keys()),
-        board_clock(board.clock(ctx.rendered_at)),
+        board_clock(plan_clock(ctx.plan)),
     ):
         return _render(
-            board,
+            facts,
             ctx,
             ledger,
             format,
@@ -458,7 +232,7 @@ def render(
 
 
 def _render(
-    board: Board,
+    facts: BoardFacts,
     ctx: ExecContext,
     ledger: Ledger,
     format: str,
@@ -481,7 +255,7 @@ def _render(
     output in the requested format.
 
     Args:
-        board: Compiled board to render
+        facts: What the render reads of the compiled board
         ctx: The render's context: its board, registry, result cache and clock
         ledger: What the render's queries accumulate (memo, errors, data ages)
         format: Output format (svg, html, png, pdf, thumbnail, terminal, json, text, text-data, yaml, data)
@@ -526,42 +300,41 @@ def _render(
     """
     # Compile warns on orphans; render hard-fails the empty-layout-with-charts
     # case so the dashboard never silently renders with nothing visible.
-    if board.charts and not board.layout.items:
+    if facts.document["charts"] and not facts.document["layout"]["items"]:
         from dbt_charts.core.diagnostics import ERR_NO_LAYOUT
 
-        chart_list = ", ".join(sorted(board.charts.keys()))
+        chart_list = ", ".join(sorted(facts.document_charts))
         raise RenderError.from_code(ERR_NO_LAYOUT, charts=chart_list)
 
-    # Trust the normalizer - use pre-computed variable_defaults
-    variable_registry = board.variable_registry or {}
+    variable_registry = facts.variables
     parsed_variables = parse_variable_json_strings(variables or {})
-    merged_variables = _render_variables(
-        board, parsed_variables, builtin_variables, current_board_clock()
-    )
+    # What the plan bound for every declared variable, beside the caller's values the
+    # board does not declare (a viewer's URL parameter, a chart's legend view).
+    merged_variables: VariableValues = {
+        **parsed_variables,
+        **plan_variables(ctx.plan),
+    }
 
     # Board-level precondition: required variables must have a value before any query runs.
-    if variable_registry:
-        missing = [
-            MissingVariable(
-                key=key,
-                label=var.label,
-                notes=var.notes,
-                input_type=var.input,
-            )
-            for key, var in variable_registry.items()
-            if var.required is True
-            and variable_value_is_absent(merged_variables.get(key))
-        ]
-        if missing:
-            raise MissingRequiredVariablesError(missing)
+    missing = [
+        MissingVariable(
+            key=name,
+            label=var["label"],
+            notes=var["notes"],
+            input_type=var["input"],
+        )
+        for name, var in variable_registry.items()
+        if var["required"] and variable_value_is_absent(merged_variables.get(name))
+    ]
+    if missing:
+        raise MissingRequiredVariablesError(missing)
 
     # Resolve max_workers: explicit param → DCT_MAX_WORKERS env var → config default.
     resolved_max_workers = resolve_max_workers(max_workers)
 
     # Pre-render query execution — authoritative, not a fallback.
-    # Queries run BEFORE calculate_data_aware_layout so the sizing pass can
-    # use collected results (render-first sizing reads query data from
-    # ``QueryResults`` without executing).
+    # Queries run BEFORE the engine draws, which reads the collected results
+    # from ``QueryResults`` without executing.
     # Cache-hit pre-pass: queries already in cache are resolved synchronously
     # so they never occupy a worker thread or wait behind slow warehouse misses.
     # Only misses go to the ThreadPoolExecutor.
@@ -569,35 +342,24 @@ def _render(
     # walk raises that error instead of re-executing.  The render walk never
     # retries a failed query.
     #
-    # A tab whose `visible:` is falsy is dropped for every format
-    # (`drop_hidden_tabs`), once the queries have run: the tab bar reads a
-    # `{query, column}` probe, so the plan collects it whichever tab is open.
-    # A drawn format shows one tab per tabs layout, so it resolves and checks
-    # only those (`scope_tabs`); the board is rebound so nothing below can reach
-    # another tab's query. The formats that print every tab keep the whole
-    # board. The width still hugs the whole board, so it never depends on which
-    # tab is open.
+    # The plan holds the queries of the tabs the render draws: a drawn format
+    # shows one tab per tabs layout, and the formats that print every tab plan
+    # them all. A selection naming no tab is refused by the plan, and the engine
+    # leaves a hidden tab out of its strip.
     prefetch_query_names = frozenset(ctx.plan["prefetch"])
-    if format not in EVERY_TAB_FORMATS:
-        try:
-            # A selection naming no tab is refused before any query runs.
-            scope_tabs(board, merged_variables)
-        except DbtChartsError as e:
-            return RenderResult(output=None, board_error=e.to_diagnostic())
     query_names = set(ctx.plan["reads"])
-    tab_variables = _tab_variables(board.layout)
+    tab_variables = facts.tab_variables
     choice_registry = {
         name: var
         for name, var in variable_registry.items()
         if name not in tab_variables
     }
-    # scope_tabs empties hidden tabs, but the registry still holds their
-    # variables: an override of one is checked against its options, so the
+    # An override of a variable is checked against its options, so the
     # query behind them is collected too.
     query_names |= {
         option_query
         for name, var in choice_registry.items()
-        if name in parsed_variables and (option_query := var.get_option_query())
+        if name in parsed_variables and (option_query := var["options_query"])
     }
     query_started = time.perf_counter()
 
@@ -605,6 +367,8 @@ def _render(
     # pool, and a cached failure is replayed per chart. collect then folds
     # all three into the QueryResults render reads.
     found = lookup_names(ctx, ledger, query_names, resume_incremental=False)
+    if (capture := current_run_input()) is not None:
+        capture.refs = result_refs(ctx, query_names)
     outcomes = run_misses(ctx, ledger, found, resolved_max_workers)
     results = collect(ctx, ledger, found, outcomes, merged_variables)
     if not strict_variables:
@@ -613,87 +377,35 @@ def _render(
         # hold and renders again, so an earlier select wins over a later one.
         try:
             stale = stale_option_values(
-                choice_registry,
+                {name: var["input"] for name, var in choice_registry.items()},
                 parsed_variables,
-                lambda name, var: resolve_option_cells(
-                    name, var, results, merged_variables
+                lambda name: host_option_cells(
+                    name, choice_registry[name], results, merged_variables
                 ),
             )
         except DbtChartsError as e:
             return RenderResult(output=None, board_error=e.to_diagnostic())
         if stale:
             return RenderResult(stale_variable=stale[-1])
-    try:
-        board, selected = drop_hidden_tabs(
-            board,
-            merged_variables,
-            results,
-            every_tab=format in EVERY_TAB_FORMATS,
-        )
-    except DbtChartsError as e:
-        return RenderResult(output=None, board_error=e.to_diagnostic())
-    except ValueError as e:
-        # A tab `visible:` that reads as no bool, as a layout item's does.
-        return RenderResult(
-            output=None,
-            board_error=RenderError.from_unexpected(e).to_diagnostic(),
-        )
-    if selected != merged_variables:
-        # A hidden default moved its tab selection: the rows are the same, read
-        # under the variables the render now draws with.
-        merged_variables = selected
-        results = collect(ctx, ledger, found, outcomes, merged_variables)
-    if format not in EVERY_TAB_FORMATS:
-        try:
-            board = scope_tabs(board, merged_variables)
-        except DbtChartsError as e:
-            return RenderResult(
-                output=None,
-                board_error=e.to_diagnostic(),
-            )
-    results = with_link_schema(results, ctx, board, merged_variables)
+    results = with_link_schema(results, ctx, facts, merged_variables)
     default_view = _collect_default_view(
-        board,
-        default_view_ctx,
-        ctx.plan["default_view"],
-        merged_variables,
-        builtin_variables,
-        query_names,
-        resolved_max_workers,
+        ctx, default_view_ctx, query_names, resolved_max_workers
     )
     query_ms = (time.perf_counter() - query_started) * 1000
     # Option queries have run for the board's own controls, so their rows cost
     # nothing more to check a query-backed select against. A tab
     # variable's options are its tabs: an unknown tab is ERR-TAB-UNKNOWN, raised
-    # by the tabs layout with the slugs.
+    # by the plan with the slugs.
     if strict_variables:
         check_option_values(
-            choice_registry,
+            {name: var["input"] for name, var in choice_registry.items()},
             parsed_variables,
-            lambda name, var: resolve_option_cells(
-                name, var, results, merged_variables
+            lambda name: host_option_cells(
+                name, choice_registry[name], results, merged_variables
             ),
         )
 
-    # board.resolved_style is trusted here. Compile populated it; if a caller
-    # mutated board.theme they must have gone through Board.set_theme(), which
-    # re-cascades synchronously. Direct writes to board.theme are not supported.
-
-    # Set auto-link context BEFORE calculate_data_aware_layout because the
-    # render-first sizing pass resolves charts (layout_sizing._require_resolved),
-    # which needs the context active to synthesize links.  The sizing-pass SVG
-    # is cached and reused in the main render pass, so the context must be set here.
-    from dbt_charts.core.render.board_links import (
-        set_link_context as _set_link_context,  # noqa: PLC0415
-    )
-    from dbt_charts.core.render.chart.automatic_link import (  # noqa: PLC0415
-        set_filter_variables_context as _set_filter_variables_context,
-    )
-
-    _link_context = options.get("link_context")
-    _set_link_context(_link_context)
     render_sinks = contextlib.ExitStack()
-    render_sinks.enter_context(engine_draws())
     fk_column_links, fk_errors = fk_table_links(
         ctx.plan, ctx.compiled, results, merged_variables
     )
@@ -705,11 +417,15 @@ def _render(
         frozenset(parsed_variables),
         {}
         if builtin_variables is None
-        else engine_values(builtin_variables, board.model_dump_json),
+        else engine_values(
+            builtin_variables,
+            lambda: json.dumps([facts.document, facts.host["queries"]]),
+        ),
         ctx.rendered_at,
-        _link_context,
+        options.get("link_context"),
         only_charts=ctx.only_charts,
         item_focus=ctx.item_focus,
+        routing_key=ctx.routing_key,
         fk_column_links=fk_column_links,
         fk_errors=fk_errors,
         default_view=default_view,
@@ -718,27 +434,16 @@ def _render(
         engine.formats = [_ENGINE_DOCUMENTS[format](max_rows_per_query)]
     render_sinks.enter_context(engine_board(engine))
     render_sinks.enter_context(query_truncations(results.truncations))
-    _filter_var_names = (
-        frozenset(variable_registry) if variable_registry else frozenset()
-    )
-    _set_filter_variables_context(_filter_var_names)
 
     # Per-chart error collector: single append site in render_chart_item.
     # All formats share this collector so callers get chart_errors regardless of format.
     error_collector: list[Diagnostic] = []
 
-    # Every painted render of a chart records into these; the narrowest placement's set
-    # is kept and sizing probes record none (see `claim_placement`).
-    geometry_warnings = render_sinks.enter_context(collect_geometry_warnings())
-    drawn_charts = render_sinks.enter_context(collect_drawn_charts())
-    bound = render_sinks.enter_context(collect_bound_diagnostics())
+    # The engine's finished warnings for the draw, once the engine has drawn.
+    engine_warnings = render_sinks.enter_context(collect_engine_warnings())
 
     def _reset_contexts() -> None:
-        _set_link_context(None)
-        _set_filter_variables_context(frozenset())
         render_sinks.close()
-
-    from dbt_charts.core.render.prepare_board import prepare_board
 
     # Interactivity is opt-in and only meaningful on a host that can re-run the queries
     # behind a control (`dct serve`, Cloud, Playground). The controls are drawn either
@@ -762,62 +467,40 @@ def _render(
             suppressed_warnings=[],
         )
 
-    # The cheap, sizing-free prelude every path draws from: bound channels, the board's
-    # category-color plan and the derived column formats.
+    # The derived column formats every drawing path reads.
     try:
-        with (
-            board_variables(merged_variables),
-            variable_options(linked_variable_options(board, results, merged_variables)),
-            variable_defs(board_variable_defs(board)),
-        ):
-            prepared = prepare_board(
-                board,
-                results,
-                merged_variables,
-                dbt_column_formats(results, merged_variables),
-            )
+        note_derived_formats(dbt_column_formats(results, merged_variables))
+        note_format_errors(results.column_format_errors)
     except DbtChartsError as e:
         return _failed_before_draw(e.to_diagnostic())
     except Exception as e:  # noqa: BLE001 — any crash is this board's ERR-INTERNAL, not a server error
         return _failed_before_draw(RenderError.from_unexpected(e).to_diagnostic())
 
-    chart_facts_by_id, charts_failed = chart_facts_of(
-        ctx.compiled, prepared, merged_variables
-    )
     _per_chart_codes: dict[str, set[str]] = {
-        chart_id: set(chart.warnings_ignore)
-        for chart_id, chart in board.charts.items()
-        if chart.warnings_ignore
+        chart_id: set(codes)
+        for chart_id, codes in facts.host["warnings_ignore"].items()
     }
 
-    def _finalize_warnings(
-        captured: _DrawCaptures,
-    ) -> tuple[list[Diagnostic], list[Diagnostic]]:
-        all_warnings = _collect_render_warnings(
-            results,
-            merged_variables,
-            captured,
-            geometry_warnings,
-            chart_facts_by_id,
-            charts_failed,
-            drawn_charts,
-            bound,
-        )
+    def _finalize_warnings() -> tuple[list[Diagnostic], list[Diagnostic]]:
+        if engine_warnings.found is None:
+            raise RenderError.from_code(
+                ERR_INTERNAL,
+                message="no route recorded the engine's warnings for this render",
+            )
         return _partition_warnings(
-            all_warnings,
+            engine_warnings.found,
             cli_codes=ignore_codes or set(),
             project_codes=set(warnings_ignore),
             per_chart_codes=_per_chart_codes,
         )
 
-    # SVG canvas background: the API override wins, else the cascaded board background
-    # (the theme default or the authored override, already merged).
+    # SVG canvas background: the API override wins, else the board's own, which the engine
+    # reads off the compiled board (the theme default or the authored override, merged).
     override = options.get("background")
-    if override is not None:
-        background = None if override == "transparent" else override
+    if override is None:
+        background: str | None = "own"
     else:
-        board_background = prepared.resolved_style.background
-        background = None if board_background == "transparent" else board_background
+        background = None if override == "transparent" else override
     grid_enabled = options.get(
         "grid", False
     )  # type-state: silent_fallback — debug overlay flag, absent means off
@@ -852,11 +535,12 @@ def _render(
     # which have no other source of output, return early on it, further down.
     svg_content: str | None = None
     board_error: Diagnostic | None = None
-    captured = _nothing_captured()
+    table_text_lines: dict[str, list[str]] = {}
     try:
-        with _draw_captures(format, controls) as captured:
+        with _draw_captures(format, controls) as table_text_lines:
+            require_plan_under(engine, facts, parsed_variables)
             svg_content = engine_board_svg(
-                prepared,
+                facts,
                 results,
                 merged_variables,
                 background,
@@ -876,16 +560,10 @@ def _render(
     finally:
         _reset_contexts()
 
-    if board_error is not None:
-        # The draw failed before it captured anything: detector warnings still surface
-        # alongside the board error. A board that failed has bound nothing to relay.
-        if bound.found is None:
-            bound.found = []
-        render_warnings, suppressed_warnings = _finalize_warnings(_nothing_captured())
-    else:
-        # Finalize against what the draw captured. All SVG-family outputs below derive
-        # from this same svg_content, so they share this capture.
-        render_warnings, suppressed_warnings = _finalize_warnings(captured)
+    if board_error is not None and engine_warnings.found is None:
+        # The draw failed before the engine raised anything: a board that failed has nothing to relay.
+        engine_warnings.found = []
+    render_warnings, suppressed_warnings = _finalize_warnings()
 
     if format in EVERY_TAB_FORMATS:
         # svg_content above ran purely to populate the capture sinks and
@@ -943,11 +621,11 @@ def _render(
                     output = board_text(
                         document,
                         include_data=(format == "text-data"),
-                        table_text_lines=captured.table_text_lines,
+                        table_text_lines=table_text_lines,
                     )
                     for chart_id, code, fields in text_chart_errors(document):
                         failed = failure_diagnostic(
-                            board, engine, chart_id, engine_error(code, fields)
+                            facts, engine, chart_id, engine_error(code, fields)
                         )
                         if failed is None:
                             raise RenderError.from_code(

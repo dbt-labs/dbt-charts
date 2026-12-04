@@ -6,16 +6,12 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.diagnostics.execution import ExecutionError
-from dbt_charts.core.execute.duckdb_cache import compute_cache_key
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.plan import plan
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
-from dbt_charts.core.text.time_zones import UTC
 
 from ..._run import Run
-from ..._scripted_env import ScriptedBackend, scripted_env
 
 _BOARD = """\
 title: T
@@ -61,10 +57,8 @@ def _executor(
         "  sales:\n    type: csv\n    files:\n      sales: sales.csv\n"
         "  db:\n    type: duckdb\n    path: ':memory:'\n"
     )
-    compiled = compile_board(_BOARD)
-    assert compiled.board is not None, compiled.errors
     return Run(
-        compiled.board,
+        _BOARD,
         env=build_exec_env(local_project(tmp_path)),
         result_cache=cache,
         use_cache=use_cache,
@@ -146,25 +140,3 @@ def test_a_query_on_a_file_source_is_never_tailable_whatever_its_route(
     assert planned.upstreams
     assert not planned.tailable
     assert plan(executor.ctx, ["base"])[0].tailable
-
-
-def test_planned_cache_key_is_the_content_key_over_a_mocked_registry() -> None:
-    compiled = compile_board(
-        "title: T\nqueries:\n  q:\n    sql: SELECT 1 AS value\n"
-        + "    source: memory\n"
-        + "charts:\n  c:\n    query: q\n    type: table\nrows:\n  - c\n"
-    )
-    board = compiled.board
-    assert board is not None, compiled.errors
-    executor = Run(
-        board,
-        env=scripted_env(ScriptedBackend()),
-    )
-
-    [planned] = plan(executor.ctx, ["q"])
-
-    assert planned.cache_key == compute_cache_key(
-        board.queries["q"],
-        board_sources={"memory": {"type": "duckdb", "path": ":memory:"}},
-        time_zone=UTC,
-    )

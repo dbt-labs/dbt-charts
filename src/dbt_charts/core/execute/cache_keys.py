@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from dbt_charts.core.compile.models.source import BaseSourceConfig
+from dbt_charts.core.sources.models import BaseSourceConfig
 
 # Folded into the key the result-cache stores (``stored_query_hash``), never into
 # ``compute_cache_key``: recordings are keyed by the latter and must survive a

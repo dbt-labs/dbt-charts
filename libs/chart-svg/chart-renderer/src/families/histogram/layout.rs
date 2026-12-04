@@ -128,9 +128,8 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
             .collect()
     };
     let unbaked_y_ticks = |plot_h: f64| -> Vec<f64> {
-        // `_emit_histogram`'s `tickCount` expression, `max(1, min(ceil(height /
-        // 40), domain('y')[1]))`: never more ticks than the
-        // domain's top count. A nice domain over whole counts tops out whole.
+        // The `tickCount` expression, `max(1, min(ceil(height / 40), domain('y')[1]))`: never more
+        // ticks than the domain's top count. A nice domain over whole counts tops out whole.
         let count = (vl_default_tick_count(plot_h) as f64)
             .min(y_domain_max)
             .max(1.0) as usize;
@@ -245,6 +244,19 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
             (true, false) => (x, "right", y_value_baseline),
         }
     };
+    // A ghost whose labels start at its x stands on their decimal marks, and reaches the farther by each label's slide.
+    let ghost_starts = y_angle == 0.0 && ghost_anchor_at(0.0, 0.0).1 == "left";
+    let ghost_slides = |texts: &[String]| -> Result<Vec<f64>, String> {
+        match ghost_starts {
+            true => ::layout::text_ink::decimal_shifts(&texts.iter().map(String::as_str).collect::<Vec<_>>(), &::bind::formats::locale::active_number_locale().locale, &measure_ghost),
+            false => Ok(vec![0.0; texts.len()]),
+        }
+    };
+    let ghost_widths = |ticks: &[f64], labels: &[String], widths: &[f64]| -> Result<Vec<f64>, String> {
+        let Some(g) = ghost.as_ref() else { return Ok(Vec::new()) };
+        let slides = ghost_slides(&g.texts(ticks, labels)?)?;
+        Ok(g.widths(ticks, labels, widths, &measure_ghost)?.into_iter().zip(slides).map(|(width, slide)| width + slide).collect())
+    };
     // How far the labels' ink reaches past their anchor, away from the plot
     // (`s = -bounds.x1` for a left axis): the widest label, or the widest
     // rotated ink about each label's own anchor.
@@ -299,7 +311,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
             let y_labels = y_label_texts(&y_ticks)?;
             let y_label_ws = measure.shaped_widths(&y_labels, y_family, y_font_size)?;
             let y_gutter = y_ink_gutter(&y_label_ws, &y_ticks, ph);
-            let ghost_ws = ghost.as_ref().map_or(Ok(Vec::new()), |g| g.widths(&y_ticks, &y_labels, &y_label_ws, measure_ghost))?;
+            let ghost_ws = ghost_widths(&y_ticks, &y_labels, &y_label_ws)?;
             // The FREE edge (no value axis) still keeps a minimum
             // breathing room past the plot (`AXIS_FREE_EDGE_PAD`, same
             // small reservation `bar.rs`'s own axis-free edge uses) —
@@ -419,7 +431,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     let y_label_ws = measure.shaped_widths(&y_labels, y_family, y_font_size)?;
     let y_gutter = y_ink_gutter(&y_label_ws, &y_ticks, plot_h);
     let y_pos = |count: f64| plot_h * (1.0 - count / y_domain_max);
-    let ghost_ws = ghost.as_ref().map_or(Ok(Vec::new()), |g| g.widths(&y_ticks, &y_labels, &y_label_ws, measure_ghost))?;
+    let ghost_ws = ghost_widths(&y_ticks, &y_labels, &y_label_ws)?;
     let ghost_w = ghost_ws.iter().fold(0.0_f64, |w, &lw| w.max(lw.min(y_limit)));
     // `label_edge_x` is the gutter's OUTER edge: the label anchor plus/minus the gutter width, carrying the
     // same +0.5 crisp shift. Under the measured own-side shape the gutter is 0, so the outer edge is the anchor
@@ -641,8 +653,8 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
         let (ghost_x, ghost_align, ghost_baseline) = ghost_anchor_at(plot_w, ghost_w);
         let ghost_x = ghost_x + 0.5;
         let ghost_texts = ghost.as_ref().map_or(Ok(Vec::new()), |g| g.texts(&y_ticks, &y_labels))?;
-        for (&tv, lbl) in y_ticks.iter().zip(ghost_texts.iter()) {
-            ghost_items.push(y_label(ghost_x, (ghost_align, ghost_baseline), tv, lbl)?);
+        for ((&tv, lbl), slide) in y_ticks.iter().zip(ghost_texts.iter()).zip(ghost_slides(&ghost_texts)?) {
+            ghost_items.push(y_label(ghost_x + slide, (ghost_align, ghost_baseline), tv, lbl)?);
         }
         plot.extend(crate::contract::axis_group(
             crate::contract::AxisChannel::Y,

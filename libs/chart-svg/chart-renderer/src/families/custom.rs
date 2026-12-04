@@ -1129,7 +1129,7 @@ mod tests {
                 .contains("exceeded the 100 bytes"),
             "{err:?}"
         );
-        // Production's own crossing carries these two params and no more.
+        // The engine's own crossing carries these two params and no more.
         let mut names: Vec<&str> = err.params.keys().copied().collect();
         names.sort_unstable();
         assert_eq!(names, ["chart_id", "reason"], "{err:?}");
@@ -1209,7 +1209,7 @@ mod tests {
             err.params["reason"]
                 .as_str()
                 .unwrap()
-                .contains("names no channel"),
+                .contains("ERR-LINK-PLACEHOLDER-UNKNOWN: placeholder=\"stage\""),
             "{err:?}"
         );
     }
@@ -1274,7 +1274,7 @@ mod tests {
             err.params["reason"]
                 .as_str()
                 .unwrap()
-                .contains("names no channel"),
+                .contains("ERR-LINK-PLACEHOLDER-UNKNOWN: placeholder=\"stage\""),
             "{err:?}"
         );
     }

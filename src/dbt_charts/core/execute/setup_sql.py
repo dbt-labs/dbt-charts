@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from dbt_charts.core.compile.models.query.normalized import (
+from dbt_charts.core.query.normalized import (
     AnyQuery,
     is_sql_query,
 )

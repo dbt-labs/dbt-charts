@@ -6,12 +6,12 @@ from collections.abc import Container, Mapping
 from typing import TYPE_CHECKING
 
 from dbt_charts.core.column_lineage import lineage_column_formats
-from dbt_charts.core.compile.host_facts import SqlHostQuery, sql_texts
-from dbt_charts.core.compile.models.board.normalized import VariableValues
-from dbt_charts.core.compile.sql_guard import dialect_for_source, sqlglot_dialect
 from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.engine.host_facts import SqlHostQuery, sql_texts
 from dbt_charts.core.execute.dbt_jinja import has_dbt_jinja
 from dbt_charts.core.execute.query_results import QueryResults
+from dbt_charts.core.query.sql_guard import dialect_for_source, sqlglot_dialect
+from dbt_charts.core.template.variables import VariableValues
 
 if TYPE_CHECKING:
     from dbt_charts.core.execute.query_plan import JsonValue

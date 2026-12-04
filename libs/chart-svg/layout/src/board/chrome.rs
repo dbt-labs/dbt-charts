@@ -1,12 +1,10 @@
 //! The chrome of tabs and details boards: the tab strip and the details summary bar, as typed laws
-//! over the total [`Style`], each cited to its production source (`dbt_charts/core/render/layouts.py`
-//! `render_tabs_layout`, `render_details_summary`; `render/sizing.py` `tab_*`; `chart-renderer/src/board.rs`
-//! `render_details_item`).
+//! over the total [`Style`]; `chart-renderer/src/board.rs` (`render_details_item`) draws the details item.
 //!
 
 use board_model::style::layout::TabPosition;
 use board_model::style::style::Style;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use crate::board::card::dashed;
 use crate::dash::rect_perimeter;
@@ -38,7 +36,7 @@ pub struct TabStrip {
 }
 
 impl TabStrip {
-    /// `sizing.py::tab_content_offset`, `tab_rail_extent`: where the pane starts (below the inset bar, or
+    /// `tab_content_offset`, `tab_rail_extent`: where the pane starts (below the inset bar, or
     /// right of the rail and a card-padding gutter) and the height a left rail needs.
     pub fn kind(&self, style: &Style) -> Kind {
         match self.position {
@@ -52,18 +50,7 @@ impl TabStrip {
     }
 }
 
-/// A label's text, which must be plain: a template is resolved by display text, which this chrome does
-/// not run.
-pub fn plain<'a>(text: &'a str, what: &str) -> Result<&'a str, Diagnostic> {
-    if text.contains("{{") || text.contains("{%") {
-        return Err(Diagnostic::refused(refuse!(
-            "{what} with template syntax is not supported"
-        )));
-    }
-    Ok(text)
-}
-
-/// `sizing.py::tab_label_measurer`: a label's advance at the active weight, so a tab does not resize when
+/// `tab_label_measurer`: a label's advance at the active weight, so a tab does not resize when
 /// the selection moves. A weight that is no keyword or number is measured on the family's own instance
 /// (`font_measure.py::get_weighted_font_measurer`).
 fn measure(book: &FontBook, style: &Style, text: &str) -> Result<f64, Diagnostic> {
@@ -331,7 +318,7 @@ fn authored_attrs(path: &str) -> Attrs {
         .set("data-authored-kind", "tab")
 }
 
-/// `layouts.py::render_details_summary`'s height: `layout.details.summary_height`.
+/// `render_details_summary`'s height: `layout.details.summary_height`.
 pub fn summary_height(style: &Style) -> f64 {
     style.layout.details.summary_height
 }

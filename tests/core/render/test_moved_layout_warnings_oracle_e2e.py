@@ -51,7 +51,9 @@ rows:
   - donut
 width: %d
 """
+
 _SLICES = [{"category": "a", "amount": 113135}, {"category": "b", "amount": 1}]
+
 _PIE_TOTAL: dict[str, Case] = {
     "a total too wide for the hole": (_yaml(_DONUT % (18, 200)), _SLICES),
     "a smaller total": (_yaml(_DONUT % (8, 200)), _SLICES),
@@ -62,7 +64,6 @@ _PIE_TOTAL: dict[str, Case] = {
         [{"category": "a", "amount": 5}, {"category": "b", "amount": 1}],
     ),
 }
-
 
 _HYBRID = [
     {"segment": n, "sessions": v}
@@ -75,7 +76,9 @@ _HYBRID = [
         ("Other", 0.5),
     )
 ]
+
 _FOUR = _HYBRID[:4]
+
 _MANY = [{"segment": f"Region {i}", "sessions": 7} for i in range(1, 13)]
 
 
@@ -126,10 +129,12 @@ rows:
   - c
 width: %d
 """
+
 _SERIES = [
     {"cat": "a", "series": "s1", "val": 1},
     {"cat": "a", "series": "s2", "val": 2},
 ]
+
 _LEGEND_CASES: dict[str, Case] = {
     "a bottom key on a narrow card": (_yaml(_LEGEND % ("bottom", 200)), _SERIES),
     "a bottom key on a wide card": (_yaml(_LEGEND % ("bottom", 1200)), _SERIES),
@@ -160,21 +165,26 @@ queries:
 rows:
   - revenue
 """
+
 _BASE_ROWS = [
     {"month": m, "revenue": v}
     for m, v in (("Jan", 100.0), ("Mar", 120.0), ("May", 140.0))
 ]
+
 _DISJOINT = [
     {"month": m, "target": v}
     for m, v in (("Feb", 90.0), ("Apr", 110.0), ("Jun", 130.0))
 ]
+
 _COVERED = [
     {"month": m, "target": v}
     for m, v in (("Jan", 90.0), ("Mar", 110.0), ("May", 130.0))
 ]
+
 _DATES = [
     {"month": m, "revenue": v} for m, v in (("2024-01-01", 1.0), ("2024-03-01", 2.0))
 ]
+
 _DATE_LAYER = [
     {"month": m, "target": v} for m, v in (("2024-02-01", 1.0), ("2024-04-01", 2.0))
 ]
@@ -221,11 +231,13 @@ charts:
 rows:
   - w
 """
+
 _STEPS = [
     {"category": c, "series": s, "value": v}
     for c, base in (("Step 01", 100000), ("Step 04", 220000))
     for s, v in (("S1", base), ("S2", base + 40000), ("S3", base + 80000))
 ]
+
 _PLOT_WIDTH: dict[str, Case] = {
     "a card at 600": (_yaml(_STACKED % 600), _STEPS),
     "a card at 1125": (_yaml(_STACKED % 1125), _STEPS),
@@ -281,6 +293,7 @@ _TABLES = {
     "plot_width_below_minimum": _PLOT_WIDTH,
     "endpoint_label_gap_overflow": _ENDPOINT,
 }
+
 _CASES = [(stem, case) for stem, table in _TABLES.items() for case in sorted(table)]
 
 

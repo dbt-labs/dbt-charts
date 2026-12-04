@@ -29,9 +29,8 @@ except ImportError as e:
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import raise_on_dashboard_failure
-from dbt_charts.core.compile.config import get_project_markdown_metadata_table
-from dbt_charts.core.compile.engine import engine_document
-from dbt_charts.core.compile.template.variables import variables_from_query_pairs
+from dbt_charts.core.config import get_project_markdown_metadata_table
+from dbt_charts.core.engine.compile import engine_document
 from dbt_charts.core.execute.backends.snowpark import (
     SnowparkBackend,
     SnowparkSession,
@@ -50,6 +49,7 @@ from dbt_charts.core.project import (
 from dbt_charts.core.render.board_links import LinkContext
 from dbt_charts.core.render.dir_context import directory_listing
 from dbt_charts.core.render.nav import nav_content_left, render_nav_html
+from dbt_charts.core.template.variables import variables_from_query_pairs
 
 # The board's root <svg> opens its container; chrome above it carries icons.
 _SVG_OPEN_TAG_RE = re.compile(r"data-dbt-board>\s*<svg\b([^>]*)>")

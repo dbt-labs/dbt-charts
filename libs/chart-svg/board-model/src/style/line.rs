@@ -1,4 +1,4 @@
-//! `style/theme/line.py`: the line chart family.
+//! The line chart family.
 
 use crate::chart::conditional_formatting::Predicate;
 use crate::style::axis::AxisXConditional;
@@ -11,10 +11,23 @@ use crate::style::marks::{
     LineMarkStyle, LineMarkStyleConditional, PointMarkStyle, PointMarkStyleConditional,
     RuleMarkStyle, TextMarkStyle, TextMarkStyleConditional,
 };
+use crate::primitives::FillBetweenColor;
+use crate::unit::Fraction;
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
 use model_core::{Authored, Tri};
 use model_derive::Model;
+
+/// A fill between a line chart's two series, cut where they cross.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct FillBetweenStyle {
+    /// The fill's color: 'neutral' is one tint against the canvas; 'series' gives each stretch the color of the series on top; one color paints every stretch; two colors paint the stretches where the first series is on top in the first and the rest in the second.
+    #[model(absent = "neutral")]
+    pub color: Option<FillBetweenColor>,
+    /// The fill's opacity (0 to 1).
+    #[model(absent = "0.16")]
+    pub opacity: Option<Fraction>,
+}
 
 /// Line-family mark overrides.
 #[derive(Debug, Clone, PartialEq, Model)]
@@ -113,6 +126,9 @@ pub struct LineChartStyle {
     /// Line-family mark overrides.
     #[model(inherit_slot = "Style.charts.marks")]
     pub marks: LineChartMarksStyle,
+    /// Fills the gap between the chart's two series, cut where they cross. Off unless set.
+    #[model(absent = "no fill between the series")]
+    pub fill_between: Option<FillBetweenStyle>,
     /// Rules that restyle a point by its row's value, keyed by column name. Each rule is one condition (eq, ne, lt, lte, gt, gte, between, in, is_null, or default) plus the style it applies: marks.point color, fill, filled, size, shape, opacity and stroke_width, marks.text font color and weight (the value labels), and marks.line.stroke color, width and dasharray. A line segment takes a stroke key only when both of its end points resolve the same value for it, so a run of matching points restyles the segments between them, and the segment stepping into the run keeps the base style; include the boundary point in the condition to draw it. Curve, connect and the other whole-series properties cannot vary per row. Every matching rule applies; where two set the same key the later one wins, so list the more specific rule last. A `default: true` rule applies only when no other rule matched. Two columns cannot patch the same property. Rules style the base layer, not `layers:`.
     #[model(fill = fill_empty)]
     pub conditional: IndexMap<String, Vec<LineChartStyleConditional>>,

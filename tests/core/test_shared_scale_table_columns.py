@@ -9,307 +9,17 @@ tasks/workstreams/graph-library/tasks/wire-table-columns-onto-the-shared-scale-r
 
 from __future__ import annotations
 
-from decimal import Decimal
-from typing import Any
+from dbt_charts.core.format_value import format_kpi_parts
 
-import pytest
-
-from d3_format import format as _d3_format, parse as _d3_parse
-from dbt_charts.core.compile.format_value import format_kpi_parts
-from dbt_charts.core.compile.models.primitives import FormatTable
-from dbt_charts.core.compile.models.style.authored.table import TableColumnConfig
-from dbt_charts.core.compile.models.style.resolved.table import (
-    ResolvedColumnSharedScale,
-)
-from dbt_charts.core.compile.resolve.chart._table import _with_resolved_scale_stops
-from dbt_charts.core.fonts import DBT_SANS_TABULAR_FONT_FAMILY
-from dbt_charts.core.text.numeral_scale import (
-    SuffixMode,
-    column_digit_format,
-)
+from ._engine_render import render_chart_svg
 
 
-class TestColumnDigitFormat:
-    """column_digit_format picks decimal precision from a single given scaled
-    value. The caller (_with_resolved_scale_stops) is responsible for
-    passing the column's *finest* (smallest non-zero, fewest integer digits)
-    scaled value -- that is the row that needs the most decimals to hit the
-    format's significant-figure count, so pinning precision to it guarantees
-    no row in the column undershoots its own sig figs. Passing the column's
-    largest value instead (an earlier version of this bake did) silently
-    truncates every smaller row -- see TestResolveSharedScaleForTableColumn
-    for the caller-side regression pin.
-    """
-
-    def test_low_integer_digit_value_keeps_more_decimals(self) -> None:
-        # 3,456,789 at tier M (1e6): scaled value is 3.456789, 1 integer
-        # digit. 3 sig figs (".3~s") - 1 integer digit = 2 decimals.
-        symbol, digit_spec = column_digit_format(".3~s", 3_456_789 / 1e6)
-        assert symbol == ""
-        assert _d3_parse(digit_spec).precision == 2
-        assert _d3_format(digit_spec)(3_456_789 / 1e6) == "3.46"
-
-    def test_high_integer_digit_value_keeps_fewer_decimals(self) -> None:
-        # 999,000,000 at tier M: scaled value is 999.0, 3 integer digits.
-        # 3 sig figs - 3 integer digits = 0 decimals.
-        symbol, digit_spec = column_digit_format(".3~s", 999_000_000 / 1e6)
-        assert symbol == ""
-        assert _d3_parse(digit_spec).precision == 0
-        assert _d3_format(digit_spec)(999_000_000 / 1e6) == "999"
-
-    def test_default_precision_is_six_sig_figs_when_unspecified(self) -> None:
-        # No explicit precision on the SI spec -- d3's own default (6 sig figs).
-        _, digit_spec = column_digit_format("~s", 1_234_567 / 1e6)
-        assert _d3_parse(digit_spec).precision == 5  # 6 sig figs - 1 int digit
-
-    def test_digit_spec_never_types_as_si(self) -> None:
-        _, digit_spec = column_digit_format(".3~s", 3_456_789 / 1e6)
-        assert _d3_parse(digit_spec).type == "f"
-
-
-class TestResolveSharedScaleForTableColumn:
-    """_with_resolved_scale_stops bakes a ResolvedColumnSharedScale onto a
-    column whose rows share a majority SI tier, mirroring the axis-side
-    _build_ruler bake.
-    """
-
-    def _resolve(
-        self, rows: list[dict[str, Any]], fmt: str = "number"
-    ) -> ResolvedColumnSharedScale | None:
-        columns = {"amount": TableColumnConfig(format=fmt)}
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=True,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        return resolved["amount"].shared_scale
-
-    def test_majority_tier_column_resolves_a_shared_scale(self) -> None:
-        scale = self._resolve(
-            [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        )
-        assert scale is not None
-        assert scale.exponent == 6
-        assert scale.mode is SuffixMode.ANCHOR
-
-    def test_precision_comes_from_the_smallest_value_not_the_largest(self) -> None:
-        # Regression for the inverted-precision bug: 3,500,000 (smallest,
-        # scaled 3.5, 1 integer digit) needs 2 decimals for 3 sig figs;
-        # 12,000,000 (largest, scaled 12.0, 2 integer digits) needs only 1.
-        # Picking precision from the largest would truncate 3.5 -> "4".
-        scale = self._resolve(
-            [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        )
-        assert scale is not None
-        magnitude = 10.0**scale.exponent
-        assert _d3_format(scale.digit_spec)(3_500_000 / magnitude) == "3.5"
-        assert _d3_format(scale.digit_spec)(4_200_000 / magnitude) == "4.2"
-        assert _d3_format(scale.digit_spec)(12_000_000 / magnitude) == "12"
-
-    def test_no_majority_tier_column_resolves_no_shared_scale(self) -> None:
-        # 500 (no tier -- None) and 1_000_000 (tier 6) tie 1-1; None wins any
-        # tie it's part of.
-        scale = self._resolve([{"amount": 500.0}, {"amount": 1_000_000.0}])
-        assert scale is None
-
-    def test_below_compaction_threshold_resolves_no_shared_scale(self) -> None:
-        scale = self._resolve([{"amount": 1500.0}, {"amount": 3000.0}])
-        assert scale is None
-
-    def test_unformatted_column_falls_back_to_number_for_the_gate(self) -> None:
-        # No format: authored at all (None, not the "number" string)
-        # -- render's own format_kpi_parts(default_number=True) still treats
-        # this as SI at paint time, so the resolve-time gate must match or a
-        # plain unformatted column would never earn a shared_scale bake.
-        columns = {"amount": TableColumnConfig()}
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=[{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)],
-            allow_shared_scale=True,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        assert resolved["amount"].shared_scale is not None
-        assert resolved["amount"].shared_scale.exponent == 6
-
-    def test_decimal_rows_resolve_the_same_as_float_rows(self) -> None:
-        float_scale = self._resolve(
-            [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        )
-        decimal_scale = self._resolve(
-            [
-                {"amount": Decimal("3500000.0")},
-                {"amount": Decimal("4200000.0")},
-                {"amount": Decimal("12000000.0")},
-            ]
-        )
-        assert float_scale is not None
-        assert decimal_scale is not None
-        assert decimal_scale.exponent == float_scale.exponent
-        assert decimal_scale.mode is float_scale.mode
-
-    def test_non_finite_rows_do_not_crash_and_are_excluded(self) -> None:
-        # nan/inf must not reach max()/min() in the bake -- coerce_numeric_cell
-        # already filters them to None for every other table numeric path;
-        # the shared-scale bake must agree, order-independently.
-        first = self._resolve(
-            [
-                {"amount": v}
-                for v in (float("nan"), 3_500_000.0, 4_200_000.0, 12_000_000.0)
-            ]
-        )
-        second = self._resolve(
-            [
-                {"amount": v}
-                for v in (3_500_000.0, 4_200_000.0, 12_000_000.0, float("inf"))
-            ]
-        )
-        assert first is not None
-        assert second is not None
-        assert first.exponent == second.exponent == 6
-
-    def test_non_si_format_never_resolves_a_shared_scale(self) -> None:
-        # A fixed-point format is never SI-shaped -- shared_scale only ever
-        # applies to a `~s`-typed spec.
-        scale = self._resolve(
-            [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)],
-            fmt=",.0f",
-        )
-        assert scale is None
-
-    def test_shared_scale_digit_spec_always_types_fixed_point(self) -> None:
-        scale = self._resolve(
-            [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        )
-        assert scale is not None
-        assert _d3_parse(scale.digit_spec).type == "f"
-
-    def test_column_that_outgrew_its_majority_tier_resolves_no_shared_scale(
-        self,
-    ) -> None:
-        # Scaled to the majority tier, the extreme reaches 4 integer digits
-        # ("1,234 M"): one declared magnitude no longer fits the column, so
-        # each row picks its own suffix instead.
-        scale = self._resolve(
-            [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 1_234_000_000.0)]
-        )
-        assert scale is None
-
-    def test_thousands_majority_with_millions_leaders_resolves_no_shared_scale(
-        self,
-    ) -> None:
-        # A leaderboard money column: most rows in the thousands, the top rows
-        # in the millions. Sharing "K" would print the leaders as "2,658.97 K".
-        scale = self._resolve(
-            [
-                {"amount": v}
-                for v in (2_658_969.0, 2_431_825.0, 631_289.0, 776_965.0, 14_769.0)
-            ],
-            fmt="currency",
-        )
-        assert scale is None
-
-
-class TestFormatKpiPartsSharedScale:
-    """format_kpi_parts formats through a resolved shared_scale instead of
-    re-deriving an independent per-row SI suffix, mirroring
-    quantitative_tick_labels's ruler-aware branch. Uses the real resolver
-    output (via _resolved_scale) rather than a hand-built ResolvedColumnSharedScale,
-    so a wrong digit_spec computation would show up here too.
-    """
-
-    def _resolved_scale(
-        self, rows: list[dict[str, Any]], fmt: str = "number"
-    ) -> ResolvedColumnSharedScale:
-        columns = {"amount": TableColumnConfig(format=fmt)}
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=True,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        scale = resolved["amount"].shared_scale
-        assert scale is not None
-        return scale
-
-    def test_anchor_mode_shows_the_analytic_suffix_on_every_nonzero_row(self) -> None:
-        rows = [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        scale = self._resolved_scale(rows)
-        assert scale.mode is SuffixMode.ANCHOR
-        _, anchor_num, anchor_suffix = format_kpi_parts(
-            3_500_000, ".3~s", shared_scale=scale
-        )
-        _, other_num, other_suffix = format_kpi_parts(
-            4_200_000, ".3~s", shared_scale=scale
-        )
-        assert anchor_suffix.strip() == "M"
-        assert other_suffix.strip() == "M"
-        assert anchor_num == "3.5"
-        assert other_num == "4.2"
-
-    def test_authored_notation_overrides_the_mode_derived_register(self) -> None:
-        from dbt_charts.core.compile.models.primitives import FormatConfig
-
-        rows = [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        scale = self._resolved_scale(rows)  # ANCHOR mode -> analytic by default
-        _, _, suffix = format_kpi_parts(
-            3_500_000,
-            FormatConfig(spec=".3~s", notation="narrative"),
-            shared_scale=scale,
-        )
-        assert suffix.strip() == "m"
-
-    def test_zero_never_carries_a_suffix(self) -> None:
-        rows = [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        scale = self._resolved_scale(rows)
-        _, number_str, suffix = format_kpi_parts(0, ".3~s", shared_scale=scale)
-        assert suffix == ""
-        assert number_str == "0"
-
-    def test_no_shared_scale_matches_todays_pinned_output(self) -> None:
-        # Pinned against an independent expectation (not a second call with
-        # the same defaults) -- today's per-row SI split for 3,500,000 at
-        # ".3~s" is "3.5" + "M".
+class TestFormatKpiParts:
+    def test_si_split_for_millions(self) -> None:
         prefix, number_str, suffix = format_kpi_parts(
             3_500_000, ".3~s", default_number=True
         )
         assert (prefix, number_str, suffix) == ("", "3.5", "M")
-        # shared_scale=None (the default) is byte-identical to omitting it.
-        assert format_kpi_parts(3_500_000, ".3~s", default_number=True) == (
-            format_kpi_parts(
-                3_500_000,
-                ".3~s",
-                default_number=True,
-                shared_scale=None,
-            )
-        )
 
 
 class TestSharedScaleAnchorsRender:
@@ -319,15 +29,7 @@ class TestSharedScaleAnchorsRender:
     thousandfold.
     """
 
-    def test_anchor_mode_shared_scale_repeats_suffix_on_every_row(
-        self, make_chart
-    ) -> None:
-        from dbt_charts.core.compile.resolve import resolve
-
-        from ._engine_render import render_table_svg
-        from .test_table_variants import _BOARD_STYLE, _style_with
-
-        chart = make_chart("table", x=None, y=None)
+    def test_anchor_mode_shared_scale_repeats_suffix_on_every_row(self) -> None:
         # Three million-range rows sharing tier M (ANCHOR mode: extreme
         # 12,000,000 / 1e6 = 12.0, only 2 integer digits).
         data = [
@@ -335,9 +37,9 @@ class TestSharedScaleAnchorsRender:
             {"revenue": 4_200_000.0},
             {"revenue": 12_000_000.0},
         ]
-        custom_ctx = _style_with(symbol_mode="anchors")
-        chart = resolve(chart, data, chart_style_context=custom_ctx)
-        svg = render_table_svg(chart, data, width=400, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(
+            {"type": "table", "style": {"symbol_mode": "anchors"}}, data, width=400
+        )
 
         assert svg.count(">M</tspan>") == 3, (
             "Every row keeps its magnitude suffix under anchors + a "
@@ -353,22 +55,16 @@ class TestSharedScaleAnchorsRender:
         assert ">12" in svg
 
     def test_unformatted_column_that_outgrew_its_tier_falls_back_to_exact_digits(
-        self, make_chart
+        self,
     ) -> None:
-        from dbt_charts.core.compile.resolve import resolve
-
-        from ._engine_render import render_table_svg
-        from .test_table_variants import _BOARD_STYLE, _style_with
-
-        chart = make_chart("table", x=None, y=None)
         data = [
             {"revenue": 3_500_000.0},
             {"revenue": 4_200_000.0},
             {"revenue": 1_234_000_000.0},
         ]
-        custom_ctx = _style_with(symbol_mode="anchors")
-        chart = resolve(chart, data, chart_style_context=custom_ctx)
-        svg = render_table_svg(chart, data, width=400, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(
+            {"type": "table", "style": {"symbol_mode": "anchors"}}, data, width=400
+        )
 
         # No shared "m" scale: an unformatted column whose rows would print
         # mixed units falls back to exact digits.
@@ -376,7 +72,7 @@ class TestSharedScaleAnchorsRender:
         assert ">1,234,000,000<" in svg
 
     def test_symbol_mode_all_keeps_suffix_on_every_row_even_in_anchor_mode(
-        self, make_chart
+        self,
     ) -> None:
         """`symbol_mode: all` predates shared_scale and means "show the full
         formatted value on every row" -- an ANCHOR-mode shared_scale must not
@@ -384,496 +80,32 @@ class TestSharedScaleAnchorsRender:
         `anchors`, or `all` would silently stop meaning "every row" for a
         column that happens to share a magnitude.
         """
-        from dbt_charts.core.compile.resolve import resolve
-
-        from ._engine_render import render_table_svg
-        from .test_table_variants import _BOARD_STYLE, _style_with
-
-        chart = make_chart("table", x=None, y=None)
         data = [
             {"revenue": 3_500_000.0},
             {"revenue": 4_200_000.0},
             {"revenue": 12_000_000.0},
         ]
-        custom_ctx = _style_with(symbol_mode="all")
-        chart = resolve(chart, data, chart_style_context=custom_ctx)
-        svg = render_table_svg(chart, data, width=400, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(
+            {"type": "table", "style": {"symbol_mode": "all"}}, data, width=400
+        )
 
         assert svg.count(">M</tspan>") == 3, (
             "Every row should keep its magnitude suffix under symbol_mode: "
             f"all, even for an ANCHOR-mode shared_scale; got: {svg}"
         )
 
-    def test_zero_first_row_carries_no_magnitude_but_the_rest_do(
-        self, make_chart
-    ) -> None:
+    def test_zero_first_row_carries_no_magnitude_but_the_rest_do(self) -> None:
         """A zero never carries a magnitude suffix; every nonzero row does."""
-        from dbt_charts.core.compile.resolve import resolve
-
-        from ._engine_render import render_table_svg
-        from .test_table_variants import _BOARD_STYLE, _style_with
-
-        chart = make_chart("table", x=None, y=None)
         data = [
             {"revenue": 0},
             {"revenue": 3_500_000.0},
             {"revenue": 4_200_000.0},
             {"revenue": 12_000_000.0},
         ]
-        custom_ctx = _style_with(symbol_mode="anchors")
-        chart = resolve(chart, data, chart_style_context=custom_ctx)
-        svg = render_table_svg(chart, data, width=400, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(
+            {"type": "table", "style": {"symbol_mode": "anchors"}}, data, width=400
+        )
 
         assert svg.count(">M</tspan>") == 3, (
             f"Every nonzero row carries the magnitude suffix; got: {svg}"
         )
-
-
-class TestPadTableCappedAtObservedDepth:
-    """A shared-scale column with no explicit format precision (a bare `~s`)
-    falls back to 6 significant figures -- correct for the format's own
-    contract, but a column whose finest value has few integer digits can
-    then bake a digit_spec several decimals deep that no row's *trimmed*
-    output ever actually reaches. decimal_pad_table must be sized to what
-    the column really needs, not the theoretical worst case.
-    """
-
-    def test_pad_table_does_not_exceed_the_columns_real_fractional_depth(self) -> None:
-        columns = {"amount": TableColumnConfig(format="~s")}
-        rows = [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=True,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        col = resolved["amount"]
-        assert col.shared_scale is not None
-        magnitude = 10.0**col.shared_scale.exponent
-        actual_max_frac = max(
-            len(
-                _d3_format(col.shared_scale.digit_spec)(v / magnitude).partition(".")[2]
-            )
-            for v in (3_500_000, 4_200_000, 12_000_000)
-        )
-        # pad_table length is precision + 2; a table sized to the column's
-        # own uncapped digit_spec precision (6 sig figs - 1 int digit = 5)
-        # would be far longer than the real observed depth requires.
-        assert len(col.decimal_pad_table) <= actual_max_frac + 2
-
-    def test_cap_never_applies_to_a_non_shared_scale_column(self) -> None:
-        # The cap is scoped to shared_scale columns only. A plain fixed-point
-        # column's pad table stays at its declared precision -- the bake has no
-        # basis for treating the observed depths as a bound the way the
-        # shared-scale path does. Pin the observable contract
-        # instead of internals: a plain ",.5~f" column's pad table stays at
-        # its full declared precision (7 entries) even though every row's
-        # own trimmed depth is far shallower.
-        columns = {"amount": TableColumnConfig(format=",.5~f")}
-        rows = [{"amount": v} for v in (1.5, 2.0, 3.25)]
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=True,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        col = resolved["amount"]
-        assert col.shared_scale is None
-        assert len(col.decimal_pad_table) == 7, (
-            "a non-shared-scale column's pad table must stay at its full "
-            f"declared precision (5 + 2 = 7 entries); got {col.decimal_pad_table!r}"
-        )
-
-
-class TestSizingFunctionsRegression:
-    """Round-1 CRITICAL #3 (numeric-string cells) and the is_anchor=True
-    sizing rationale, pinned directly against the sizing functions rather
-    than only through a full render (a mutation to either was previously
-    invisible to every test in this file).
-    """
-
-    def _resolved_column(self, rows: list[dict[str, Any]]):
-        columns = {"amount": TableColumnConfig(format="number")}
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=True,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        return resolved["amount"]
-
-
-class TestAllowSharedScaleGate:
-    """``allow_shared_scale=False`` disables the shared-magnitude bake.
-
-    A pie/donut chart's attached legend "table" shares this column-resolution
-    machinery with real authored tables, but a legend entry is read beside
-    its own slice, not scanned down a column -- ANCHOR mode declaring the
-    magnitude once on the top entry and stripping it from the rest would
-    read as data loss there, not alignment. pie.py passes
-    ``allow_shared_scale=False`` at its attached-table call site.
-    """
-
-    def _resolve(
-        self, rows: list[dict[str, Any]], allow_shared_scale: bool
-    ) -> ResolvedColumnSharedScale | None:
-        columns = {"amount": TableColumnConfig(format="number")}
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=allow_shared_scale,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        return resolved["amount"].shared_scale
-
-    def test_false_disables_the_shared_scale_bake(self) -> None:
-        rows = [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        assert self._resolve(rows, allow_shared_scale=False) is None
-
-    def test_true_keeps_the_default_authored_table_behavior(self) -> None:
-        rows = [{"amount": v} for v in (3_500_000.0, 4_200_000.0, 12_000_000.0)]
-        scale = self._resolve(rows, allow_shared_scale=True)
-        assert scale is not None
-        assert scale.exponent == 6
-
-
-class TestDecimalPadFallbackWhenNoSharedScaleTier:
-    """A column whose values all sit below the smallest SI tier (no majority
-    magnitude to anchor on -- shared_scale is None) still needs a
-    decimal_pad_table: decimal_pad_table_for refuses because the effective
-    format is an SI spec (type "s"), not a fixed-point trim spec (type "f"),
-    so without a fallback nothing gets baked and whole numbers in the column
-    fail to align on the decimal point with fractional ones.
-    """
-
-    def test_genuine_tier_mix_bakes_no_pad_at_all(self) -> None:
-        """A real mix -- some values print with a "k" suffix, some bare -- is
-        not the same "everyone's too small" case the fallback above targets.
-        shared_scale_for_column refuses this column too (a real tier can tie
-        with "no tier"), but a bare "900" and a "12.1 k" (=12,100) have no
-        shared decimal position to align on, so no pad table should be baked
-        at all.
-        """
-        columns = {"amount": TableColumnConfig(format="number")}
-        rows = [{"amount": v} for v in (12_100.0, 900.0)]
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=True,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        col = resolved["amount"]
-        assert col.shared_scale is None
-        assert col.decimal_pad_table == ()
-
-    def test_sub_unit_value_mixed_with_a_bare_value_pads_to_the_deepest(self) -> None:
-        """0.671 prints "0.67" (the plain-digit sibling, never a milli
-        suffix); 84.3 prints "84.3". Both are bare, so they share one printed
-        unit and align to the deeper cell's two decimals.
-        """
-        columns = {"amount": TableColumnConfig(format="number")}
-        rows = [{"amount": v} for v in (0.671, 84.3)]
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=True,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        col = resolved["amount"]
-        assert col.shared_scale is None
-        assert len(col.decimal_pad_table) - 2 == 2
-
-    def test_sub_cent_value_pads_to_its_significant_digits(self) -> None:
-        """0.0023 prints "0.0023" (significant digits, below the two-decimal
-        floor); 84.3 pads to the same four decimals."""
-        columns = {"amount": TableColumnConfig(format="number")}
-        rows = [{"amount": v} for v in (0.0023, 84.3)]
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=True,
-            own_formats={n: c.format for n, c in (columns or {}).items()},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        assert len(resolved["amount"].decimal_pad_table) - 2 == 4
-
-
-def test_column_alias_to_a_preset_keeps_its_sub_unit_pad() -> None:
-    """An alias naming a preset pads sub-$1 rows like the preset itself."""
-    rows: list[dict[str, Any]] = [{"amount": v} for v in (0.67, 1.5, 2.25)]
-
-    def pad(fmt: str, formats: FormatTable | None) -> tuple[str, ...]:
-        resolved = _with_resolved_scale_stops(
-            {"amount": TableColumnConfig(format=fmt)},
-            text_color=None,
-            canvas_tone="light",
-            formats=formats,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=rows,
-            allow_shared_scale=True,
-            own_formats={
-                n: c.format
-                for n, c in {"amount": TableColumnConfig(format=fmt)}.items()
-            },
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        return resolved["amount"].decimal_pad_table
-
-    direct = pad("currency", None)
-    assert direct
-    assert (
-        pad("mine", FormatTable(aliases={"mine": "currency"}, currency="USD")) == direct
-    )
-
-
-class TestUnformattedColumnThatDoesNotCompact:
-    """A column with no format whose vote declines to compact prints exact
-    grouped digits on every row: it never mixes compaction units (5 / 1.2 K /
-    77), and mixed fractional depths still align on the decimal point."""
-
-    def _resolve(
-        self, values: list[float] | list[str], *, allow_shared_scale: bool = True
-    ):
-        columns = {"amount": TableColumnConfig()}
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=[{"amount": v} for v in values],
-            allow_shared_scale=allow_shared_scale,
-            own_formats={},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        return resolved["amount"]
-
-    def _printed(self, column, value: float) -> str:
-        prefix, number, suffix = format_kpi_parts(
-            value, column.format, default_number=True
-        )
-        return prefix + number + suffix
-
-    def test_a_tied_vote_prints_every_row_as_exact_grouped_digits(self) -> None:
-        column = self._resolve([5, 1200, 77])
-        assert column.shared_scale is None
-        assert [self._printed(column, v) for v in (5, 1200, 77)] == [
-            "5",
-            "1,200",
-            "77",
-        ]
-
-    def test_fractional_rows_keep_decimal_alignment(self) -> None:
-        column = self._resolve([1200.5, 77, 3500])
-        assert [self._printed(column, v) for v in (1200.5, 77, 3500)] == [
-            "1,200.5",
-            "77",
-            "3,500",
-        ]
-        # Capped at the deepest printed fraction (1 digit): precision + 2 entries.
-        assert len(column.decimal_pad_table) == 3
-
-    def test_a_column_whose_rows_all_print_one_unit_keeps_compacting(self) -> None:
-        column = self._resolve([42000.0, 60000.0, 81000.0])
-        assert column.shared_scale is None
-        assert column.format is None
-        assert [self._printed(column, v) for v in (42000.0, 60000.0, 81000.0)] == [
-            "42K",
-            "60K",
-            "81K",
-        ]
-
-    def test_a_column_that_does_compact_is_untouched(self) -> None:
-        column = self._resolve([3_500_000.0, 4_200_000.0, 12_000_000.0])
-        assert column.shared_scale is not None
-
-    def test_a_legend_table_never_bakes_exact_digits(self) -> None:
-        column = self._resolve([5.0, 1200.0, 77.0], allow_shared_scale=False)
-        assert column.format is None
-
-    def test_a_text_column_of_numeric_looking_cells_bakes_no_number_format(
-        self,
-    ) -> None:
-        # dbt-labs/dbt-charts#135: text is text however its cells look.
-        column = self._resolve(["2028-07-02", "730320810000", "1"])
-        assert column.format is None
-        assert column.shared_scale is None
-        assert column.decimal_pad_table == ()
-
-
-@pytest.mark.parametrize(
-    ("rows", "precision"),
-    [
-        ([(858.5, 1437.5), (1137.5, 1300.5)], 2),
-        ([(1500.5, 150000.5), (2314.0, 160250.0), (130000.5, 170000.5)], 2),
-        ([(120000.5, 150000.5), (125000.5, 160000.5)], 0),
-    ],
-)
-def test_sibling_columns_on_one_scale_bake_the_largest_precision_they_need(
-    rows: list[tuple[float, float]], precision: int
-) -> None:
-    columns = {"a": TableColumnConfig(), "b": TableColumnConfig()}
-    resolved = _with_resolved_scale_stops(
-        columns,
-        text_color=None,
-        canvas_tone="light",
-        formats=None,
-        font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-        rows=[{"a": a, "b": b} for a, b in rows],
-        allow_shared_scale=True,
-        own_formats={},
-        defaults_format=None,
-        declared=None,
-        filter_variables=frozenset(),
-        link_open="page",
-    )
-    assert resolved is not None
-    specs = {
-        n: c.shared_scale.digit_spec for n, c in resolved.items() if c.shared_scale
-    }
-    assert set(specs) == {"a", "b"}
-    assert {_d3_parse(s).precision for s in specs.values()} == {precision}
-
-
-class TestMajorityTierPrecision:
-    """Decimals come from the smallest value at or above the shared unit, so a
-    straggler a tier below never deepens the column; it prints at the column's
-    grid, or as `<step` when the grid cannot show it.
-    """
-
-    def _cells(self, values: list[float], fmt: str = "number") -> list[str]:
-        columns = {"amount": TableColumnConfig(format=fmt)}
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=[{"amount": v} for v in values],
-            allow_shared_scale=True,
-            own_formats={"amount": fmt},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        scale = resolved["amount"].shared_scale
-        assert scale is not None
-        return [
-            "".join(format_kpi_parts(v, fmt, shared_scale=scale)).replace(" ", "")
-            for v in values
-        ]
-
-    def test_a_straggler_one_tier_below_prints_on_the_majority_grid(self) -> None:
-        cells = self._cells([825_072_000, 99_917_920, 1_277_430, 15_670])
-        assert cells == ["825.07M", "99.92M", "1.28M", "0.02M"]
-
-    def test_three_integer_digit_majority_prints_no_decimals(self) -> None:
-        cells = self._cells([825_000_000, 199_400_000, 100_600_000, 15_670])
-        assert cells == ["825M", "199M", "101M", "<1M"]
-
-    def test_a_row_too_small_for_the_grid_prints_the_smallest_step(self) -> None:
-        cells = self._cells([825_072_000, 99_917_920, 1_277_430, 4_000, 0, -4_000])
-        assert cells == ["825.07M", "99.92M", "1.28M", "<0.01M", "0", ">\u22120.01M"]
-
-    def test_a_floored_row_deepens_the_pad_table_to_the_grid(self) -> None:
-        columns = {"amount": TableColumnConfig(format="number")}
-        resolved = _with_resolved_scale_stops(
-            columns,
-            text_color=None,
-            canvas_tone="light",
-            formats=None,
-            font_family=DBT_SANS_TABULAR_FONT_FAMILY,
-            rows=[{"amount": v} for v in (1_500_000, 99_000_000, 4_000)],
-            allow_shared_scale=True,
-            own_formats={"amount": "number"},
-            defaults_format=None,
-            declared=None,
-            filter_variables=frozenset(),
-            link_open="page",
-        )
-        assert resolved is not None
-        column = resolved["amount"]
-        assert column.shared_scale is not None
-        # 1.5 / 99 / "<0.01": the floor is as deep as the spec (2), so the
-        # table must cover two decimals, not the one 1.5 prints.
-        assert len(column.decimal_pad_table) == 4
-
-    def test_sub_thousand_rows_keep_the_column_unit(self) -> None:
-        cells = self._cells([440_000, 175_000, 10_900, 1_180, 545_000, 40, 0])
-        assert cells == ["440K", "175K", "10.9K", "1.18K", "545K", "0.04K", "0"]
-
-    def test_a_row_tiers_below_the_unit_floors_instead_of_dropping_it(self) -> None:
-        cells = self._cells([5_000_000, 6_000_000, 7_000_000, 5_000, 0.001])
-        assert cells == ["5M", "6M", "7M", "0.01M", "<0.01M"]

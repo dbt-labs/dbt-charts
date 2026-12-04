@@ -6,8 +6,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.compile.host_facts import HostQuery, sql_texts
-from dbt_charts.core.compile.models.source import parse_source_config
 from dbt_charts.core.dbt_manifest import (
     load_manifest,
     manifest_relpath,
@@ -21,8 +19,10 @@ from dbt_charts.core.diagnostics.codes_execute import (
 )
 from dbt_charts.core.diagnostics.diagnostic import Diagnostic
 from dbt_charts.core.diagnostics.execution import ExecutionError
+from dbt_charts.core.engine.host_facts import HostQuery, sql_texts
 from dbt_charts.core.execute.dbt_jinja import REF_CALL_RE, SOURCE_CALL_RE
 from dbt_charts.core.execute.dbt_utils import source_target_path
+from dbt_charts.core.sources.models import parse_source_config
 
 if TYPE_CHECKING:
     from dbt_charts.core.project import Project

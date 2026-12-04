@@ -109,8 +109,7 @@ fn decode_value(v: &mut Value, (declared, in_json): (Option<&ColumnType>, bool),
     Ok(None)
 }
 
-/// The authored chart-level sort (`ChartSort` in
-/// `compile/models/chart/authored/_annotations.py`) — orders a categorical
+/// The authored chart-level sort (Python's `ChartSort`) — orders a categorical
 /// channel's domain. Shared by bar.rs and scatter.rs, which apply it with
 /// their own family's aggregate.
 #[derive(Deserialize)]
@@ -133,11 +132,11 @@ pub enum SortDir {
     Desc,
 }
 
-/// The per-category aggregate an authored `sort` ranks by — production's
-/// `EncodingSortField.op` (`utils.py::x_domain_order(..., op=)`): `Sum` for
+/// The per-category aggregate an authored `sort` ranks by — the engine's
+/// `EncodingSortField.op` (`x_domain_order(..., op=)`): `Sum` for
 /// a stacked bar sorted by its own measure (`bar_sort_op`), `Min` for every
 /// other bar sort and every other dimension axis
-/// (`emitters/_cartesian.py::dimension_sort_to_vl` pins `op: "min"`).
+/// (`dimension_sort_to_vl` pins `op: "min"`).
 #[derive(Clone, Copy, PartialEq)]
 pub enum SortAggregate {
     Sum,
@@ -201,7 +200,7 @@ pub fn narrowed_domain(rows: &[serde_json::Map<String, Value>], field: &str, sor
 /// Reorder `base_order` (a categorical domain in first-occurrence row
 /// order) by an authored `sort`'s per-category aggregate — the one ranking
 /// law bar, line/area, and heatmap all share, parameterized on `agg`
-/// (`x_domain_order`'s own `op=` in production; bar calls this with
+/// (`x_domain_order`'s own `op=` in the engine; bar calls this with
 /// `bar_sort_op`'s verdict, line/area/heatmap with `Min`).
 ///
 /// `pin_sorted_domain` bakes the resulting order as an explicit VL
@@ -213,12 +212,12 @@ pub fn narrowed_domain(rows: &[serde_json::Map<String, Value>], field: &str, sor
 /// (`sort_by`), so ties keep first-occurrence order.
 ///
 /// Under `Sum`, a numeric string parses (`row_num` tolerates it, matching
-/// production's own `coerce_numeric_cell` under `op == "sum"`); any other
+/// the engine's own `coerce_numeric_cell` under `op == "sum"`); any other
 /// non-numeric value refuses by name here — a deliberate divergence, since
 /// `coerce_numeric_cell` instead reads it as no value (drops that row, the
 /// same as an absent one) — the same refusal bar.rs's own `CatOrder::Field`
-/// doc comment documents. Under `Min` the sort value is compared as itself
-/// (`utils.py::_js_min`): numbers numerically, strings by code point, a value
+/// doc comment documents. Under `Min` the sort value is compared as itself:
+/// numbers numerically, strings by code point, a value
 /// of the other kind passed over; keys of both kinds make Python's sort raise,
 /// which `x_domain_order` answers with row order.
 pub fn dimension_sort_domain(
@@ -239,7 +238,7 @@ pub fn dimension_sort_domain(
         let cat = row_str(row, field);
         match agg {
             SortAggregate::Min => match mins.get_mut(&cat) {
-                // `_js_min`: a value Python cannot compare against the min is passed over.
+                // A value Python cannot compare against the min is passed over.
                 Some(min) => {
                     if raw_x_order(raw, min).is_ok_and(std::cmp::Ordering::is_lt) {
                         *min = raw.clone();
@@ -298,7 +297,7 @@ pub fn distinct_values(rows: &[serde_json::Map<String, Value>], field: &str) -> 
         .len()
 }
 
-/// `count_horizontal_bar_categories` (`_cartesian.py`): the distinct `str()` of
+/// `count_horizontal_bar_categories`: the distinct `str()` of
 /// the category field over the rows that carry it non-null.
 pub fn count_horizontal_bar_categories(rows: &[serde_json::Map<String, Value>], field: &str) -> usize {
     rows.iter()
@@ -365,7 +364,7 @@ pub fn x_ranked_rows(
         .collect()
 }
 
-/// Production's `last_nonnull_value_per_series` (`_cartesian.py`): each
+/// The engine's `last_nonnull_value_per_series`: each
 /// series' value at its own greatest x, found by walking the rows in order and
 /// replacing the held pair whenever a row's raw x is `>=` the held one (Python's
 /// comparison of the raw values, so the later of two equal xs wins and an
@@ -398,7 +397,7 @@ pub fn last_nonnull_value_per_series(
     Ok(latest.into_iter().map(|(series, (_, y))| (series, y)).collect())
 }
 
-/// Production's `_wide_endpoint_positions`: a column's value at its greatest
+/// A column's value at its greatest
 /// raw x, the first of equal xs winning. A row with a null x or y is skipped.
 pub fn last_nonnull_value(
     rows: &[serde_json::Map<String, Value>],
@@ -421,7 +420,7 @@ pub fn last_nonnull_value(
     Ok(latest.map(|(_, y)| y))
 }
 
-/// Port of production's `utils.py::is_year_shaped` — value-only, no
+/// Whether a column reads as years: value-only, no
 /// column-name signal: every non-null `field` value is an int (a JSON
 /// `Value::Number` with no fractional part), a 4-digit string matching
 /// `^\d{4}$`, or an integral float (a warehouse NUMERIC/Decimal year comes
@@ -431,9 +430,8 @@ pub fn last_nonnull_value(
 /// int)` can, so there is no separate bool exclusion to port). Empty input
 /// (every row's `field` null or absent) is not year-shaped.
 ///
-/// `time_unit_detect.normalize_labeled_temporal` rewrites a year-shaped x
-/// to ISO dates BEFORE `resolve_cartesian_x_type` ever classifies it, so a
-/// bare year resolves `temporal` in production even though it has no
+/// A year-shaped x is rewritten to ISO dates BEFORE its type is classified, so a
+/// bare year resolves `temporal` even though it has no
 /// date-like STRUCTURAL shape at all — `x_values_are_temporal_candidates`
 /// alone does not catch it. This predicate is the missing precondition a
 /// categorical-x gate (line/area's authored-sort gate) needs alongside it.
@@ -463,8 +461,7 @@ pub fn color_domain_of<'a>(
 }
 
 /// support_table per_series row order for a non-stacked line/non-stacked
-/// area — port of `_series_order_strip`'s "Line / non-stacked area" branch
-/// (support_table_attachment.py:2693-2718): ascending by each series' own
+/// area: ascending by each series' own
 /// y value at the chart's LAST x (ties broken alphabetically), so
 /// series_order[0] sits at the visual bottom of the chart, matching how the
 /// strip reads top-to-bottom against the chart's own top-to-bottom line
@@ -477,7 +474,7 @@ pub fn last_y_ascending_order(
     color_field: &str,
     distinct: &[String],
 ) -> Result<Vec<String>, String> {
-    // Production compares raw values with `max`, skipping nulls.
+    // The engine compares raw values with `max`, skipping nulls.
     let mut last_x: Option<&Value> = None;
     for x in rows.iter().filter_map(|r| r.get(x_field)).filter(|v| !v.is_null()) {
         if last_x.map_or(Ok(true), |held| raw_x_order(x, held).map(|o| o.is_gt()))? {
@@ -528,7 +525,7 @@ mod is_year_shaped_tests {
             .collect()
     }
 
-    /// `[1700, 2100]` is inclusive at both ends (`utils.py::is_year_shaped`'s
+    /// `[1700, 2100]` is inclusive at both ends (`is_year_shaped`'s
     /// own `YEAR_MIN <= y <= YEAR_MAX`), string or number alike.
     #[test]
     fn the_1700_2100_range_is_inclusive_at_both_ends() {
@@ -570,11 +567,11 @@ mod is_year_shaped_tests {
     }
 }
 
-/// Display string from a row column. This is production's Vega-drawn
+/// Display string from a row column. This is the engine's Vega-drawn
 /// convention (axis tick labels, strip cell text — anywhere the raw datum
 /// reaches Vega, which stringifies with JS `toString`), not Python's
 /// `str()`: a bool renders JSON-native `"true"`/`"false"`. The one place
-/// production instead builds a label host-side with Python `str()` — wide
+/// the engine instead builds a label host-side with Python `str()` — wide
 /// series naming — uses `wide_dimension_str` below, not this function; do
 /// not special-case `Value::Bool` here, or every one of `row_str`'s other
 /// ~29 call sites across bar/heatmap/line/pie/scatter/support_table_strip

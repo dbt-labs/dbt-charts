@@ -11,7 +11,14 @@ import re
 
 import pytest
 
-from dbt_charts.core.compile.config import get_theme_style
+from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.diagnostics.codes_compile import (
+    ERR_SUPPORT_TABLE_LABEL_IGNORED,
+)
+from dbt_charts.core.render.render_result import RenderResult
+
+from ..._engine_render import render_chart_result, render_chart_svg
+from ..test_engine import _warnings
 
 # --- Decimal-point alignment on a plain trim-`f` column ---
 
@@ -33,51 +40,24 @@ from dbt_charts.core.compile.config import get_theme_style
 
 
 def test_raw_spec_does_not_paint_anchored_unit_in_svg():
-    """A raw d3 spec must NOT anchor in the actual SVG output -- repeats per-cell.
-
-    End-to-end: compile -> resolve -> render -> SVG text.
-    """
-    from pydantic import TypeAdapter
-
-    from dbt_charts.core.compile.config import get_theme_style, reset_config
-    from dbt_charts.core.compile.models.chart.normalized import Chart
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
-    from dbt_charts.core.compile.resolve.style.board import (
-        resolve_chart_style_context,
-        resolve_style,
-    )
-
-    from ..._engine_render import render_chart_svg
-
-    reset_config()
-    chart = TypeAdapter(Chart).validate_python(
+    """A raw d3 spec must NOT anchor in the actual SVG output -- repeats per-cell."""
+    svg = render_chart_svg(
         {
-            "id": "test_raw_spec_svg",
             "type": "bar",
             "x": "month",
             "y": "revenue",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
             "support_table": {
                 "entries": [{"source": "revenue", "format": "$,.3s", "label": "Rev"}]
             },
             "style": {"orientation": "vertical"},
-        }
-    )
-    data = [
-        {"month": "Jan", "revenue": 441e6},
-        {"month": "Feb", "revenue": 448e6},
-        {"month": "Mar", "revenue": 456e6},
-    ]
-    svg = render_chart_svg(
-        chart,
-        data,
+        },
+        [
+            {"month": "Jan", "revenue": 441e6},
+            {"month": "Feb", "revenue": 448e6},
+            {"month": "Mar", "revenue": 456e6},
+        ],
         width=600,
-        height=320,
-        board_style=resolve_style(get_theme_style()),
-        chart_style_context=resolve_chart_style_context(get_theme_style()),
     )
-    reset_config()
     # A raw spec never anchors: d3 picks its own SI tier per cell ("M"), and
     # the house "m" narrative suffix -- only ever emitted by the anchor path
     # -- must not appear anywhere.
@@ -86,117 +66,61 @@ def test_raw_spec_does_not_paint_anchored_unit_in_svg():
     )
 
 
-def _render_share_strip(
-    fmt: str, shares: list[float], extra_entries: list[dict] | None = None
-) -> str:
-    from pydantic import TypeAdapter
+_OVERFLOW = "WARN-SUPPORT-TABLE-CELL-OVERFLOW"
 
-    from dbt_charts.core.compile.config import reset_config
-    from dbt_charts.core.compile.models.chart.normalized import Chart
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
-    from dbt_charts.core.compile.resolve.style.board import (
-        resolve_chart_style_context,
-        resolve_style,
-    )
 
-    from ..._engine_render import render_chart_svg
-
-    reset_config()
-    chart = TypeAdapter(Chart).validate_python(
-        {
-            "id": "hang_suffix",
-            "type": "bar",
-            "x": "month",
-            "y": "share",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
-            "support_table": {
-                "entries": [*(extra_entries or []), {"source": "share", "format": fmt}]
-            },
-            "style": {"orientation": "vertical"},
-        }
-    )
+def _strip_warnings(
+    shares: list[float], extra_entries: list[dict[str, str]] | None = None
+) -> dict[str, Diagnostic]:
+    chart = {
+        "type": "bar",
+        "query": "q",
+        "x": "month",
+        "y": "share",
+        "support_table": {
+            "entries": [
+                *(extra_entries or []),
+                {"source": "share", "format": "percent_whole"},
+            ]
+        },
+        "style": {"orientation": "vertical"},
+    }
     data = [
         {"month": f"m{i:02d}", "share": v, "big": 1000.0 + i}
         for i, v in enumerate(shares)
     ]
-    svg = render_chart_svg(
-        chart,
-        data,
-        width=600,
-        height=320,
-        board_style=resolve_style(get_theme_style()),
-        chart_style_context=resolve_chart_style_context(get_theme_style()),
-    )
-    reset_config()
-    return svg
+    return _warnings(chart, data, width=600, height=320)
 
 
-def test_cells_wider_than_their_band_record_an_overflow():
+def test_cells_wider_than_their_band_warn_of_an_overflow() -> None:
     """27 bands in 600px leave ~22px each; "142" plus padding needs far more."""
-    from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
-
-    with collect_geometry_warnings() as found:
-        _render_share_strip("percent_whole", [1.42] * 27)
-    assert len(found["hang_suffix"]["WARN-SUPPORT-TABLE-CELL-OVERFLOW"]) == 1
+    assert _OVERFLOW in _strip_warnings([1.42] * 27)
 
 
-def test_cells_that_fit_their_band_record_nothing():
-    from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
-
-    with collect_geometry_warnings() as found:
-        _render_share_strip("percent_whole", [0.03, 0.05, 0.07])
-    assert not any(
-        "WARN-SUPPORT-TABLE-CELL-OVERFLOW" in codes for codes in found.values()
-    )
+def test_cells_that_fit_their_band_are_silent() -> None:
+    assert _OVERFLOW not in _strip_warnings([0.03, 0.05, 0.07])
 
 
-def _render_per_series_label(orientation: str, stack: str | None) -> str:
-    from pydantic import TypeAdapter
-
-    from dbt_charts.core.compile.config import reset_config
-    from dbt_charts.core.compile.models.chart.normalized import Chart
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
-    from dbt_charts.core.compile.resolve.style.board import (
-        resolve_chart_style_context,
-        resolve_style,
-    )
-
-    from ..._engine_render import render_chart_svg
-
-    reset_config()
+def _per_series_label_result(orientation: str, stack: str | None) -> RenderResult:
     style: dict = {"orientation": orientation}
     if stack:
         style["stack"] = stack
-    chart = TypeAdapter(Chart).validate_python(
+    return render_chart_result(
         {
-            "id": "ps_label",
             "type": "bar",
             "x": "month",
             "y": "share",
             "color": "seg",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
             "support_table": {"entries": [{"per_series": "share", "label": "Mine"}]},
             "style": style,
-        }
+        },
+        [
+            {"month": m, "seg": s, "share": 0.1}
+            for m in ("a", "b", "c")
+            for s in ("x", "y")
+        ],
+        width=600,
     )
-    data = [
-        {"month": m, "seg": s, "share": 0.1}
-        for m in ("a", "b", "c")
-        for s in ("x", "y")
-    ]
-    try:
-        return render_chart_svg(
-            chart,
-            data,
-            width=600,
-            height=320,
-            board_style=resolve_style(get_theme_style()),
-            chart_style_context=resolve_chart_style_context(get_theme_style()),
-        )
-    finally:
-        reset_config()
 
 
 @pytest.mark.parametrize(
@@ -205,85 +129,50 @@ def _render_per_series_label(orientation: str, stack: str | None) -> str:
 )
 def test_per_series_label_is_rejected_where_series_name_the_rows(orientation, stack):
     """A strip row or stacked-bar column is named by its series; a label is ignored."""
-    from dbt_charts.core.compile.errors import CompilationError
-
-    with pytest.raises(CompilationError, match=r"per_series: 'share'.*label") as exc:
-        _render_per_series_label(orientation, stack)
-    assert exc.value.field_path == "charts.ps_label.support_table.entries[0].label"
+    error = _per_series_label_result(orientation, stack).board_error
+    assert error is not None
+    assert error.code == ERR_SUPPORT_TABLE_LABEL_IGNORED.code
+    assert re.search(r"per_series: 'share'.*label", error.message)
 
 
 def test_per_series_label_still_names_a_grouped_bar_column():
-    assert "Mine" in _render_per_series_label("horizontal", None)
+    result = _per_series_label_result("horizontal", None)
+    assert not result.chart_errors
+    assert "Mine" in result.output
 
 
-def test_cells_that_run_together_record_an_overflow():
+def test_cells_that_run_together_warn_of_an_overflow() -> None:
     """40 bands leave ~13px: two-digit cells, right-aligned, no longer clear each other."""
-    from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
-
-    with collect_geometry_warnings() as found:
-        _render_share_strip("percent_whole", [0.55] * 40)
-    assert len(found["hang_suffix"]["WARN-SUPPORT-TABLE-CELL-OVERFLOW"]) == 1
+    assert _OVERFLOW in _strip_warnings([0.55] * 40)
 
 
 @pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
 def test_by_measure_label_is_never_rejected(orientation):
     """by_measure names its single row, so the label is always read."""
-    from pydantic import TypeAdapter
-
-    from dbt_charts.core.compile.config import reset_config
-    from dbt_charts.core.compile.models.chart.normalized import Chart
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
-    from dbt_charts.core.compile.resolve.style.board import (
-        resolve_chart_style_context,
-        resolve_style,
-    )
-
-    from ..._engine_render import render_chart_svg
-
-    reset_config()
-    chart = TypeAdapter(Chart).validate_python(
+    result = render_chart_result(
         {
-            "id": "bm_label",
             "type": "bar",
             "x": "month",
             "y": "share",
             "color": "seg",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
             "support_table": {
                 "entries": [
                     {"per_series": "share", "by_measure": True, "label": "Mine"}
                 ]
             },
             "style": {"orientation": orientation, "stack": "zero"},
-        }
+        },
+        [{"month": m, "seg": "x", "share": 0.1} for m in ("a", "b")],
+        width=600,
     )
-    data = [{"month": m, "seg": "x", "share": 0.1} for m in ("a", "b")]
-    try:
-        render_chart_svg(
-            chart,
-            data,
-            width=600,
-            height=320,
-            board_style=resolve_style(get_theme_style()),
-            chart_style_context=resolve_chart_style_context(get_theme_style()),
-        )
-    finally:
-        reset_config()
+    assert not result.chart_errors
 
 
 def test_a_wide_row_and_a_percent_anchor_in_different_rows_do_not_add_up():
     """The widest bare cell (an integer row) and the "%" anchor belong to
     different rows; each row clears its own neighbors, so nothing warns.
     """
-    from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
-
-    with collect_geometry_warnings() as found:
-        _render_share_strip(
-            "percent_whole",
-            [0.03] * 13,
-            extra_entries=[{"source": "big", "format": ",d"}],
-        )
-    assert not any(
-        "WARN-SUPPORT-TABLE-CELL-OVERFLOW" in codes for codes in found.values()
+    warnings = _strip_warnings(
+        [0.03] * 13, extra_entries=[{"source": "big", "format": ",d"}]
     )
+    assert _OVERFLOW not in warnings

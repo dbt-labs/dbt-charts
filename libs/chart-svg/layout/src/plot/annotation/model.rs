@@ -468,53 +468,55 @@ impl Annotation {
         self.x_scalars().filter_map(Scalar::days)
     }
 
-    /// Days of the dates it places on x that grow the axis domain: a point and
-    /// a trend's samples. A range never does.
-    pub fn x_point_days(&self) -> impl Iterator<Item = f64> + '_ {
-        let point: Option<&Scalar> = match &self.x {
-            Some(Anchor::Value { value }) => Some(value),
+    /// Days it pins x at over data spanning `data` (days): a point, a trend's samples, and a range's
+    /// [`bind::annotation::range_pin`] over the days it covers. A range is `[from, to)`: `to` is excluded, so its
+    /// last covered day is the last whole day before it.
+    pub fn x_pin_days(&self, data: (f64, f64)) -> Vec<f64> {
+        let anchor = match &self.x {
+            Some(Anchor::Value { value }) => value.days(),
+            Some(Anchor::Range { from, to }) => {
+                let to = to.as_ref().and_then(Scalar::days).map(|d| d.ceil() - 1.0);
+                bind::annotation::range_pin(data, from.as_ref().and_then(Scalar::days), to)
+            }
+            Some(Anchor::Category { .. }) | None => None,
+        };
+        let trend = self.trend.iter().flat_map(|t| t.line.iter().filter_map(|(x, _)| x.days()));
+        anchor.into_iter().chain(trend).collect()
+    }
+
+    /// Every number it pins the `axis` y scale at over data spanning `data`: its anchor, a range's
+    /// [`bind::annotation::range_pin`], trend samples and interval bounds; none when it reads another scale.
+    pub fn y_pins(&self, axis: YAxis, data: (f64, f64)) -> Vec<f64> {
+        if self.y_axis != axis {
+            return Vec::new();
+        }
+        let anchor = match &self.y {
+            Some(Anchor::Value { value }) => value.number(),
+            Some(Anchor::Range { from, to }) => bind::annotation::range_pin(data, from.as_ref().and_then(Scalar::number), to.as_ref().and_then(Scalar::number)),
             _ => None,
         };
-        let trend = self.trend.iter().flat_map(|t| t.line.iter().map(|(x, _)| x));
-        point.into_iter().chain(trend).filter_map(Scalar::days)
-    }
-
-    /// Whole days of the dates it places on x that a bucket scaffold must
-    /// hold. A range is `[from, to)`: `to` is excluded, so only the last whole
-    /// day before it counts. A trend's samples are the fit's drawn curve, not
-    /// buckets; its `x` range bounds the span.
-    pub fn x_covered_days(&self) -> impl Iterator<Item = f64> + '_ {
-        let days: Vec<f64> = match &self.x {
-            Some(Anchor::Value { value }) => value.days().into_iter().collect(),
-            Some(Anchor::Range { from, to }) => from
-                .iter()
-                .filter_map(Scalar::days)
-                .chain(to.iter().filter_map(Scalar::days).map(|d| d.ceil() - 1.0))
-                .collect(),
-            Some(Anchor::Category { .. }) | None => Vec::new(),
-        };
-        days.into_iter()
-    }
-
-    /// Every number it places on the `axis` y scale: its anchor, range bounds,
-    /// trend samples and interval bounds; none when it reads another scale.
-    pub fn y_numbers(&self, axis: YAxis) -> impl Iterator<Item = f64> + '_ {
-        let on_axis = self.y_axis == axis;
-        let anchor: Vec<&Scalar> = match (&self.y, on_axis) {
-            (Some(Anchor::Value { value }), true) => vec![value],
-            (Some(Anchor::Range { from, to }), true) => [from, to].into_iter().flatten().collect(),
-            _ => Vec::new(),
-        };
-        let trend = self.trend.iter().filter(move |_| on_axis).flat_map(|t| {
+        let trend = self.trend.iter().flat_map(|t| {
             let interval = t.interval.iter().flatten().flat_map(|&(_, lo, hi)| [lo, hi]);
             t.line.iter().map(|&(_, y)| y).chain(interval)
         });
-        anchor.into_iter().filter_map(Scalar::number).chain(trend)
+        anchor.into_iter().chain(trend).collect()
     }
 
     /// Every number it places on x, the quantitative counterpart of `x_days`.
     pub fn x_numbers(&self) -> impl Iterator<Item = f64> + '_ {
         self.x_scalars().filter_map(Scalar::number)
+    }
+
+    /// Every number it pins a number x at over data spanning `data`: a point, a range's
+    /// [`bind::annotation::range_pin`] and a trend's samples.
+    pub fn x_pin_numbers(&self, data: (f64, f64)) -> Vec<f64> {
+        let anchor = match &self.x {
+            Some(Anchor::Value { value }) => value.number(),
+            Some(Anchor::Range { from, to }) => bind::annotation::range_pin(data, from.as_ref().and_then(Scalar::number), to.as_ref().and_then(Scalar::number)),
+            Some(Anchor::Category { .. }) | None => None,
+        };
+        let trend = self.trend.iter().flat_map(|t| t.line.iter().filter_map(|(x, _)| x.number()));
+        anchor.into_iter().chain(trend).collect()
     }
 
     /// The accessible name: the text, else the type and its anchors.
@@ -643,6 +645,17 @@ pub(crate) mod tests {
         let mut v = contract_json()[9].clone();
         v["style"]["text"]["box"]["stroke"]["bogus"] = Value::Bool(true);
         assert!(parse(v).is_err(), "box stroke accepted an unknown key");
+    }
+
+    /// The payload is fully resolved, so a leaf left out is refused instead of defaulted.
+    #[test]
+    fn every_leaf_is_required() {
+        let mut v = contract_json()[0].clone();
+        v["style"]["text"].as_object_mut().expect("an object").remove("font");
+        assert!(parse(v).is_err(), "a text style without its font was accepted");
+        let mut v = contract_json()[0].clone();
+        v["style"].as_object_mut().expect("an object").remove("text");
+        assert!(parse(v).is_err(), "a style without its text was accepted");
     }
 
     fn with(i: usize, edit: impl FnOnce(&mut Value)) -> Annotation {

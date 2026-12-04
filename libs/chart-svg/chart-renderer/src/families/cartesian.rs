@@ -105,11 +105,10 @@ impl BandScale {
     }
 }
 
-/// An authored `scale.continuous.domain` pair as Vega draws it. The pair
-/// reaches Vega verbatim (`vl_field_maps.py:114-119`) and resolve bakes no
-/// `domain_min`/`domain_max` beside it, so `nice` is the one term that still
-/// applies, only when the author set `scale.nice: true`: `configureDomain`
-/// (`vega.js:21556-21559`) runs `scale.nice(null)`, d3's count 10.
+/// An authored `scale.continuous.domain` pair as Vega draws it. The pair reaches Vega verbatim and
+/// resolve bakes no `domain_min`/`domain_max` beside it, so `nice` is the one term that still
+/// applies, only when the author set `scale.nice: true`: `configureDomain` (`vega.js:21556-21559`)
+/// runs `scale.nice(null)`, d3's count 10.
 pub fn authored_domain_pair(ax: &crate::common::AxisStyle, lo: f64, hi: f64) -> (f64, f64) {
     if ax.scale.get("nice").and_then(serde_json::Value::as_bool) == Some(true) {
         // d3's `nice` rounds a descending domain outward in its own order.
@@ -173,9 +172,8 @@ mod ladder_within_domain_tests {
 /// Resolve a measure (value) axis's rendered `(min, max)` domain.
 ///
 /// Callers pass `raw_data_min`/`raw_data_max` already zero-unioned. A baked
-/// `domain_min`/`domain_max` (the headroom bake in
-/// `compile/resolve/chart/_domain.py`, the only way headroom reaches the
-/// scale) wins verbatim: the top data point sits `headroom` below the plot's
+/// `domain_min`/`domain_max` (the resolve-time headroom bake, the only
+/// way headroom reaches the scale) wins verbatim: the top data point sits `headroom` below the plot's
 /// top edge and no clean tick is required there. Endpoint labels change
 /// nothing: their column shares this domain.
 ///

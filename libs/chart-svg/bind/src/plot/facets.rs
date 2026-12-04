@@ -1,6 +1,6 @@
 //! The facet partition: panels are the product of the row-axis and column-axis values in
 //! first-seen order, empty combinations dropped. A key is a value's wire identity, so `2` and
-//! `2.0` are two panels, as production's canonical JSON keeps them. Panels hold row indices, so the rows stay
+//! `2.0` are two panels, as the engine's canonical JSON keeps them. Panels hold row indices, so the rows stay
 //! where the query put them.
 
 use std::collections::HashMap;
@@ -132,15 +132,15 @@ pub fn view_width(style: &Style, scale: ViewScale) -> ViewWidth {
     }
 }
 
-/// Whether production mirrors the value axis of a chart under `multiples` that neither its author nor
-/// its theme mirrors (`_apply_multiples_mirror`, `resolve/chart/_axes.py`): its panels stand in columns
+/// Whether the engine mirrors the value axis of a chart under `multiples` that neither its author nor
+/// its theme mirrors: its panels stand in columns
 /// on a shared scale, and its one quantitative measure (a single `y:`, not a list) runs up the y axis of a chart with no layers. The
 /// far columns sit away from the one value axis, so it is repeated on the grid's other edge.
 fn mirrors_by_default(multiples: &MultiplesConfig, measure_on_y: bool) -> bool {
     measure_on_y && multiples.columns.is_some() && multiples.scale == MultiplesScale::Shared
 }
 
-/// Whether the panels' value axis is mirrored on the grid's other edge (`_apply_multiples_mirror`): an authored
+/// Whether the panels' value axis is mirrored on the grid's other edge: an authored
 /// or themed `mirror` wins over the default, `false` included. `mirror` on panels of independent scales has no
 /// shared edge to repeat. Outside `multiples:` the plot draws its own ghost.
 pub fn mirrors(chart_id: &str, multiples: Option<&MultiplesConfig>, authored: Option<&AxisMirror>, measure_on_y: bool) -> Result<bool, Diagnostic> {
@@ -155,7 +155,7 @@ pub fn mirrors(chart_id: &str, multiples: Option<&MultiplesConfig>, authored: Op
 
 /// A chart's rows split by its `multiples:`, or into one panel without it, on shared or independent value
 /// scales as `multiples.scale` says. Each
-/// axis's field is read with the keys decoded per row; a field the query lacks is production's
+/// axis's field is read with the keys decoded per row; a field the query lacks is the engine's
 /// `ERR-MULTIPLES-FIELD-NOT-FOUND`, found by the partition's own scan. `mirror`: the panels' value axis
 /// is mirrored on the grid's other edge.
 pub fn partition_rows<'a>(multiples: Option<&'a MultiplesConfig>, decoded: &'a Decoded, dataset: &Dataset, mirror: bool, view: ViewWidth) -> Result<Partition, Diagnostic> {

@@ -892,8 +892,32 @@ ERR_VARIABLE_VALUE_NOT_IN_OPTIONS = REGISTRY.register(
         domain="execute",
         title="Variable value is not one of the variable's options",
         message_template="Variable {variable!r} was set to {value!r}, which is not one of its options. Valid options: {options}.",
-        doc="Fired when a select, radio, or multiselect variable is given a value outside its options. A static `options:` list is checked on every render and named-query run. Options that come from a query are checked on render only, against the rows that render already ran for the control; a named-query run does not execute the option query just to validate, and a query that returned no rows is not checked (a failed one is ERR-VARIABLE-OPTIONS-FAILED). Pick one of the listed options.",
+        doc="Fired when a select, radio, or multiselect variable is given a value outside its options. A static `options:` list is checked on every render and named-query run. Options that come from a query are checked on render only, against the rows that render already ran for the control; a named-query run does not execute the option query just to validate, and a query that returned no rows is not checked (a failed one is ERR-VARIABLE-OPTIONS-FAILED). `identifier()` is stricter. It checks static and query options wherever it renders, and an empty options result rejects every value. Pick one of the listed options.",
         summary="Fired when a choice variable is set to a value outside its options.",
+        docs_topic="variables",
+    )
+)
+
+ERR_IDENTIFIER_VALUE_INVALID = REGISTRY.register(
+    ErrorCode(
+        code="ERR-IDENTIFIER-VALUE-INVALID",
+        domain="execute",
+        title="identifier() was given a value that is not a name",
+        message_template="identifier({variable}) {problem}.",
+        fix_template="Give the variable a `default:` or pick one of its options; a name has no quote characters, backslashes, brackets, braces or control characters.",
+        doc="Fired when `identifier()` in query SQL reads a variable that is unset, holds a list, holds a number, bool or date, or holds text that cannot be a SQL identifier. It writes exactly one text name.",
+        docs_topic="variables",
+    )
+)
+
+ERR_IDENTIFIER_OPTIONS_UNAVAILABLE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-IDENTIFIER-OPTIONS-UNAVAILABLE",
+        domain="execute",
+        title="identifier() cannot check the value against its options here",
+        message_template="identifier({variable}) checks the value against its options query, which this caller does not run.",
+        fix_template="Render the board or run the query (`dct query <board> <query>`) to check the value.",
+        doc="Fired when `identifier()` reads a variable whose options come from a query and the caller renders SQL without running that query, such as the SQL preview, the warehouse check and the query review page. Static options are checked everywhere.",
         docs_topic="variables",
     )
 )

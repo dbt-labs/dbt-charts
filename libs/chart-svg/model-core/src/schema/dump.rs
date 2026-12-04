@@ -7,8 +7,8 @@ impl Schema {
     /// of the same model. An unset field is `null`, unless `filled_when_unset` (sorted, a map key
     /// or list item as `*`) names its path: then it is what its `default_factory` makes, a model
     /// with each leaf unset, or an empty map or list. A field that takes a model or a scalar dumps
-    /// an object through its model. `spelled` is a cascaded style: a field production fills with
-    /// a plain default reads as set only once the cascade has filled it.
+    /// an object through its model. `spelled` is a cascaded style: a field the Python model fills
+    /// with a plain default reads as set only once the cascade has filled it.
     pub fn dump(&self, spelled: &Value, filled_when_unset: &[&str]) -> Value {
         let dump = Dump { schema: self, filled: filled_when_unset };
         dump.ty(&self.root_ty, Some(spelled), "")

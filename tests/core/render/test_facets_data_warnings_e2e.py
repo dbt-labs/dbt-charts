@@ -6,7 +6,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -61,10 +60,8 @@ rows:
 
 
 def _codes(tmp_path: Path) -> set[str]:
-    result = compile(_YAML)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(_YAML, build_exec_env(FilesystemProject(tmp_path)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     return {w.code for w in rendered.warnings}
 
 

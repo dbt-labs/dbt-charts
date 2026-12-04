@@ -54,7 +54,7 @@ class RelatedLocation(BaseModel):
     other tells half the story, so those emitters attach the other half here.
 
     ``path`` and ``range`` mirror ``Diagnostic``'s own pair exactly, and
-    ``stamp_diagnostics`` fills ``range`` in the same pass: one resolution
+    ``locate_diagnostics`` fills ``range`` in the same pass: one resolution
     mechanism, not a second. ``range`` is optional for the same single reason
     ``Diagnostic.range`` is — it is unset until stamping resolves it, and stays
     unset when the path does not resolve, rather than being fabricated.

@@ -83,7 +83,7 @@ impl TimePart {
 
 impl TimeUnit {
     /// True for the grains whose bucket start moves with
-    /// `fiscal_year_start_month` (production's `_ANCHOR_SENSITIVE_UNITS`, the
+    /// `fiscal_year_start_month` (the
     /// only grains `resolve_cartesian_x_type` flips to ordinal under one).
     pub fn is_fiscal_sensitive(self) -> bool {
         matches!(self, TimeUnit::Year | TimeUnit::YearQuarter)
@@ -108,7 +108,7 @@ pub fn clock_hour(day: f64) -> u32 {
 }
 
 
-/// Start of the bucket enclosing `date` (`_floor_to_bucket_start`): year
+/// Start of the bucket enclosing `date`: year
 /// and quarter floor to their fiscal-anchored period, month to its first
 /// day; a week's start is whatever weekday the data uses and a day is its
 /// own bucket, so both stay as they are.
@@ -128,7 +128,7 @@ pub fn floor_to_bucket_start(date: (i32, u8, u8), tu: TimeUnit, fiscal_start: u8
 }
 
 
-/// The bucket after `date` (`_next_bucket`): a fixed 1/3/12-month or 1/7-day
+/// The bucket after `date`: a fixed 1/3/12-month or 1/7-day
 /// step, which keeps a fiscal anchor's month once the bucket start is anchored.
 pub fn next_bucket(date: (i32, u8, u8), tu: TimeUnit) -> (i32, u8, u8) {
     let (y, m, d) = date;
@@ -230,9 +230,7 @@ pub fn date_label(day: f64, aware: bool, padded: bool) -> Result<String, String>
     Ok(if padded { format!("{month} {d:02}, {y:04}") } else { format!("{month} {d}, {y:04}") })
 }
 
-/// The date a tooltip heads its row with (production's `tooltip_header_date_expr`,
-/// `time_unit_detect.py`; ported from `chart-renderer/src/families/temporal.rs::tooltip_header_date`,
-/// which goes at cutover). A header has no neighboring tick to borrow context from, so it names
+/// The date a tooltip heads its row with (`tooltip_header_date_expr`). A header has no neighboring tick to borrow context from, so it names
 /// the whole bucket ("Feb 2024", never "Feb"); a week reads as its start-to-end range. No grain
 /// is the day's own format.
 pub fn tooltip_header_date((y, m, d): (i32, u8, u8), unit: Option<TimeUnit>) -> Result<String, String> {
@@ -365,7 +363,7 @@ pub fn detect_time_unit(values: &Dates) -> Option<TimeUnit> {
     // Weekly: all same weekday AND median gap ≤ 14 days.
     let wd0 = weekday(dates[0].0, dates[0].1, dates[0].2);
     if dates.iter().all(|&(y, m, d)| weekday(y, m, d) == wd0) {
-        // `time_unit_detect.py::detect_time_unit` (lines 863-874): exact
+        // Exact
         // civil-calendar day gaps between the sorted distinct dates, then
         // `statistics.median` — the middle gap on an odd count, the mean of the
         // two middle gaps on an even one (compared doubled, so the half stays
@@ -387,8 +385,8 @@ pub fn detect_time_unit(values: &Dates) -> Option<TimeUnit> {
     Some(detect_cadence(&dates).unwrap_or(TimeUnit::YearMonthDate))
 }
 
-/// `_CADENCE_PERIOD_DAYS` (`time_unit_detect.py:735-739`): the nominal length
-/// of each grain `_detect_cadence` tries, coarsest first. The weekly grain is
+/// The nominal length
+/// of each grain cadence detection tries, coarsest first. The weekly grain is
 /// absent there too — the same-weekday rung above owns it.
 const CADENCE_PERIOD_DAYS: [(TimeUnit, f64); 3] = [
     (TimeUnit::Year, 365.25),
@@ -396,11 +394,11 @@ const CADENCE_PERIOD_DAYS: [(TimeUnit, f64); 3] = [
     (TimeUnit::YearMonth, 30.44),
 ];
 
-/// `_CADENCE_TOLERANCE` (`time_unit_detect.py:744`): how far the median gap
+/// How far the median gap
 /// may sit from a whole number of periods.
 const CADENCE_TOLERANCE: f64 = 0.15;
 
-/// `_detect_cadence` (`time_unit_detect.py:750-802`): the coarsest grain whose
+/// The coarsest grain whose
 /// period the gaps between `dates` (sorted, distinct) are multiples of. A
 /// grain is accepted when the MEDIAN gap's deviation from its nearest whole
 /// multiple of the period (at least one) is within [`CADENCE_TOLERANCE`], and
@@ -449,20 +447,20 @@ fn detect_cadence(dates: &[(i32, u8, u8)]) -> Option<TimeUnit> {
     None
 }
 
-/// Production's `infer_vega_type_from_data` (`type_inference.py`) — the
+/// The engine's `infer_vega_type_from_data` — the
 /// STRUCTURAL gate that decides whether an x field's raw string SHAPE is
 /// even a temporal/date-like candidate before `detect_time_unit`'s own
 /// (looser) semantic parser ever runs. Distinct from `parse_iso_date`: a
 /// bare 4-digit year string like `"1000"` PARSES fine (year, month=1,
 /// day=1) but fails every structural pattern here (no separator at all),
 /// so it never reaches `detect_time_unit` at all and the axis stays
-/// nominal (production's own `aria-label` reads
+/// nominal (the engine's own `aria-label` reads
 /// "X-axis for a discrete scale", never temporal) -- unless
 /// `is_year_shaped` first rewrites it.
 ///
-/// Samples only the first `min(10, len)` values, matching production's own
+/// Samples only the first `min(10, len)` values, as Python's own
 /// `sample_values = ...[:min(10, len(data))]` — this port's caller passes
-/// the DEDUPED x domain rather than the raw row order production samples,
+/// the DEDUPED x domain rather than the raw row order the engine samples,
 /// which agrees whenever a column's shape is homogeneous (every swept
 /// case's is; a column mixing shapes is not a case either side models).
 pub fn x_values_are_temporal_candidates(values: &[&str]) -> bool {
@@ -501,7 +499,7 @@ impl VegaType {
     }
 }
 
-/// Whether any row's `field` is a labeled bucket (`2024-Q1`) that production rewrites to its ISO start.
+/// Whether any row's `field` is a labeled bucket (`2024-Q1`) that the engine rewrites to its ISO start.
 pub fn has_labeled_bucket(rows: &[serde_json::Map<String, serde_json::Value>], field: &str) -> bool {
     let texts: Vec<String> = rows.iter().filter_map(|row| row.get(field).and_then(serde_json::Value::as_str)).map(str::to_string).collect();
     let dates = Dates::read(&texts);
@@ -556,7 +554,7 @@ pub fn x_values_are_standard_dates(values: &[&str]) -> bool {
     sample.iter().all(|v| is_standard_date_shape(v))
 }
 
-/// `is_standard_date` (`type_inference.py`'s inline regex): `YYYY[-/]MM[-/]DD`
+/// `is_standard_date`: `YYYY[-/]MM[-/]DD`
 /// optionally followed by a `[T ]` + time-of-day start, or `MM/DD/YYYY`.
 pub fn is_standard_date_shape(s: &str) -> bool {
     let b = s.as_bytes();
@@ -618,12 +616,12 @@ pub fn x_is_temporal_candidate(types: &ColumnTypes, field: &str, values: &[&str]
     Ok(x_values_are_temporal_candidates(values))
 }
 
-/// `is_date_like_string` (`type_inference.py`'s `DATE_LIKE_PATTERNS`) — the
+/// `is_date_like_string` — the
 /// 13 labeled-bucket shapes distinct from a standard date, e.g. `"2024-Q1"`,
 /// `"FY2024"`, `"Week 3 2024"`, `"Jan 2024"`, `"Jan 15, 2024"`.
 pub fn is_date_like_shape(s: &str) -> bool {
     let b = s.as_bytes();
-    // YYYY-Qn / YYYYQn — production compiles DATE_LIKE_PATTERNS with
+    // YYYY-Qn / YYYYQn — the engine compiles DATE_LIKE_PATTERNS with
     // re.IGNORECASE.
     if b.len() == 7
         && b[0..4].iter().all(u8::is_ascii_digit)
@@ -719,8 +717,8 @@ pub fn is_date_like_shape(s: &str) -> bool {
     false
 }
 
-/// `_bucket_to_iso`'s error for a bucket string no anchor reads: an ISO week the regex admits but its year does not have
-/// (`_week_to_iso`) names the week, any other names the format.
+/// The error for a bucket string no anchor reads: an ISO week the regex admits but its year does not have
+/// names the week, any other names the format.
 fn bucket_error(s: &str) -> String {
     let b = s.as_bytes();
     let week = (b.len() == 8 && b[..4].iter().all(u8::is_ascii_digit) && &b[4..6] == b"-W" && b[6..].iter().all(u8::is_ascii_digit)).then(|| s[6..].parse::<u32>().ok()).flatten().filter(|week| (1..=53).contains(week));
@@ -743,9 +741,8 @@ pub fn is_date_like_string(s: &str) -> bool {
 
 /// `date.fromisocalendar`'s own validity rule (Richards' algorithm): a
 /// year has 53 ISO weeks exactly when `p(year) == 4` or `p(year-1) == 3`,
-/// where `p(y) = (y + y/4 - y/100 + y/400) mod 7`. `production's
-/// `_week_to_iso`/`_parse_bucket_string` both delegate to `date.
-/// fromisocalendar`, which raises (production: returns `None`) for a
+/// where `p(y) = (y + y/4 - y/100 + y/400) mod 7`. Python's
+/// `date.fromisocalendar` raises (here: returns `None`) for a
 /// week the regex admits (`01`-`53`) but the year doesn't actually have.
 fn iso_weeks_in_year(year: i32) -> u32 {
     let p = |y: i32| -> i32 {
@@ -761,9 +758,8 @@ fn iso_weeks_in_year(year: i32) -> u32 {
 
 /// `date.fromisocalendar(year, week, 1)` — the Monday of ISO `week` in
 /// `year`. `None` when the regex-admitted week (`01`-`53`) does not exist
-/// in this particular year (`iso_weeks_in_year`), matching production's
-/// own `_week_to_iso`/`_parse_bucket_string` (`try/except ValueError` →
-/// `None`).
+/// in this particular year (`iso_weeks_in_year`), as `date.fromisocalendar`
+/// does (`try/except ValueError` → `None`).
 fn iso_week_monday(year: i32, week: u32) -> Option<(i32, u32, u32)> {
     if week < 1 || week > iso_weeks_in_year(year) {
         return None;
@@ -783,17 +779,16 @@ fn month_abbr_index(s: &str) -> Option<u32> {
     MONTH_ABBRS.iter().position(|m| *m == lower).map(|i| i as u32 + 1)
 }
 
-/// Which of production's 11 `_BUCKET_FAMILIES` regexes (`time_unit_detect.
-/// py:52-108`) `s` matches STRUCTURALLY — separators, digit counts, case,
-/// and whitespace exactly as each regex is written, with NO calendar-
-/// validity check (`bucket_anchor` below owns that). Ported ONCE as the
-/// single source of truth production's own `_classify_bucket` is:
+/// Which of the 11 bucket-family regexes `s` matches STRUCTURALLY —
+/// separators, digit counts, case, and whitespace exactly as each regex is
+/// written, with NO calendar-validity check (`bucket_anchor` below owns
+/// that). The single source of truth:
 /// `x_values_are_bucket_family_shaped` (is this column SHAPED like a
 /// bucket — the gate `normalize_labeled_temporal` uses to decide whether
 /// to even attempt a rewrite), `parse_bucket_string` (classify, then
 /// anchor), and `bucket_family_shaped_but_invalid` (classified but the
-/// anchor failed — the shape production recognizes but the VALUE it
-/// raises constructing) all read this ONE classification instead of
+/// anchor failed — the shape is recognized but the VALUE does not
+/// construct) all read this ONE classification instead of
 /// independently hand-copied structural matchers, which is how a
 /// whitespace rule (`week_spelled`'s `\s*` applies ONLY inside the
 /// optional `(?:eek\s*)?` group — a bare `W` admits no whitespace at all
@@ -932,12 +927,11 @@ fn classify_bucket(s: &str) -> Option<BucketFamily> {
 }
 
 /// The anchor (first-instant) date for a value already classified into
-/// `family` by `classify_bucket` — production's own `_parse_bucket_string`
-/// (`time_unit_detect.py:114-172`). `None` means the STRUCTURALLY-matching
+/// `family` by `classify_bucket`. `None` means the STRUCTURALLY-matching
 /// value is calendar-INVALID (an ISO/spelled week the year doesn't have,
-/// a day past its month's end): production's own `dt.date(...)`/`date.
-/// fromisocalendar(...)` construction raises `ValueError` there, caught
-/// and turned into `None` by the same two call sites. Only `IsoWeek`,
+/// a day past its month's end): Python's `dt.date(...)`/`date.
+/// fromisocalendar(...)` construction raises `ValueError` there, which
+/// becomes `None` here. Only `IsoWeek`,
 /// `WeekSpelled`, `MmDdYyyy`, and `MonDdYyyy` can produce `None` — every
 /// other family's regex bound (`01`-`12` months, `1`-`4` quarters, a bare
 /// year) can never admit a structurally-matching, calendar-invalid value.
@@ -1019,8 +1013,8 @@ fn bucket_anchor(family: BucketFamily, s: &str) -> Option<(i32, u32, u32)> {
     }
 }
 
-/// Port of production's `_parse_bucket_string` — classify, then anchor.
-/// `None` when `s` matches no `_BUCKET_FAMILIES` pattern, or matches one
+/// Classify a bucket string, then anchor it.
+/// `None` when `s` matches no bucket-family pattern, or matches one
 /// but is calendar-invalid.
 pub fn parse_bucket_string(s: &str) -> Option<(i32, u32, u32)> {
     bucket_anchor(classify_bucket(s)?, s)
@@ -1029,7 +1023,7 @@ pub fn parse_bucket_string(s: &str) -> Option<(i32, u32, u32)> {
 /// `normalize_labeled_temporal`: a year-shaped column becomes `YYYY-01-01`,
 /// a column of one labeled-bucket family becomes each bucket's first day;
 /// anything else is returned unchanged. The errors are the `ValueError`s
-/// production raises for a mixed or unrecognized column.
+/// the engine raises for a mixed or unrecognized column.
 pub fn normalize_labeled_temporal<'a>(
     types: &column_types::ColumnTypes,
     rows: &'a [serde_json::Map<String, serde_json::Value>],
@@ -1094,7 +1088,7 @@ pub fn normalize_labeled_temporal<'a>(
     })
 }
 
-/// The ISO start of the bucket `text` falls inside (`_enclosing_bucket`) when it
+/// The ISO start of the bucket `text` falls inside when it
 /// is not already a bucket start: a month-end, quarter-end or off-anchor
 /// yearly date is keyed by the bucket that contains it. `None` for a date on its
 /// bucket's start, an unparseable value, and a week (its start is wherever the
@@ -1132,8 +1126,7 @@ pub fn rekey_rows(rows: &[serde_json::Map<String, serde_json::Value>], x_field: 
 
 /// Every bucket from the floored minimum to the maximum of `dates`: the
 /// dates a continuous temporal axis measures, whether or not a row falls in
-/// each bucket (`enumerated_axis_values` → `_enumerate_buckets`,
-/// `time_unit_detect.py:1132`; used at `_label_overlap.py:539-546`). The
+/// each bucket (`enumerated_axis_values`). The
 /// ladder decides fit and cadence over these; label texts are still built
 /// from the rows.
 pub fn enumerate_continuous_span(dates: &[(i32, u8, u8)], tu: TimeUnit, fiscal_start: u8) -> Vec<(i32, u8, u8)> {
@@ -1147,12 +1140,12 @@ pub fn enumerate_continuous_span(dates: &[(i32, u8, u8)], tu: TimeUnit, fiscal_s
     span
 }
 
-/// Production's `complete_ordinal_time_series` on the x domain alone: every
+/// The engine's `complete_ordinal_time_series` on the x domain alone: every
 /// bucket from the floored minimum to the maximum, the data's own entries
 /// kept verbatim (a row's key is its date, whatever its string form) and
 /// the missing ones synthesized as date-only ISO strings, in
 /// chronological order. Entries that don't parse are dropped, as
-/// production's key lookup never matches them to a bucket.
+/// the engine's key lookup never matches them to a bucket.
 pub fn complete_buckets(domain: &Dates, tu: TimeUnit, fiscal_start: u8) -> Dates {
     let mut by_date: Vec<((i32, u8, u8), &String, usize)> =
         domain.dated().into_iter().map(|(i, date)| (date, &domain.text[i], i)).collect();
@@ -1184,7 +1177,7 @@ pub fn complete_buckets(domain: &Dates, tu: TimeUnit, fiscal_start: u8) -> Dates
     out
 }
 
-/// Production's `complete_ordinal_time_series`: every calendar bucket from the
+/// The engine's `complete_ordinal_time_series`: every calendar bucket from the
 /// floored minimum to the maximum gets exactly one row per combination of the
 /// `dim_fields` values the rows hold (the color series), in chronological
 /// order, each bucket's rows in ascending dimension order. A row lands in
@@ -1192,7 +1185,7 @@ pub fn complete_buckets(domain: &Dates, tu: TimeUnit, fiscal_start: u8) -> Dates
 /// empty (bucket, series) slot is synthesized with `fill` in every measure
 /// column (`"zero"` writes 0, every other mode null, then the interpolating
 /// modes fill the interior gaps of each series from its observed rows). Rows
-/// that carry no parseable `x` are dropped, as production's key lookup never
+/// that carry no parseable `x` are dropped, as the engine's key lookup never
 /// matches them to a bucket.
 pub fn complete_ordinal_rows(
     rows: &[serde_json::Map<String, serde_json::Value>],
@@ -1366,7 +1359,7 @@ pub fn utc_domain_extent(domain: &Dates) -> Option<(f64, f64)> {
 /// Position fraction of `day` within an `extent` from [`extent_of`]. A day
 /// outside the domain that produced the extent falls outside `[0, 1]`
 /// (Vega drops an axis label whose scale position lands outside the range,
-/// which is production's actual behavior for a raw weekly opener past the
+/// which is the engine's actual behavior for a raw weekly opener past the
 /// floored domain's own end).
 pub fn frac_of(day: f64, extent: (f64, f64)) -> f64 {
     (day - extent.0) / (extent.1 - extent.0)
@@ -1401,7 +1394,7 @@ pub fn month_abbr(m: u8) -> Result<String, String> {
 }
 
 /// The single row Vega-Lite paints at a date under a time unit with no label expression: the grain's own default format, every
-/// bucket labeled (`type_inference.py`; pinned in `test_vl_probe.py::vl_default_temporal_format_by_grain`).
+/// bucket labeled.
 pub fn vl_default_format(y: i32, m: u8, d: u8, tu: TimeUnit) -> Result<String, String> {
     match tu {
         TimeUnit::Year => Ok(format!("{y:04}")),
@@ -1421,7 +1414,7 @@ pub fn vl_default_format(y: i32, m: u8, d: u8, tu: TimeUnit) -> Result<String, S
     }
 }
 
-/// `_opens_fiscal_period` (`time_unit_detect.py`): whether `m` opens a `period_len`-month period of the fiscal year that starts in
+/// Whether `m` opens a `period_len`-month period of the fiscal year that starts in
 /// month `fiscal_start`.
 pub fn opens_fiscal_period(m: u8, period_len: i32, fiscal_start: u8) -> bool {
     (m as i32 - fiscal_start as i32).rem_euclid(period_len) == 0
@@ -1435,7 +1428,7 @@ pub fn chronological_first(dates: &[(i32, u8, u8)], labeled: &[usize]) -> usize 
 
 /// Format a single cadence-opener date into (row1, row2).
 ///
-/// Matches the production label vocabulary described in `time_unit_detect.py`:
+/// The label vocabulary:
 /// - `year`:         ("2024", "")
 /// - `yearquarter`:  ("Q1",   "2024" at anchor/yr-start, else "")
 /// - `yearmonth`:    ("Jan",  "2024" at anchor/Jan, else "")
@@ -1448,7 +1441,7 @@ pub fn format_label(
     is_first: bool,
     fiscal_start: u8,
 ) -> Result<(String, String), String> {
-    // Mirrors `_fiscal_month_is_year_start`: true when `month` falls in the
+    // True when `month` falls in the
     // fiscal year's first month. A no-op at the default `fiscal_start == 1`.
     let is_year_start = opens_fiscal_period(month, 12, fiscal_start);
     let year2 = year % 100;
@@ -1457,7 +1450,7 @@ pub fn format_label(
         TimeUnit::Year => (format!("{year:04}"), String::new()),
 
         TimeUnit::YearQuarter => {
-            // Mirrors `_quarter_label`'s `_fiscal_month_expr`: shift the
+            // Shift the
             // 0-indexed calendar month so 0 lines up with `fiscal_start`.
             let offset = fiscal_start as i32 - 1;
             let fiscal_month = (month as i32 - 1 - offset).rem_euclid(12);

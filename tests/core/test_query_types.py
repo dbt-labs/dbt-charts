@@ -1,18 +1,16 @@
 """Tests for unified query interface types.
 
-Tests the dbt_charts.core.compile.models.query.normalized module with type-specific
+Tests the dbt_charts.core.query.normalized module with type-specific
 query classes and type guards.
 """
 
 import pytest
 
-from dbt_charts.core.compile.models.query.normalized import (
-    VALID_QUERY_TYPES,
+from dbt_charts.core.query.normalized import (
     SchemaQuery,
     SqlQuery,
     ValuesQuery,
     is_sql_query,
-    is_values_query,
 )
 
 
@@ -108,26 +106,6 @@ class TestApplyLimit:
         assert len(result) == 2
 
 
-class TestValidQueryTypes:
-    """Tests for VALID_QUERY_TYPES constant."""
-
-    def test_contains_all_types(self):
-        """Test VALID_QUERY_TYPES contains all expected types."""
-        assert "sql" in VALID_QUERY_TYPES
-
-    def test_contains_values_type(self):
-        """Test VALID_QUERY_TYPES contains values."""
-        assert "values" in VALID_QUERY_TYPES
-
-    def test_query_types_match_classes(self):
-        """Test query types match their class query_type properties."""
-        assert (
-            SqlQuery(sql="SELECT 1", source="test_profile").query_type
-            in VALID_QUERY_TYPES
-        )
-        assert ValuesQuery(rows=[{"a": 1}]).query_type in VALID_QUERY_TYPES
-
-
 class TestValuesQuery:
     """Tests for ValuesQuery class."""
 
@@ -213,48 +191,3 @@ class TestValuesQuery:
                 columns=["a", "b", "c"],
                 values=[[1, 2]],
             )
-
-    def test_type_guard(self):
-        """Test is_values_query type guard."""
-        values_query = ValuesQuery(rows=[{"a": 1}])
-        sql_query = SqlQuery(sql="SELECT 1", source="test_profile")
-
-        assert is_values_query(values_query)
-        assert not is_values_query(sql_query)
-
-
-class TestValuesQueryNormalization:
-    """Test that values queries are correctly inferred and normalized from dicts."""
-
-    def test_infer_from_rows_key(self):
-        """Test type inference from 'rows' key in dict."""
-        from dbt_charts.core.compile.normalize.dispatch import normalize_query
-
-        query = normalize_query("demo", {"rows": [{"a": 1}, {"a": 2}]}, sources={})
-        assert isinstance(query, ValuesQuery)
-        assert query.query_type == "values"
-        assert len(query.rows) == 2
-
-    def test_infer_from_values_key(self):
-        """Test type inference from 'values' key (columns+values syntax)."""
-        from dbt_charts.core.compile.normalize.dispatch import normalize_query
-
-        query = normalize_query(
-            "demo",
-            {"columns": ["x", "y"], "values": [[1, 2], [3, 4]]},
-            sources={},
-        )
-        assert isinstance(query, ValuesQuery)
-        assert query.rows == [{"x": 1, "y": 2}, {"x": 3, "y": 4}]
-
-    def test_explicit_type(self):
-        """Test explicit type: values with rows."""
-        from dbt_charts.core.compile.normalize.dispatch import normalize_query
-
-        query = normalize_query(
-            "demo",
-            {"type": "values", "rows": [{"month": "Jan", "rev": 100}]},
-            sources={},
-        )
-        assert isinstance(query, ValuesQuery)
-        assert query.rows[0]["month"] == "Jan"

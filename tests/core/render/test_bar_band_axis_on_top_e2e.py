@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -58,10 +57,8 @@ def _drawn(
 
 
 def _labels() -> list[tuple[str, float, float]]:
-    result = compile(_BOARD)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(_BOARD, env=scripted_env(ScriptedBackend(_ROWS)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert rendered.chart_errors == [] and isinstance(rendered.output, str)
     found: list[tuple[str, float, float]] = []
     _drawn(ET.fromstring(rendered.output), (0.0, 0.0), found)

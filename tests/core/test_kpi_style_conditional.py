@@ -1,78 +1,22 @@
 """A KPI's conditional rules live at ``style.conditional``.
 
 Each rule is one predicate plus the card style it applies, restricted to the
-fields marked ``Conditionable()``. Rules evaluate in order: every matching rule
+fields a rule may set. Rules evaluate in order: every matching rule
 applies its keys, the later match wins per key, and ``default`` applies only
 when nothing else in its column matched. The body path names the row it styles.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.migrations import migrate_yaml_text
-from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-from dbt_charts.core.compile.models.chart.normalized import KpiChart
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.parse.parser import load_yaml_mapping
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_style_and_context,
-)
+from dbt_charts.core.migrations import migrate_yaml_text
+from dbt_charts.core.parse.parser import load_yaml_mapping
 
-_CTX = resolve_style_and_context(get_theme_style())[1]
-_DATA = [{"total": 100, "change": 12}]
-
-
-def _chart(style: dict[str, Any], **kwargs: Any) -> KpiChart:
-    return KpiChart(
-        id="k",
-        query=SqlQuery(sql="SELECT 1", source="test"),
-        query_name="q",
-        type="kpi",
-        value="total",
-        style=style,
-        **kwargs,
-    )
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"value": {"glyph": {"up": "x"}}},
-        {"value": {"format": "number"}},
-        {"label": {"font": {"size": 20}}},
-        {"border": {"width": 2}},
-    ],
-)
-def test_fields_a_rule_cannot_vary_are_refused(body: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError, match="extra_forbidden"):
-        _chart({"conditional": {"total": [{"gt": 0, **body}]}})
-
-
-def test_rule_glyph_is_refused() -> None:
-    with pytest.raises(ValidationError, match="extra_forbidden"):
-        _chart({"conditional": {"total": [{"gt": 0, "glyph": "x"}]}})
-
-
-def test_unknown_rule_column_is_refused() -> None:
-    with pytest.raises(ValueError, match="style.conditional targets column 'nope'"):
-        resolve(
-            _chart({"conditional": {"nope": [{"gt": 0, "background": "#fff"}]}}),
-            _DATA,
-            chart_style_context=_CTX,
-        )
-
-
-def test_theme_scope_conditional_is_refused() -> None:
-    text = "style:\n  charts:\n    kpi:\n      conditional:\n        a:\n          - gt: 0\n            background: '#fff'\n"
-    with pytest.raises(ValidationError, match="chart-local"):
-        AuthoredBoard.model_validate(load_yaml_mapping(text))
-
+from ._kpi_board import kpi_svg, render_kpi_board
 
 _OLD = """\
 queries:
@@ -168,11 +112,31 @@ def test_both_background_spellings_cannot_migrate() -> None:
         _migrate(text)
 
 
-def test_the_kpi_rule_type_publishes_its_given_name() -> None:
-    from dbt_charts.core.compile.models.factories import build_conditional_model
-    from dbt_charts.core.compile.models.style.theme.kpi import _KpiChartStyleBase
-
-    rule_cls = build_conditional_model(
-        _KpiChartStyleBase, name="KpiChartStyleConditional"
+def _background_fills(value: int) -> set[str]:
+    svg = kpi_svg(
+        {
+            "value": "revenue",
+            "style": {
+                "background": {
+                    "column": "revenue",
+                    "scale": {"palette": ["#ffffff", "#3366cc"], "domain": [0, 100]},
+                }
+            },
+        },
+        [{"revenue": value}],
     )
-    assert rule_cls.__name__ == "KpiChartStyleConditional"
+    return {f.lower() for f in re.findall(r'fill="(#[0-9a-fA-F]{6})"', svg)}
+
+
+def test_a_kpi_background_gradient_paints_a_card_that_varies_with_the_value() -> None:
+    assert "#3366cc" in _background_fills(100)
+    assert "#3366cc" not in _background_fills(0)
+    assert "#99b3e6" in _background_fills(50)
+
+
+def test_a_kpi_background_gradient_refuses_a_key_it_does_not_read() -> None:
+    with pytest.raises(Exception, match="unknown_key"):
+        render_kpi_board(
+            {"value": "revenue", "style": {"background": {"unknown_key": "bad"}}},
+            [{"revenue": 1}],
+        )

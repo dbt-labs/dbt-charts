@@ -1,4 +1,4 @@
-//! `WARN-LINE-JOINS-MISSING-PERIODS` (`render/warnings/line_joins_missing_periods.py`): a line or area over a time scale
+//! `WARN-LINE-JOINS-MISSING-PERIODS`: a line or area over a time scale
 //! whose neighbors sit more than one calendar period apart joins straight across the periods between them.
 
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ use crate::x_type::parse_date;
 const MAX_LISTED: usize = 3;
 
 /// Position of the bucket holding `date` on its grain's ladder (`bucket_position`): consecutive buckets differ by
-/// exactly 1. A week's ladder is a fixed 7-day step from the epoch's own Thursday, as production's is.
+/// exactly 1. A week's ladder is a fixed 7-day step from the epoch's own Thursday, as the engine's is.
 pub fn bucket_position(date: (i32, u8, u8), unit: TimeUnit) -> i64 {
     let start = floor_to_bucket_start(date, unit, 1);
     match unit {

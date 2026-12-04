@@ -6,8 +6,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from dbt_charts.core.compile.config import reset_config
-from dbt_charts.core.compile.models.chart.normalized import AreaChart
+from dbt_charts.core.config import reset_config
 
 from ..._engine_render import render_chart_svg
 
@@ -19,23 +18,6 @@ def reset():
     reset_config()
     yield
     reset_config()
-
-
-class TestV2MirrorAxis:
-    def test_mirror_is_boolean_only(self):
-        """style.axis_y.mirror is a boolean flag — non-bool values are rejected."""
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError):
-            AreaChart.model_validate(
-                {
-                    "id": "t",
-                    "type": "area",
-                    "x": "month",
-                    "y": "value",
-                    "style": {"axis_y": {"mirror": "left"}},
-                }
-            )
 
 
 def _svg_text_count(svg: str, label: str) -> int:
@@ -61,30 +43,24 @@ class TestMirrorAxisTitleSuppression:
 
     def test_authored_mirror_renders_zero_axis_title_text_nodes(self):
         """style.axis_y.mirror: true — no stray measure-axis title text in the SVG."""
-        chart = AreaChart.model_validate(
-            {
-                "id": "t",
-                "type": "area",
-                "x": "month",
-                "y": "signups",
-                "style": {"axis_y": {"mirror": True}},
-            }
-        )
+        chart = {
+            "type": "area",
+            "x": "month",
+            "y": "signups",
+            "style": {"axis_y": {"mirror": True}},
+        }
         data = [{"month": i, "signups": 100 + i * 5} for i in range(6)]
         svg = render_chart_svg(chart, data)
         assert _svg_text_count(svg, "Signups") == 0
 
     def test_multiples_columns_auto_mirror_renders_zero_axis_title_text_nodes(self):
         """multiples: {columns: ...} auto-mirror — same zero-title assertion on SVG."""
-        chart = AreaChart.model_validate(
-            {
-                "id": "t",
-                "type": "area",
-                "x": "month",
-                "y": "signups",
-                "multiples": {"columns": "region"},
-            }
-        )
+        chart = {
+            "type": "area",
+            "x": "month",
+            "y": "signups",
+            "multiples": {"columns": "region"},
+        }
         data = [
             {"month": i, "region": r, "signups": 100 + i * 5 + j * 50}
             for j, r in enumerate(["East", "West"])
@@ -101,15 +77,12 @@ class TestMirrorAxisTitleSuppression:
         The LAYER encodings retain title: 'Signups', so VL's aria-label on each
         mark still reads 'Signups: <value>'.
         """
-        chart = AreaChart.model_validate(
-            {
-                "id": "t",
-                "type": "area",
-                "x": "month",
-                "y": "signups",
-                "style": {"axis_y": {"mirror": True}},
-            }
-        )
+        chart = {
+            "type": "area",
+            "x": "month",
+            "y": "signups",
+            "style": {"axis_y": {"mirror": True}},
+        }
         data = [{"month": i, "signups": 100 + i * 5} for i in range(6)]
         svg = render_chart_svg(chart, data)
         # Aria-label attributes (not text content) still carry "Signups: <value>"

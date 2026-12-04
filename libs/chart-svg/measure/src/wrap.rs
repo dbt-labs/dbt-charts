@@ -16,8 +16,7 @@ pub fn wrap_plain(measurer: &FontMeasurer, text: &str, width: f64, size: f64, ma
     }
 }
 
-/// `title_overflow.py::prepare_title_text`'s wrap (title_overflow.py:33-46,
-/// 49-82): the measurer of the face `family` resolves to, instanced at the CSS
+/// The title wrap (`prepare_title_text`): the measurer of the face `family` resolves to, instanced at the CSS
 /// `weight` the text paints at, whitespace-normalized, at most `max_lines` lines.
 pub fn wrap_label(
     book: &FontBook,

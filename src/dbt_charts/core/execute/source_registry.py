@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 
 
 class SourceRegistry:

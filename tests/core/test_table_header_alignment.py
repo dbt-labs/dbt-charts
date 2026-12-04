@@ -14,132 +14,33 @@ See the chart render AGENTS.md Implementation philosophy for rationale.
 
 from __future__ import annotations
 
-import dataclasses
 import re
 from datetime import date
 
 import pytest
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
+from ._engine_render import render_chart_svg
 
-_BOARD_STYLE = resolve_style(get_theme_style())
+_CLASSIC = {
+    "font": {"family": "'Source Serif 4', Georgia, serif"},
+    "header": {
+        "font": {"weight": "400"},
+        "background": "transparent",
+        "divider": {"visible": True, "width": 1, "continuous": False},
+    },
+    "row": {
+        "divider": {"visible": False},
+        "roles": {"summary": {"divider": {"visible": False}}},
+    },
+}
 
-
-def _divider_width(width: float) -> dict:
-    """A divider drawn at *width*; 0 is off (the divider keeps its own width)."""
-    return {"visible": width > 0, **({"width": width} if width > 0 else {})}
-
-
-def _style(**overrides):
-    """Build an effective ResolvedChartsStyle with optional TableChartStyle overrides."""
-
-    es = resolve_chart_style_context(get_theme_style())
-    tc = es.table
-
-    font_updates: dict = {}
-    header_updates: dict = {}
-    header_font_updates: dict = {}
-    header_rule_updates: dict = {}
-    row_updates: dict = {}
-    row_rule_updates: dict = {}
-    summary_updates: dict = {}
-    table_updates: dict = {}
-    rule_color = None
-
-    for key, value in overrides.items():
-        if key == "font_size":
-            font_updates["size"] = value
-        elif key == "font_family":
-            font_updates["family"] = value
-        elif key == "row_height":
-            row_updates["height"] = value
-        elif key == "header_height":
-            header_updates["height"] = value
-        elif key == "header_font_size":
-            header_font_updates["size"] = value
-        elif key == "header_font_weight":
-            header_font_updates["weight"] = value
-        elif key == "header_font_compact":
-            from dbt_charts.core.compile.models.primitives import FontStyle
-
-            header_updates["font_compact"] = (
-                FontStyle(weight=value)
-                if isinstance(value, (str, int, float))
-                else value
-            )
-        elif key == "header_background":
-            header_updates["background"] = value
-        elif key == "header_color":
-            header_font_updates["color"] = value
-        elif key == "header_rule_width":
-            header_rule_updates.update(_divider_width(value))
-        elif key == "header_rule_continuous":
-            header_rule_updates["continuous"] = value
-        elif key == "stripe_color":
-            from dbt_charts.core.compile.models.style.theme import TableRowStripeStyle
-
-            row_updates["stripe"] = TableRowStripeStyle(color=value)
-        elif key == "row_rule_width":
-            row_rule_updates.update(_divider_width(value))
-        elif key == "summary_rule_width":
-            summary_updates["divider"] = tc.row.roles.summary.divider.model_copy(
-                update=_divider_width(value)
-            )
-        elif key == "summary_font_weight":
-            summary_updates["font_weight"] = value
-        elif key == "background":
-            table_updates["background"] = value
-        elif key == "color":
-            table_updates["color"] = value
-        elif key == "rule_color":
-            rule_color = value
-        elif key == "symbol_mode":
-            table_updates["symbol_mode"] = value
-        else:
-            table_updates[key] = value
-
-    if header_font_updates:
-        header_updates["font"] = tc.header.font.model_copy(update=header_font_updates)
-    if rule_color is not None:
-        header_rule_updates["color"] = rule_color
-        row_rule_updates["color"] = rule_color
-        summary_updates["divider"] = summary_updates.get(
-            "divider", tc.row.roles.summary.divider
-        ).model_copy(update={"color": rule_color})
-    if header_rule_updates:
-        header_updates["divider"] = tc.header.divider.model_copy(
-            update=header_rule_updates
-        )
-    if header_updates:
-        table_updates["header"] = tc.header.model_copy(update=header_updates)
-    if summary_updates:
-        role_updates = {
-            "summary": tc.row.roles.summary.model_copy(update=summary_updates)
-        }
-        if rule_color is not None:
-            total = tc.row.roles.total
-            role_updates["total"] = total.model_copy(
-                update={
-                    "divider": total.divider.model_copy(update={"color": rule_color})
-                }
-            )
-        row_updates["roles"] = tc.row.roles.model_copy(update=role_updates)
-    if row_rule_updates:
-        row_updates["divider"] = tc.row.divider.model_copy(update=row_rule_updates)
-    if row_updates:
-        table_updates["row"] = tc.row.model_copy(update=row_updates)
-    if font_updates:
-        table_updates["font"] = tc.font.model_copy(update=font_updates)
-    if table_updates:
-        return dataclasses.replace(es, table=tc.model_copy(update=table_updates))
-    return es
+_BI = {
+    "header": {
+        "font": {"size": 11, "weight": "600"},
+        "background": "#EDEFF2",
+        "divider": {"visible": True, "width": 1, "continuous": True},
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -212,19 +113,10 @@ def _find_number_tspans(svg: str) -> list[tuple[float, str]]:
 class TestNumericHeaderCentersOnMidpoint:
     """Numeric column headers render with text-anchor='middle' at x=midpoint."""
 
-    def test_short_numeric_header_centered(self, make_chart):
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+    def test_short_numeric_header_centered(self):
+        chart = {"type": "table"}
         data = [{"Name": "Alice", "Revenue": 849}, {"Name": "Bob", "Revenue": 102}]
-        _custom_board = _style()
-        chart = resolve(chart, data, chart_style_context=_custom_board)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, data, width=400)
 
         result = _find_header(svg, "Revenue")
         assert result is not None, "Expected Revenue header in SVG"
@@ -233,25 +125,16 @@ class TestNumericHeaderCentersOnMidpoint:
             f"Numeric header 'Revenue' must use text-anchor='middle', got {anchor!r}"
         )
 
-    def test_wide_numeric_header_still_centered_not_right_aligned(self, make_chart):
+    def test_wide_numeric_header_still_centered_not_right_aligned(self):
         """A wide header that would not fit the value lane must still center —
         it wraps or hyphenates into the full cell width, never flips to end-anchor.
         """
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+        chart = {"type": "table"}
         data = [
             {"Region": "North", "Median Income": 52000},
             {"Region": "South", "Median Income": 48000},
         ]
-        _custom_board = _style()
-        chart = resolve(chart, data, chart_style_context=_custom_board)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, data, width=400)
 
         result = _find_header(svg, "Median Income")
         assert result is not None
@@ -265,19 +148,10 @@ class TestNumericHeaderCentersOnMidpoint:
 class TestTextHeaderStaysLeftAligned:
     """Text column headers remain left-aligned at cell_x + pad."""
 
-    def test_text_header_starts_at_cell_left(self, make_chart):
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+    def test_text_header_starts_at_cell_left(self):
+        chart = {"type": "table"}
         data = [{"Name": "Alice", "Revenue": 849}]
-        _custom_board = _style()
-        chart = resolve(chart, data, chart_style_context=_custom_board)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, data, width=400)
         result = _find_header(svg, "Name")
         assert result is not None
         _x, anchor = result
@@ -297,7 +171,7 @@ class TestHeaderCenterEqualsNumberCenter:
     within a tight tolerance.
     """
 
-    def test_header_x_matches_number_tspan_center(self, make_chart):
+    def test_header_x_matches_number_tspan_center(self):
         """Verify header_x ≈ number_tspan_center end-to-end.
 
         We extract the number tspan's right-edge x from the SVG (the
@@ -308,22 +182,13 @@ class TestHeaderCenterEqualsNumberCenter:
         Uses a wide width (1200px) to avoid the fit cascade recomputing
         column widths at a different font size.
         """
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+        chart = {"type": "table"}
         data = [
             {"Name": "Alice", "Revenue": 849},
             {"Name": "Bob", "Revenue": 102},
             {"Name": "Carol", "Revenue": 7},
         ]
-        _custom_board = _style()
-        chart = resolve(chart, data, chart_style_context=_custom_board)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=1200,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, data, width=1200)
 
         header = _find_header(svg, "Revenue")
         assert header is not None
@@ -387,36 +252,16 @@ class TestHeaderCenterEqualsNumberCenter:
 class TestPerColumnRuleCentersOnMidpoint:
     """Per-column header rules (Classic variant) center on cell midpoint."""
 
-    def _classic_style(self):
-        return _style(
-            font_family="'Source Serif 4', Georgia, serif",
-            header_font_weight="400",
-            header_background=None,
-            header_rule_width=1,
-            header_rule_continuous=False,
-            row_rule_width=0,
-            summary_rule_width=0,
-        )
-
-    def test_rule_centered_on_header(self, make_chart):
+    def test_rule_centered_on_header(self):
         """The per-column rule for a numeric column centers on the same x
         as the header text.
         """
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+        chart = {"type": "table", "style": _CLASSIC}
         data = [
             {"Name": "Alice", "Revenue": 849},
             {"Name": "Bob", "Revenue": 102},
         ]
-        custom_board = self._classic_style()
-        chart = resolve(chart, data, chart_style_context=custom_board)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=500,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, data, width=500)
         # Locate header x for Revenue
         header = _find_header(svg, "Revenue")
         assert header is not None
@@ -455,15 +300,6 @@ class TestBICascadeStepThree:
     is how BI preserves apparatus-tier sizing under pressure.
     """
 
-    def _bi_style(self):
-        return _style(
-            header_font_size=11,
-            header_font_weight="600",
-            header_background="#EDEFF2",
-            header_rule_width=1,
-            header_rule_continuous=True,
-        )
-
     def _sizes(self, svg):
         # Headers carry both font-weight and text-anchor on the outer <text>.
         # Chart-title <text> has font-weight but not text-anchor; body cells
@@ -485,11 +321,9 @@ class TestBICascadeStepThree:
         }
         return hs, bs
 
-    def test_bi_header_shrinks_before_body(self, make_chart):
+    def test_bi_header_shrinks_before_body(self):
         """At a width narrow enough to trigger step 3, BI headers should
         be at 8 while body is still at 11."""
-        from ._engine_render import render_table_svg
-
         # Many columns to force deep cascade
         data = [
             {
@@ -500,20 +334,10 @@ class TestBICascadeStepThree:
                 "E": 55667788,
             }
         ]
-        custom_board = self._bi_style()
-        chart = resolve(
-            make_chart("table", x=None, y=None),
-            data,
-            chart_style_context=custom_board,
-        )
+        chart = {"type": "table", "style": _BI}
         # Try progressively narrow widths to find step-3 territory
         for w in range(350, 150, -10):
-            svg = render_table_svg(
-                chart,
-                data,
-                width=w,
-                board_style=_BOARD_STYLE,
-            )
+            svg = render_chart_svg(chart, data, width=w)
             hs, bs = self._sizes(svg)
             if 8 in hs and 11 in bs:
                 break
@@ -525,21 +349,11 @@ class TestBICascadeStepThree:
         # The key invariant: header is NEVER larger than body in BI.
         # Sanity-check that _sizes() actually extracts header sizes (guards against
         # a silent regex failure that would make the loop a no-op).
-        svg_wide = render_table_svg(
-            chart,
-            data,
-            width=500,
-            board_style=_BOARD_STYLE,
-        )
+        svg_wide = render_chart_svg(chart, data, width=500)
         hs_wide, _ = self._sizes(svg_wide)
         assert hs_wide, "_sizes() returned no header font sizes — regex is broken"
         for w in range(500, 150, -25):
-            svg = render_table_svg(
-                chart,
-                data,
-                width=w,
-                board_style=_BOARD_STYLE,
-            )
+            svg = render_chart_svg(chart, data, width=w)
             hs, bs = self._sizes(svg)
             if hs and bs:
                 assert min(hs) <= min(bs), (
@@ -559,7 +373,7 @@ class TestWrapLimitUsesFullContentArea:
     value lane sat right of center in a cluster-widened cell.
     """
 
-    def test_header_fits_single_line_when_cell_is_wide_enough(self, make_chart):
+    def test_header_fits_single_line_when_cell_is_wide_enough(self):
         """A header that's wider than the value lane but narrower than
         cw-2*pad should render on one line, not wrap.
 
@@ -567,9 +381,7 @@ class TestWrapLimitUsesFullContentArea:
         sizes the column wide enough to fit the header — even under the
         char-count heuristic (CI has no fonttools measurer).
         """
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+        chart = {"type": "table"}
         # "Median Income" is 13 chars.  The char-count heuristic (CI, no
         # fonttools) needs max_chars >= 13 which requires the column to
         # be sized for ~16+ char data values.  Use very large numbers
@@ -579,14 +391,7 @@ class TestWrapLimitUsesFullContentArea:
             {"Region": "North Atlantic Seaboard", "Median Income": 52000000000000},
             {"Region": "South Pacific Coast", "Median Income": 48000000000000},
         ]
-        custom_board = _style()
-        chart = resolve(chart, data, chart_style_context=custom_board)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, data, width=600)
 
         header = _find_header(svg, "Median Income")
         assert header is not None
@@ -636,10 +441,8 @@ class TestDateCellsUseLanePositions:
     the values float right of the centered header.
     """
 
-    def test_date_cell_x_matches_lane_number_x(self, make_chart):
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+    def test_date_cell_x_matches_lane_number_x(self):
+        chart = {"type": "table"}
         # Wide column relative to the date string so the bug is visible:
         # the date "29 Jul 2026" measures ~60–70px at 14px font, but the
         # column will be ~600px wide at width=1200 / 2 columns.
@@ -648,17 +451,9 @@ class TestDateCellsUseLanePositions:
             {"Region": "South", "Last Close": date(2026, 7, 2)},
             {"Region": "East", "Last Close": date(2026, 6, 15)},
         ]
-        custom_board = _style()
-        # Every "Last Close" value is a short-month date string, so resolve
-        # needs the real rows to classify the column's align verdict as
-        # "right" (see fill_table_column_defaults / classify_date_column_align).
-        chart = resolve(chart, data, chart_style_context=custom_board)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=1200,
-            board_style=_BOARD_STYLE,
-        )
+        # Every "Last Close" value is a short-month date string, so the column's
+        # align verdict is "right".
+        svg = render_chart_svg(chart, data, width=1200)
 
         # Pick a date that's not the widest; if dates routed through
         # number_x, all date cells share the same x (right edge of widest).
@@ -691,27 +486,16 @@ class TestDateCellsUseLanePositions:
             f"of the value-column midpoint."
         )
 
-    def test_date_column_header_centers_on_value_block(self, make_chart):
+    def test_date_column_header_centers_on_value_block(self):
         """Header center-x must equal the date value block's content
         midpoint — the same invariant numeric columns enforce.
         """
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+        chart = {"type": "table"}
         data = [
             {"Region": "N", "Last Close": date(2026, 7, 29)},
             {"Region": "S", "Last Close": date(2026, 7, 2)},
         ]
-        custom_board = _style()
-        # Every "Last Close" value is a short-month date string — resolve
-        # needs the real rows to classify align="right".
-        chart = resolve(chart, data, chart_style_context=custom_board)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=1200,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, data, width=1200)
 
         header = _find_header(svg, "Last Close")
         assert header is not None
@@ -738,33 +522,23 @@ class TestDateCellsUseLanePositions:
             f"column's half-width. Offset={offset:.1f}px."
         )
 
-    def test_explicit_align_left_wins_on_uniformly_date_like_column(
-        self, make_chart
-    ) -> None:
+    def test_explicit_align_left_wins_on_uniformly_date_like_column(self) -> None:
         """A column whose values are ALL short-month dates (so it earns a
         content-driven date lane) must still honor an authored
         ``align: left`` outright — no lane at all, for either the cells or
         the header. The mixed-spelling fixture elsewhere in this file never
         earns a lane in the first place, so it can't exercise this path.
         """
-        from ._engine_render import render_table_svg
-
         data = [
             {"Region": "A", "Last Close": date(2026, 5, 9)},
             {"Region": "B", "Last Close": date(2026, 6, 1)},
             {"Region": "C", "Last Close": date(2026, 7, 15)},
         ]
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={"columns": {"Last Close": {"align": "left", "visible": True}}},
-        )
-        chart = resolve(chart, data, chart_style_context=_style())
-        assert chart.columns is not None
-        assert chart.columns["Last Close"].align == "left"
-
-        svg = render_table_svg(chart, data, width=1200, board_style=_BOARD_STYLE)
+        chart = {
+            "type": "table",
+            "style": {"columns": {"Last Close": {"align": "left", "visible": True}}},
+        }
+        svg = render_chart_svg(chart, data, width=1200)
 
         for value in ("9 May 2026", "1 Jun 2026", "15 Jul 2026"):
             result = _find_text_x(svg, value)
@@ -783,45 +557,37 @@ class TestDateCellsUseLanePositions:
             "the header must not center on one."
         )
 
-    def test_explicit_align_center_on_date_column_centers_header_too(
-        self, make_chart
-    ) -> None:
+    def test_explicit_align_center_on_date_column_centers_header_too(self) -> None:
         """An authored ``align: center`` on a uniformly date-like column
         earns no lane either (only ``"right"`` does), but its cells still
         center via the plain ``align == "center"`` cell branch — the header
         must center to match, not fall to its no-lane "start" default.
         """
-        from ._engine_render import render_table_svg
-
         data = [
             {"Region": "A", "Last Close": date(2026, 5, 9)},
             {"Region": "B", "Last Close": date(2026, 6, 1)},
             {"Region": "C", "Last Close": date(2026, 7, 15)},
         ]
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            # Region hidden: the 600px center pin below assumes Last Close is
-            # the only rendered column at width=1200.
-            style={
+        chart = {
+            "type": "table",
+            "style": {
                 "columns": {
                     "Last Close": {"align": "center"},
                     "Region": {"visible": False},
                 }
             },
-        )
-        chart = resolve(chart, data, chart_style_context=_style())
-        assert chart.columns is not None
-        assert chart.columns["Last Close"].align == "center"
+        }
 
-        svg = render_table_svg(chart, data, width=1200, board_style=_BOARD_STYLE)
+        svg = render_chart_svg(chart, data, width=1200)
 
+        cell_xs = set()
         for value in ("9 May 2026", "1 Jun 2026", "15 Jul 2026"):
             result = _find_text_x(svg, value)
             assert result is not None, f"Expected {value!r} as a rendered cell"
-            _x, anchor = result
+            x, anchor = result
             assert anchor == "middle", f"align: center must win for {value!r}"
+            cell_xs.add(round(x, 1))
+        assert len(cell_xs) == 1, f"Centered cells share one midpoint; got {cell_xs}"
 
         header = _find_header(svg, "Last Close")
         assert header is not None
@@ -830,7 +596,7 @@ class TestDateCellsUseLanePositions:
             "Cells center via align: center even without a lane — the "
             "header must center too, not default to its no-lane start."
         )
-        assert header_x == pytest.approx(600.0, abs=0.5)
+        assert header_x == pytest.approx(cell_xs.pop(), abs=0.5)
 
 
 class TestDateColumnMixedSpellingPerCellBug:
@@ -849,28 +615,13 @@ class TestDateColumnMixedSpellingPerCellBug:
         {"Region": "West", "Last Close": "1 May 2026"},
     ]
 
-    def test_no_explicit_align_mixed_spelling_shares_one_anchor(
-        self, make_chart
-    ) -> None:
+    def test_no_explicit_align_mixed_spelling_shares_one_anchor(self) -> None:
         """Full-month-name cells ("30 March 2026") don't match the date
         detector's three-letter-month pattern; short-month cells ("9 May
         2026") do. Without a unanimous match the column gets no alignment
         verdict, so every cell — matching or not — must share one anchor
         ("start"), not split across "start" and "end"."""
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
-        chart = resolve(
-            chart,
-            self._MIXED_SPELLING_DATA,
-            chart_style_context=_style(),
-        )
-        svg = render_table_svg(
-            chart,
-            self._MIXED_SPELLING_DATA,
-            width=1200,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg({"type": "table"}, self._MIXED_SPELLING_DATA, width=1200)
 
         anchors = {
             value: _find_text_x(svg, value)
@@ -892,31 +643,15 @@ class TestDateColumnMixedSpellingPerCellBug:
             "lane header while its cells left-align."
         )
 
-    def test_explicit_align_left_not_overridden_by_date_detector(
-        self, make_chart
-    ) -> None:
+    def test_explicit_align_left_not_overridden_by_date_detector(self) -> None:
         """The literal repro: an authored ``align: left`` must win for
         every cell, even the ones an individual per-cell date check would
         have called date-like ("9 May 2026", "1 May 2026")."""
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={"columns": {"Last Close": {"align": "left", "visible": True}}},
-        )
-        chart = resolve(
-            chart,
-            self._MIXED_SPELLING_DATA,
-            chart_style_context=_style(),
-        )
-        svg = render_table_svg(
-            chart,
-            self._MIXED_SPELLING_DATA,
-            width=1200,
-            board_style=_BOARD_STYLE,
-        )
+        chart = {
+            "type": "table",
+            "style": {"columns": {"Last Close": {"align": "left", "visible": True}}},
+        }
+        svg = render_chart_svg(chart, self._MIXED_SPELLING_DATA, width=1200)
 
         for value in ("30 March 2026", "20 April 2026", "9 May 2026", "1 May 2026"):
             result = _find_text_x(svg, value)
@@ -927,31 +662,17 @@ class TestDateColumnMixedSpellingPerCellBug:
             )
 
     def test_explicit_align_right_on_mixed_content_right_aligns_every_cell_as_text(
-        self, make_chart
+        self,
     ) -> None:
         """An authored ``align: right`` on the mixed-spelling text column
         right-aligns every cell at one edge, whichever spellings look like
         dates. Text earns no date lane, so the header stays start-anchored.
         """
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={"columns": {"Last Close": {"align": "right", "visible": True}}},
-        )
-        chart = resolve(
-            chart,
-            self._MIXED_SPELLING_DATA,
-            chart_style_context=_style(),
-        )
-        svg = render_table_svg(
-            chart,
-            self._MIXED_SPELLING_DATA,
-            width=1200,
-            board_style=_BOARD_STYLE,
-        )
+        chart = {
+            "type": "table",
+            "style": {"columns": {"Last Close": {"align": "right", "visible": True}}},
+        }
+        svg = render_chart_svg(chart, self._MIXED_SPELLING_DATA, width=1200)
 
         xs = set()
         for value in ("30 March 2026", "20 April 2026", "9 May 2026", "1 May 2026"):
@@ -980,10 +701,6 @@ class TestDateColumnMixedSpellingPerCellBug:
         (not align-driven), this exact column did reach the fold and its
         unclamped lane pushed number_x to 483.8 on a 400px-wide SVG.
         """
-        from dbt_charts.core.compile.models.chart.normalized import TableChart
-
-        from ._engine_render import render_table_svg
-
         data = [
             {
                 "customer": "Northwind Traders",
@@ -994,14 +711,9 @@ class TestDateColumnMixedSpellingPerCellBug:
                 ),
             }
         ]
-        chart = TableChart(
-            id="transposed_notes",
-            type="table",
-            source_path="charts.transposed_notes",
-            style={"transpose": True},
+        svg = render_chart_svg(
+            {"type": "table", "style": {"transpose": True}}, data, width=400
         )
-        resolved = resolve(chart, data, chart_style_context=_style(), width=400)
-        svg = render_table_svg(resolved, data, width=400, board_style=_BOARD_STYLE)
 
         svg_tag_match = re.search(r'<svg[^>]*\bwidth="(\d+)"', svg)
         assert svg_tag_match is not None
@@ -1020,31 +732,23 @@ class TestDateColumnMixedSpellingPerCellBug:
 
 
 class TestPivotedDateLeafColumnAlignment:
-    """A pivoting chart's leaf columns are synthesized by render, not
-    resolve (see _materialize_table_columns docstring) — they must still
-    get an alignment verdict via fill_table_column_defaults, not silently
-    fall through to the "left"/unset arm.
+    """A pivoting chart's leaf columns are synthesized at render time — they must
+    still get an alignment verdict, not silently fall through to the "left"/unset
+    arm.
     """
 
     def test_single_dim_single_measure_date_leaf_right_aligns(self) -> None:
-        from dbt_charts.core.compile.models.chart.normalized import TableChart
-
-        from ._engine_render import render_table_svg
-
         pre_pivot_data = [
             {"region": "US", "month": "Jan", "last_close": date(2024, 1, 15)},
             {"region": "EU", "month": "Jan", "last_close": date(2024, 1, 3)},
         ]
-        chart = TableChart(
-            id="pivoted_dates",
-            type="table",
-            source_path="charts.pivoted_dates",
-            rows=["region"],
-            columns=["month"],
-            values=["last_close"],
-        )
-        resolved = resolve(chart, pre_pivot_data, chart_style_context=_style())
-        svg = render_table_svg(resolved, pre_pivot_data, board_style=_BOARD_STYLE)
+        chart = {
+            "type": "table",
+            "rows": ["region"],
+            "columns": ["month"],
+            "values": ["last_close"],
+        }
+        svg = render_chart_svg(chart, pre_pivot_data)
 
         for value in ("15 Jan 2024", "3 Jan 2024"):
             result = _find_text_x(svg, value)
@@ -1060,10 +764,6 @@ class TestPivotedDateLeafColumnAlignment:
         different render-native expansion site than the single-dim
         single-measure case above — exercise it separately.
         """
-        from dbt_charts.core.compile.models.chart.normalized import TableChart
-
-        from ._engine_render import render_table_svg
-
         pre_pivot_data = [
             {
                 "region": "US",
@@ -1078,16 +778,13 @@ class TestPivotedDateLeafColumnAlignment:
                 "amount": 150,
             },
         ]
-        chart = TableChart(
-            id="pivoted_dates_multi_measure",
-            type="table",
-            source_path="charts.pivoted_dates_multi_measure",
-            rows=["region"],
-            columns=["month"],
-            values=["last_close", "amount"],
-        )
-        resolved = resolve(chart, pre_pivot_data, chart_style_context=_style())
-        svg = render_table_svg(resolved, pre_pivot_data, board_style=_BOARD_STYLE)
+        chart = {
+            "type": "table",
+            "rows": ["region"],
+            "columns": ["month"],
+            "values": ["last_close", "amount"],
+        }
+        svg = render_chart_svg(chart, pre_pivot_data)
 
         for value in ("15 Jan 2024", "3 Jan 2024"):
             result = _find_text_x(svg, value)

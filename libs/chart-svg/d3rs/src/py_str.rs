@@ -24,7 +24,7 @@ pub fn is_py_word(c: char) -> bool {
         .is_ok()
 }
 
-/// `DividerStyle._space_separated`: a dash pattern stripped of Python's
+/// A dash pattern stripped of Python's
 /// whitespace set, its `[ ,]+` separators joined by single spaces. The one
 /// reading `compile` and `board-model` share, for input the `Dasharray`
 /// pattern admits.

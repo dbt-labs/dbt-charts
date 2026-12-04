@@ -1,4 +1,4 @@
-//! The ERR codes production raises while it builds a cartesian x axis (and a scatter's or a heatmap's y
+//! The ERR codes the engine raises while it builds a cartesian x axis (and a scatter's or a heatmap's y
 //! gate), decided from the resolved x type (`x_type::resolve_cartesian_x_type`) and the authored axis, in
 //! the order `build_cartesian_x_encoding` raises them. Every family's bind and chart-renderer's payload
 //! adapter call [`check`] with the [`XFacts`] they read off their chart.
@@ -45,6 +45,8 @@ pub struct XFacts<'a> {
     pub x: &'a str,
     pub y: Option<YField<'a>>,
     pub color: Option<&'a str>,
+    /// A bar's `group:` field: its rows are split as a `color:`'s are, so two in one bucket and one group still collide.
+    pub group: Option<&'a str>,
     pub horizontal: bool,
     pub axis_x: AxisGates<'a>,
     /// The x axis as the x-type law reads it.
@@ -57,7 +59,7 @@ pub struct XFacts<'a> {
     pub panel_fields: &'a [&'a str],
 }
 
-/// `dash` is production's em dash, kept out of the source as an escape.
+/// `dash` is the engine's em dash, kept out of the source as an escape.
 const DASH: &str = "\u{2014}";
 
 /// `is_utc_safe_ordinal_date`: `YYYY-MM` or a real `YYYY-MM-DD`.
@@ -79,7 +81,7 @@ fn utc_safe_date(s: &str) -> bool {
     }
 }
 
-/// `_parse_label_value_date`: an authored `labels.values` entry is a string
+/// An authored `labels.values` entry is a string
 /// `datetime.fromisoformat` reads, else it raises.
 fn label_value_date(value: &Value) -> Result<(), Diagnostic> {
     if value.as_str().is_some_and(iso_format_reads) {
@@ -101,7 +103,7 @@ fn iso_format_reads(text: &str) -> bool {
     iso_date_reads(&chars[..at.min(chars.len())]) && (at >= chars.len() || iso_time_reads(&chars[at + 1..]))
 }
 
-/// `_find_isoformat_datetime_separator`: where the date ends and the separator sits.
+/// Where the date ends and the separator sits.
 fn iso_separator_at(c: &[char]) -> Option<usize> {
     if c.len() == 7 {
         return Some(7);
@@ -178,7 +180,7 @@ fn iso_date_reads(d: &[char]) -> bool {
     (1..=12).contains(&month) && (1..=days_in_month(year as i32, month)).contains(&day)
 }
 
-/// `_parse_hh_mm_ss_ff`: `HH[:?MM[:?SS[{.,}f+]]]` as `[h, m, s, micro]`.
+/// `HH[:?MM[:?SS[{.,}f+]]]` as `[h, m, s, micro]`.
 fn iso_clock(c: &[char]) -> Option<[u32; 4]> {
     let mut parts = [0; 4];
     let (mut at, mut dashed) = (0, false);
@@ -277,10 +279,10 @@ fn label_values_not_temporal(rows: &[Row], field: &str) -> Result<(), Diagnostic
     Ok(())
 }
 
-/// `_gate_time_format`: a time spec over a non-temporal axis paints `Invalid
+/// A time spec over a non-temporal axis paints `Invalid
 /// Date` for any cell that is not a date. Dates reach the wire as ISO strings,
 /// so any ISO date or datetime string counts as one: a deliberate superset of
-/// production, which refuses a datetime-shaped `str`. A bucket label such as
+/// the engine, which refuses a datetime-shaped `str`. A bucket label such as
 /// `Jan 2024` is not a date.
 pub fn time_format(spec: &str, setting: &str, field: &str, rows: &[Row], remedy: Option<&str>) -> Result<(), Diagnostic> {
     let iso_date = |s: &str| s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-') && parse_date(s).is_some();
@@ -373,7 +375,7 @@ pub(crate) fn tu_name(tu: TimeUnit) -> &'static str {
 /// one `(bucket, series)` of a panel cannot share a band.
 fn gap_fill_collision(facts: &XFacts, field: &str, rows: &[Row], grain: Grain) -> Result<(), Diagnostic> {
     let Grain::Calendar(tu) = grain else { return Ok(()) };
-    let dim = facts.color.filter(|c| !facts.panel_fields.contains(c));
+    let dims: Vec<&str> = facts.color.filter(|c| !facts.panel_fields.contains(c)).into_iter().chain(facts.group).collect();
     let mut panels: Vec<(Vec<PyKey>, Vec<&Row>)> = Vec::new();
     for row in rows {
         let key: Vec<PyKey> = facts.panel_fields.iter().map(|f| py_cell_key(row.get(*f))).collect();
@@ -409,14 +411,14 @@ fn gap_fill_collision(facts: &XFacts, field: &str, rows: &[Row], grain: Grain) -
                 None => py_repr(cell),
             };
             let mut key = vec![PyKey::Str(bucket)];
-            key.extend(dim.map(|d| py_cell_key(row.get(d))));
+            key.extend(dims.iter().map(|d| py_cell_key(row.get(*d))));
             match seen.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, hits)) => hits.push(i),
                 None => seen.push((key, vec![i])),
             }
         }
         let Some((key, hits)) = seen.into_iter().find(|(_, hits)| hits.len() > 1) else { continue };
-        let dim_desc = dim.map_or(String::new(), |d| format!(" ({d}={})", py_repr(panel[hits[0]].get(d).unwrap_or(&Value::Null))));
+        let dim_desc = if dims.is_empty() { String::new() } else { format!(" ({})", dims.iter().map(|d| format!("{d}={}", py_repr(panel[hits[0]].get(*d).unwrap_or(&Value::Null)))).collect::<Vec<_>>().join(", ")) };
         return Err(Diagnostic::new(
             &codes::ERR_GAP_FILL_BUCKET_COLLISION,
             [
@@ -461,7 +463,7 @@ pub fn base_x_type(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<
     Ok(filled.resolution.vl_type)
 }
 
-/// Raises the first x-axis ERR production raises for a bar, line or area.
+/// Raises the first x-axis ERR the engine raises for a bar, line or area.
 pub fn check(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
     let field = facts.x;
     let axis = &facts.axis_x;

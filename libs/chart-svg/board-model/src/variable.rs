@@ -1,4 +1,4 @@
-//! `variable/authored.py`: variable declarations.
+//! Variable declarations.
 //!
 //! A variable is declared once, board-wide, and read by queries and charts. The spine
 //! holds the declaration only: types, defaults, presets, `visible`. Resolved values
@@ -10,18 +10,17 @@
 //! - `query` and `options.query` name a query (`options.query` may instead hold SQL text:
 //!   [`OptionsQuery`]); `query` may instead hold an inline query definition: [`VariableQuery`].
 //!   Normalize hoists either into the board's `queries` and the variable keeps the name.
-//! - `presets` holds daterange preset names. Python checks each against the preset grammar
-//!   (`parse_daterange_preset`); no Rust parser of that grammar exists yet, so the check stays
-//!   with the template pass that gains one (as for `style::variables`).
+//! - `presets` holds daterange preset names, each checked against the preset grammar
+//!   (`parse_daterange_preset`) as it is read, as for `style::variables`.
 //! - `min`, `max` and `step` are `int | float` (`unit::Number`): YAML `.inf` and `.nan` are
-//!   refused when the `Node` is built, which is `_bounds_are_finite`.
+//!   refused when the `Node` is built.
 //!
 //! Left off the spine: `input_auto_detected`, `authored_fields`, `defined_in_other_file`,
 //! `variable_dependencies` (derived: `BoardIndex`) and `INTERNAL_VARIABLE_FIELDS`
 //! (`reject_internal_variable_keys` dissolves: an authored internal key is an unknown key).
 //!
-//! The field table is checked against `tests/fixtures/variable.json` from
-//! `tests/test_board_model_query_fixtures.py`.
+//! The field table is checked against `tests/fixtures/variable.json`, the
+//! last recorded answer of the retired Python model.
 
 use crate::board::value::SingleRowBoolProbe;
 use crate::facet::DisplayText;
@@ -63,6 +62,14 @@ pub enum StaticOptions {
 }
 
 impl StaticOptions {
+    /// The options when they are text, `None` for numbers.
+    pub fn strings(&self) -> Option<&[String]> {
+        match self {
+            Self::Strings(s) => Some(s),
+            Self::Numbers(_) => None,
+        }
+    }
+
     /// The option values as Python's `str(value)` spells them.
     pub fn spelled(&self) -> Vec<String> {
         match self {
@@ -208,9 +215,8 @@ impl Leaf for OptionsQuery {
 }
 model_core::build_leaf!(OptionsQuery);
 
-/// A variable's `query`: a query name, or a query defined in place (Python's
-/// `_normalize_var_query` types a mapping by its keys). Normalize moves an inline query into
-/// `queries` and the variable keeps the name.
+/// A variable's `query`: a query name, or a query defined in place (a mapping typed by its keys).
+/// Normalize moves an inline query into `queries` and the variable keeps the name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VariableQuery {
     /// A query name, as written.
@@ -267,7 +273,7 @@ pub struct VariableOptions {
     /// Option values that are not in the data, written out: all strings or all numbers. Numeric options type the value the control sends back as a number unless data_type says otherwise.
     #[model(absent = "options come from the query")]
     pub r#static: Option<StaticOptions>,
-    /// Query name whose result rows provide option values, or the SQL text itself.
+    /// Query name or SQL text whose result rows provide option values.
     #[model(absent = "no option query")]
     pub query: Option<OptionsQuery>,
     /// Column in the query result to use as option values.
@@ -348,7 +354,8 @@ model_core::build_leaf!(Enabled);
 crate::style::axis::non_empty_list!(
     /// The picker's preset menu: at least one name.
     Presets,
-    String
+    String;
+    crate::preset::refusal
 );
 
 /// A variable's `default:` as written: JSON, except that an unquoted YAML date stays a
@@ -455,16 +462,16 @@ pub struct Variable {
     #[model(absent = "enabled")]
     pub enabled: Option<Enabled>,
     /// A dropdown of this column's values, as 'table.column'. Use 'schema.table.column' outside the default schema. It starts at "All"; filter() turns "All" into no constraint.
-    #[model(absent = "no column binding")]
+    #[model(absent = "no column binding", exclusive = "options_source")]
     pub column: Option<String>,
     /// Query name for populating options.
-    #[model(absent = "no option query")]
+    #[model(absent = "no option query", exclusive = "options_source")]
     #[model(arm_pattern)]
     pub query: Option<VariableQuery>,
     /// Dropdown values come from a query column, or (rarely) a written-out list.
     /// Options keep the query's row order (use ORDER BY) or the written order; a
     /// `column` binding sorts them ascending.
-    #[model(absent = "no options")]
+    #[model(absent = "no options", exclusive = "options_source")]
     pub options: Option<VariableOptions>,
     /// The type of the values a select, radio or multiselect sends back. 'number', 'date' and 'boolean' convert the value before it reaches SQL. Without it, a static numeric list implies 'number' and query options their column's declared type. 'string' and 'array' leave the value as sent.
     #[model(absent = "inferred from the options")]
@@ -538,7 +545,7 @@ impl Member {
 const SLIDER_MAX_DISTINCT: usize = 200;
 const SLIDER_MAX_RANGE_STEPS: f64 = 1000.0;
 
-/// What `variable_input_refinement.py::refine_input_type_from_data` settles an auto-detected select
+/// What Python's `refine_input_type_from_data` settled an auto-detected select
 /// to: its input and, for a slider, the `(min, max, step)` its option values give.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Refinement {
@@ -622,4 +629,14 @@ fn try_parse_numbers(values: &[String]) -> Option<Vec<f64>> {
         .iter()
         .map(|v| v.trim().parse::<f64>().ok().filter(|n| n.is_finite()))
         .collect()
+}
+
+impl Variable {
+    /// The non-empty static options.
+    pub fn static_options(&self) -> Option<&StaticOptions> {
+        self.options.as_ref().and_then(|o| o.r#static.as_ref()).filter(|options| match options {
+            StaticOptions::Strings(v) => !v.is_empty(),
+            StaticOptions::Numbers(v) => !v.is_empty(),
+        })
+    }
 }

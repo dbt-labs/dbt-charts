@@ -1,4 +1,4 @@
-//! The single-series rhythm slot (`normalize/single_series_allocation.py`): the theme's
+//! The single-series rhythm slot: the theme's
 //! single-series palette has several stops, and the charts that paint one ink walk them in
 //! document order across the root's whole tree.
 

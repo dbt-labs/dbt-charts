@@ -24,7 +24,6 @@ from unittest.mock import patch
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BINDER_GROUP_BY,
     ERR_BINDER_TYPE_MISMATCH,
@@ -43,6 +42,7 @@ from dbt_charts.core.execute.query_result import (
     classify_warehouse_error,
     resolve_effective_row_limit,
 )
+from dbt_charts.core.query.normalized import SqlQuery
 from dbt_charts.core.text.time_zones import UTC
 
 from ..conftest import DbtHarness

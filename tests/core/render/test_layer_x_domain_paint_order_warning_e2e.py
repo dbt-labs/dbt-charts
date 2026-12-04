@@ -2,13 +2,11 @@
 returns, on an axis with no derivable order, pins a paint-order domain and
 fires an advisory warning.
 
-Proves the full seam — compile -> render() -> RenderResult.warnings — not a
-hand-built WarningContext.
+Proves the full seam — board text -> render() -> RenderResult.warnings.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -60,21 +58,21 @@ rows:
 """
 
 
-def _make_executor(board: object, query_registry: dict, layer_rows: list[dict]):
-    rows_by_query = {"base": _BASE_ROWS, "overlay": layer_rows}
+def _make_executor(board: str, layer_rows: list[dict]) -> Run:
     backend = ScriptedBackend(
         side_effect=rows_by_sql(
-            {query_registry[name].sql: rows for name, rows in rows_by_query.items()}
+            {
+                "SELECT * FROM base_t": _BASE_ROWS,
+                "SELECT * FROM overlay_t": layer_rows,
+            }
         )
     )
     return Run(board, env=scripted_env(backend))
 
 
 def _render(layer_rows: list[dict]):
-    result = compile(_BOARD)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, layer_rows)
-    return render(result.board, executor.ctx, executor.ledger, format="svg")
+    executor = _make_executor(_BOARD, layer_rows)
+    return render(executor.ctx, executor.ledger, format="svg")
 
 
 def test_layer_only_categories_on_an_unorderable_axis_warn() -> None:

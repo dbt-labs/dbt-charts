@@ -4,8 +4,9 @@ import importlib.util
 import sys
 
 import pytest
+import yaml
 
-from .._paths import DBT_CHARTS_DIR
+from .._paths import DBT_CHARTS_DIR, DBT_CHARTS_PKG_DIR
 
 _spec = importlib.util.spec_from_file_location(
     "palette_deltae_checker", DBT_CHARTS_DIR / "scripts" / "palette_deltae_checker.py"
@@ -70,3 +71,82 @@ def test_analyze_palette_reports_failures_for_identical_colors() -> None:
     assert "left-right" in output[2]
     assert "0.00 FAIL" in output[2]
     assert "Failing pair/vision combinations:" in output
+
+
+EDITORIAL_10_STOPS = [
+    "#40639c",
+    "#779bc9",
+    "#608470",
+    "#775770",
+    "#d49656",
+    "#ae6349",
+    "#a0b6b7",
+    "#ad9c7f",
+    "#7a8895",
+    "#5c6668",
+]
+_VISION_WEIGHTS = {
+    "normal": 1.0,
+    "deuteranopia": 1.0,
+    "protanopia": 1.0,
+    "tritanopia": 0.15,
+    "achromatopsia": 0.05,
+}
+_EDITORIAL_10_PREFIX_CURVE = [
+    100.0,
+    99.479167,
+    99.21875,
+    99.375,
+    97.083333,
+    97.767857,
+    97.042411,
+    97.352431,
+    96.354167,
+]
+
+
+def _delta_e_under(hex_a: str, hex_b: str, mode: str) -> float:
+    lab = [
+        _checker.linear_rgb_to_lab(
+            _checker.simulate_vision(_checker.hex_to_rgb01(stop), mode)
+        )
+        for stop in (hex_a, hex_b)
+    ]
+    return delta_e_ciede2000(lab[0], lab[1])
+
+
+def test_editorial_10_ships_its_locked_stops() -> None:
+    path = DBT_CHARTS_PKG_DIR / "core/defaults/palettes/categorical/editorial-10.yml"
+    shipped = yaml.safe_load(path.read_text(encoding="utf-8"))["colors"]
+    assert shipped == EDITORIAL_10_STOPS
+
+
+@pytest.mark.parametrize("vision", ["deuteranopia", "protanopia", "tritanopia"])
+def test_editorial_10_first_five_stops_stay_discriminable_under_cvd(
+    vision: str,
+) -> None:
+    stops = EDITORIAL_10_STOPS[:5]
+    failing = [
+        (a, b)
+        for i, a in enumerate(stops)
+        for b in stops[i + 1 :]
+        if _delta_e_under(a, b, vision) < 11.0
+    ]
+    assert failing == []
+
+
+def test_editorial_10_weighted_prefix_curve_is_locked() -> None:
+    actual: list[float] = []
+    for size in range(2, 11):
+        passing = sum(
+            weight
+            for first in range(size)
+            for second in range(first + 1, size)
+            for vision, weight in _VISION_WEIGHTS.items()
+            if _delta_e_under(
+                EDITORIAL_10_STOPS[first], EDITORIAL_10_STOPS[second], vision
+            )
+            >= 11.0
+        )
+        actual.append(round(100 * passing / (3.2 * (size * (size - 1) / 2)), 6))
+    assert actual == _EDITORIAL_10_PREFIX_CURVE

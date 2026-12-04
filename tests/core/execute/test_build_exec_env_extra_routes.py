@@ -17,17 +17,17 @@ import pytest
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType, TypedRows
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    PostgresSourceConfig,
-    SnowflakeSourceConfig,
-)
 from dbt_charts.core.execute.backends.dbt_core import DbtBackend
 from dbt_charts.core.execute.backends.snowpark import SnowparkBackend
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.env import build_exec_env, close_env
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    PostgresSourceConfig,
+    SnowflakeSourceConfig,
+)
 
 
 class _StubBackend:

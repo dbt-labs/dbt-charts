@@ -63,8 +63,7 @@ style:
     # Outer edge inset only — independent of card_padding/card_gap. Hosts that
     # render the board edge-to-edge (Cloud) have no chrome of their own, so this
     # is the entire whitespace budget a viewer sees. Changing it moves the
-    # typographic width tiers with it — see the tier table in
-    # compile/resolve/style/typography.py.
+    # typographic width tiers with it — see docs/guides/typographic-tiers.md.
     margin: 36.0
     card_padding: 16.0
     card_gap: 8.0
@@ -758,8 +757,7 @@ style:
           width: 1
           # Halo knockout: tracks the theme's canvas so adjacent bars separate
           # cleanly on any theme background. Resolved against the board's canvas
-          # after the layers merge (see ``_resolve_self_tokens`` in
-          # compile/resolve/style/tokens.py).
+          # after the layers merge (by the engine's cascade).
           color: theme.background
           radius: 2
         # Bar width is set at the mark layer (band_width = 0.8 → 80% of band
@@ -870,8 +868,8 @@ style:
         corner_radius: 3
         opacity: auto
         # Canvas-coupling: ``theme.background`` is a self-reference token
-        # resolved against the board's canvas after the layers merge (see
-        # ``_resolve_self_tokens`` in compile/resolve/style/tokens.py).
+        # resolved against the board's canvas after the layers merge (by the
+        # engine's cascade).
         stroke:
           color: theme.background
           width: 3
@@ -1017,16 +1015,17 @@ style:
             radius: 2.0
 
     kpi:
-      # The headline value is proportional (the numeral contract: headline
-      # numbers are not column-aligned); label and support stay on the
-      # tabular sans. The affix is the value's text: it takes the value's
-      # family and weight, and only its size here. The clarity parent theme overrides the value to a
-      # serif (see `themes/clarity.yaml`).
+      # The card text is the chrome sans: the headline value is proportional
+      # (the numeral contract: headline numbers are not column-aligned) and
+      # the label is prose. Only the support row is on the tabular sans, so
+      # its figures align card to card. The affix is the value's text: it
+      # takes the value's family and weight, and only its size here. The
+      # clarity parent theme overrides the value to a serif (see
+      # `themes/clarity.yaml`).
       # Weight 500 (heading-tier) for the whole card text — the per-tier
       # hierarchy is carried by size + color, not weight. This cascades
       # into every slot unless overridden.
       font:
-        extends: numeral
         size: 11
         weight: 500
       variant: stacked
@@ -1061,6 +1060,7 @@ style:
           extends: label
       support:
         font:
+          extends: numeral
           color: auto
         glyph:
           font:
@@ -1157,8 +1157,6 @@ style:
       # horizontal category axis, the label side on a vertical one. Boards
       # that require a different layout set position explicitly.
 
-    # build_patch_model_ext-based types: TYPE_CHECKING stub shows required fields from
-    # _ChartStyleBase, so pyright can't verify zero-arg construction. These stay required.
     scatter:
       frame: full
       # Mark-area range (px²) of the `size:` channel; 4 px² keeps the smallest
@@ -1397,6 +1395,7 @@ style:
         width: 1
 
   layout:
+    align_plots: true
     rows:
       gap: 8.0
     cols:

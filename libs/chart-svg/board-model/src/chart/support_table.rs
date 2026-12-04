@@ -1,4 +1,4 @@
-//! `chart/authored/_support_table.py`: the mini data-grid attached to a bar, line or area chart.
+//! The mini data-grid attached to a bar, line or area chart.
 //!
 //! A `support_table:` is the entries themselves or `{entries: [...]}`; an entry is a bare column
 //! name, `{source: ..}`, `{aggregate: .., source: ..}`, `{per_series: ..}` or `{percent: ..}`, told

@@ -3,12 +3,11 @@ for an unstacked area chart whose two series never cross.
 
 The engine decides the warning (`bind/src/plot/overlap.rs`, pinned against
 production's recorded detector in `engine/tests/it/area_warning.rs`); this
-proves the seam -- compile() -> render() -> RenderResult.warnings -- relays it.
+proves the seam -- board text -> render() -> RenderResult.warnings -- relays it.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -43,14 +42,12 @@ rows:
 
 
 def _render() -> list[object]:
-    result = compile(_YAML)
-    assert result.success and result.board is not None, result.errors
     mock_registry = scripted_env(ScriptedBackend(_NESTED_ROWS))
     executor = Run(
-        result.board,
+        _YAML,
         env=mock_registry,
     )
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     return list(render_result.warnings)
 
 

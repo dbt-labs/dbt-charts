@@ -12,11 +12,11 @@ from pydantic import ValidationError as PydanticValidationError
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.compile.models.query.normalized import SchemaQuery
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.schema_adapter import fetch_fk_edges, schema_rows
+from dbt_charts.core.query.normalized import SchemaQuery
 
 FAKE_SCHEMAS_ENVELOPE = {
     "sources": {

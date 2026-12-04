@@ -14,14 +14,14 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.source import (
-    CsvSourceConfig,
-    JsonSourceConfig,
-)
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.sources.models import (
+    CsvSourceConfig,
+    JsonSourceConfig,
+)
 
 from ..._run import Run
 
@@ -201,7 +201,7 @@ class TestGlobFanoutCap:
         self, in_memory_project: Any
     ) -> None:
         """Glob matching more than max_glob_file_count files raises ValueError."""
-        from dbt_charts.core.compile.config import get_execution_config
+        from dbt_charts.core.config import get_execution_config
 
         cap = get_execution_config().max_glob_file_count
         # One more file than the cap to trigger the error.
@@ -219,7 +219,7 @@ class TestGlobFanoutCap:
 
     def test_at_cap_succeeds(self, in_memory_project: Any) -> None:
         """Exactly cap files is allowed."""
-        from dbt_charts.core.compile.config import get_execution_config
+        from dbt_charts.core.config import get_execution_config
 
         cap = get_execution_config().max_glob_file_count
         files = {f"runs/{i:04d}/report.json": f'[{{"id": {i}}}]' for i in range(cap)}
@@ -296,7 +296,7 @@ class TestFileSourceMaxTablesCap:
     ) -> None:
         """A project's own dbt_charts.yml can never raise file_source_max_tables
         above the DCT_FILE_SOURCE_MAX_TABLES_CEILING deployment ceiling."""
-        from dbt_charts.core.compile.config import get_config, reset_config
+        from dbt_charts.core.config import get_config, reset_config
 
         monkeypatch.setenv("DCT_FILE_SOURCE_MAX_TABLES_CEILING", "1")
         reset_config()
@@ -373,7 +373,7 @@ class TestFileSourceMaxBytesCap:
     ) -> None:
         """A project's own dbt_charts.yml can never raise file_source_max_bytes
         above the DCT_FILE_SOURCE_MAX_BYTES_CEILING deployment ceiling."""
-        from dbt_charts.core.compile.config import get_config, reset_config
+        from dbt_charts.core.config import get_config, reset_config
 
         monkeypatch.setenv("DCT_FILE_SOURCE_MAX_BYTES_CEILING", "10")
         reset_config()
@@ -423,7 +423,7 @@ class TestFileSourceMaxBytesCap:
         import pyarrow as pa
         import pyarrow.parquet as pq
 
-        from dbt_charts.core.compile.models.source import ParquetSourceConfig
+        from dbt_charts.core.sources.models import ParquetSourceConfig
 
         table = pa.table({"id": list(range(50))})
         parquet_path = tmp_path / "data" / "events.parquet"
@@ -462,7 +462,7 @@ class TestFileSourceMaxBytesCap:
         import pyarrow as pa
         import pyarrow.parquet as pq
 
-        from dbt_charts.core.compile.models.source import ParquetSourceConfig
+        from dbt_charts.core.sources.models import ParquetSourceConfig
 
         # Distinct values, so the encoded column stays large and only the
         # file compression shrinks it: uncompressed > raw, the normal case.
@@ -506,7 +506,7 @@ class TestFileSourceMaxBytesCap:
         import pyarrow.csv as pacsv
         import pyarrow.parquet as pq
 
-        from dbt_charts.core.compile.models.source import ParquetSourceConfig
+        from dbt_charts.core.sources.models import ParquetSourceConfig
 
         table = pa.table({"id": list(range(2_000))})
         data = tmp_path / "data"
@@ -556,7 +556,7 @@ class TestFileSourceMaxBytesCap:
         import pyarrow as pa
         import pyarrow.parquet as pq
 
-        from dbt_charts.core.compile.models.source import ParquetSourceConfig
+        from dbt_charts.core.sources.models import ParquetSourceConfig
 
         table = pa.table({"id": list(range(50))})
         parquet_path = tmp_path / "data" / "events.parquet"
@@ -721,18 +721,15 @@ class TestExecutorGlobCacheKey:
         )
         return FilesystemProject(tmp_path)
 
-    def _board(self) -> Any:
-        from dbt_charts.core.compile import compile as compile_board
-
-        board_yaml = {
-            "queries": {
-                "q": {"sql": "SELECT * FROM reports ORDER BY id", "source": "runs"}
-            },
-            "charts": {"c": {"query": "q", "type": "table"}},
-        }
-        board = compile_board(yaml.dump(board_yaml)).board
-        assert board is not None
-        return board
+    def _board(self) -> str:
+        return yaml.dump(
+            {
+                "queries": {
+                    "q": {"sql": "SELECT * FROM reports ORDER BY id", "source": "runs"}
+                },
+                "charts": {"c": {"query": "q", "type": "table"}},
+            }
+        )
 
     def _registry(self, project: Any, **file_source: Any) -> Any:
         from dbt_charts.core.execute.env import (
@@ -859,7 +856,6 @@ class TestExecutorGlobErrorCodes:
                 }
             )
         )
-        from dbt_charts.core.compile import compile as compile_board
         from dbt_charts.core.execute.env import (
             build_exec_env,
         )
@@ -869,9 +865,7 @@ class TestExecutorGlobErrorCodes:
             "queries": {"q": {"sql": "SELECT * FROM reports", "source": "runs"}},
             "charts": {"c": {"query": "q", "type": "table"}},
         }
-        board = compile_board(yaml.dump(board_yaml)).board
-        assert board is not None
-        return project, board, build_exec_env(project)
+        return project, yaml.dump(board_yaml), build_exec_env(project)
 
     def test_empty_glob_propagates_err_glob_empty_code(self, tmp_path: Path) -> None:
         """Executor.execute_query forwards ERR-GLOB-EMPTY when glob matches nothing."""
@@ -892,7 +886,7 @@ class TestExecutorGlobErrorCodes:
         self, tmp_path: Path
     ) -> None:
         """Executor.execute_query forwards ERR-GLOB-TOO-MANY when cap is exceeded."""
-        from dbt_charts.core.compile.config import get_execution_config
+        from dbt_charts.core.config import get_execution_config
         from dbt_charts.core.diagnostics.codes_execute import ERR_GLOB_TOO_MANY
 
         cap = get_execution_config().max_glob_file_count

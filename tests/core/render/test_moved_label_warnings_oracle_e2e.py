@@ -67,7 +67,9 @@ _COLLISION: dict[str, Case] = {
 }
 
 _LONG = "Connections Timeline Count Connections Observed Across All Categories Over The Past Twelve Months"
+
 _ONE = [{"month": "Jan", "revenue": 10}]
+
 _AXIS_TITLE: dict[str, Case] = {
     "a long y_label on a narrow bar": (
         _board({"type": "bar", "x": "month", "y": "revenue", "y_label": _LONG}, 300),
@@ -105,7 +107,9 @@ _PANELS = [
     for s in ("a", "b")
     for p in ("P1", "P2")
 ]
+
 _SUB = "No known defects - series naming, mark extent, geometry and render warnings all checked."
+
 _CHART_TITLE: dict[str, Case] = {
     "a faceted heatmap's long subtitle": (
         _board(
@@ -161,6 +165,7 @@ def _series(segment: str, kind: str = "line", width: int = 400) -> Case:
 
 
 _LONG_NAME = "Enterprise Cloud Data Integration Platform — North America West"
+
 _SERIES: dict[str, Case] = {
     "a long color value on a line": _series(_LONG_NAME),
     "a short color value": _series("Retail"),
@@ -193,6 +198,7 @@ _SPARK_ROWS = [
     {"category": "A label long enough to be cut off", "revenue": 100},
     {"category": "Another label long enough to be cut", "revenue": 50},
 ]
+
 _SPARK: dict[str, Case] = {
     "long spark labels": (
         _board({"type": "spark_bar", "x": "revenue", "y": "category"}, 200),
@@ -225,8 +231,11 @@ _CALLOUT: dict[str, Case] = {
 }
 
 _VALUE = [{"revenue": 42}]
+
 _KPI_LABEL = "A Very Long KPI Label That Cannot Possibly Fit"
+
 _KPI = {"type": "kpi", "value": "revenue"}
+
 _KPI_LABELS: dict[str, Case] = {
     "a long label on a narrow card": (
         _board({**_KPI, "label": _KPI_LABEL}, 120),
@@ -245,6 +254,7 @@ _KPI_LABELS: dict[str, Case] = {
         [{"val": 42, "revenue": 42}],
     ),
 }
+
 _KPI_SUPPORT: dict[str, Case] = {
     "a long support label": (
         _board(
@@ -277,6 +287,7 @@ _KPI_SUPPORT: dict[str, Case] = {
         _VALUE,
     ),
 }
+
 _KPI_ALIGN: dict[str, Case] = {
     "a huge number aligned right on a tiny card": (
         _board({**_KPI, "style": {"align": "right"}}, 40),
@@ -307,6 +318,7 @@ _TABLES = {
     "kpi_support_truncated": _KPI_SUPPORT,
     "kpi_align_overflow": _KPI_ALIGN,
 }
+
 _CASES = [(stem, case) for stem, table in _TABLES.items() for case in sorted(table)]
 
 

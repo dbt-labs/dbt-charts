@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render.renderer import render
 
@@ -73,10 +72,8 @@ _EXPECTED = {
 @pytest.mark.parametrize("name", list(CASES))
 def test_a_legend_lists_series_in_slot_order(name, local_project):
     q, t, y, st = CASES[name]
-    r = compile(LONG % (q, t, y, st))
-    assert r.success, r.errors
-    ex = Run(r.board, env=build_exec_env(local_project(Path.cwd())))
-    svg = render(r.board, ex.ctx, ex.ledger, format="svg").output
+    ex = Run(LONG % (q, t, y, st), env=build_exec_env(local_project(Path.cwd())))
+    svg = render(ex.ctx, ex.ledger, format="svg").output
     assert (
         re.findall(r'role-legend-label"[^>]*><text[^>]*>([^<]+)</text>', svg)
         == _EXPECTED[name]
@@ -129,10 +126,8 @@ def test_a_chart_orders_its_series_by_its_own_data_while_the_board_colors_them(
     """The board ranks gamma first (it dominates the other chart), the grouped bar's
     own data ranks beta, alpha, gamma: its legend and its bars (top to bottom, as the bars
     run horizontally on a categorical x) follow the latter."""
-    r = compile(_TWO_CHARTS)
-    assert r.success, r.errors
-    ex = Run(r.board, env=build_exec_env(local_project(Path.cwd())))
-    svg = render(r.board, ex.ctx, ex.ledger, format="svg").output
+    ex = Run(_TWO_CHARTS, env=build_exec_env(local_project(Path.cwd())))
+    svg = render(ex.ctx, ex.ledger, format="svg").output
     chart = next(
         part
         for part in re.split(r"(?=data-chart-id=)", svg)

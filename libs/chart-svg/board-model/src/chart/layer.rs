@@ -1,4 +1,4 @@
-//! `chart/authored/_layer.py`: the layers of a layered cartesian chart.
+//! The layers of a layered cartesian chart.
 //!
 //! A layer is one of four marks, told apart by `type:`. Each carries its own marks-group style, so
 //! a layer style is checked against its own family's mark styles at authoring time.

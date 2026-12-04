@@ -9,22 +9,19 @@ field that carries every producer's output.
 from __future__ import annotations
 
 from collections.abc import Callable
-from types import ModuleType
-
-import pytest
 
 from dbt_charts.core.board import BoardRenderResult
-from dbt_charts.core.compile.models.source import (
-    DuckDBSourceConfig,
-    ResolvedSourceConfig,
-)
 from dbt_charts.core.diagnostics import (
+    WARN_AXIS_TITLE_TRUNCATED,
     WARN_TABLE_COLUMNS_OVERFLOW,
     WARN_UNREFERENCED_CHART,
     Diagnostic,
 )
 from dbt_charts.core.project import Project
-from dbt_charts.core.render.warnings.base import WarningContext
+from dbt_charts.core.sources.models import (
+    DuckDBSourceConfig,
+    ResolvedSourceConfig,
+)
 
 from ..._scripted_env import ScriptedBackend, scripted_env
 
@@ -49,6 +46,25 @@ charts:
     y: y
 rows:
   - used
+"""
+
+
+_LONG_TITLE_YAML = """
+source: examples_db
+queries:
+  q: SELECT month, revenue FROM t
+charts:
+  c:
+    query: q
+    type: bar
+    x: month
+    y: revenue
+    y_label: "Connections Timeline Count Connections Observed Across All Categories Over The Past Twelve Months"
+    width: 400
+    style:
+      orientation: vertical
+rows:
+  - c
 """
 
 
@@ -87,60 +103,23 @@ class TestBoardRenderResultUnifiedWarnings:
         assert WARN_UNREFERENCED_CHART.code in codes
 
     def test_render_warnings_flow_into_unified_field(
-        self,
-        tmp_path,
-        monkeypatch: pytest.MonkeyPatch,
-        local_project: Callable[..., Project],
+        self, tmp_path, local_project: Callable[..., Project]
     ) -> None:
-        """A render-side detector warning lands on BoardRenderResult.warnings."""
+        """A render-side warning from the engine lands on BoardRenderResult.warnings."""
         from dbt_charts.core.board import render_dashboard
-        from dbt_charts.core.render.warnings import registry as _registry
-
-        fake = ModuleType("fake_unified_detector")
-
-        def _detect(ctx: object) -> list[Diagnostic]:
-            return [
-                Diagnostic.from_code(WARN_TABLE_COLUMNS_OVERFLOW, message="unified")
-            ]
-
-        fake.detect = _detect  # type: ignore[attr-defined]
-        monkeypatch.setattr(_registry, "DETECTORS", [fake])
-
-        import importlib
-
-        renderer_mod = importlib.import_module("dbt_charts.core.render.renderer")
-
-        def _run_all(ctx: WarningContext) -> list[Diagnostic]:
-            return fake.detect(ctx)
-
-        monkeypatch.setattr(renderer_mod, "run_all", _run_all)
-
-        registry = scripted_env(
-            ScriptedBackend([{"x": 1, "y": 2}]), named_sources=_EXAMPLES_DB
-        )
-
-        yaml_content = """
-source: examples_db
-queries:
-  q: SELECT 1 AS x, 2 AS y
-charts:
-  c:
-    query: q
-    type: bar
-    x: x
-    y: y
-rows:
-  - c
-"""
         from dbt_charts.core.project import InMemoryBoard
 
+        registry = scripted_env(
+            ScriptedBackend([{"month": "Jan", "revenue": 5}]),
+            named_sources=_EXAMPLES_DB,
+        )
         project = local_project(tmp_path)
         result = render_dashboard(
-            board=InMemoryBoard(yaml_content, path=project.path("charts/_t.yml")),
+            board=InMemoryBoard(_LONG_TITLE_YAML, path=project.path("charts/_t.yml")),
             env=registry,
             format="json",
             project=project,
             result_cache=None,
         )
         codes = {w.code for w in result.warnings}
-        assert WARN_TABLE_COLUMNS_OVERFLOW.code in codes
+        assert WARN_AXIS_TITLE_TRUNCATED.code in codes

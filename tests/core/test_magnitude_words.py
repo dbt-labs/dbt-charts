@@ -7,7 +7,7 @@ from typing import get_args
 import pytest
 from pydantic import ValidationError
 
-from dbt_charts.core.compile.models.primitives import (
+from dbt_charts.core.models.primitives import (
     NumberLocale,
     Regional,
     RegionalLocale,

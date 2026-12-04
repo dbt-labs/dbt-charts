@@ -474,11 +474,10 @@
     outline: none;
 }
 
+{# Its fill and ink are the drawn field's, set by the runtime as it lifts. #}
 .dbt-variable-overlay {
-  background: var(--dbt-popover-bg, #ffffff);
   border: 1px var(--dbt-system-input-border-style, solid) var(--dbt-system-input-border, #ced4da);
   border-radius: var(--dbt-system-radius, 4px);
-  color: var(--dbt-system-text, #333333);
   font-family: 'Inter Variable', Inter, system-ui, -apple-system, sans-serif;
   font-size: 13px;
   padding: 0 8px;

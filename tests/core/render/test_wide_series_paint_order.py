@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render.renderer import render
 
@@ -54,10 +53,11 @@ def series_ink(
 ) -> Callable[[str, str], dict[str, str]]:
     def _ink(family: str, order: str) -> dict[str, str]:
         style = "\n    style:\n      series_order: data" if family == "bar" else ""
-        result = compile(_BOARD.format(family=family, order=order, style=style))
-        assert result.success and result.board is not None, result.errors
-        executor = Run(result.board, env=build_exec_env(local_project(Path.cwd())))
-        svg = render(result.board, executor.ctx, executor.ledger, format="svg").output
+        executor = Run(
+            _BOARD.format(family=family, order=order, style=style),
+            env=build_exec_env(local_project(Path.cwd())),
+        )
+        svg = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg, str)
         painted = {
             _SERIES.findall(tag)[0].lower(): _FILL.findall(tag)[0]

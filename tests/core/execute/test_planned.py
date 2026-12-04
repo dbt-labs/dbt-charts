@@ -9,8 +9,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.source import CsvSourceConfig, DuckDBSourceConfig
-from dbt_charts.core.compile.template.daterange import BoardClock, board_clock
 from dbt_charts.core.diagnostics.codes_execute import ERR_MUTATING_SQL
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.dbt_utils import DbtRefResolver
@@ -19,6 +17,8 @@ from dbt_charts.core.execute.planned import compose_query, translate_query
 from dbt_charts.core.execute.query_plan import QueryPlan
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.run import run_planned
+from dbt_charts.core.sources.models import CsvSourceConfig, DuckDBSourceConfig
+from dbt_charts.core.template.daterange import BoardClock, board_clock
 
 from ..._plans import CACHE, plan_of, sql_entry
 from ..._scripted_env import ScriptedBackend, backend_of, scripted_env
@@ -178,6 +178,7 @@ def test_run_planned_sends_the_composed_sql_and_applies_rewrite() -> None:
             "q",
             source_config=DuckDBSourceConfig(type="duckdb"),
             rewrite=lambda sql: f"EXPLAIN {sql}",
+            probed={},
         )
 
     assert result.data == [{"n": 1}]
@@ -202,7 +203,7 @@ def test_run_planned_answers_a_values_query_in_process() -> None:
         }
     )
 
-    result = run_planned(env, plan, "v", source_config=None)
+    result = run_planned(env, plan, "v", source_config=None, probed={})
 
     assert result.data == [{"n": 1}, {"n": 2}]
     backend_of(env).execute.assert_not_called()
@@ -353,6 +354,7 @@ def test_run_planned_runs_a_file_source_through_the_materializer(
             "q",
             source_config=CsvSourceConfig(type="csv", files={"x": "x.csv"}),
             rewrite=lambda sql: f"{sql} ORDER BY n DESC",
+            probed={},
         )
 
     assert result.error is None, result.error
@@ -364,7 +366,11 @@ def test_run_planned_refuses_a_differing_dialect_on_a_file_source() -> None:
     plan = plan_of({"q": sql_entry("SELECT 1", source="x", dialect="postgres")})
     with clock():
         result = run_planned(
-            scripted_env(ScriptedBackend()), plan, "q", source_config=CSV
+            scripted_env(ScriptedBackend()),
+            plan,
+            "q",
+            source_config=CSV,
+            probed={},
         )
 
     assert "not translated" in str(result.error)
@@ -373,7 +379,9 @@ def test_run_planned_refuses_a_differing_dialect_on_a_file_source() -> None:
 def test_run_planned_without_a_source_is_the_source_not_named_error() -> None:
     plan = plan_of({"q": sql_entry("SELECT 1")})
 
-    result = run_planned(scripted_env(ScriptedBackend()), plan, "q", source_config=None)
+    result = run_planned(
+        scripted_env(ScriptedBackend()), plan, "q", source_config=None, probed={}
+    )
 
     assert result.error is not None
     assert result.data == []
@@ -386,6 +394,7 @@ def test_run_planned_refuses_a_query_the_plan_does_not_hold() -> None:
             plan_of({}),
             "nope",
             source_config=None,
+            probed={},
         )
 
 
@@ -405,7 +414,7 @@ def test_run_planned_answers_a_schema_query_from_the_sources_metadata() -> None:
         }
     )
 
-    result = run_planned(env, plan, "s", source_config=None)
+    result = run_planned(env, plan, "s", source_config=None, probed={})
 
     assert result.error is None
     assert "wh" in [row["name"] for row in result.data]
@@ -425,6 +434,8 @@ def test_run_planned_refuses_schema_introspection_on_a_file_source() -> None:
         }
     )
 
-    result = run_planned(scripted_env(ScriptedBackend()), plan, "s", source_config=CSV)
+    result = run_planned(
+        scripted_env(ScriptedBackend()), plan, "s", source_config=CSV, probed={}
+    )
 
     assert "Schema introspection" in str(result.error)

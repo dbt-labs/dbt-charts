@@ -1,4 +1,4 @@
-//! `compile/resolve/style/legend_position.py`: the concrete placement a legend takes from the leaves someone
+//! The concrete placement a legend takes from the leaves someone
 //! placed (`decide_legend_position`), and the placements no one draws (`validate_cartesian_position`). Every
 //! family and layout reads a placement from here; none derives its own.
 
@@ -42,7 +42,7 @@ pub fn placed_edge(edge: &Engine<LegendEdge, Auto>) -> Option<LegendEdge> {
 
 /// `decide_legend_position` of the leaves someone placed, `None` where the engine decides (`placed_edge`, `placed_align` and
 /// `placed_overlay`: `auto` and unset). A family that asks for a `top_strip` puts the legend there
-/// whatever edge was placed (production turns the strip off when the author moves the edge, so callers pass it only for an
+/// whatever edge was placed (the engine turns the strip off when the author moves the edge, so callers pass it only for an
 /// unplaced one); a `radial` family (pie, donut) never overlays; a floating legend with no edge anchors to the top, and any
 /// other to the right.
 pub fn decide_placed(edge: Option<LegendEdge>, align: Option<LegendAlign>, overlay: Option<bool>, top_strip: bool, radial: bool) -> Placement {
@@ -80,7 +80,7 @@ pub fn corners(edge: &Engine<LegendEdge, Auto>, leaves: &PlacementLeaves, placem
     edges.into_iter().flat_map(|edge| aligns.iter().map(move |&align| (edge, align))).collect()
 }
 
-/// `validate_cartesian_position`: a placement no one draws is production's error, never moved to a nearby one.
+/// `validate_cartesian_position`: a placement no one draws is the engine's error, never moved to a nearby one.
 pub fn validate_cartesian_position(placement: Placement, chart_id: &str) -> Result<(), Diagnostic> {
     let Placement { edge, align, overlay } = placement;
     let along = matches!(edge, LegendEdge::Top | LegendEdge::Bottom);
@@ -135,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn production_draws_the_three_supported_placements_and_raises_for_the_rest() {
+    fn the_three_supported_placements_draw_and_the_rest_raise() {
         let at = |edge, align, overlay| validate_cartesian_position(Placement { edge, align, overlay }, "c");
         for (edge, align, overlay) in [
             (LegendEdge::Left, LegendAlign::Start, false),

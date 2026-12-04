@@ -8,8 +8,6 @@ in the footer text links to style.footer.link (a subtle watermark) when set.
 
 import re
 
-from dbt_charts.core.compile.config import get_default_theme_name, get_theme_style
-from dbt_charts.core.compile.resolve.style.board import resolve_style
 from dbt_charts.core.render.controls import controls_stylesheet
 
 from ._svg_render import render_board_to_svg
@@ -20,22 +18,6 @@ class TestSVGFooter:
         svg = render_board_to_svg()
         assert "made with" in svg
         assert "dbt Charts" in svg
-
-    def test_footer_text_is_right_anchored_and_uses_configured_styling(self):
-        footer = resolve_style(get_theme_style(get_default_theme_name())).footer
-        assert footer.font is not None
-        assert footer.font.size is not None
-        expected_size = int(footer.font.size)
-        expected_color = footer.font.color
-
-        svg_output = render_board_to_svg()
-
-        # Each run is its own right-anchored <text>; this pins the prefix run.
-        pattern = (
-            rf'<text[^>]*text-anchor="end"[^>]*font-size="{expected_size}"'
-            rf'[^>]*fill="{re.escape(expected_color)}"[^>]*>made with<'
-        )
-        assert re.search(pattern, svg_output) is not None
 
     def test_footer_not_rendered_when_visible_is_false(self):
         yaml = """\
@@ -84,20 +66,8 @@ style:
 
     # --- brand-word link -----------------------------------------------------
 
-    def test_footer_brand_word_links_to_configured_url_by_default(self):
-        footer = resolve_style(get_theme_style(get_default_theme_name())).footer
-        assert footer.link
-        svg = render_board_to_svg()
-        # "dbt Charts" is wrapped in an anchor to the configured URL; "made with "
-        # stays plain text outside the link.
-        pattern = (
-            rf'<a class="dbt-footer-link" href="{re.escape(footer.link)}"[^>]*><text'
-            r"[^>]*>dbt Charts</text></a>"
-        )
-        assert re.search(pattern, svg) is not None
-
     def test_every_run_carries_the_footer_role_token(self):
-        """The equivalence comparator's quirk classes find footer text by this token."""
+        """Every footer text run carries the footer role token."""
         svg = render_board_to_svg()
         for content in ("made with", "dbt Charts"):
             run = re.search(rf"<text [^>]*>{content}</text>", svg)

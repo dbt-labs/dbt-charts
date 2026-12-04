@@ -1,26 +1,26 @@
 """Tests for --no-warnings and --ignore-warning CLI flags on dct render.
 
-Uses a monkeypatched fake detector so these tests are independent of any real
-detector module. The fake detector emits a single warning carrying a real
-registered WARN-* code (--ignore-warning validates against the registry, so
-the fake code must be one the registry actually knows about).
+The engine's finished diagnostics are relayed at `engine_router.record_engine_warnings`;
+these tests add one finished warning there, carrying a real registered WARN-* code
+(--ignore-warning validates against the registry), so they are independent of which
+warnings the engine raises for the fixture board.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Collection, Sequence
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
+from dbt_charts import _engine
 from dbt_charts.cli.commands.render import _validate_ignore_codes
 from dbt_charts.cli.main import app
-from dbt_charts.core.diagnostics import WARN_REDUNDANT_ENCODING, Diagnostic
-from dbt_charts.core.render.warnings.base import WarningContext
+from dbt_charts.core.render import engine_router
 
 from .._paths import DBT_CHARTS_DIR
 
@@ -31,41 +31,30 @@ _FAKE_CODE = "WARN-REDUNDANT-ENCODING"
 _OTHER_CODE = "WARN-PIE-DOMINANT-SEGMENT"
 _REAL_ERROR_CODE = "ERR-BAR-DUPLICATE-ROWS"
 
-
-def _make_fake_detector() -> ModuleType:
-    """Return a module-like object that acts as a detector emitting _FAKE_CODE."""
-    mod = ModuleType("fake_cli_test_detector")
-
-    def detect(ctx: WarningContext) -> list[Diagnostic]:
-        return [
-            Diagnostic.from_code(
-                WARN_REDUNDANT_ENCODING,
-                chart="chart1",
-                message="fake warning for CLI test",
-                fix="fix the fake issue",
-            )
-        ]
-
-    mod.detect = detect  # type: ignore[attr-defined]
-    return mod
+_FAKE_WARNING: _engine.FinishedDiagnostic = {
+    "code": _FAKE_CODE,
+    "params": {},
+    "chart": "kpi_table",
+    "path": "charts.kpi_table",
+    "related": [],
+    "field": None,
+    "message": "fake warning for CLI test",
+    "fix": "fix the fake issue",
+}
 
 
 @pytest.fixture(autouse=True)
-def inject_fake_detector(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Inject the fake detector as the sole detector for all tests in this module."""
-    import importlib
+def inject_fake_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Relay one finished warning alongside whatever the engine raised."""
+    relay = engine_router.record_engine_warnings
 
-    # `import dbt_charts.core.render.warnings.registry` fails at runtime because
-    # dbt_charts.core.render.__init__ exposes a `render` function that shadows the
-    # submodule lookup on dotted-import. Use importlib to bypass the shadowing.
-    registry_mod = importlib.import_module("dbt_charts.core.render.warnings.registry")
-    renderer_mod = importlib.import_module("dbt_charts.core.render.renderer")
+    def record(
+        diagnostics: Sequence[_engine.FinishedDiagnostic],
+        skipping: Collection[str | None],
+    ) -> None:
+        relay([*diagnostics, _FAKE_WARNING], skipping)
 
-    fake = _make_fake_detector()
-    monkeypatch.setattr(registry_mod, "DETECTORS", [fake])
-    # The renderer re-imports run_all at call time; patch on the renderer module
-    # so the monkeypatched list is used during each test.
-    monkeypatch.setattr(renderer_mod, "run_all", lambda ctx: fake.detect(ctx))  # type: ignore[attr-defined]
+    monkeypatch.setattr(engine_router, "record_engine_warnings", record)
 
 
 def _project_copy(tmp_path: Path) -> Path:

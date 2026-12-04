@@ -1,4 +1,4 @@
-//! Scatter's date x axis, one law for every shape production's
+//! Scatter's date x axis, one law for every shape the engine's
 //! `resolve_cartesian_x_type` (`families::x_type`) routes a date column to:
 //!
 //! - **bucketed**: a UTC time scale over a calendar grain (`timeUnit`): each
@@ -232,7 +232,7 @@ pub(crate) struct TemporalXAxis {
     flush: Option<f64>,
     /// A point scale flushes its edge labels like a time scale's.
     flush_points: bool,
-    /// Production compiles a `tickCount` interval onto this discrete scale, which Vega rejects: the chart paints no marks.
+    /// The engine emits a `tickCount` interval onto this discrete scale, which Vega rejects: the chart paints no marks.
     ticks_interval_on_discrete: bool,
     /// An authored `labels.values`, in days: a tick outside it paints no label.
     listed: Option<Vec<f64>>,
@@ -248,8 +248,7 @@ pub(crate) struct TemporalXAxis {
 pub(crate) struct DateColumn<'a> {
     /// Pixels the scale keeps between its end marks and the plot edge when no `scale.padding` is authored.
     pub(crate) edge_pad: f64,
-    /// Every row's distinct ISO dates, ascending: production lays the labels
-    /// out from them (`emitters/_cartesian.py:416-418`).
+    /// Every row's distinct ISO dates, ascending: the engine lays the labels out from them.
     pub(crate) ladder: &'a [String],
     /// The kept rows' distinct dates, ascending: the scale spans them, since
     /// Vega-Lite's invalid filter runs after the ladder is built
@@ -263,7 +262,7 @@ pub(crate) struct DateColumn<'a> {
     pub(crate) extra_days: &'a [i64],
     /// The point or band scale a temporal field rides when a layer beside it types the same field nominal.
     pub(crate) indexed: Option<Indexed>,
-    /// Production's `bucket_aligned_temporal`: bar's marks span buckets, which lets a weekly or daily axis
+    /// Bucket-aligned temporal: bar's marks span buckets, which lets a weekly or daily axis
     /// keep its native day vocabulary on a continuous scale.
     pub(crate) bucket_aligned: bool,
     /// The column's own values, read for a time of day: a sub-day axis ticks and labels on the clock.
@@ -340,7 +339,7 @@ impl TemporalXAxis {
         fonts: &FontBook,
     ) -> Result<Self, String> {
         let labels_cfg = &ax_x.labels;
-        // Production hands an authored count to Vega as `tickCount` on a
+        // The engine hands an authored count to Vega as `tickCount` on a
         // temporal scale and ignores it on an ordinal one.
         let count = ax_x.ticks.count.map(authored_tick_count);
         let cadence = match ax_x.ticks.time_unit.as_deref() {
@@ -556,7 +555,7 @@ impl TemporalXAxis {
             axis.angle = labels_cfg.angle.unwrap_or(resolved.angle);
             axis.parity = if pinned { overlap.is_none() } else { resolved.parity };
             axis.collision = resolved.collision;
-            // Production lets Vega tick every boundary of an unthinned axis (`tickCount: {interval}`); a point
+            // The engine lets Vega tick every boundary of an unthinned axis (`tickCount: {interval}`); a point
             // or band scale throws on that.
             axis.ticks_interval_on_discrete =
                 resolved.visibility_tu == tu && resolved.format_tu == tu && resolved.year_step == 1 || ax_x.ticks.time_unit.is_some();
@@ -570,7 +569,7 @@ impl TemporalXAxis {
         }
 
         if col.law.vl_type == ::bind::temporal::VegaType::Ordinal {
-            let tu = grain.expect("production routes a date column ordinal only over a calendar grain");
+            let tu = grain.expect("a date column ordinal only over a calendar grain");
             let resolved = layout(&col_ladder, tu, labels_cfg.time_unit.as_deref(), false, false, &mut measure)?;
             let domain: Vec<String> = col.kept.to_vec();
             let padding = ax_x.scale.get("padding").and_then(serde_json::Value::as_f64).unwrap_or(0.5);
@@ -632,11 +631,11 @@ impl TemporalXAxis {
             return Ok(axis);
         }
         let Some(tu) = grain else {
-            // No calendar grain: Vega's own ticks, laid out under the grain the
-            // detector would find (`_temporal_layout`), thinned by parity.
+            // No calendar grain: Vega's own ticks, laid out under the grain the detector would
+            // find, thinned by parity.
             let layout_tu = match col.law.fill_grain {
                 Grain::Calendar(tu) => Some(tu),
-                // An authored `none` is no grain `_temporal_layout` takes, so it detects its own.
+                // An authored `none` is no grain temporal layout takes, so it detects its own.
                 Grain::None if ax_x.time_unit.as_ref().and_then(serde_json::Value::as_str) == Some("none") => {
                     ::bind::temporal::detect_time_unit(&col_ladder)
                 }
@@ -699,7 +698,7 @@ impl TemporalXAxis {
             axis.time.add(date).map_err(unreadable)?;
         }
         // `labels.time_unit: none` measures the rows' own dates, not the
-        // enumerated span (`_temporal_layout`'s generic branch).
+        // enumerated span (temporal layout's generic branch).
         let resolved = if labels_cfg.time_unit.as_deref() == Some("none") {
             layout(&ladder_dates, tu, label_unit, flushed, true, &mut measure)?
         } else {
@@ -709,8 +708,7 @@ impl TemporalXAxis {
         axis.parity = if pinned { overlap.is_none() } else { resolved.parity };
         axis.collision = resolved.collision;
         // With the label grain at the data grain Vega ticks every calendar
-        // boundary of the scale (`tickCount: {interval}`, `type_inference.py:
-        // 1049-1052`), an empty bucket included; a thinner ladder injects its
+        // boundary of the scale (`tickCount: {interval}`), an empty bucket included; a thinner ladder injects its
         // openers as `values` instead.
         let native = resolved.visibility_tu == tu && resolved.format_tu == tu && resolved.year_step == 1;
         let time_format = crate::families::temporal::axis_time_format(labels_cfg.spec(), &ax_x.grain_formats, Some(tu)).map(str::to_string);

@@ -1,5 +1,5 @@
 //! chart-renderer's side of an authored `axis.labels.expr`: `layout::labels_expr` evaluates it; this module reads
-//! the payload for the expressions it holds, maps their failures to the diagnostics production raises, and
+//! the payload for the expressions it holds, maps their failures to the diagnostics the engine raises, and
 //! settles the chart's layout one autosize-fit padding pass at a time for an expression that reads the view.
 
 use std::cell::RefCell;

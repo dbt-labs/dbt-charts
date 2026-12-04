@@ -112,8 +112,8 @@ mod tests {
         }
     }
 
-    /// `(old, parent, history, action)` for the key at `parent` + `name`, spelled as Python's
-    /// `_retired_key_story` spells it.
+    /// `(old, parent, history, action)` for the key at `parent` + `name`, spelled as the retirement
+    /// story tells it.
     fn told(k: RetiredKey, parent: &str, name: &str) -> (String, String, String, String) {
         let doc = yaml::parse_node("a: 1\n").unwrap();
         let keys = RetiredKeys {

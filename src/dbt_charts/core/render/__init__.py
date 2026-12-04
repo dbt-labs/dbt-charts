@@ -40,7 +40,6 @@ from dbt_charts.core.render.errors import (
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.renderer import render
 from dbt_charts.core.render.terminal import board_terminal
-from dbt_charts.core.render.variables_strip import render_variables_strip_svg
 
 __all__ = [
     # Main functions
@@ -51,8 +50,7 @@ __all__ = [
     "MissingRequiredVariablesError",
     "MissingVariable",
     "RenderError",
-    # Variables: read-only strip (artifact) + control layer (hosts)
-    "render_variables_strip_svg",
+    # Variables: control layer (hosts)
     "controls_runtime_source",
     "controls_stylesheet",
     "slug_to_text",

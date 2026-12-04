@@ -14,7 +14,6 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from dbt_charts.agent_api.query import MAX_QUERY_LIMIT, execute_query
-from dbt_charts.core.compile.normalize.queries import is_file_source_ref
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute.env import ExecEnv
 from dbt_charts.core.execute.plan_sources import resolve_source_config
@@ -23,6 +22,7 @@ from dbt_charts.core.inspect.db_types import (
     is_numeric,
     is_temporal,
 )
+from dbt_charts.core.query.queries import is_file_source_ref
 from dbt_charts.core.text.row_table import rows_csv_lines
 
 # Sources a profile may scan: all are local files, so a full pass is cheap.

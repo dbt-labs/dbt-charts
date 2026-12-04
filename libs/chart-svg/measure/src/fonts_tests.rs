@@ -3,7 +3,7 @@
 //
 // Not ported (see fonts.rs's module doc for why): TestFontMeasurer's
 // `test_system_font_found`/`test_system_default` (get_system_font/
-// system_default not ported — OS-detection unreached by production);
+// system_default not ported — OS-detection unreached by the Python host);
 // TestPreciseWrapper (exercises `create_precise_wrapper`, not ported —
 // covered here instead directly via `fit_with`, its callee);
 // TestGoogleFonts (network download, not ported); TestCachedMeasurer /

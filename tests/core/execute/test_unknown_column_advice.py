@@ -5,13 +5,13 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BINDER_GROUP_BY,
     ERR_BINDER_QUERY_SHAPE,
     ERR_BINDER_UNKNOWN_COLUMN,
 )
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 from ..._backend_runner import DuckDBRunner
 

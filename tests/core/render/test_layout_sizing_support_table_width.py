@@ -67,23 +67,15 @@ def test_support_table_width_share_warns_before_the_floor(
     """A card wide enough to stay above the hard floor, but narrow enough
     that the column block already dominates the width it shares with the
     plot, warns instead — the plot still renders."""
-    import pytest
-
-    pytest.importorskip("vl_convert")
-
-    from dbt_charts.core.compile import compile
     from dbt_charts.core.render.renderer import render
 
     from ..._run import Run
 
-    result = compile(_stacked_per_series_total_board_yaml(600))
-    assert result.success and result.board is not None, result.errors
-
     executor = Run(
-        result.board,
+        _stacked_per_series_total_board_yaml(600),
         env=build_exec_env(local_project(Path.cwd())),
     )
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     assert render_result.board_error is None, render_result.board_error
     assert render_result.output is not None
@@ -98,23 +90,15 @@ def test_support_table_width_no_warning_or_error_at_a_comfortable_width(
     """The same board at a comfortable width renders clean — the width floor
     and its softer warning only fire when the column block is actually
     competing for space."""
-    import pytest
-
-    pytest.importorskip("vl_convert")
-
-    from dbt_charts.core.compile import compile
     from dbt_charts.core.render.renderer import render
 
     from ..._run import Run
 
-    result = compile(_stacked_per_series_total_board_yaml(1125))
-    assert result.success and result.board is not None, result.errors
-
     executor = Run(
-        result.board,
+        _stacked_per_series_total_board_yaml(1125),
         env=build_exec_env(local_project(Path.cwd())),
     )
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     assert render_result.board_error is None, render_result.board_error
     warn_codes = {w.code for w in render_result.warnings}
@@ -169,23 +153,15 @@ def test_support_table_width_floor_does_not_fire_on_a_row_strip(
     block) must not raise the column block's floor on a chart that has no
     column block at all.
     """
-    import pytest
-
-    pytest.importorskip("vl_convert")
-
-    from dbt_charts.core.compile import compile
     from dbt_charts.core.render.renderer import render
 
     from ..._run import Run
 
-    result = compile(_grouped_bar_row_strip_board_yaml(250))
-    assert result.success and result.board is not None, result.errors
-
     executor = Run(
-        result.board,
+        _grouped_bar_row_strip_board_yaml(250),
         env=build_exec_env(local_project(Path.cwd())),
     )
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     assert render_result.board_error is None, (
         f"the row strip's own width floor misfired on ordinary axis/legend "

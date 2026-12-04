@@ -42,7 +42,7 @@ use crate::value_labels::{LabelMarks, MarkLabels};
 /// a total, so a consumer that wants the chart's whole family style reads it (a KPI's faces, a
 /// callout's style). It is not a specificity tier: a family's `axis_quantitative.X` is folded in
 /// at the chart's family slot, so a walk that read it as a tier would rank it above the chart's
-/// own `axis.X`, which production ranks above it. A cartesian walk reads the placing scope's
+/// own `axis.X`, which the engine ranks above it. A cartesian walk reads the placing scope's
 /// style per tier; the chart's own tier alone is `own`.
 #[derive(Debug, Default, Clone)]
 pub struct ChartStyles {
@@ -59,7 +59,7 @@ pub struct ChartStyles {
     /// The board ink of each chart placement whose scope's `charts` draw in it, a chart title aside
     /// (`ResolvedStyle.charts_draw_in_ink`): the cards whose ink is checked against their canvas.
     pub chart_inks: BTreeMap<ItemId, String>,
-    /// Each chart's `Chart.id` (`Structure.index.public_ids`): the name production writes in its
+    /// Each chart's `Chart.id` (`Structure.index.public_ids`): the name the engine writes in its
     /// errors, which for an inline chart is not its position.
     pub public_ids: BTreeMap<ChartId, String>,
     /// The nested board that declares each chart declared below the root (`Structure.index.chart_boards`
@@ -76,7 +76,7 @@ pub struct ChartStyles {
     /// (`LayoutFacts.chart_facts[..].rhythm_slot`); a placement that paints no one ink has none.
     pub rhythm: BTreeMap<ItemId, u32>,
     /// Each placement's own tier alone (`CompiledBoard.placed_own`): the chart's own `style:` with
-    /// its tokens resolved, empty for a chart that authored none. Production reads a chart's fill
+    /// its tokens resolved, empty for a chart that authored none. The engine reads a chart's fill
     /// from it alone, never from the family or board tier that `placed` folds in.
     pub own: BTreeMap<ItemId, StylePatch>,
     /// The `color.categorical.palette` each placement's chart authors before the cascade bakes it to stops: `Some(name)` for a
@@ -156,7 +156,7 @@ impl ChartStyles {
         self.own.get(at).ok_or_else(|| diag::err_internal(format!("no own chart style for the placement {at}")))
     }
 
-    /// The id production names the chart `id` by (`Chart.id`); an inline chart's is not its position.
+    /// The id the engine names the chart `id` by (`Chart.id`); an inline chart's is not its position.
     pub fn public_id(&self, id: &ChartId) -> Result<&str, Diagnostic> {
         self.public_ids.get(id).map(String::as_str).ok_or_else(|| diag::err_internal(format!("no public id for the chart {id}")))
     }
@@ -181,7 +181,7 @@ fn decided(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<(Draw
 #[derive(Debug, Clone, Default, serde::Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ChartFacts {
-    /// The palette the chart's `color:` series paint from (`_effective_palette`: the chart's own
+    /// The palette the chart's `color:` series paint from (the chart's own
     /// `color.categorical.palette`, else its scope's); empty for a family that takes no category colors.
     pub palette: Vec<String>,
     /// How each encoded channel binds (today `color` only): `mode` is `series` or `gradient`, `data_field` the column the
@@ -472,7 +472,7 @@ fn layer_axis_positions(chart: &Chart) -> Vec<Option<&'static str>> {
         .collect()
 }
 
-/// `too_many_color_categories.py` and `series_labels_repeat_word.py` for a chart the engine refuses to draw, whose bind therefore decided
+/// `too_many_color_categories` and `series_labels_repeat_word` for a chart the engine refuses to draw, whose bind therefore decided
 /// no palette: the chart's own palette as `effective_palette` reads it, over the series its fields name.
 fn refused_color_categories(
     placed: &Placed<'_>,
@@ -510,7 +510,7 @@ fn refused_color_categories(
     .collect())
 }
 
-/// `legend_values_unresolved.py` for a chart the engine refuses to draw, whose bind therefore built no legend: the plain `color:` column's
+/// `legend_values_unresolved` for a chart the engine refuses to draw, whose bind therefore built no legend: the plain `color:` column's
 /// distinct values (sorted), a wide chart's series (its measure labels, or each crossed with its `color:` dimension's values), or a
 /// choropleth's text cells, against the authored `legend.values`. A layered chart is the family bind's alone.
 fn refused_legend_values(placed: &Placed<'_>, chart: &Chart, dataset: &column_types::Dataset, run: &crate::run::RunResult, id: &ChartId) -> Result<Option<Diagnostic>, Diagnostic> {
@@ -529,7 +529,7 @@ fn refused_legend_values(placed: &Placed<'_>, chart: &Chart, dataset: &column_ty
         _ => &[][..],
     };
     // A line or area names its series on the end rail or in a legend as the card's width decides, which only chart-renderer's bind of the
-    // payload sees (`line::bind::unresolved_legend_values`): it speaks for those, layered or not.
+    // payload sees: it speaks for those, layered or not.
     if crate::owner::speaker(codes::WARN_LEGEND_VALUES_UNRESOLVED.id, family(chart), true) == crate::owner::Speaker::ChartRenderer {
         return Ok(None);
     }
@@ -581,14 +581,14 @@ fn refused_layered_legend_values(placed: &Placed<'_>, chart: &Chart, fields: &bo
         let label = placed.layer_label(id, base.label.as_deref(), run)?;
         entries.push(crate::legend::LayerEntry { label: layers::layer_name(label.as_deref(), layer_y, &labels)?, y: layer_y, legend: base.key, own_values: layers::own_values(&color) });
     }
-    // A scatter's y is the one data-typed y of the layered families: over a text axis production builds no shared scale.
+    // A scatter's y is the one data-typed y of the layered families: over a text axis the engine builds no shared scale.
     let quantitative_y = !matches!(chart, Chart::Scatter(_)) || crate::temporal::infer_vega_type(&dataset.schema, &dataset.rows, y_field).map_err(diag::err_internal)? == crate::temporal::VegaType::Quantitative;
     let color = fields.color.as_ref().map(board_model::chart::ColorColumn::as_str).map(|field| (field, crate::rows::color_domain_of(&dataset.rows, field)));
     let base = crate::legend::LayeredBase { chart_id: placed.public_id, color, wide: None, name: &crate::families::cartesian::layered_y_name(fields, y_field)?, y: y_field, quantitative_y };
     crate::legend::layered_warning(&base, Some(authored), &entries, &labels)
 }
 
-/// `direct_overlay_x_unseen.py`: one `WARN-DIRECT-OVERLAY-X-UNSEEN` per line or area chart whose `key.direct.overlay_x` names a series the chart does not draw (a
+/// `direct_overlay_x_unseen`: one `WARN-DIRECT-OVERLAY-X-UNSEEN` per line or area chart whose `key.direct.overlay_x` names a series the chart does not draw (a
 /// `color` value, or a column of a wide `y` list), listing the series it does.
 fn unseen_overlay_x(
     placed: &Placed<'_>,
@@ -666,7 +666,7 @@ fn at_path(warning: Diagnostic, path: Option<String>) -> Diagnostic {
     }
 }
 
-/// `gradient_hinge_mismatch.py`: one `WARN-GRADIENT-HINGE-MISMATCH` per bound scale whose hinge does not fit its palette or its data. The domain is the
+/// `gradient_hinge_mismatch`: one `WARN-GRADIENT-HINGE-MISMATCH` per bound scale whose hinge does not fit its palette or its data. The domain is the
 /// scale's authored bounds where set, else the rows'.
 fn hinge_mismatches(
     bindings: &[ScaleBinding],
@@ -787,7 +787,7 @@ fn y_format_spec(
     Ok((!format.spec.is_empty()).then_some(format.spec))
 }
 
-/// `normalize_percent_format_reads_raw_value.py`: a normalized stack pins its own axis format, so the percent format the author wrote
+/// `normalize_percent_format_reads_raw_value`: a normalized stack pins its own axis format, so the percent format the author wrote
 /// reaches only the hover rows and the value labels, which read the raw value. Names the first stack group, a (panel, x) pair in panel
 /// then first-appearance order, whose raw values do not already sum to about 1 (a zero total is not judged). One law for every route: the
 /// drawn bind and the refused chart are both read through the placed chart and its rows, and the format is the one `y_format_spec` gives the facts.
@@ -865,7 +865,7 @@ fn normalize_percent_format(board: &Board, placed: &Placed<'_>, chart: &Chart, d
     }))
 }
 
-/// `local_time_label_expr_on_bucketed_axis.py` over a chart the engine did not bind: the one law (`plot::time::local_time_label_expr`) that the bar and
+/// `local_time_label_expr_on_bucketed_axis` over a chart the engine did not bind: the one law (`plot::time::local_time_label_expr`) that the bar and
 /// line binds raise for a chart they draw, read over the chart's rows as those binds read them. A refused or unreadable x (mixed labeled-temporal
 /// formats, a column too sparse in dates) is not this warning's to name.
 fn local_time_label_expr(placed: &Placed<'_>, chart: &Chart, dataset: &column_types::Dataset) -> Result<Option<Diagnostic>, Diagnostic> {
@@ -895,7 +895,7 @@ fn refused_y_domain(placed: &Placed<'_>, chart: &Chart) -> Result<Option<(f64, f
     Ok(AxisLadder::new(AxisName::Y, ChannelType::Quantitative, &tiers, None, false)?.domain())
 }
 
-/// `layered_chart_shared_y_axis_scale_mismatch.py` for a chart the engine did not draw, over the data's own extent: the one law (`layer_axis::crushed_series`)
+/// `layered_chart_shared_y_axis_scale_mismatch` for a chart the engine did not draw, over the data's own extent: the one law (`layer_axis::crushed_series`)
 /// the family binds read over the axis they draw, fed from the rows (`plot::layered_scale::detect`, which chart-renderer's payload feeds too).
 fn layered_y_scale(public: &str, id: &ChartId, chart: &Chart, run: &crate::run::RunResult) -> Result<Option<Diagnostic>, Diagnostic> {
     use crate::plot::layered_scale::{detect, Base, Layer};
@@ -923,7 +923,7 @@ fn layered_y_scale(public: &str, id: &ChartId, chart: &Chart, run: &crate::run::
             Ok(Layer { y: own.y.as_deref(), query: Some(query), pinned: own.axis_y.as_ref().is_some_and(|axis| axis.position.is_some()) })
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
-    // A chart that failed before it drew has no axis to read: production's detector then judged the data's own extent.
+    // A chart that failed before it drew has no axis to read: the engine's detector then judged the data's own extent.
     let undrawn = |extent| Some(extent);
     Ok(detect(public, &base, &layers, |own| run.datasets.get(own).map(|dataset| dataset.rows.as_slice()), Some(&undrawn)))
 }
@@ -995,7 +995,7 @@ fn label_marks(
     Ok((Some(labels), layers))
 }
 
-/// `value_labels_crowd_width.py`'s anchor, for the value labels of the chart `id` placed at `at` (or of its authored layer `layer`): the
+/// `value_labels_crowd_width`'s anchor, for the value labels of the chart `id` placed at `at` (or of its authored layer `layer`): the
 /// `style.marks.<mark>.labels` they were switched on under, and the column they print (the label style's own `field`, else the measure the
 /// chart or layer names; none for a wide chart, whose `y` is the folded column no author wrote).
 pub fn value_labels_site(
@@ -1071,7 +1071,7 @@ fn geoshape_scale(chart: &Chart, placed: &Placed<'_>, public: &str) -> Option<Sc
 }
 
 /// A table's column scales bound to the column that carries them, the `background` then the `color` of each, in the
-/// order production walks them: the merged column entries the table binds (`bind_table`), with the spec each prints
+/// order the engine walks them: the merged column entries the table binds (`bind_table`), with the spec each prints
 /// through, a predefined name read as its d3 spec; the format is the column's own, else its query's declared one,
 /// else the column defaults'.
 fn table_scales(
@@ -1182,7 +1182,7 @@ fn family_palette(placed: &Placed<'_>) -> Result<Option<Vec<String>>, Diagnostic
     Ok(Some(palette))
 }
 
-/// Whether production had resolved the chart before it failed: it failed at render, or its query failed.
+/// Whether the engine had resolved the chart before it failed: it failed at render, or its query failed.
 fn resolved_before_failing(bound: &bound::Chart, run: &RunResult, id: &ChartId) -> bool {
     bound.family.as_ref().err().is_some_and(|failure| crate::checks::raised_at_render(&failure.diagnostic)) || run.chart_errors.contains_key(id)
 }
@@ -1200,7 +1200,7 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
     let internal = |invalid| diag::err_internal(format!("bound board is invalid: {invalid:?}"));
     let mut charts = IndexMap::new();
     let mut diagnostics = Vec::new();
-    // Production's render detectors walk the board's charts, so a chart reports its data warnings once, from the first
+    // The engine's render detectors walk the board's charts, so a chart reports its data warnings once, from the first
     // placement that binds. A restated style key is judged per placement against the style in force there, as compile's
     // `tree_restated` walks the layout's items.
     let mut warned = BTreeSet::new();
@@ -1211,11 +1211,11 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
     let placed = drawn.charts(board);
     for (at, id) in placed {
         drawn_ids.insert(id.clone());
-        // A chart the engine refuses to draw is that chart's failure, as production's error card
+        // A chart the engine refuses to draw is that chart's failure, drawn as an error card
         // is: the rest of the board still binds.
-        let (mut bound, engine_refused) = match bind_chart(board, styles, &at, id, run, &scales) {
-            Err(refusal) if refusal.code == codes::ERR_ENGINE_REFUSED.id => (refused(styles, id, refusal)?, true),
-            // A text its chart reads that production fails to fill fails that chart alone.
+        let (mut bound, chart_refused) = match bind_chart(board, styles, &at, id, run, &scales) {
+            Err(refusal) if fails_its_bind(&refusal) => (refused(styles, id, refusal)?, true),
+            // A text its chart reads that cannot be filled fails that chart alone.
             Err(failure) if raised_filling_text(&failure) => (refused(styles, id, failure)?, false),
             bound => (bound?, false),
         };
@@ -1225,14 +1225,14 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             Err(failure) if crate::checks::raised_after_detectors(&failure.diagnostic) => Some(failure.diagnostic.code),
             _ => None,
         };
-        if bound.family.is_ok() || engine_refused || raised.is_some() {
+        if bound.family.is_ok() || chart_refused || raised.is_some() {
             let chart = chart_named(board, id)?;
             let dataset = crate::query_id(chart)?.map(|query| run.dataset(query, id)).transpose()?;
-            // A chart naming a column its result lacks is production's resolve error, raised before any detector ran.
-            let unresolved = engine_refused && dataset.is_some_and(|dataset| crate::checks::names_missing_column(chart, dataset));
-            // The error production raises on this chart after its data detectors ran, whether the bind raised it or refused the chart for it:
+            // A chart naming a column its result lacks is a resolve error, raised before any detector ran.
+            let unresolved = chart_refused && dataset.is_some_and(|dataset| crate::checks::names_missing_column(chart, dataset));
+            // The error raised on this chart after its data detectors ran, whether the bind raised it or refused the chart for it:
             // `checks::keeps` says which detectors still speak beside it.
-            let after_error = raised.or_else(|| if engine_refused { dataset.and_then(|dataset| crate::checks::refused_error(chart, dataset)) } else { None });
+            let after_error = raised.or_else(|| if chart_refused { dataset.and_then(|dataset| crate::checks::refused_error(chart, dataset)) } else { None });
             let keep = |detector: crate::checks::Detector| !unresolved && after_error.is_none_or(|code| crate::checks::keeps(code, detector));
             use crate::checks::Detector::{Data, LayeredScale, LegendValues, Rows, Spec};
             if keep(Spec) {
@@ -1245,17 +1245,17 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             if keep(Data) {
                 found.extend(crate::checks::data(styles.public_id(id)?, chart, dataset));
             }
-            if let (true, Some(dataset)) = ((engine_refused || after_error.is_some()) && keep(LegendValues), dataset) {
+            if let (true, Some(dataset)) = ((chart_refused || after_error.is_some()) && keep(LegendValues), dataset) {
                 found.extend(refused_legend_values(&placement_of(board, styles, &at, chart)?, chart, dataset, run, id)?);
             }
-            if engine_refused && !unresolved && matches!(chart, Chart::Line(_) | Chart::Area(_) | Chart::Scatter(_) | Chart::Bar(_)) {
+            if chart_refused && !unresolved && matches!(chart, Chart::Line(_) | Chart::Area(_) | Chart::Scatter(_) | Chart::Bar(_)) {
                 let placed = placement_of(board, styles, &at, chart)?;
                 found.extend(crate::layer_axis::refused_cuts(styles.public_id(id)?, chart, refused_y_domain(&placed, chart)?, run, id)?);
             }
             if bound.family.is_err() && after_error.is_some() && keep(LayeredScale) {
                 found.extend(layered_y_scale(styles.public_id(id)?, id, chart, run)?);
             }
-            if let (true, Some(dataset)) = (engine_refused && keep(Data), dataset) {
+            if let (true, Some(dataset)) = (chart_refused && keep(Data), dataset) {
                 found.extend(refused_color_categories(&placement_of(board, styles, &at, chart)?, chart, dataset)?);
                 found.extend(crate::checks::too_many_x_categories_by_column(styles.public_id(id)?, chart, dataset));
             }
@@ -1285,10 +1285,10 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
                 ));
                 // The bar family's own check raised it for a chart it bound; a refused one never reached it.
                 // An error raised after the data detectors ran leaves the chart the series warnings its rows earn.
-                if let (true, Some(dataset)) = (bound.family.is_err() && !engine_refused && after_error.is_some(), dataset) {
+                if let (true, Some(dataset)) = (bound.family.is_err() && !chart_refused && after_error.is_some(), dataset) {
                     found.extend(refused_color_categories(&placement_of(board, styles, &at, chart)?, chart, dataset)?);
                 }
-                if let (true, Chart::Bar(bar), Some(dataset)) = (engine_refused, chart, dataset) {
+                if let (true, Chart::Bar(bar), Some(dataset)) = (chart_refused, chart, dataset) {
                     found.extend(families::bar::category_ticks(
                         &placement_of(board, styles, &at, chart)?,
                         bar,
@@ -1298,18 +1298,18 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             }
         }
         if bound.family.is_err() {
-            // A chart production had resolved (it failed at render, or its query failed) still has the detectors that read only the
+            // A chart the engine had resolved (it failed at render, or its query failed) still has the detectors that read only the
             // resolved chart; one that failed to resolve never enters the board spec they walk. A chart the checks above already read
             // (one the engine refused, or an error raised after the detectors) has them in `found`.
-            if resolved_before_failing(&bound, run, id) && !engine_refused && raised.is_none() {
+            if resolved_before_failing(&bound, run, id) && !chart_refused && raised.is_none() {
                 let chart = chart_named(board, id)?;
                 found.extend(crate::checks::centered_no_baseline(styles.public_id(id)?, chart));
                 found.extend(crate::checks::dual_axis_competing_scales(styles.public_id(id)?, chart));
             }
-            // A failed chart draws its authored title above the card (`_render_stage_title`), the
+            // A failed chart draws its authored title above the card, the
             // one the engine refuses to draw included. A title it cannot draw is that chart's
             // refusal as well, unless the chart is already refused: that refusal stands.
-            // A layer's own axis on a horizontal bar is the chart's error, yet production's detectors read the authored layers and the rows
+            // A layer's own axis on a horizontal bar is the chart's error, yet the engine's detectors read the authored layers and the rows
             // the chart ran over, so they still warn of what the pins say: the dual axis through the data detectors above, the data past a
             // domain here.
             if matches!(&bound.family, Err(failure) if failure.diagnostic.code == codes::ERR_LAYER_AXIS_POSITION_ORIENTATION.id) {
@@ -1320,13 +1320,13 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             }
             match failed_title(board, styles, &at, id, run) {
                 Ok(title) => bound.title = title,
-                Err(refusal) if refusal.code == codes::ERR_ENGINE_REFUSED.id && !engine_refused => bound = refused(styles, id, refusal)?,
+                Err(refusal) if refusal.code == codes::ERR_ENGINE_REFUSED.id && !chart_refused => bound = refused(styles, id, refusal)?,
                 Err(refusal) if refusal.code == codes::ERR_ENGINE_REFUSED.id => {}
                 Err(other) => return Err(other),
             }
         }
-        // Production says a query returned no rows only for a chart that reads one
-        // (`query_returned_zero_rows.py` walks `chart_results`, which a chart with no query never enters).
+        // The engine says a query returned no rows only for a chart that reads one
+        // (`query_returned_zero_rows` walks `chart_results`, which a chart with no query never enters).
         match &bound.family {
             Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) => {
                 // A rail-off plane that errors above the tiny width is the chart's error there, with no warning beside it; the tiny
@@ -1345,7 +1345,7 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
                 }
             }
             Ok(Family::Cartesian(bound::Cartesian::NoData { .. })) => {
-                // Production says so of an empty result, not of rows that hold no value, and a wide chart's label collision
+                // The engine says so of an empty result, not of rows that hold no value, and a wide chart's label collision
                 // is known from its `y:` alone (`wide_measure_label_collision.detect`).
                 if let Chart::Line(LineChart { cartesian, .. })
                 | Chart::Area(AreaChart { cartesian, .. })
@@ -1402,7 +1402,7 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             }
             _ => {}
         }
-        // `query_returned_zero_rows.py`: a result with no rows, whatever the chart then draws. A cut result that kept none is the
+        // `query_returned_zero_rows`: a result with no rows, whatever the chart then draws. A cut result that kept none is the
         // truncation's to say.
         if let Some(query) = crate::query_id(chart_named(board, id)?)? {
             if run
@@ -1414,18 +1414,18 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
                 found.push(crate::checks::zero_rows_warning(styles.public_id(id)?));
             }
         }
-        // Production runs its detectors in registry order: this one follows the zero-rows and unstacked-area warnings and precedes the null-y one.
+        // The engine runs its detectors in registry order: this one follows the zero-rows and unstacked-area warnings and precedes the null-y one.
         found.extend(crate::checks::wide_measure_label_collisions(
             styles.public_id(id)?,
             chart_named(board, id)?,
         ));
         // An error raised after the data detectors ran leaves the chart its data warnings.
-        let detected = engine_refused
+        let detected = chart_refused
             || bound.family.as_ref().map_or_else(
                 |failure| crate::checks::raised_after_detectors(&failure.diagnostic),
                 |_| true,
             );
-        // The last of production's data detectors, so it follows every other warning of the chart.
+        // The last of the engine's data detectors, so it follows every other warning of the chart.
         if let (
             Chart::Line(LineChart { cartesian, .. })
             | Chart::Area(AreaChart { cartesian, .. })
@@ -1459,11 +1459,11 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
         if detected && warned.insert(id.clone()) {
             diagnostics.extend(data);
         }
-        // `palette_unsupported.py` reads the chart's style, not its rows, so a failed chart keeps it.
+        // `palette_unsupported` reads the chart's style, not its rows, so a failed chart keeps it.
         if palette_warned.insert(id.clone()) {
             diagnostics.extend(crate::palette_warning::of(&placement(board, styles, &at, chart_named(board, id)?)?, &at));
         }
-        // Production decides a legend's width fallback at resolve, so a plot that fails at render, or draws no rows, still carries it.
+        // The engine decides a legend's width fallback at resolve, so a plot that fails at render, or draws no rows, still carries it.
         let held = match &bound.family {
             Err(failure) => crate::checks::raised_at_render(&failure.diagnostic),
             Ok(Family::Cartesian(bound::Cartesian::NoData { .. })) => true,
@@ -1510,7 +1510,7 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
     Ok(bound::Board::new(board, drawn, charts, diagnostics).map_err(internal)?.with_held_legends(held_legends))
 }
 
-/// `query_result_truncated.py`: one warning per chart (hidden ones included, as production walks `board.charts`) whose own query a limit cut short, then one per cut query no chart reads.
+/// `query_result_truncated`: one warning per chart (hidden ones included walks `board.charts`) whose own query a limit cut short, then one per cut query no chart reads.
 fn truncation_warnings(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<Vec<Diagnostic>, Diagnostic> {
     let mut read = HashSet::new();
     let mut found = Vec::new();
@@ -1531,7 +1531,7 @@ fn truncation_warnings(board: &Board, styles: &ChartStyles, run: &RunResult) -> 
 }
 
 /// The authored legend of the plot placed at `at`, and whether it asked for direct labels, as its family's bind derives them: what
-/// production's resolve decided about its width fallback, which neither an error at render nor a card of no rows erases. A
+/// the engine's resolve decided about its width fallback, which neither an error at render nor a card of no rows erases. A
 /// histogram never consults the width tier, and a family with no legend holds none.
 pub fn held_legend(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartId) -> Result<Option<(bound::AuthoredLegend, bool)>, Diagnostic> {
     let chart = chart_named(board, id)?;
@@ -1542,8 +1542,40 @@ pub fn held_legend(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartI
     Ok(Some((bound::AuthoredLegend { style: derived.legend, visible: derived.key_visible, boxed: derived.legend_boxed }, derived.asked_endpoints)))
 }
 
-/// A chart the engine refuses to draw is that chart's failure, as production's error card is.
-/// Whether `error` is what filling a chart's text raises in production (`resolve_jinja_template`): a coded text or jinja error.
+/// Whether `bind_chart`'s error fails its chart alone: [`refuses_the_chart`], or a code bar and line card as their own
+/// chart error that another family raises where it binds.
+pub fn fails_its_bind(error: &Diagnostic) -> bool {
+    refuses_the_chart(error) || [codes::ERR_LABELS_ANCHOR_UNSUPPORTED.id, codes::ERR_LINK_CHANNEL_NOT_ENCODED.id].contains(&error.code)
+}
+
+/// Whether `error` fails its chart alone, as the engine's refusal does: the refusal, or a user error a family raises
+/// where it once refused the chart.
+pub fn refuses_the_chart(error: &Diagnostic) -> bool {
+    [
+        &codes::ERR_ENGINE_REFUSED,
+        &codes::ERR_AXIS_SCALE_INVALID,
+        &codes::ERR_CHART_SLOT_TOO_SMALL,
+        &codes::ERR_CONDITIONAL_AXIS_LABEL_RULE,
+        &codes::ERR_CONDITIONAL_RULE_INVALID,
+        &codes::ERR_DATE_AXIS_VALUE_UNPARSED,
+        &codes::ERR_GEO_OPTION_CONFLICT,
+        &codes::ERR_GEOSHAPE_SOURCE_MISSING,
+        &codes::ERR_HEATMAP_PATTERN_COLOR_MISMATCH,
+        &codes::ERR_LAYER_STYLE_INVALID,
+        &codes::ERR_LINK_PLACEHOLDER_UNKNOWN,
+        &codes::ERR_MULTIPLES_DUAL_AXIS_LAYER,
+        &codes::ERR_PALETTE_UNUSABLE,
+        &codes::ERR_PIE_THETA_INVALID,
+        &codes::ERR_RIBBON_LABEL_MULTILINE,
+        &codes::ERR_SCALE_PALETTE_UNRESOLVED,
+        &codes::ERR_TABLE_SHAPE_INVALID,
+        &codes::ERR_TABLE_SPARK_CELL_NOT_NUMBERS,
+    ]
+    .iter()
+    .any(|code| error.code == code.id)
+}
+
+/// Whether `error` is what filling a chart's text raises: a coded text or jinja error.
 fn raised_filling_text(error: &Diagnostic) -> bool {
     error.code.starts_with("ERR-TEXT-") || error.code == codes::ERR_JINJA_ERROR.id
 }
@@ -1558,7 +1590,7 @@ pub fn refusal_failure(styles: &ChartStyles, id: &ChartId, refusal: Diagnostic) 
     Ok(Failure { chart: id.clone(), diagnostic, table: None })
 }
 
-/// The refusal of the chart `id`, naming it by its public id as production's error names the chart.
+/// The refusal of the chart `id`, naming it by its public id as the engine's error names the chart.
 pub fn naming(styles: &ChartStyles, id: &ChartId, refusal: Diagnostic) -> Result<Diagnostic, Diagnostic> {
     Ok(refusal.with_sink_param("chart_id", styles.public_id(id)?.into()))
 }
@@ -1629,8 +1661,9 @@ fn tab_states(tabs: &IndexMap<String, NestedBoard>, facts: &TabsFacts, styles: &
 
 /// The open tab of the tabs layout `layout` of `owner` at `at`, and of each tabs layout written in the pane that is open,
 /// recorded by the id of what arranges it (`BoardId::pane` for a pane). A tab that does not draw goes into `hidden`
-/// when the caller keeps one.
-fn record_open_tabs(layout: &Layout, owner: &BoardId, at: &ItemId, styles: &ChartStyles, run: &RunResult, active: &mut BTreeMap<BoardId, usize>, mut hidden: Option<&mut BTreeSet<ItemId>>) -> Result<(), Diagnostic> {
+/// when the caller keeps one. An open tab that carries `details` records whether its section is open in `details`, and
+/// a collapsed one is not entered.
+fn record_open_tabs(layout: &Layout, owner: &BoardId, at: &ItemId, styles: &ChartStyles, run: &RunResult, (active, details): (&mut BTreeMap<BoardId, usize>, &mut BTreeMap<BoardId, bool>), mut hidden: Option<&mut BTreeSet<ItemId>>) -> Result<(), Diagnostic> {
     let Layout::Tabs(tabs) = layout else { return Ok(()) };
     let (shown, open) = tab_states(tabs, fact(&styles.tabs, at, "tabs")?, styles, run)?;
     if let Some(hidden) = hidden.as_deref_mut() {
@@ -1638,7 +1671,30 @@ fn record_open_tabs(layout: &Layout, owner: &BoardId, at: &ItemId, styles: &Char
     }
     let Some(open) = open else { return Ok(()) };
     active.insert(owner.clone(), open);
-    record_open_tabs(&tabs[open].body.layout, &owner.pane(open), &at.key("tabs").index(open), styles, run, active, hidden)
+    let pane = &tabs[open].body;
+    let pane_at = at.key("tabs").index(open);
+    if pane.details.is_some() {
+        let expanded = details_open(fact(&styles.details, &pane_at, "details")?, run);
+        details.insert(pane.id.clone(), expanded);
+        if !expanded {
+            return Ok(());
+        }
+    }
+    record_open_tabs(&pane.layout, &owner.pane(open), &pane_at, styles, run, (active, details), hidden)
+}
+
+/// Whether the tab panes `pane` down from `layout` pass through a tab whose details section is collapsed in `details`.
+fn in_collapsed_pane(layout: &Layout, pane: &[usize], details: &BTreeMap<BoardId, bool>) -> bool {
+    let mut layout = layout;
+    for &tab in pane {
+        let Layout::Tabs(tabs) = layout else { return false };
+        let body = &tabs[tab].body;
+        if details.get(&body.id) == Some(&false) {
+            return true;
+        }
+        layout = &body.layout;
+    }
+    false
 }
 
 /// Whether `item` sits inside one of the hidden tabs `hidden` records.
@@ -1646,11 +1702,11 @@ fn in_hidden_tab(hidden: &BTreeSet<ItemId>, item: &ItemId) -> bool {
     hidden.iter().any(|tab| item.as_str().strip_prefix(tab.as_str()).is_some_and(|rest| rest.starts_with('.')))
 }
 
-/// `eval_literal_condition` (`dbt_charts/core/compile/conditions.py`): an expression with no `{{` is
+/// `eval_literal_condition`: an expression with no `{{` is
 /// wrapped in one, rendered over the variables and read through `coerce_bool`'s string arm.
 pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult) -> Result<(bool, Vec<usize>), Diagnostic> {
     let source = if expression.contains("{{") { expression.to_string() } else { format!("{{{{ {expression} }}}}") };
-    // Production renders a condition strictly: a name no variable declares raises, where board text prints it empty.
+    // The engine renders a condition strictly: a name no variable declares raises, where board text prints it empty.
     let info = template::parse(&source, template::environment::Kind::Text).map_err(|errors| {
         let message = errors.first().map_or_else(String::new, |e| e.message.clone());
         diag::err_jinja_error(format!("Template syntax error: {message}"))
@@ -1688,8 +1744,8 @@ fn drawn_charged(visible: Option<&Visible>, styles: &ChartStyles, run: &RunResul
     }
 }
 
-/// `eval_bool_condition`'s probe arm (`dbt_charts/core/render/conditions.py`): the query's one row,
-/// its `column` read through `coerce_bool`. Production raises a `ValueError` on any other shape,
+/// `eval_bool_condition`'s probe arm: the query's one row,
+/// its `column` read through `coerce_bool`. The engine raises a `ValueError` on any other shape,
 /// which fails the board as `ERR-INTERNAL` with that text.
 pub(crate) fn probe_drawn(probe: &SingleRowBoolProbe, surface: &str, styles: &ChartStyles, run: &RunResult) -> Result<bool, Diagnostic> {
     let (name, column) = (&probe.query, &probe.column);
@@ -1769,10 +1825,10 @@ fn nth_drawn(body: &BoardBody, at: &ItemId, styles: &ChartStyles, run: &RunResul
     if body.details.is_some() && !details_open(fact(&styles.details, at, "details")?, run) {
         return Ok(None);
     }
-    let mut open = BTreeMap::new();
-    record_open_tabs(&body.layout, &body.id, at, styles, run, &mut open, None)?;
+    let (mut open, mut sections) = (BTreeMap::new(), BTreeMap::new());
+    record_open_tabs(&body.layout, &body.id, at, styles, run, (&mut open, &mut sections), None)?;
     for placement in items(body, at) {
-        if !bound::in_open_tab(&open, &body.id, &placement.pane) {
+        if !bound::in_open_tab(&open, &body.id, &placement.pane) || in_collapsed_pane(&body.layout, &placement.pane, &sections) {
             continue;
         }
         match placement.item {
@@ -1799,7 +1855,7 @@ fn nth_drawn(body: &BoardBody, at: &ItemId, styles: &ChartStyles, run: &RunResul
 /// Every item under `body` whose `visible:` is false, the open tab of each tabs layout and the state
 /// of each details board. A hidden board and a collapsed details board are not entered.
 ///
-/// A board with no authored `width:` hugs every tab, and production measures a tabs layout without
+/// A board with no authored `width:` hugs every tab, and the engine measures a tabs layout without
 /// data (`layout_intrinsic_width`): an item of a closed tab, or of a board inside one, is hidden when
 /// its literal `visible:` is false, a probe counts as drawn, and no tab or section state is recorded
 /// (`hugs`). An authored `width:` measures none of it.
@@ -1812,10 +1868,11 @@ fn hide(body: &BoardBody, at: &ItemId, closed: bool, hugs: bool, styles: &ChartS
         }
     }
     if !closed {
-        record_open_tabs(&body.layout, &body.id, at, styles, run, &mut state.active_tab, Some(&mut state.hidden))?;
+        record_open_tabs(&body.layout, &body.id, at, styles, run, (&mut state.active_tab, &mut state.details_open), Some(&mut state.hidden))?;
     }
     for placement in items(body, at) {
-        if in_hidden_tab(&state.hidden, &placement.id) {
+        // A collapsed tab's items take no space, as a hidden tab's do.
+        if in_hidden_tab(&state.hidden, &placement.id) || in_collapsed_pane(&body.layout, &placement.pane, &state.details_open) {
             state.hidden.insert(placement.id);
             continue;
         }
@@ -1878,7 +1935,7 @@ pub fn bind_chart(
     crate::time_locale::with_week_start(week_start, || bind_chart_in_week(board, styles, at, id, run, scales))
 }
 
-/// The resolve errors production stamps with the chart they fail.
+/// The resolve errors the engine stamps with the chart they fail.
 fn is_stamped_resolve_error(error: &Diagnostic) -> bool {
     [&codes::ERR_FORMAT_AFFIX_NOMINAL_AXIS_UNSUPPORTED, &codes::ERR_FORMAT_NATIVE_IN_CHART_SLOT].iter().any(|code| error.code == code.id)
 }
@@ -1913,10 +1970,6 @@ fn bind_chart_in_week(
                 return Ok(bound::Chart { title: None, subtitle: None, frame: None, family });
             }
         }
-    }
-    if let Some(diagnostic) = crate::checks::tooltip_missing_column(styles, chart, run, id)? {
-        let family = Err(Failure { chart: id.clone(), diagnostic, table: None });
-        return Ok(bound::Chart { title: None, subtitle: None, frame: None, family });
     }
     if let Chart::Scatter(scatter) = chart {
         let public = styles.public_id(id)?;
@@ -1999,7 +2052,7 @@ fn bind_chart_in_week(
     match bound {
         // A cell its column's declared type does not hold, a heatmap color with no number to span
         // (`color_scale::gradient_ladder`), or a full bar overlap or a positive one off two series
-        // (`families::bar::column_steps`) is that chart's error card, as in production.
+        // (`families::bar::column_steps`) is that chart's error card.
         Err(error)
             if [&codes::ERR_CHART_CELL_TYPE_MISMATCH, &codes::ERR_HEATMAP_COLOR_NO_VALUES, &codes::ERR_BAR_OVERLAP_FULL_NON_UNIQUE_COLOR, &codes::ERR_BAR_OVERLAP_SERIES_COUNT, &codes::ERR_CUSTOM_FIELDS, &codes::ERR_PERCENT_RANGE, &codes::ERR_TICKS_INTERVAL_MEASURE_AXIS, &codes::ERR_ANNOTATION_INVALID]
                 .iter()
@@ -2010,17 +2063,17 @@ fn bind_chart_in_week(
             let family = Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", serde_json::json!(id.as_str())), table: None });
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
-        // Two rows of one plotted key (`checks::duplicate_rows`) or an x axis production cannot build
+        // Two rows of one plotted key (`checks::duplicate_rows`) or an x axis the engine cannot build
         // (`x_errors::check`) is the chart's error card at its authored path.
         Err(error) if crate::checks::raised_at_render(&error) => {
             let diagnostic = error.with_sink_param("chart_id", serde_json::json!(id.as_str())).with_sink_param("source_path", serde_json::json!(format!("charts.{id}")));
             let family = Err(Failure { chart: id.clone(), diagnostic, table: None });
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
-        // An axis scale its chart cannot draw, an affixed label format on a text axis (`_bake_axis`) or a native formatter
-        // in a chart's format slot (`resolve_format_parts`) is production's compile error, shown as that chart's error card.
+        // An axis scale its chart cannot draw, an affixed label format on a text axis or a native formatter
+        // in a chart's format slot (`resolve_format_parts`) is the engine's compile error, shown as that chart's error card.
         Err(error) if is_stamped_resolve_error(&error) => {
-            // Production stamps these two errors with their chart.
+            // The engine stamps these two errors with their chart.
             let family = Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", serde_json::json!(id.as_str())), table: None });
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
@@ -2033,7 +2086,7 @@ fn bind_chart_in_week(
 }
 
 /// `chart` as placed at `at`: the bodies that scope it, its folded style, its rhythm slot and the
-/// name production gives it in errors.
+/// name errors give it.
 pub fn placement<'a>(board: &'a Board, styles: &'a ChartStyles, at: &ItemId, chart: &'a Chart) -> Result<Placed<'a>, Diagnostic> {
     let mut chain = Vec::new();
     let mut id = None;
@@ -2176,7 +2229,7 @@ fn orientation_facts(
 mod tests {
     use super::*;
 
-    /// An unparsable `visible:` is production's ERR-JINJA-ERROR with one `message` param; only the parser's wording
+    /// An unparsable `visible:` is the engine's ERR-JINJA-ERROR with one `message` param; only the parser's wording
     /// (minijinja's, not Jinja2's) differs.
     #[test]
     fn an_unparsable_visible_expression_is_a_jinja_error() {

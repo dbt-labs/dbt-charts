@@ -317,6 +317,9 @@ macro_rules! ref_kind {
         );
 
         impl $path {
+            /// The grammar of a ref, as the JSON Schema states it.
+            pub const PATTERN: &'static str = $pattern;
+
             /// The file part as written: `shared.yml` in `shared.yml.queries.revenue`,
             /// possibly climbing with `../`. Not anchored, and `.yml` is not appended.
             pub fn file_part(&self) -> &str {

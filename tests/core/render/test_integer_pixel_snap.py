@@ -11,16 +11,10 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
+
+from .._engine_render import render_chart_svg
 
 # Regex that matches translate(x, y) and captures the two coordinate strings.
 # Accepts both integer ("24") and float ("24.0" or "24.5") forms so failures
@@ -44,6 +38,82 @@ def _is_integer_valued(s: str) -> bool:
 # ---------------------------------------------------------------------------
 # 1. All translates in a full-board SVG must have integer coordinates
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# 3. Row-rule y coordinates must be integers
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# 4. Summary-row rule y coordinates must also be integers
+# ---------------------------------------------------------------------------
+
+
+class TestSummaryRuleYIsInteger:
+    """Summary-row rule rects (y_upper, y_lower, y_single) must have integer y.
+
+    The branches compute y from ``row_y - line_h``.
+    Since row_y is snapped and line_h = max(1, int(summary_rule_width)) is
+    integer, the result is always integer — this test binds that guarantee.
+    """
+
+    def _rect_y_values(self, svg: str) -> list[float]:
+        """Extract all y= values from <rect> elements."""
+        y_re = re.compile(r"<rect\s[^>]*/>", re.DOTALL)
+        attr_re = re.compile(r'\by="(-?[\d.]+)"')
+        ys: list[float] = []
+        for m in y_re.finditer(svg):
+            attr = attr_re.search(m.group(0))
+            if attr:
+                ys.append(float(attr.group(1)))
+        return ys
+
+    def test_summary_rule_y_is_integer(self) -> None:
+        # A fractional board width makes the per-row height non-integer before the snap.
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "style": {
+                    "row": {
+                        "role": "kind",
+                        "divider": {"visible": True, "width": 1},
+                        "roles": {
+                            "summary": {"divider": {"visible": True, "width": 1}}
+                        },
+                    }
+                },
+            },
+            [
+                {"name": "Alpha", "value": 10, "kind": "value"},
+                {"name": "Beta", "value": 20, "kind": "value"},
+                {"name": "Total", "value": 30, "kind": "summary"},
+            ],
+            width=601,
+        )
+
+        ys = self._rect_y_values(svg)
+        assert ys, "No rect elements found in table SVG — fixture may be wrong"
+
+        bad = [y for y in ys if y != int(y)]
+        assert not bad, (
+            f"Non-integer rect y values in summary-rule table: {bad}\n"
+            "row_y must be integer; summary rule y derives from row_y - line_h"
+        )
+
+    def test_table_svg_integer_dimensions_use_stable_string_form(self) -> None:
+        svg = render_chart_svg(
+            {"type": "table"}, [{"name": "Alpha", "value": 10}], width=544
+        )
+
+        assert 'width="544"' in svg
+        assert 'width="544.0"' not in svg
+        m = re.search(r'<svg[^>]+height="([^"]+)"', svg)
+        assert m, "SVG root element must have a height attribute"
+        h_str = m.group(1)
+        assert "." not in h_str, (
+            f"SVG height must be a bare integer string, got {h_str!r}"
+        )
 
 
 class TestAllTranslatesAreInteger:
@@ -82,19 +152,17 @@ rows:
     def test_all_board_content_translates_are_integer(
         self, local_project: Callable[..., Project]
     ) -> None:
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.render import render
 
         from ..._run import Run
 
-        result = compile(self._YAML)
-        assert result.success and result.board is not None, result.errors
+        text = self._YAML
 
         executor = Run(
-            result.board,
+            text,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render(result.board, executor.ctx, executor.ledger, format="svg").output
+        svg = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg, str)
 
         translates = _all_translates(svg)
@@ -109,11 +177,6 @@ rows:
             f"Non-integer translate coordinates found ({len(bad)} offenders):\n"
             + "\n".join(f"  {t}" for t in bad[:10])
         )
-
-
-# ---------------------------------------------------------------------------
-# 3. Row-rule y coordinates must be integers
-# ---------------------------------------------------------------------------
 
 
 class TestRowRuleYIsInteger:
@@ -162,19 +225,17 @@ rows:
         return ys
 
     def test_row_rule_y_is_integer(self, local_project: Callable[..., Project]) -> None:
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.render import render
 
         from ..._run import Run
 
-        result = compile(self._YAML)
-        assert result.success and result.board is not None, result.errors
+        text = self._YAML
 
         executor = Run(
-            result.board,
+            text,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render(result.board, executor.ctx, executor.ledger, format="svg").output
+        svg = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg, str)
 
         ys = self._rule_y_values(svg)
@@ -184,131 +245,4 @@ rows:
         assert not bad, (
             f"Non-integer row-rule y values found: {bad}\n"
             "row_y must be snapped to integer before rule_y = row_y + row_height - rule_width"
-        )
-
-
-# ---------------------------------------------------------------------------
-# 4. Summary-row rule y coordinates must also be integers
-# ---------------------------------------------------------------------------
-
-
-class TestSummaryRuleYIsInteger:
-    """Summary-row rule rects (y_upper, y_lower, y_single) must have integer y.
-
-    The branches compute y from ``row_y - line_h``.
-    Since row_y is snapped and line_h = max(1, int(summary_rule_width)) is
-    integer, the result is always integer — this test binds that guarantee.
-    """
-
-    def _rect_y_values(self, svg: str) -> list[float]:
-        """Extract all y= values from <rect> elements."""
-        y_re = re.compile(r"<rect\s[^>]*/>", re.DOTALL)
-        attr_re = re.compile(r'\by="(-?[\d.]+)"')
-        ys: list[float] = []
-        for m in y_re.finditer(svg):
-            attr = attr_re.search(m.group(0))
-            if attr:
-                ys.append(float(attr.group(1)))
-        return ys
-
-    def test_summary_rule_y_is_integer(self, make_chart) -> None:
-        import dataclasses
-
-        from .._engine_render import render_table_svg
-
-        # Data with a mix of value rows and one summary row.
-        data = [
-            {"name": "Alpha", "value": 10, "kind": "value"},
-            {"name": "Beta", "value": 20, "kind": "value"},
-            {"name": "Total", "value": 30, "kind": "summary"},
-        ]
-
-        # Build effective style with row.role = "kind" and summary rule enabled.
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        base_row = tc.row
-        new_table = tc.model_copy(
-            update={
-                "row": base_row.model_copy(
-                    update={
-                        "role": "kind",
-                        "divider": base_row.divider.model_copy(
-                            update={"visible": True, "width": 1.0}
-                        ),
-                        "roles": base_row.roles.model_copy(
-                            update={
-                                "summary": base_row.roles.summary.model_copy(
-                                    update={
-                                        "divider": base_row.roles.summary.divider.model_copy(
-                                            update={"visible": True, "width": 1.0}
-                                        )
-                                    }
-                                ),
-                            }
-                        ),
-                    }
-                )
-            }
-        )
-        es = dataclasses.replace(es, table=new_table)
-
-        # Use a fractional width to maximize chance of non-integer row_y before
-        # the snap fix: per_row_height = height / n_rows won't be integer.
-
-        board_rs = resolve_style(get_theme_style())
-        board_ctx = resolve_chart_style_context(get_theme_style())
-        chart = make_chart("table", x=None, y=None)
-        resolved = resolve(chart, data, chart_style_context=board_ctx)
-        svg = render_table_svg(
-            resolved,
-            data,
-            width=601,
-            board_style=board_rs,
-        )
-        assert "<svg" in svg, "render_table_svg returned no SVG"
-
-        ys = self._rect_y_values(svg)
-        assert ys, "No rect elements found in table SVG — fixture may be wrong"
-
-        bad = [y for y in ys if y != int(y)]
-        assert not bad, (
-            f"Non-integer rect y values in summary-rule table: {bad}\n"
-            "row_y must be integer; summary rule y derives from row_y - line_h"
-        )
-
-    def test_table_svg_integer_dimensions_use_stable_string_form(
-        self, make_chart
-    ) -> None:
-        from .._engine_render import render_table_svg
-
-        data = [{"name": "Alpha", "value": 10}]
-        board_rs = resolve_style(get_theme_style())
-        board_ctx = resolve_chart_style_context(get_theme_style())
-        chart = make_chart("table", x=None, y=None)
-        resolved = resolve(chart, data, chart_style_context=board_ctx)
-        # Pass an oversized slot (292px for 1 row); with shrink-to-content the
-        # renderer collapses to content height. The key invariant is that the
-        # emitted SVG attribute is a bare integer string, not a float.
-        svg = render_table_svg(
-            resolved,
-            data,
-            width=544.0,
-            height=292.0,
-            board_style=board_rs,
-        )
-
-        assert 'width="544"' in svg
-        assert 'width="544.0"' not in svg
-        # Renderer shrinks to content — height is an integer but smaller than 292.
-        # Verify the float form is never emitted (that's the integer-snap contract).
-        assert 'height="292.0"' not in svg
-        assert 'height="544.0"' not in svg
-        # The rendered height is content-sized; confirm it's an integer in the SVG.
-        import re
-
-        m = re.search(r'<svg[^>]+height="([^"]+)"', svg)
-        assert m, "SVG root element must have a height attribute"
-        h_str = m.group(1)
-        assert "." not in h_str, (
-            f"SVG height must be a bare integer string, got {h_str!r}"
         )

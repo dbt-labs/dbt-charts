@@ -55,7 +55,7 @@ impl Key {
     }
 
     /// Where the group stands: at its corner when it floats, else at the start of its strip, slid along the edge for `align`
-    /// (`legend_slide`). A block no smaller than its plot has no room to slide in, which production raises as
+    /// (`legend_slide`). A block no smaller than its plot has no room to slide in, which is
     /// `ERR-LEGEND-ALIGN-UNSUPPORTED`.
     pub fn placed(&self, chart_id: &str, plot: Size, axis: Insets) -> Result<(f64, f64), Diagnostic> {
         placed_at(chart_id, self.placement(), self.origin(plot, axis), self.size(), plot)

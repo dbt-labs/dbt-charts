@@ -9,7 +9,7 @@
 //! A nested board is `Resolved::base(theme + in_force.resolve)`, not a `Resolved::apply` over its
 //! parent: the scope drops fields the parent resolved, as Python resolves theme plus scoped patch.
 //! `in_force` composes the three into the patch to resolve and the patch the board's children
-//! inherit. `tests/test_board_model_nested_scope_fixture.py` checks them against Python; the
+//! inherit. `tests/it/nested.rs` checks them over `tests/fixtures/nested_scope.json`; the
 //! theme-switch canvas and ink canvas are `bind`'s.
 
 use crate::facet::Color;
@@ -73,7 +73,7 @@ pub fn with_nested_layout_gap(mut patch: StylePatch, kind: Option<GapLayout>) ->
     patch
 }
 
-/// `_with_compact_variable_controls`: every control of a nested board's variable band, the input and
+/// Every control of a nested board's variable band, the input and
 /// the row alike, at `style.variables.compact_height` (the theme's, `theme_compact`, unless a layer
 /// authors one). A nested band sits inside a card, where a control the size of the board's own reads
 /// as a second header; a height authored on this board or an ancestor wins.
@@ -138,8 +138,7 @@ pub fn dropped_fields() -> Vec<&'static str> {
 }
 
 /// A layer's `font.family` also sets the family of every named font of `theme` that has one and
-/// that `own` gives none, `numeral` included; `code` stays monospace
-/// (`_fonts_following_board_family`).
+/// that `own` gives none, `numeral` included; `code` stays monospace.
 pub fn board_family_reaches_fonts(own: &mut StylePatch, theme: &StylePatch) {
     let Some(family) = own.font.family.clone() else {
         return;
@@ -157,7 +156,7 @@ pub fn board_family_reaches_fonts(own: &mut StylePatch, theme: &StylePatch) {
 
 /// A layer's `charts.pie` reaches its donuts and its `charts.bar` its funnels, and the layer's own
 /// `charts.donut` or `charts.funnel` wins over it, so a board's pie beats the theme's donut default
-/// and a board's bar the theme's funnel recipe (`_family_reaches_recipe`).
+/// and a board's bar the theme's funnel recipe.
 pub fn family_reaches_recipe(patch: &mut StylePatch) {
     if !model_core::Empty::is_empty(&patch.charts.pie) {
         let mut donut = (*patch.charts.pie).clone();

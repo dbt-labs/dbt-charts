@@ -1,16 +1,15 @@
 //! Attached `chart.support_table` on a horizontal bar: a block of value
 //! columns beside the plot, one cell per category band, a header row above.
 //!
-//! Ports `attach_support_table_columns` and its helpers
-//! (`support_table_attachment.py`): the transpose of the row strip in
+//! `attach_support_table_columns` and its helpers: the transpose of the row strip in
 //! `support_table_strip.rs`. Where the strip paints one row per entry at a
 //! pixel-literal y over the category x band, the block paints one column per
 //! entry at a pixel-literal x over the category y band. Entry resolution
 //! (values, bare numerals, `per_series` expansion, cell formatting) is
 //! the strip's own `entry_lines`/`build_cells`; only the geometry lives here.
 //!
-//! Everything about a column's width is baked into the spec by production's
-//! Python measurer, so it is measured RAW (`FontBook::measure`); the shaped
+//! Everything about a column's width is baked into the spec by the raw
+//! measurer, so it is measured RAW (`FontBook::measure`); the shaped
 //! width only feeds the view bounds Vega's autosize reads
 //! (`docs/laws-shared.md#font-measurement-policy`).
 
@@ -29,7 +28,7 @@ use crate::text_ink;
 use crate::vega_bounds::Bounds;
 
 /// Which side of the plot the block sits on
-/// (`compile.support_table.resolve_support_table_position`, baked onto the
+/// (`resolve_support_table_position`, baked onto the
 /// resolved chart's `effective_support_table_style.position`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -57,7 +56,7 @@ pub struct Column {
     pub header: String,
     /// Shaped header width — the ink Vega's view bounds read.
     pub header_w: f64,
-    /// The footprint reserved for the column (`_entry_column_widths`).
+    /// The footprint reserved for the column.
     pub width: f64,
     /// A `per_series:` column's series ink; every other column paints the
     /// style's own cell ink.
@@ -96,7 +95,7 @@ pub struct ColumnBlock {
     pub ribbon_ink: String,
 }
 
-/// `_column_block_plot_gutter`: the column's own trailing padding plus the
+/// The column's own trailing padding plus the
 /// axis's label padding — a solid field of digits runs the full plot height, so
 /// it earns the same standoff a neighboring axis label gets.
 pub fn plot_gutter(style: &SupportTableStyle, axis_label_padding: f64) -> f64 {
@@ -123,7 +122,7 @@ pub fn warn_block_share(chart_id: &str, block_width: f64, plot_width: f64, share
 }
 
 /// Build the block: one [`Column`] per visual column, widths per
-/// `_entry_column_widths`. `centers[i]` is category `domain[i]`'s band center
+/// the entry column widths. `centers[i]` is category `domain[i]`'s band center
 /// along the category axis. `series_order` carries the same meaning as
 /// `build_rows_composed`'s; `series_ink` is `None` when the style authors one
 /// uniform cell ink. Every cell ends at its column's right edge. `sub_offsets` is set for a
@@ -229,7 +228,8 @@ pub fn block_of(
                 }
             }
             _ => {
-                // `_entry_cell_widths` measures `str(float)` though the cell paints the bare JSON number.
+                // The cell width is measured on `str(float)` though the cell paints the bare JSON
+                // number.
                 for &v in nums.iter().filter(|v| v.is_finite()) {
                     digits_w = digits_w.max(fonts.measure(&d3rs::py_float::float_repr(v), numeral_family, font_size)?);
                 }
@@ -335,7 +335,7 @@ impl ColumnBlock {
         self.columns.iter().map(|c| c.width).sum::<f64>() + self.gutter
     }
 
-    /// `_column_edges`: each column's RIGHT edge — where its header and cells
+    /// Each column's RIGHT edge — where its header and cells
     /// right-align — in plot coordinates, columns in authored order left to
     /// right on both sides. Left: the block spans `[-footprint, -gutter]`.
     /// Right: it starts `gutter` past the plot's right edge.
@@ -443,7 +443,7 @@ impl ColumnBlock {
             }
             out.push(crate::contract::mark_group("text", "strip", cells)?);
             if style.row.divider.visible && i < last {
-                // `_column_rule_layer`: every column right-aligns AT its edge,
+                // Every column right-aligns AT its edge,
                 // so the line clears the left column's glyphs by one padding
                 // and still short of the next column's leftmost glyph.
                 let rule_x = x + style.row.padding.horizontal;
@@ -532,7 +532,7 @@ mod tests {
             None, None, None, false)
     }
 
-    /// `_column_block_plot_gutter`: the column's own trailing padding plus the
+    /// The column's own trailing padding plus the
     /// axis's label padding.
     #[test]
     fn gutter_is_row_padding_plus_axis_label_padding() {
@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(plot_gutter(&style(), 9.5), 15.5);
     }
 
-    /// `_column_edges`: left block spans `[-(total + gutter), -gutter]` in
+    /// Left block spans `[-(total + gutter), -gutter]` in
     /// authored order; right block starts `gutter` past the plot.
     #[test]
     fn right_edges_run_left_to_right_on_both_sides() {
@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(block.right_edges(400.0), vec![462.0, 492.0]);
     }
 
-    /// `_entry_column_widths`: max(widest cell, header) + 2 * padding.horizontal,
+    /// max(widest cell, header) + 2 * padding.horizontal,
     /// cells measured with the tabular typeface, the header with the Inter stand-in.
     #[test]
     fn column_width_is_the_widest_cell_or_header_plus_two_paddings() {
@@ -654,8 +654,7 @@ mod tests {
         assert_eq!(block.columns[0].cells[1].text, "60");
     }
 
-    /// No `label:`: the header is the title-cased source name
-    /// (`_default_support_table_label`).
+    /// No `label:`: the header is the title-cased source name.
     #[test]
     fn the_default_header_is_the_title_cased_source() {
         let block = block_of(serde_json::json!([{"source": "units", "format": ",d"}])).unwrap();
@@ -790,7 +789,7 @@ mod tests {
         print::print(&block.nodes(style, 400.0, 300.0, 100.0, 50.0, &block.numeral_family, &|_, node| node).unwrap())
     }
 
-    /// `_column_rule_layer`: every column right-aligns AT its edge, so the
+    /// Every column right-aligns AT its edge, so the
     /// rule between two columns sits one row padding past the left column's
     /// edge and spans the plot's full height.
     #[test]
@@ -813,7 +812,7 @@ mod tests {
         assert_eq!(out.matches("<line").count(), 1, "none after the last column");
     }
 
-    /// `_divider_mark`: the divider's own width and color, its pattern as the
+    /// The divider's own width and color, its pattern as the
     /// comma-joined `strokeDash` Vega writes.
     #[test]
     fn a_dashed_divider_paints_its_own_width_color_and_dash() {
@@ -833,7 +832,7 @@ mod tests {
     }
 
     /// The theme cascade always bakes the cell font's size and ink and the
-    /// header's ink; production raises on a missing size rather than guess one.
+    /// header's ink; a missing size raises rather than being guessed.
     #[test]
     fn a_style_missing_its_font_size_or_ink_refuses_by_name() {
         let config = parse_config(&serde_json::json!({"entries": [{"source": "units", "format": ",d"}]}), "bar").unwrap();

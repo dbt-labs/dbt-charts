@@ -18,8 +18,6 @@ from dbt_charts._install_hint import is_uv_tool_install
 from dbt_charts.agent_api import version_info
 from dbt_charts.agent_api._paths import find_dct_root, resolve_dbt_project_dir
 from dbt_charts.agent_api.project_session import ProjectSession
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import ResolvedSourceConfig
 from dbt_charts.core.connections import test_connection
 from dbt_charts.core.dbt_manifest import manifest_relpath
 from dbt_charts.core.diagnostics.base import DbtChartsError
@@ -38,6 +36,8 @@ from dbt_charts.core.execute.plan_sources import (
 )
 from dbt_charts.core.project import Project
 from dbt_charts.core.project_roots import resolve_profiles_path
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 
 class DoctorCheck(BaseModel):

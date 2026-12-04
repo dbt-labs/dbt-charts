@@ -33,13 +33,13 @@ import nanoarrow as na
 
 from dbt_charts._install_hint import install_hint
 from dbt_charts.core.attribution import attribution_payload, connection_identity
-from dbt_charts.core.compile.models.source import TrinoSourceConfig
 from dbt_charts.core.diagnostics.codes_execute import ERR_ADAPTER_NOT_INSTALLED
 from dbt_charts.core.execute.arrow_ingest import encode, table
 from dbt_charts.core.execute.backends.dbt_adapter_factory import (
     AdapterNotInstalledError,
 )
 from dbt_charts.core.execute.result import read_bounded_table
+from dbt_charts.core.sources.models import TrinoSourceConfig
 
 if TYPE_CHECKING:
     from nanoarrow._array import CArray

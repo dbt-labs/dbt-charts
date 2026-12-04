@@ -4,8 +4,7 @@
 //!
 //! The axis unit is read off the painted tick labels (what the reader sees), not re-derived from
 //! the format: strip the digits and separators and what remains is the unit. The engine's plot
-//! plan and chart-renderer's legacy draw both call [`mismatches`], the one copy of the law
-//! (production's `title_unit_mismatch.py` words what it raises).
+//! plan and chart-renderer's legacy draw both call [`mismatches`], the one copy of the law.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;

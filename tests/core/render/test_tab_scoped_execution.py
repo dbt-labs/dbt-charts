@@ -10,8 +10,7 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import prefetch_dashboard
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.board.normalized import Board
+from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute import run as run_stage
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.lookup import Ledger, Miss
@@ -24,8 +23,7 @@ from dbt_charts.core.render.renderer import (
     render,
 )
 
-from ..._compile import plan_of
-from ..._run import Run
+from ..._run import Run, plan_of
 
 LocalProject = Callable[..., FilesystemProject]
 
@@ -116,15 +114,12 @@ def _spied_render(
     monkeypatch: pytest.MonkeyPatch,
     planned_variables: dict[str, Any] | None = None,
     **render_kwargs: Any,
-) -> tuple[RenderResult, list[str], Board, Run]:
-    result = compile(yaml_content)
-    assert result.success, result.errors
-    assert result.board is not None
+) -> tuple[RenderResult, list[str], str, Run]:
     env = build_exec_env(local_project(Path.cwd()))
-    executor = Run(result.board, env=env)
+    executor = Run(yaml_content, env=env)
     # A render plans the tab it draws only (every tab for a walking format).
     planned = plan_of(
-        result.board,
+        yaml_content,
         env,
         executor.ctx.rendered_at,
         planned_variables,
@@ -139,11 +134,11 @@ def _spied_render(
         return original(ctx, ledger, miss)
 
     monkeypatch.setattr(run_stage, "execute_miss", spy)
-    rendered = render(result.board, executor.ctx, executor.ledger, **render_kwargs)
-    return rendered, seen, result.board, executor
+    rendered = render(executor.ctx, executor.ledger, **render_kwargs)
+    return rendered, seen, yaml_content, executor
 
 
-def _prefetch(board: Board, executor: Run) -> dict[str, Exception | None]:
+def _prefetch(board: str, executor: Run) -> dict[str, Exception | None]:
     """Prefetch what the drawn render's plan listed, over a plan of every tab: the
     active-tab plan omits the hidden tabs' queries."""
     ctx = executor.ctx
@@ -216,27 +211,22 @@ def test_a_tab_with_an_id_is_selected_by_its_id_not_its_title(
     )
     assert f"{_TAB}=later" in str(first.output)
 
-    unknown, _seen, _board, _executor = _spied_render(
-        board, local_project, monkeypatch, format="svg", variables={_TAB: "hidden"}
-    )
-    assert unknown.board_error is not None
-    assert unknown.board_error.code == "ERR-TAB-UNKNOWN"
 
-
-def test_unknown_tab_is_a_board_error_before_any_query(
+def test_unknown_tab_is_refused_by_the_plan_before_any_query(
     local_project: LocalProject, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rendered, seen, _board, _executor = _spied_render(
-        _TWO_TAB_BOARD,
-        local_project,
-        monkeypatch,
-        format="svg",
-        variables={_TAB: "nope"},
-    )
+    with pytest.raises(DbtChartsError) as refused:
+        _spied_render(
+            _TWO_TAB_BOARD,
+            local_project,
+            monkeypatch,
+            planned_variables={_TAB: "nope"},
+            format="svg",
+            variables={_TAB: "nope"},
+        )
 
-    assert rendered.board_error is not None
-    assert rendered.board_error.code == "ERR-TAB-UNKNOWN"
-    assert seen == []
+    assert refused.value.code is not None
+    assert refused.value.code.code == "ERR-TAB-UNKNOWN"
 
 
 def test_render_reports_foreground_query_time(

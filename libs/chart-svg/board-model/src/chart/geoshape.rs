@@ -1,4 +1,4 @@
-//! `chart/authored/geoshape.py`: filled regions from a boundary source.
+//! Filled regions from a boundary source.
 
 use super::GeoChartFields;
 use crate::style::geoshape::GeoshapeChartStyle;
@@ -10,6 +10,6 @@ pub struct GeoshapeChart {
     #[flatten]
     pub geo: GeoChartFields,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: GeoshapeChartStyle,
 }

@@ -19,12 +19,14 @@ import pytest
 
 from dbt_charts._engine import CompileError
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.template._helpers import _QueryNamespace
 from dbt_charts.core.execute import run as run_stage
 from dbt_charts.core.execute.plan import plan
 from dbt_charts.core.execute.query_result import resolve_effective_row_limit
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.template._helpers import _QueryNamespace
+
+from ..._run import planned
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 1. _QueryNamespace proxy
@@ -100,7 +102,7 @@ def _project_with_db_source(local_project: Callable[..., FilesystemProject]) -> 
     DuckDB connection — the execute-time counterpart to `source: db` in the
     board YAML built by `_build_board_yaml` (D-09: boards can no longer define
     sources inline, so the registry lives on the project, not the board)."""
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.config import ProjectSourcesConfig
 
     project = local_project(Path.cwd())
     project.__dict__["sources"] = ProjectSourcesConfig(
@@ -133,20 +135,13 @@ def _build_board_yaml(queries: dict[str, str], chart_query: str) -> str:
     return "\n".join(lines)
 
 
-def _build_board(queries: dict[str, str], chart_query: str | None = None) -> Any:
-    """Compile a board YAML with DuckDB source and return the normalized Board."""
-    from dbt_charts.core.compile.compiler import compile
-
-    cq = chart_query or next(iter(queries))
-    yaml = _build_board_yaml(queries, cq)
-    result = compile(yaml)
-    assert result.success, [str(e) for e in result.errors]
-    assert result.board is not None
-    return result.board
+def _build_board(queries: dict[str, str], chart_query: str | None = None) -> str:
+    """A board YAML with a DuckDB source."""
+    return _build_board_yaml(queries, chart_query or next(iter(queries)))
 
 
 def _executor_with_cache(
-    board: Any,
+    board: str,
     cache: TrivialDuckDBCache,
     local_project: Callable[..., FilesystemProject],
 ) -> Any:
@@ -414,7 +409,6 @@ class TestCacheRefIsolation:
         Regression for the variable-injection vector: pre-fix a ``{{ var }}`` in
         the composing SQL was string-interpolated onto the raw connection.
         """
-        from dbt_charts.core.compile.compiler import compile
 
         cache = TrivialDuckDBCache()
         yaml = "\n".join(
@@ -441,11 +435,7 @@ class TestCacheRefIsolation:
                 "    query: base",
             ]
         )
-        result = compile(yaml)
-        assert result.success, [str(e) for e in result.errors]
-        assert result.board is not None
-        board = result.board
-        executor = _executor_with_cache(board, cache, local_project)
+        executor = _executor_with_cache(yaml, cache, local_project)
 
         # Injection payload: if interpolated, the trailing OR would flip the
         # filter and return the row. Parameterized, it matches no region → 0 rows.
@@ -526,7 +516,6 @@ class TestCacheRefErrors:
         Compile accepts the reference (verified), so the executor's
         ``not upstream.cache`` check is the real enforcement.
         """
-        from dbt_charts.core.compile.compiler import compile
         from dbt_charts.core.diagnostics.execution import ExecutionError
 
         cache = TrivialDuckDBCache()
@@ -545,10 +534,7 @@ class TestCacheRefErrors:
                 "  d: {type: bar, x: x, y: x, query: consumer}",
             ]
         )
-        result = compile(yaml)
-        assert result.success, [str(e) for e in result.errors]
-        assert result.board is not None
-        executor = _executor_with_cache(result.board, cache, local_project)
+        executor = _executor_with_cache(yaml, cache, local_project)
 
         with pytest.raises(ExecutionError, match="cache: false"):
             executor.execute_query("consumer")
@@ -587,7 +573,6 @@ class TestCacheRefCycleDetection:
 
     def test_self_cycle_rejected_at_compile(self) -> None:
         """A query referencing itself via .cache is rejected at compile."""
-        from dbt_charts.core.compile.compiler import compile
 
         yaml = (
             "source: db\n"
@@ -601,14 +586,11 @@ class TestCacheRefCycleDetection:
             "    y: x\n"
             "    query: self_ref\n"
         )
-        result = compile(yaml)
-        assert not result.success
-        errors = " ".join(str(e) for e in result.errors)
-        assert "self_ref" in errors or "circular" in errors.lower()
+        with pytest.raises(CompileError, match="self_ref|circular"):
+            planned(yaml)
 
     def test_mutual_cache_cycle_rejected_at_compile(self) -> None:
         """A→B→A cycle via .cache is rejected at compile."""
-        from dbt_charts.core.compile.compiler import compile
 
         yaml = (
             "source: db\n"
@@ -624,12 +606,8 @@ class TestCacheRefCycleDetection:
             "    y: x\n"
             "    query: query_a\n"
         )
-        result = compile(yaml)
-        assert not result.success
-        errors = " ".join(str(e) for e in result.errors)
-        assert (
-            "query_a" in errors or "query_b" in errors or "circular" in errors.lower()
-        )
+        with pytest.raises(CompileError, match="query_a|query_b|circular"):
+            planned(yaml)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -880,8 +858,6 @@ class TestCacheRefUpstreamScope:
     def test_an_upstream_failure_reaches_the_consumers_chart_error(
         self, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from ..._run import render_run
-
         board = _build_board(
             {
                 "upstream": "SELECT * FROM table_that_does_not_exist",
@@ -893,20 +869,16 @@ class TestCacheRefUpstreamScope:
         with pytest.raises(Exception, match="table_that_does_not_exist") as upstream:
             direct.execute_query("upstream")
 
-        rendered = render_run(
-            board,
-            _executor_with_cache(board, TrivialDuckDBCache(), local_project),
-            format="json",
-        )
+        rendered = _executor_with_cache(
+            board, TrivialDuckDBCache(), local_project
+        ).render(format="json")
 
         [chart_error] = rendered.chart_errors
         assert chart_error.code == upstream.value.code.code
         assert "table_that_does_not_exist" in chart_error.message
 
 
-def _dialect_board(composing_sql: str, dialect: str | None) -> Any:
-    from dbt_charts.core.compile.compiler import compile
-
+def _dialect_board(composing_sql: str, dialect: str | None) -> str:
     lines = [
         "source: db",
         "variables:",
@@ -932,9 +904,7 @@ def _dialect_board(composing_sql: str, dialect: str | None) -> Any:
         "    y: x",
         "    query: base",
     ]
-    result = compile("\n".join(lines))
-    assert result.success, [str(e) for e in result.errors]
-    return result.board
+    return "\n".join(lines)
 
 
 class TestComposingQueryDialect:

@@ -1,12 +1,11 @@
 //! Small multiples (`chart.multiples` / facet), the data plane: the authored partition config and the
-//! replay of resolve's baked `panel_axes` against a payload's flat rows (`canonical_key`/`regroup`, ports of
-//! `compile/resolve/chart/_chart_rows.py`). `partition()` itself is not ported: every payload already
+//! replay of resolve's baked `panel_axes` against a payload's flat rows (`canonical_key`/`regroup`, `partition()` itself is not modeled: every payload already
 //! carries `panel_axes` baked by resolve. Pixel budgets live in chart-renderer's `families::multiples`.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-/// `chart.multiples` — the authored partition config (`_base.py::MultiplesConfig`,
+/// `chart.multiples` — the authored partition config (`MultiplesConfig`,
 /// as it lands in a resolved chart's own `multiples` field: `rows`/`columns`
 /// field names plus scale sharing).
 #[derive(Deserialize, Clone)]
@@ -22,7 +21,7 @@ fn default_scale() -> String {
 }
 
 /// One baked small-multiples partition dimension — `resolved.panel_axes`
-/// entries (`_partition.py::PartitionAxis`). `values` are already the
+/// entries (`PartitionAxis`). `values` are already the
 /// CANONICAL string form (`canonical_key`'s own output, baked once at
 /// resolve) — panel render order, not display text.
 #[derive(Deserialize, Clone)]
@@ -32,7 +31,7 @@ pub struct PartitionAxis {
 }
 
 /// One small-multiples panel: its partition key (original values, one per
-/// axis) plus the rows belonging to it. Mirrors `_chart_rows.py::Panel`,
+/// axis) plus the rows belonging to it. Mirrors `Panel`,
 /// minus `indices` — no caller here needs the original query-row order back
 /// (`all_rows()`'s re-interleave has no analog: a facet renderer always
 /// walks panels, never flattens them back to one wire array).
@@ -42,7 +41,7 @@ pub struct Panel {
     pub rows: Vec<Map<String, Value>>,
 }
 
-/// Canonical string form of one partition value — `_chart_rows.py::canonical_key`,
+/// Canonical string form of one partition value — `canonical_key`,
 /// which is `pydantic_core.to_json(value).decode()`: standard JSON scalar
 /// encoding (a bare number for an int/float, a quoted string for a string,
 /// `null`/`true`/`false` verbatim). `serde_json::to_string` on the same
@@ -52,21 +51,21 @@ pub struct Panel {
 /// independent formatting decision to drift. `to_string` only fails on a
 /// value containing non-finite floats (NaN/Infinity), which JSON cannot
 /// represent at all — unreachable here since the payload itself was
-/// JSON-decoded from production's own serialization.
+/// JSON-decoded from the engine's own serialization.
 pub fn canonical_key(value: &Value) -> String {
     serde_json::to_string(value).expect("JSON value must itself be re-serializable")
 }
 
 /// Re-apply resolve's baked `panel_axes` to a chart's flat `rows` at render
-/// — `_chart_rows.py::regroup`. `axes` empty means the chart is not faceted:
+/// — `regroup`. `axes` empty means the chart is not faceted:
 /// one panel, keyed `()`, holding every row — the same N=1 case `Payload`
 /// already models for a non-faceted chart (nothing calls this then).
 ///
 /// Panel order is `axes`' own cartesian product (`itertools.product` in
-/// production — rows outer, columns inner when both are set), matching a
+/// the engine — rows outer, columns inner when both are set), matching a
 /// Vega-Lite facet's row-major panel grid. A combination with no matching
 /// rows is skipped, never emitted as an empty panel (`if combo in groups`
-/// in production) — a sparse facet grid renders only the panels it has data
+/// in the engine) — a sparse facet grid renders only the panels it has data
 /// for.
 ///
 /// Errors (never silently drop or misroute a row):
@@ -149,7 +148,7 @@ pub fn empty_leading_cells(panel_count: usize, rows_n: usize, cols_n: usize) -> 
         .ok_or_else(|| format!("multiples: {panel_count} panels do not fit a {rows_n} x {cols_n} grid"))
 }
 
-/// `_chart_rows.py::restamp`: put a partition field's value back onto every
+/// `restamp`: put a partition field's value back onto every
 /// row of its panels. `regroup` strips the partition columns (a panel's key
 /// already carries them), but a chart whose `x` or `color` IS a partition
 /// field still reads it per row, so its own renderer re-stamps that one field.
@@ -164,7 +163,7 @@ pub fn restamp(panels: &mut [Panel], axes: &[PartitionAxis], field: &str) {
     }
 }
 
-/// `_cartesian.py::_panel_domain_is_proper_subset`, the one copy: true when at least one panel holds a proper
+/// The one copy of the proper-subset test: true when at least one panel holds a proper
 /// subset of a field's values across the whole chart. `per_panel` is each panel's set of the field's values. A field
 /// with at most one distinct value overall has no narrower state, and panels holding no value for it do not count.
 pub fn some_panel_narrower(per_panel: impl IntoIterator<Item = std::collections::HashSet<String>>) -> bool {
@@ -182,7 +181,7 @@ pub fn field_is_proper_subset_in_a_panel(panels: &[Panel], field: &str) -> bool 
 
 /// Row-major cartesian product of N value lists — `itertools.product(*lists)`:
 /// the last list varies fastest (columns inner, rows outer, matching
-/// production's `[multiples.rows, multiples.columns]` field order into
+/// the engine's `[multiples.rows, multiples.columns]` field order into
 /// `regroup`/`partition`).
 fn cartesian_product(lists: Vec<&[String]>) -> Vec<Vec<String>> {
     let mut result: Vec<Vec<String>> = vec![vec![]];
@@ -201,7 +200,7 @@ fn cartesian_product(lists: Vec<&[String]>) -> Vec<Vec<String>> {
 }
 
 /// Distinct values on one baked small-multiples axis (>= 1) —
-/// `adaptive_stroke.py::panel_axis_cardinality`. `field: None` means that
+/// `panel_axis_cardinality`. `field: None` means that
 /// facet dimension is absent (a single track).
 pub fn panel_axis_cardinality(axes: &[PartitionAxis], field: Option<&str>) -> usize {
     let Some(field) = field else { return 1 };

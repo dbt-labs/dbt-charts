@@ -132,7 +132,7 @@ class TestDbtProfileSourceConfigProfilesDir:
 
     def test_profiles_dir_accepted(self) -> None:
         """DbtProfileSourceConfig accepts profiles_dir as a string."""
-        from dbt_charts.core.compile.models.source import DbtProfileSourceConfig
+        from dbt_charts.core.sources.models import DbtProfileSourceConfig
 
         cfg = DbtProfileSourceConfig(
             type="dbt_profile",
@@ -143,7 +143,7 @@ class TestDbtProfileSourceConfigProfilesDir:
 
     def test_profiles_dir_defaults_none(self) -> None:
         """profiles_dir defaults to None when not provided."""
-        from dbt_charts.core.compile.models.source import DbtProfileSourceConfig
+        from dbt_charts.core.sources.models import DbtProfileSourceConfig
 
         cfg = DbtProfileSourceConfig(type="dbt_profile", profile="annote")
         assert cfg.profiles_dir is None
@@ -152,7 +152,7 @@ class TestDbtProfileSourceConfigProfilesDir:
         """Unknown fields are still rejected (extra=forbid)."""
         from pydantic import ValidationError
 
-        from dbt_charts.core.compile.models.source import DbtProfileSourceConfig
+        from dbt_charts.core.sources.models import DbtProfileSourceConfig
 
         with pytest.raises(ValidationError):
             DbtProfileSourceConfig(
@@ -209,7 +209,7 @@ class TestExpandDbtProfileSource:
         profiles_dir: str | None = None,
         target: str | None = None,
     ):  # type: ignore[return]
-        from dbt_charts.core.compile.models.source import DbtProfileSourceConfig
+        from dbt_charts.core.sources.models import DbtProfileSourceConfig
 
         return DbtProfileSourceConfig(
             type="dbt_profile",
@@ -390,11 +390,11 @@ def _write_duckdb_profile(directory: Path, profile: str, db_path: str) -> None:
 def _expand(
     cfg_profile: str | None, project_path: Path | None, **cfg_fields: str
 ) -> dict[str, Any]:
-    from dbt_charts.core.compile.models.source import DbtProfileSourceConfig
     from dbt_charts.core.execute.source_resolver import (
         DbtContext,
         DefaultSourceResolver,
     )
+    from dbt_charts.core.sources.models import DbtProfileSourceConfig
 
     cfg = DbtProfileSourceConfig(type="dbt_profile", profile=cfg_profile, **cfg_fields)
     resolved = DefaultSourceResolver()._expand_dbt_profile(
@@ -407,7 +407,7 @@ class TestDbtProfileNameLadder:
     """profile: is optional; the name comes from the first rung that has one."""
 
     def test_profile_field_is_optional(self) -> None:
-        from dbt_charts.core.compile.models.source import DbtProfileSourceConfig
+        from dbt_charts.core.sources.models import DbtProfileSourceConfig
 
         assert DbtProfileSourceConfig(type="dbt_profile").profile is None
 

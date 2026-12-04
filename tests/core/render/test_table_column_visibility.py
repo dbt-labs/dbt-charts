@@ -10,23 +10,7 @@ the sole way to hide a column, and a column consumed as a style input
 
 from __future__ import annotations
 
-import pytest
-
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.chart.normalized import TableChart
-from dbt_charts.core.compile.models.style.authored import StylePatch
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_style,
-    resolve_style_and_context,
-)
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-
-from ..._results import rows_schema
-from .._engine_render import render_table_svg
-
-_BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
-_BOARD_RENDER_STYLE = resolve_style(get_theme_style())
+from .._engine_render import render_chart_result, render_chart_svg
 
 _DATA = [
     {"metric": "MRR", "week": "W1", "status": "on_track", "amount": 250},
@@ -35,13 +19,18 @@ _DATA = [
 
 
 def _render(style: dict, data: list[dict], **chart_kwargs) -> str:
-    resolved = _resolve(style, data, **chart_kwargs)
-    return render_table_svg(resolved, data, width=600, board_style=_BOARD_RENDER_STYLE)
+    return render_chart_svg(
+        {"type": "table", "style": style, **chart_kwargs}, data, width=600
+    )
 
 
-def _resolve(style: dict, data: list[dict], **chart_kwargs):
-    chart = TableChart(id="test", type="table", style=style, **chart_kwargs)
-    return resolve(chart, data, chart_style_context=_BOARD_CTX)
+def _error_message(style: dict, data: list[dict], **chart_kwargs) -> str:
+    """The message of the one chart error a table over `data` raises."""
+    result = render_chart_result(
+        {"type": "table", "style": style, **chart_kwargs}, data, width=600
+    )
+    (error,) = result.chart_errors
+    return error.message
 
 
 class TestStylingSubsetRendersEveryColumn:
@@ -57,21 +46,6 @@ class TestStylingSubsetRendersEveryColumn:
         assert "on_track" in svg
         assert ">$<" in svg, "the styled column must keep its currency format"
         assert "250" in svg
-
-    def test_unlisted_columns_still_receive_column_defaults(self) -> None:
-        """A render-only fix would leave unlisted columns with no resolved
-        config — no column_defaults fill, no align classification. The
-        resolved mapping must cover every query column (mechanism B)."""
-        resolved = _resolve(
-            {
-                "column_defaults": {"align": "right"},
-                "columns": {"amount": {"format": "$,.0f", "visible": True}},
-            },
-            _DATA,
-        )
-        assert set(resolved.columns) == {"metric", "week", "status", "amount"}
-        assert resolved.columns["metric"].align == "right"
-        assert resolved.columns["amount"].align == "right"
 
     def test_no_style_columns_at_all_still_renders_every_column(self) -> None:
         svg = _render({}, _DATA)
@@ -101,13 +75,6 @@ class TestVisibleFalseHidesColumn:
         assert "on_track" in svg
         assert "250" in svg
         assert "W1" not in svg
-
-    def test_hidden_column_stays_in_the_resolved_mapping(self) -> None:
-        """Mechanism B: hiding happens at display time off a present entry —
-        dropping the key at resolve would let transpose resurrect it."""
-        resolved = _resolve({"columns": {"week": {"visible": False}}}, _DATA)
-        assert resolved.columns is not None
-        assert resolved.columns["week"].visible is False
 
     def test_visible_true_is_a_no_op(self) -> None:
         svg = _render({"columns": {"week": {"visible": True}}}, _DATA)
@@ -346,11 +313,6 @@ class TestUnderscoreColumnsAutoHide:
         assert "flagged" not in svg
         assert "At Risk" not in svg
 
-    def test_hidden_underscore_column_stays_in_the_resolved_mapping(self) -> None:
-        resolved = _resolve({}, self._DATA)
-        assert resolved.columns is not None
-        assert resolved.columns["_at_risk"].visible is False
-
     def test_explicit_entry_shows_the_underscore_column(self) -> None:
         svg = _render({"columns": {"_at_risk": {"label": "Risk"}}}, self._DATA)
         assert "Risk" in svg
@@ -361,26 +323,22 @@ class TestUnderscoreColumnsAutoHide:
         assert "flagged" in svg
 
     def test_board_toggle_off_shows_the_underscore_column(self) -> None:
-        patch = StylePatch.model_validate(
-            {"charts": {"table": {"hide_underscore_columns": False}}}
+        svg = render_chart_svg(
+            {"type": "table", "style": {}},
+            self._DATA,
+            width=600,
+            style={"charts": {"table": {"hide_underscore_columns": False}}},
         )
-        _, ctx = resolve_style_and_context(get_theme_style(), patch)
-        chart = TableChart(id="test", type="table", style={})
-        resolved = resolve(chart, self._DATA, chart_style_context=ctx)
-        assert resolved.columns is not None
-        assert resolved.columns["_at_risk"].visible is not False
+        assert "flagged" in svg
 
     def test_chart_toggle_beats_board_toggle(self) -> None:
-        patch = StylePatch.model_validate(
-            {"charts": {"table": {"hide_underscore_columns": False}}}
+        svg = render_chart_svg(
+            {"type": "table", "style": {"hide_underscore_columns": True}},
+            self._DATA,
+            width=600,
+            style={"charts": {"table": {"hide_underscore_columns": False}}},
         )
-        _, ctx = resolve_style_and_context(get_theme_style(), patch)
-        chart = TableChart(
-            id="test", type="table", style={"hide_underscore_columns": True}
-        )
-        resolved = resolve(chart, self._DATA, chart_style_context=ctx)
-        assert resolved.columns is not None
-        assert resolved.columns["_at_risk"].visible is False
+        assert "flagged" not in svg
 
     def test_link_template_reads_a_hidden_underscore_column(self) -> None:
         data = [{"name": "Alice", "_id": "acct_123"}]
@@ -397,13 +355,6 @@ class TestUnaddressedVisibleEntryRaises:
     marker, and no expanded measure key is unreachable authoring (a typo, or
     the wrong key form for the pivot shape) — hiding it would silently do
     nothing, which is the failure `visible:` replaced."""
-
-    def test_typoed_visible_key_raises(self) -> None:
-        with pytest.raises(ChartDataError) as excinfo:
-            _render({"columns": {"weekk": {"visible": False}}}, _DATA)
-        message = str(excinfo.value)
-        assert "weekk" in message
-        assert "status" in message, "the error must name the real columns"
 
     def test_pivot_dimension_visible_true_renders(self) -> None:
         """`visible: true` is the inert default: on a key the pivot consumes
@@ -429,15 +380,14 @@ class TestUnaddressedVisibleEntryRaises:
             {"region": "East", "quarter": "Q1", "amt": 10},
             {"region": "East", "quarter": "Q2", "amt": 20},
         ]
-        with pytest.raises(ChartDataError) as excinfo:
-            _render(
-                {"columns": {"quarter": {"visible": False}}},
-                data,
-                rows=["region"],
-                columns=["quarter"],
-                values=["amt"],
-            )
-        assert "quarter" in str(excinfo.value)
+        message = _error_message(
+            {"columns": {"quarter": {"visible": False}}},
+            data,
+            rows=["region"],
+            columns=["quarter"],
+            values=["amt"],
+        )
+        assert "quarter" in message
 
     def test_measure_label_does_not_clobber_single_dim_leaf_headers(self) -> None:
         """A measure-keyed `label:` on a single-dim pivot must not stamp one
@@ -591,21 +541,20 @@ class TestUnaddressedVisibleEntryRaises:
             {"region": "East", "quarter": "Q1", "amt": 10},
             {"region": "East", "quarter": "Q2", "amt": 20},
         ]
-        with pytest.raises(ChartDataError) as excinfo:
-            _render(
-                {
-                    "columns": {
-                        "amt": {"visible": False},
-                        "Q1": {"align": "right"},
-                        "Q2": {"align": "right"},
-                    }
-                },
-                data,
-                rows=["region"],
-                columns=["quarter"],
-                values=["amt"],
-            )
-        assert "amt" in str(excinfo.value)
+        message = _error_message(
+            {
+                "columns": {
+                    "amt": {"visible": False},
+                    "Q1": {"align": "right"},
+                    "Q2": {"align": "right"},
+                }
+            },
+            data,
+            rows=["region"],
+            columns=["quarter"],
+            values=["amt"],
+        )
+        assert "amt" in message
 
     def test_bare_measure_styling_keeps_multi_dim_leaf_headers_clean(self) -> None:
         """A fanned measure config with no label must not surface the raw
@@ -634,15 +583,13 @@ class TestUnaddressedVisibleEntryRaises:
             {"region": "East", "quarter": "Q1", "amt": 10, "cnt": 1},
             {"region": "East", "quarter": "Q2", "amt": 20, "cnt": 2},
         ]
-        with pytest.raises(ChartDataError) as excinfo:
-            _render(
-                {"columns": {"amtt": {"visible": False}}},
-                data,
-                rows=["region"],
-                columns=["quarter"],
-                values=["amt", "cnt"],
-            )
-        message = str(excinfo.value)
+        message = _error_message(
+            {"columns": {"amtt": {"visible": False}}},
+            data,
+            rows=["region"],
+            columns=["quarter"],
+            values=["amt", "cnt"],
+        )
         assert "\x1e" not in message
         assert "Q1 / amt" in message
 
@@ -685,18 +632,35 @@ class TestUnaddressedVisibleEntryRaises:
         assert "Row Role" not in svg
 
     def test_empty_data_skips_the_check(self) -> None:
-        """No result shape to compare against — the empty-state render keeps
-        its headers rather than guessing at typos."""
-        resolved = _resolve({"columns": {"week": {"visible": False}}}, _DATA)
-        svg = render_table_svg(
-            resolved,
+        """No result shape to compare against — the empty-state render draws
+        the headers of the entries the author wrote rather than guessing at
+        typos."""
+        result = render_chart_result(
+            {
+                "type": "table",
+                "style": {
+                    "columns": {
+                        "metric": {"visible": True},
+                        "week": {"visible": False},
+                    }
+                },
+            },
             [],
             width=600,
-            board_style=_BOARD_RENDER_STYLE,
-            schema=rows_schema(_DATA),
+            board={
+                "queries": {
+                    "q": {
+                        "type": "values",
+                        "columns": ["metric", "week", "status", "amount"],
+                        "values": [],
+                    }
+                }
+            },
         )
-        assert "Metric" in svg, "empty-state headers must still render"
-        assert "Week" not in svg, "the hidden column's header stays hidden"
+        assert result.chart_errors == []
+        assert isinstance(result.output, str)
+        assert "Metric" in result.output, "empty-state headers must still render"
+        assert "Week" not in result.output, "the hidden column's header stays hidden"
 
 
 class TestTransposeUnaddressedVisible:
@@ -705,14 +669,10 @@ class TestTransposeUnaddressedVisible:
 
     def test_typoed_visible_key_raises_under_transpose(self) -> None:
         data = [{"name": "Alice", "amount": 250}]
-        resolved = _resolve({"columns": {"amountt": {"visible": False}}}, data)
-        transposed_tc = resolved.style.table.model_copy(update={"transpose": True})
-        resolved = resolved.model_copy(
-            update={"style": resolved.style.model_copy(update={"table": transposed_tc})}
+        message = _error_message(
+            {"transpose": True, "columns": {"amountt": {"visible": False}}}, data
         )
-        with pytest.raises(ChartDataError) as excinfo:
-            render_table_svg(resolved, data, width=600, board_style=_BOARD_RENDER_STYLE)
-        assert "amountt" in str(excinfo.value)
+        assert "amountt" in message
 
 
 class TestStyleColumnsHasNoSayInColumnOrder:

@@ -9,8 +9,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
@@ -26,7 +25,8 @@ from dbt_charts.core.execute.run import (
     run_planned,
 )
 
-from ..._lookup import planned_query, sql_entry
+from ..._lookup import planned_query
+from ..._plans import sql_entry
 from ..._results import rows_result
 from ..._run import Run as BoardRun
 
@@ -179,8 +179,7 @@ def test_a_fresh_warehouse_result_is_measured_once(
         ),
         backends=BackendRegistry({"duckdb": DuckDBBackend()}),
     )
-    board = compile_board(
-        """
+    board = """
 queries:
   q:
     sql: SELECT * FROM range(5)
@@ -192,8 +191,6 @@ charts:
 rows:
   - c
 """
-    ).board
-    assert board is not None
 
     rows = BoardRun(board, env=env, use_cache=False).execute_query("q")
 
@@ -206,8 +203,7 @@ def test_a_fresh_values_result_is_cut_to_the_ceiling(
 ) -> None:
     """A values query has no fetch to cut it, so its route does."""
     monkeypatch.setenv("DCT_MAX_ROWS_CEILING", "2")
-    board = compile_board(
-        """
+    board = """
 queries:
   q:
     columns: [n]
@@ -219,8 +215,6 @@ charts:
 rows:
   - c
 """
-    ).board
-    assert board is not None
     run = BoardRun(board, env=make_exec_env(project=local_project(tmp_path)))
 
     rows = run.execute_query("q", use_cache=False)
@@ -239,8 +233,7 @@ def test_a_fresh_schema_result_is_cut_to_the_ceiling(
         project=local_project(tmp_path),
         project_sources=ProjectSourcesConfig(sources={"a": memory, "b": memory}),
     )
-    board = compile_board(
-        """
+    board = """
 queries:
   q:
     type: schema
@@ -251,8 +244,6 @@ charts:
 rows:
   - c
 """
-    ).board
-    assert board is not None
     run = BoardRun(board, env=env)
 
     rows = run.execute_query("q", use_cache=False)
@@ -267,8 +258,7 @@ def test_a_planned_values_result_is_cut_to_the_ceiling_not_the_callers_row_limit
     """A shared cache holds each upstream whole, so a caller's sample limit
     never cuts one."""
     monkeypatch.setenv("DCT_MAX_ROWS_CEILING", "2")
-    board = compile_board(
-        """
+    board = """
 queries:
   q:
     columns: [n]
@@ -280,8 +270,6 @@ charts:
 rows:
   - c
 """
-    ).board
-    assert board is not None
     ctx = BoardRun(board, env=make_exec_env(project=local_project(tmp_path))).ctx
 
     result = run_planned(
@@ -290,6 +278,7 @@ rows:
         "q",
         source_config=None,
         row_limit=resolve_effective_row_limit(1),
+        probed={},
     )
 
     assert result.data == [{"n": 1}, {"n": 2}]

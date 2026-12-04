@@ -31,7 +31,7 @@ fn unreadable(py: Python<'_>, caller: &str, path: &[String], what: &str) -> PyEr
 /// cannot hold, and (as user input PyYAML loads, not a caller bug) a null or
 /// tuple key, `!!binary`, `!!set`, text that is not valid Unicode.
 fn refused(py: Python<'_>, path: &[String], what: &str) -> PyErr {
-    crate::coded_error(py, &Diagnostic::refused(format!("{what} at {} is not supported", at(path))))
+    crate::coded_error(py, &Diagnostic::new(&codes::ERR_YAML_VALUE_UNSUPPORTED, [("what", what.into()), ("where", at(path).into())]))
 }
 
 /// A mapping key as the engine keeps it: JSON's text and the kind it had.
@@ -58,7 +58,7 @@ fn key_of(py: Python<'_>, k: &Bound<'_, PyAny>, path: &[String]) -> PyResult<(St
 }
 
 /// The Python key a `Node` map key was built from.
-fn key_to_py<'py>(py: Python<'py>, kind: KeyKind, text: &str) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn key_to_py<'py>(py: Python<'py>, kind: KeyKind, text: &str) -> PyResult<Bound<'py, PyAny>> {
     Ok(match kind {
         KeyKind::Str => text.into_pyobject(py)?.into_any(),
         KeyKind::Null => py.None().into_bound(py),
@@ -145,7 +145,7 @@ fn to_node<'py>(
     Err(unreadable(py, caller, path, &format!("a {kind}")))
 }
 
-fn to_py<'py>(py: Python<'py>, n: &Node) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn to_py<'py>(py: Python<'py>, n: &Node) -> PyResult<Bound<'py, PyAny>> {
     Ok(match &n.kind {
         Kind::Scalar(Value::Null) => py.None().into_bound(py),
         Kind::Scalar(Value::Bool(b)) => PyBool::new(py, *b).to_owned().into_any(),
@@ -188,7 +188,7 @@ fn to_py<'py>(py: Python<'py>, n: &Node) -> PyResult<Bound<'py, PyAny>> {
 /// `today` is `YYYY-MM-DD`, the clock the six-month window reads; `caller`
 /// names the Python function handing the document over, for the
 /// `ERR-INTERNAL` a value the engine cannot read raises (a model instance); `.inf`/`.nan` and integers past 64 bits raise
-/// `ERR-ENGINE-REFUSED`, as the `yaml` crate refuses them. A document the engine
+/// `ERR-YAML-VALUE-UNSUPPORTED`, as the `yaml` crate refuses them. A document the engine
 /// found current comes back as the same object; a migrated one as a new
 /// mapping. `outcome` is `current`, `migrated`, `unrecognized` or `kept`. The
 /// GIL is released while migrating.
@@ -353,8 +353,34 @@ fn theme_chrome_json(py: Python<'_>, name: &str) -> PyResult<String> {
     Ok(serde_json::to_string(&chrome).expect("theme chrome is plain data"))
 }
 
+/// The built-in theme `name`'s style, resolved alone, as JSON text (see `engine::style_facts::style_dump`).
+#[pyfunction]
+fn theme_style_json(py: Python<'_>, name: &str) -> PyResult<String> {
+    let style = normalize::compile::theme_style(name, None).map_err(|e| crate::coded_error(py, &diagnostic::diag::err_internal(e.to_string())))?;
+    let dump = engine::style_facts::style_dump(&style).map_err(|d| crate::coded_error(py, &d))?;
+    Ok(serde_json::to_string(&dump).expect("a style dump is plain data"))
+}
+
+/// The built-in theme `name`'s colors as the design panel's popover shows them, as JSON text.
+#[pyfunction]
+fn theme_swatches_json(py: Python<'_>, name: &str) -> PyResult<String> {
+    let style = normalize::compile::theme_style(name, None).map_err(|e| crate::coded_error(py, &diagnostic::diag::err_internal(e.to_string())))?;
+    let swatches = engine::style_facts::swatches(&style).map_err(|d| crate::coded_error(py, &d))?;
+    Ok(serde_json::to_string(&swatches).expect("swatches are plain data"))
+}
+
+/// Every shipped categorical, sequential and diverging palette with its stops, as JSON text.
+#[pyfunction]
+fn palette_library_json(py: Python<'_>) -> PyResult<String> {
+    let library = engine::style_facts::palette_library().map_err(|d| crate::coded_error(py, &d))?;
+    Ok(serde_json::to_string(&library).expect("the palette library is plain data"))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(theme_chrome_json, m)?)?;
+    m.add_function(wrap_pyfunction!(theme_style_json, m)?)?;
+    m.add_function(wrap_pyfunction!(theme_swatches_json, m)?)?;
+    m.add_function(wrap_pyfunction!(palette_library_json, m)?)?;
     m.add_function(wrap_pyfunction!(migrate_mapping, m)?)?;
     m.add_function(wrap_pyfunction!(plan_text_migration, m)?)?;
     m.add_function(wrap_pyfunction!(retired_keys, m)?)?;

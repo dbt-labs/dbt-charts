@@ -1,12 +1,10 @@
 //! Another file's queries and charts: a chart's `file.yml#name`, a `queries:`, `variables:` or
 //! `charts:` entry that is a ref (`file.queries.name`, `file.variables.name`, `file.charts.name`),
-//! each read from the file the host holds (Python's `resolve_external_query`, `load_from_reference`
-//! and `_load_chart_ref_with_lexical_queries`). Only the named entry is read: the rest of that file is
-//! not this board's to judge.
-//!
-//! A chart a ref names stands in the importing board under its local name, but its `query:` names
-//! mean the queries of the file that declares it (lexical scope): [`Origin`] keeps that file, and
-//! `hoist` hoists each such query under an id carrying it.
+//! each read from the file the host holds (Python's `resolve_external_query`). Only the named entry
+//! is read: the rest of that file is not this board's to judge.  A chart a ref names stands in the
+//! importing board under its local name, but its `query:` names mean the queries of the file that
+//! declares it (lexical scope): [`Origin`] keeps that file, and `hoist` hoists each such query
+//! under an id carrying it.
 
 use crate::compose::{check_composed, composed_queries};
 use crate::files::ProjectFiles;
@@ -81,6 +79,18 @@ fn unresolved(spec: &str, context: String) -> HoistError {
     )))
 }
 
+/// An unresolved ref carried to the entry that holds it.
+fn located(e: HoistError, path: String) -> HoistError {
+    match e {
+        HoistError::UnresolvedReference(d) if d.path.is_none() => HoistError::UnresolvedReference(
+            Box::new(d.at_path(diagnostic::ModelPath(
+                path.split('.').map(str::to_string).collect(),
+            ))),
+        ),
+        other => other,
+    }
+}
+
 impl External<'_> {
     /// `file` anchored at `dir`, read and migrated: the file's path and its top-level mapping.
     /// Python's `resolve_ref` and the front of `read_section`.
@@ -89,6 +99,33 @@ impl External<'_> {
         spec: &str,
         dir: &str,
         file: &str,
+    ) -> Result<(ProjectPath, yaml::Node), HoistError> {
+        self.open_as(spec, dir, file, |text, _| yaml::parse_any(text))
+    }
+
+    /// [`Self::open`] for a board file a layout places, which may be a Markdown page; a ref into a
+    /// file reads YAML only.
+    pub(crate) fn open_board(
+        &self,
+        spec: &str,
+        dir: &str,
+        file: &str,
+    ) -> Result<(ProjectPath, yaml::Node), HoistError> {
+        self.open_as(spec, dir, file, |text, path| {
+            if crate::markdown::is_markdown(path) {
+                crate::markdown::read(text, path, true, false)
+            } else {
+                yaml::parse_any(text)
+            }
+        })
+    }
+
+    fn open_as(
+        &self,
+        spec: &str,
+        dir: &str,
+        file: &str,
+        parse: impl FnOnce(&str, &ProjectPath) -> Result<yaml::Node, Vec<diagnostic::Diagnostic>>,
     ) -> Result<(ProjectPath, yaml::Node), HoistError> {
         let dir_name = if dir.is_empty() { "." } else { dir };
         let path = ProjectPath::anchored(dir, file)
@@ -103,7 +140,7 @@ impl External<'_> {
                 ),
             )
         })?;
-        let node = yaml::parse_any(&text).map_err(|mut diagnostics| {
+        let node = parse(&text, &path).map_err(|mut diagnostics| {
             // Python names the file the text came from, and the ref that led to it.
             for d in &mut diagnostics {
                 if d.params.contains_key("source") {
@@ -302,9 +339,11 @@ impl External<'_> {
                     else {
                         continue;
                     };
+                    let placed = |e| located(e, dotted(at, &format!("{}.{name}", kind.section())));
                     e.value = match kind {
                         RefKind::Chart => {
-                            let (chart, origin) = self.imported_chart(&spec, dir)?;
+                            let (chart, origin) =
+                                self.imported_chart(&spec, dir).map_err(placed)?;
                             imports.charts.insert(name.clone(), origin);
                             chart
                         }
@@ -313,7 +352,7 @@ impl External<'_> {
                                 RefKind::Query => imports.queries.insert(name.clone()),
                                 _ => imports.variables.insert(name.clone()),
                             };
-                            self.referenced(&spec, dir, kind)?
+                            self.referenced(&spec, dir, kind).map_err(placed)?
                         }
                     };
                 }
@@ -323,7 +362,7 @@ impl External<'_> {
         Ok(())
     }
 
-    /// The chart a `charts:` ref names (Python's `_load_chart_ref_with_lexical_queries`): a chart
+    /// The chart a `charts:` ref names: a chart
     /// that is itself a ref is followed, each hop anchored at the directory of the file it was
     /// read in, and the file that finally declares the chart is its origin.
     fn imported_chart(&self, spec: &str, dir: &str) -> Result<(yaml::Node, Origin), HoistError> {
@@ -370,7 +409,7 @@ impl External<'_> {
         Ok((chart, origin))
     }
 
-    /// The board-level default source of a file (Python's `_board_level_default_source`): its own
+    /// The board-level default source of a file: its own
     /// `source:`, else the one its `meta.yml` chain sets (its `extends:` is not consulted).
     ///
     /// Python parses that chain as authored layers here, so each is held to the query shapes
@@ -505,7 +544,7 @@ impl External<'_> {
         Ok(read)
     }
 
-    /// Query `name` of the file at `path` (Python's `_resolve_cross_board_query`): `queries` is that
+    /// Query `name` of the file at `path`: `queries` is that
     /// file's `queries:` mapping and `source` its default source.
     fn walk_query(
         &self,
@@ -634,6 +673,13 @@ pub struct Origin {
     name: String,
 }
 
+impl Origin {
+    /// The directory of the file that declares the chart.
+    pub(crate) fn dir(&self) -> &str {
+        dir_of(&self.path)
+    }
+}
+
 /// The charts of a board that a ref brought in, by their name in the importing board.
 #[derive(Default)]
 pub struct Imports {
@@ -647,6 +693,10 @@ pub struct Imports {
     pub prose: BTreeSet<board_model::ids::ItemId>,
     /// The positions of every placed board file: nothing at or below one has a path in this file.
     pub boards: BTreeSet<board_model::ids::ItemId>,
+    /// The directory of the file each placed board file was read from, by the position it is placed at.
+    pub board_dirs: BTreeMap<board_model::ids::ItemId, String>,
+    /// The file each placed board was read from, by the position it is placed at.
+    pub board_files: BTreeMap<board_model::ids::ItemId, ProjectPath>,
     /// The `variables:` entries a ref stands in for; a variable name is unique to its board tree.
     pub variables: BTreeSet<String>,
     /// Each placed board file that declares charts or queries, with where it was placed.

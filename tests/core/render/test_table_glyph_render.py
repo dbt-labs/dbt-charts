@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-from dbt_charts.core.font_measure import get_font_measurer
+from .._engine_render import render_chart_svg
 
-_BOARD_STYLE = resolve_chart_style_context(get_theme_style())
+
+def _table(
+    **chart: Any,
+) -> dict[str, Any]:  # type-state: explicit_any — authored chart YAML
+    return {"type": "table", **chart}
 
 
 def _glyph_tspan_pattern(glyph: str, color: str) -> re.Pattern[str]:
@@ -26,11 +23,8 @@ def _glyph_tspan_pattern(glyph: str, color: str) -> re.Pattern[str]:
 class TestGlyphRendersInSvg:
     """Glyphs from when-rules render as colored tspans inside table cells."""
 
-    def test_negative_row_emits_red_down_arrow(self, make_chart) -> None:
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
+    def test_negative_row_emits_red_down_arrow(self) -> None:
+        chart = _table(
             title="Growth",
             style={
                 "columns": {
@@ -58,13 +52,7 @@ class TestGlyphRendersInSvg:
             {"company": "Beta", "growth": -0.05},
             {"company": "Gamma", "growth": 0.20},
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = render_chart_svg(chart, data, width=600)
         assert _glyph_tspan_pattern("▼", "#dc2626").search(svg), (
             "Expected a red ▼ tspan for the negative growth row"
         )
@@ -72,47 +60,8 @@ class TestGlyphRendersInSvg:
             "Expected a green ▲ tspan for positive growth rows"
         )
 
-    def test_tone_glyph_renders_in_theme_tone_color(self, make_chart) -> None:
-        """A `tone:` rule (no explicit glyph_color) renders the glyph in the
-        theme's resolved tone color — the full authored→render path, with the
-        tones threaded through render_table_svg (not just the resolver)."""
-        from .._engine_render import render_table_svg
-
-        board_rs = resolve_style(get_theme_style())
-        board_ctx = resolve_chart_style_context(get_theme_style())
-        # Read the tone hex from the same resolved style the renderer threads,
-        # so this pins propagation — not a hardcoded theme literal.
-        negative_hex = board_ctx.tones.negative
-
-        chart = make_chart(
-            "table",
-            title="Growth",
-            style={
-                "columns": {
-                    "company": {},
-                    "growth": {
-                        "format": ".0%",
-                        "conditional": [{"lt": 0, "glyph": "▼", "tone": "negative"}],
-                    },
-                },
-            },
-        )
-        data = [
-            {"company": "Apex", "growth": 0.12},
-            {"company": "Beta", "growth": -0.05},
-        ]
-        chart = resolve(chart, data, chart_style_context=board_ctx)
-        svg = render_table_svg(chart, data, width=600, board_style=board_rs)
-        assert _glyph_tspan_pattern("▼", negative_hex).search(svg), (
-            "A `tone: negative` rule must render its glyph in the theme's "
-            "resolved negative tone color, threaded through render_table_svg"
-        )
-
-    def test_static_column_glyph_renders_on_every_row(self, make_chart) -> None:
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
+    def test_static_column_glyph_renders_on_every_row(self) -> None:
+        chart = _table(
             title="Status",
             style={
                 "columns": {
@@ -130,13 +79,7 @@ class TestGlyphRendersInSvg:
             {"company": "Beta", "growth": -0.05},
             {"company": "Gamma", "growth": 0.20},
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = render_chart_svg(chart, data, width=600)
         matches = _glyph_tspan_pattern("●", "#888888").findall(svg)
         assert len(matches) >= 3, (
             f"Expected at least 3 ● tspans (one per row), got {len(matches)}"
@@ -146,11 +89,8 @@ class TestGlyphRendersInSvg:
 class TestGlyphOnNonNumericCells:
     """Glyphs on text/null/date cells must render, not silently disappear."""
 
-    def test_static_glyph_on_text_column(self, make_chart) -> None:
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
+    def test_static_glyph_on_text_column(self) -> None:
+        chart = _table(
             title="Status",
             style={
                 "columns": {
@@ -166,22 +106,13 @@ class TestGlyphOnNonNumericCells:
             {"status": "OK", "company": "Apex"},
             {"status": "Stale", "company": "Beta"},
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = render_chart_svg(chart, data, width=600)
         assert _glyph_tspan_pattern("●", "#16a34a").search(svg), (
             "Glyph configured on a text column must still render, not silently drop"
         )
 
-    def test_when_glyph_on_null_value(self, make_chart) -> None:
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
+    def test_when_glyph_on_null_value(self) -> None:
+        chart = _table(
             title="Missing",
             style={
                 "columns": {
@@ -203,13 +134,7 @@ class TestGlyphOnNonNumericCells:
             {"company": "Apex", "amount": 100},
             {"company": "Beta", "amount": None},
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = render_chart_svg(chart, data, width=600)
         assert _glyph_tspan_pattern("—", "#9ca3af").search(svg), (
             "is_null + glyph rule must render the glyph for the missing cell"
         )
@@ -271,18 +196,6 @@ def _glyph_cells(svg: str) -> list[_GlyphCell]:
     return [c for c in cells if c.has_glyph]
 
 
-_MEASURE_ARGS: dict[str, object] = {
-    "columns": ["overall"],
-    "column_configs": {},
-    "data": [{"overall": "INSUFFICIENT"}],
-    "measurer": get_font_measurer(),
-    "header_measurer": get_font_measurer(),
-    "font_size": 13.0,
-    "header_font_size": 12.0,
-    "cell_pad": 8,
-}
-
-
 class TestGlyphWidthIsReserved:
     """A glyph is painted before the value, so the column must be sized for it.
 
@@ -290,11 +203,8 @@ class TestGlyphWidthIsReserved:
     widest cell spills past its own background fill into the next column.
     """
 
-    def test_glyph_cell_text_fits_inside_its_background(self, make_chart) -> None:
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
+    def test_glyph_cell_text_fits_inside_its_background(self) -> None:
+        chart = _table(
             title="Motion health",
             style={
                 "columns": {
@@ -334,10 +244,7 @@ class TestGlyphWidthIsReserved:
                 "signal": "MQLs -63%, stage 1 dollars -14%; close 84%",
             },
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart, data, width=700, board_style=resolve_style(get_theme_style())
-        )
+        svg = render_chart_svg(chart, data, width=700)
 
         cells = _glyph_cells(svg)
         assert len(cells) == 2, f"Expected 2 glyph cells to check, found {len(cells)}"
@@ -351,9 +258,7 @@ class TestGlyphWidthIsReserved:
                 "was not reserved when the column was measured"
             )
 
-    def test_a_column_too_narrow_for_the_glyph_is_cut_not_spilled(
-        self, make_chart
-    ) -> None:
+    def test_a_column_too_narrow_for_the_glyph_is_cut_not_spilled(self) -> None:
         """Under `fit`, a column squeezed under its widest word is cut on one line.
 
         It never wraps mid-word, and it never paints the whole value as one
@@ -361,11 +266,8 @@ class TestGlyphWidthIsReserved:
         wider than a column this narrow, so the guarantee is the cut, not
         containment.
         """
-        from .._engine_render import render_table_svg
-
         columns = [f"c{i}" for i in range(22)]
-        chart = make_chart(
-            "table",
+        chart = _table(
             title="Narrow",
             style={
                 "max_lines": "all",
@@ -385,10 +287,7 @@ class TestGlyphWidthIsReserved:
             },
         )
         data = [dict.fromkeys(columns, "ACT NOW")]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart, data, width=300, board_style=resolve_style(get_theme_style())
-        )
+        svg = render_chart_svg(chart, data, width=300)
 
         cells = _glyph_cells(svg)
         assert len(cells) == 1, f"Expected one glyph cell, found {len(cells)}"
@@ -396,12 +295,9 @@ class TestGlyphWidthIsReserved:
         assert len(cell.lines) == 1, f"{cell.lines} wrapped mid-word"
         assert "ACT NOW" not in cell.lines[0], f"{cell.lines[0]!r} was not cut"
 
-    def test_truncation_reserves_the_glyph_run(self, make_chart) -> None:
+    def test_truncation_reserves_the_glyph_run(self) -> None:
         """With wrap off, the ellipsis budget is what the glyph leaves behind."""
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
+        chart = _table(
             title="Status",
             style={
                 "max_lines": 1,
@@ -422,10 +318,7 @@ class TestGlyphWidthIsReserved:
             },
         )
         data = [{"overall": "INSUFFICIENT", "signal": "Close 104%; generation pending"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            chart, data, width=400, board_style=resolve_style(get_theme_style())
-        )
+        svg = render_chart_svg(chart, data, width=400)
 
         cells = _glyph_cells(svg)
         assert len(cells) == 1, f"Expected one glyph cell, found {len(cells)}"

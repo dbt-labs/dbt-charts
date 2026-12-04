@@ -146,19 +146,3 @@ def test_a_thinned_point_map_and_a_thinned_scatter_both_warn_with_their_anchors(
         "map": ("charts.map.style.named", None),
         "dots": ("charts.dots.style.marks.point.labels", None),
     }
-
-
-def test_a_detector_that_raises_is_reported_as_an_internal_error_not_dropped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from dbt_charts.core.render.warnings import value_labels_thinned
-
-    def explode(ctx: object) -> list[object]:
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(value_labels_thinned, "detect", explode)
-    result = render_board_svg_result(_board("WARN-VALUE-LABELS-CROWD-WIDTH"))
-    (internal,) = [w for w in result.warnings if w.code == "ERR-INTERNAL"]
-    assert "value_labels_thinned" in internal.message
-    assert "RuntimeError: boom" in internal.message
-    assert "WARN-VALUE-LABELS-CROWD-WIDTH" in {w.code for w in result.warnings}

@@ -1,4 +1,4 @@
-"""Detectors must build message=/fix= from the registry's templates.
+"""Diagnostic construction must build message=/fix= from the registry's templates.
 
 Every Diagnostic.from_code(...) construction site under dbt-charts/src/ must
 derive `message` and `fix` from a WarningCode's message_template/fix_template

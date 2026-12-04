@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 import yaml
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -140,10 +139,9 @@ def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
         "rows": ["c"],
         "width": 600,
     }
-    result = compile(yaml.safe_dump(board))
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    board_text = yaml.safe_dump(board)
+    run = Run(board_text, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     got = [
         {
             "path": w.path,

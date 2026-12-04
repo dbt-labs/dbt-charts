@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import BoardRenderResult, render_dashboard
-from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.env import ExecEnv
 from dbt_charts.core.execute.source_registry import SourceRegistry
 from dbt_charts.core.project import InMemoryBoard
@@ -58,7 +58,6 @@ def _full_render(project: FilesystemProject, link: str) -> BoardRenderResult:
     # Only planning reads the env; `render` and `make_context` are patched out.
     env = MagicMock(spec=ExecEnv)
     env.sources = SourceRegistry(ProjectSourcesConfig())
-    env.release_thread = lambda: None
     env.project = project
     with (
         patch("dbt_charts.core.board.render", return_value=render_result),

@@ -35,19 +35,19 @@ from sqlglot.optimizer.qualify_columns import validate_qualify_columns
 from sqlglot.optimizer.scope import Scope, traverse_scope
 from sqlglot.tokens import Token, TokenType
 
-from dbt_charts.core.compile.config import RawSources
-from dbt_charts.core.compile.host_facts import HostQuery, sql_texts
-from dbt_charts.core.compile.sql_guard import (
-    SKELETON_PLACEHOLDER_PREFIX,
-    build_skeleton,
-    dialect_for_source,
-    sqlglot_dialect,
-)
+from dbt_charts.core.config import RawSources
 from dbt_charts.core.diagnostics.execution import UnparseableSqlError
+from dbt_charts.core.engine.host_facts import HostQuery, sql_texts
 from dbt_charts.core.execute.dbt_jinja import (
     REF_CALL_RE,
     SOURCE_CALL_RE,
     has_dbt_jinja,
+)
+from dbt_charts.core.query.sql_guard import (
+    SKELETON_PLACEHOLDER_PREFIX,
+    build_skeleton,
+    dialect_for_source,
+    sqlglot_dialect,
 )
 
 _PARSE_ERRORS = (

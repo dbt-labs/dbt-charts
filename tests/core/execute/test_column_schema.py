@@ -14,22 +14,13 @@ import nanoarrow as na
 import pyarrow as pa
 import pytest
 
+from dbt_charts._engine import CompileError
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import (
     ColumnKind,
     ColumnType,
     literal_schema,
     map_to_json,
-)
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.query.normalized import (
-    SqlQuery,
-    ValuesQuery,
-)
-from dbt_charts.core.compile.models.source import (
-    CsvSourceConfig,
-    DuckDBSourceConfig,
-    SQLiteSourceConfig,
 )
 from dbt_charts.core.diagnostics.codes_execute import ERR_RESULT_COLUMN_TYPE
 from dbt_charts.core.diagnostics.execution import ExecutionError
@@ -39,9 +30,18 @@ from dbt_charts.core.execute.file_source_materializer import FileSourceMateriali
 from dbt_charts.core.execute.query_result import QueryResult, RowFetchLimit
 from dbt_charts.core.execute.result import arrow_to_query_result
 from dbt_charts.core.execute.run import run_values
+from dbt_charts.core.query.normalized import (
+    SqlQuery,
+    ValuesQuery,
+)
+from dbt_charts.core.sources.models import (
+    CsvSourceConfig,
+    DuckDBSourceConfig,
+    SQLiteSourceConfig,
+)
 
 from ..._backend_runner import DuckDBRunner, SqliteRunner
-from ..._run import Run
+from ..._run import Run, planned
 
 FLOAT = ColumnType(kind="float")
 LIST_FLOAT = ColumnType(kind="list", element=FLOAT)
@@ -167,14 +167,11 @@ def test_values_column_with_only_nulls_is_rejected() -> None:
 
 
 def test_compile_reports_a_values_column_that_mixes_kinds() -> None:
-    from dbt_charts.core.compile import compile
-
-    result = compile(
-        "id: b\nqueries:\n  q:\n    rows:\n      - v: 1\n      - v: a\n"
-        "rows:\n  - chart:\n      type: table\n      query: q\n"
-    )
-    assert result.board is None
-    assert any("'v'" in d.message for d in result.errors)
+    with pytest.raises(CompileError, match="'v'"):
+        planned(
+            "id: b\nqueries:\n  q:\n    rows:\n      - v: 1\n      - v: a\n"
+            "rows:\n  - chart:\n      type: table\n      query: q\n"
+        )
 
 
 def test_literal_kinds_keep_bool_before_int_and_datetime_before_date() -> None:
@@ -298,14 +295,11 @@ def test_a_literal_column_of_integers_and_floats_holds_floats() -> None:
 
 
 def test_compile_reports_a_mixed_inline_chart_query() -> None:
-    from dbt_charts.core.compile import compile
-
-    result = compile(
-        "id: b\ncharts:\n  c:\n    type: table\n    query:\n      type: values\n"
-        "      rows:\n        - v: 1\n        - v: a\nrows:\n  - c\n"
-    )
-    assert result.board is None
-    assert any("'v'" in d.message for d in result.errors)
+    with pytest.raises(CompileError, match="'v'"):
+        planned(
+            "id: b\ncharts:\n  c:\n    type: table\n    query:\n      type: values\n"
+            "      rows:\n        - v: 1\n        - v: a\nrows:\n  - c\n"
+        )
 
 
 @pytest.mark.parametrize(
@@ -324,17 +318,6 @@ def test_duckdb_map_values_are_converted_by_their_own_type() -> None:
     result = _duckdb("select map {'a': '{\"x\": 1}'::json} j, map {'b': 12::bignum} n")
     assert result.error is None, result.error
     assert result.data == [{"j": {"a": {"x": 1}}, "n": {"b": 12}}]
-
-
-def test_a_literal_struct_with_a_non_text_key_raises_a_column_error() -> None:
-    from dbt_charts.core.compile import compile
-
-    result = compile(
-        "id: b\nqueries:\n  q:\n    rows:\n      - v: {1: a}\n"
-        "rows:\n  - chart:\n      type: table\n      query: q\n"
-    )
-    assert result.board is None
-    assert any("'v'" in d.message for d in result.errors)
 
 
 @pytest.mark.parametrize(
@@ -459,7 +442,7 @@ def test_arrow_is_built_from_rows_by_kind() -> None:
 def test_a_planned_values_query_keeps_its_date_literals_dates(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:
-    board = compile("""
+    board = """
 queries:
   events:
     columns: [day, at, label]
@@ -471,7 +454,7 @@ charts:
     type: table
 rows:
   - t
-""").board
+"""
     result = Run(
         board, env=build_exec_env(local_project(tmp_path))
     ).execute_query_result("events")

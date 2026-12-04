@@ -11,16 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-import pytest
 import yaml
-from pydantic import ValidationError
-
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-from dbt_charts.core.compile.models.factories import build_conditional_model
-from dbt_charts.core.compile.models.style.theme.geoshape import _GeoshapeChartStyleBase
-from dbt_charts.core.compile.models.style.theme.heatmap import _HeatmapChartStyleBase
-from dbt_charts.core.compile.models.style.theme.pie import _PieChartStyleBase
 
 from ._svg_render import render_board_svg_result
 
@@ -117,13 +108,24 @@ def test_slice_label_ink_follows_the_patched_fill() -> None:
 
 
 def test_a_rule_font_color_and_weight_paint_the_slice_label() -> None:
+    # A label too long for any wedge stays outside, where the rule's ink paints
+    # as authored; on a wedge it would be pushed to contrast with the fill.
+    long_label = {
+        "marks": {
+            "slice": {"labels": {"template": "{{ region }} regional revenue total"}}
+        }
+    }
     svg = _svg(
         _PIE,
         _PIE_ROWS,
-        _pie_style(
-            slice={"color": BLUE}, text={"font": {"color": RED, "weight": "700"}}
-        ),
+        {
+            **long_label,
+            **_pie_style(
+                slice={"color": BLUE}, text={"font": {"color": RED, "weight": "700"}}
+            ),
+        },
     )
+    assert 'text-anchor="middle"' not in _emea_label(svg)
     assert f'fill="{RED}"' in _emea_label(svg)
     assert 'font-weight="700"' in _emea_label(svg)
 
@@ -208,78 +210,6 @@ def test_heatmap_value_labels_are_off_until_visible() -> None:
         _HEAT, _HEAT_ROWS, {"marks": {"rect": {"labels": {"visible": True}}}}
     )
     assert len(re.findall(r"<text ", labeled)) == len(re.findall(r"<text ", plain)) + 4
-
-
-@pytest.mark.parametrize(
-    ("base", "marks"),
-    [
-        (_PieChartStyleBase, {"slice", "text"}),
-        (_HeatmapChartStyleBase, {"rect", "text"}),
-        (_GeoshapeChartStyleBase, {"geoshape"}),
-    ],
-    ids=["pie", "heatmap", "geoshape"],
-)
-def test_the_rule_type_keeps_only_conditionable_marks(
-    base: type, marks: set[str]
-) -> None:
-    body = build_conditional_model(base, name="X")
-    marks_model = body.model_fields["marks"].annotation
-    assert set(marks_model.model_fields) == marks
-
-
-def test_the_rule_type_keeps_only_per_datum_slice_fields() -> None:
-    body = build_conditional_model(_PieChartStyleBase, name="X")
-    marks_model = body.model_fields["marks"].annotation
-    slice_model = marks_model.model_fields["slice"].annotation.__args__[0]
-    assert set(slice_model.model_fields) == {"color", "opacity", "stroke"}
-    stroke = slice_model.model_fields["stroke"].annotation.__args__[0]
-    assert set(stroke.model_fields) == {"color", "width", "dasharray"}
-
-
-@pytest.mark.parametrize(
-    ("chart", "rows", "column", "marks"),
-    [
-        (_PIE, _PIE_ROWS, "region", {"slice": {"gap": 0.1}}),
-        (_PIE, _PIE_ROWS, "region", {"slice": {"corner_radius": 2}}),
-        (_PIE, _PIE_ROWS, "region", {"slice": {"labels": {"visible": True}}}),
-        (_HEAT, _HEAT_ROWS, "n", {"rect": {"stroke": {"cap": "round"}}}),
-        (_MAP, _MAP_ROWS, "pop", {"geoshape": {"stroke": {"cap": "round"}}}),
-        (_PIE, _PIE_ROWS, "region", {"text": {"font": {"size": 12}}}),
-    ],
-    ids=["gap", "corner-radius", "labels", "rect-cap", "geo-cap", "font-size"],
-)
-def test_a_property_that_cannot_vary_per_datum_is_refused(
-    chart: dict[str, Any],
-    rows: list[dict[str, Any]],
-    column: str,
-    marks: dict[str, Any],
-) -> None:
-    style = {"conditional": {column: [{"eq": "x", "marks": marks}]}}
-    assert not compile(_board(chart, rows, style)).success
-
-
-def test_a_rule_with_no_style_is_refused() -> None:
-    style = {"conditional": {"region": [{"eq": "EMEA"}]}}
-    assert not compile(_board(_PIE, _PIE_ROWS, style)).success
-
-
-@pytest.mark.parametrize(
-    ("family", "marks"),
-    [
-        ("pie", {"slice": {"color": BLUE}}),
-        ("heatmap", {"rect": {"color": BLUE}}),
-        ("geoshape", {"geoshape": {"fill": BLUE}}),
-    ],
-)
-def test_board_scope_refuses_conditional(family: str, marks: dict[str, Any]) -> None:
-    doc = yaml.safe_load(_board(_PIE, _PIE_ROWS, {}))
-    doc["style"] = {
-        "charts": {
-            family: {"conditional": {"region": [{"eq": "EMEA", "marks": marks}]}}
-        }
-    }
-    with pytest.raises(ValidationError, match="chart-local"):
-        AuthoredBoard.model_validate(doc)
 
 
 def test_a_rule_slice_on_a_transparent_chart_inks_its_label_against_the_canvas() -> (

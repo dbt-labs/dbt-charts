@@ -615,7 +615,7 @@ class TestDftRenderDefaultCache:
         monkeypatch.delenv("DCT_CACHE_PATH", raising=False)
 
     def test_default_persists_outside_the_project(self, tmp_path: Path) -> None:
-        from dbt_charts.core.compile.config import default_cache_path
+        from dbt_charts.core.config import default_cache_path
 
         result = runner.invoke(app, _sql_project(tmp_path))
         assert result.exit_code == 0, result.output + (result.stderr or "")
@@ -1606,7 +1606,7 @@ class TestDiagnosticsJsonStderrIsOnlyJsonl:
         return [json.loads(ln) for ln in lines]
 
     @pytest.mark.filterwarnings(
-        "error::dbt_charts.core.compile.migrations.SchemaMigrationWarning"
+        "error::dbt_charts.core.migrations.SchemaMigrationWarning"
     )
     def test_in_memory_migration_is_a_diagnostic(self, tmp_path: Path) -> None:
         board = _migrated_board(tmp_path, _MIGRATED_BOARD)
@@ -1615,23 +1615,6 @@ class TestDiagnosticsJsonStderrIsOnlyJsonl:
             + ["--project-dir", str(tmp_path)]
         )
         assert "WARN-SCHEMA-MIGRATED" in {d["code"] for d in diags}
-
-    def test_failed_render_keeps_migration_notice(self, tmp_path: Path) -> None:
-        board = _migrated_board(tmp_path, _FAILING_MIGRATED_BOARD)
-        diags = self._render([str(board), "--project-dir", str(tmp_path)])
-        assert {"WARN-SCHEMA-MIGRATED", "ERR-UNKNOWN-QUERY"} <= {
-            d["code"] for d in diags
-        }
-
-    def test_failed_render_keeps_migration_notice_in_human_mode(
-        self, tmp_path: Path
-    ) -> None:
-        board = _migrated_board(tmp_path, _FAILING_MIGRATED_BOARD)
-        result = runner.invoke(
-            app, ["render", str(board), "--project-dir", str(tmp_path)]
-        )
-        assert result.exit_code == 1
-        assert "WARN-SCHEMA-MIGRATED" in result.stderr
 
     def test_failed_render_honors_ignore_warning(self, tmp_path: Path) -> None:
         board = _migrated_board(tmp_path, _FAILING_MIGRATED_BOARD)
@@ -1702,6 +1685,23 @@ class TestDiagnosticsJsonStderrIsOnlyJsonl:
             )
         assert [d["code"] for d in diags] == ["ERR-INTERNAL"]
         assert "boom" in diags[0]["message"]
+
+    def test_failed_render_keeps_migration_notice(self, tmp_path: Path) -> None:
+        board = _migrated_board(tmp_path, _FAILING_MIGRATED_BOARD)
+        diags = self._render([str(board), "--project-dir", str(tmp_path)])
+        assert {"WARN-SCHEMA-MIGRATED", "ERR-UNKNOWN-QUERY"} <= {
+            d["code"] for d in diags
+        }
+
+    def test_failed_render_keeps_migration_notice_in_human_mode(
+        self, tmp_path: Path
+    ) -> None:
+        board = _migrated_board(tmp_path, _FAILING_MIGRATED_BOARD)
+        result = runner.invoke(
+            app, ["render", str(board), "--project-dir", str(tmp_path)]
+        )
+        assert result.exit_code == 1
+        assert "WARN-SCHEMA-MIGRATED" in result.stderr
 
 
 class TestRenderCommandInlinesFonts:

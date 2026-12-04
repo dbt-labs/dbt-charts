@@ -3,10 +3,9 @@
 //! a slot of a given height.
 //!
 //! The rules are the callout card's (`callout_md_renderer`, `markdown_block`,
-//! `compose`, `draw`), named at each constant; the markdown renders through `mdsvg`, as production's
-//! does, and the card's `<svg class="dbt-chart-callout">` is part of the DOM contract and is emitted
+//! `compose`, `draw`), named at each constant; the markdown renders through `mdsvg`, and the card's `<svg class="dbt-chart-callout">` is part of the DOM contract and is emitted
 //! here. The resolved style is the caller's ([`CalloutStyle`]) until the spine's total style. A text
-//! taller than its line cap is clipped to it and warns, as production's `draw` does.
+//! taller than its line cap is clipped to it and warns.
 //!
 //! [`CalloutStyle::of`] derives the style from the chart's total `CalloutChartStyle` on the board's total
 //! `Style`: a `by_tone` color takes the tone's palette role, and stacks carry the emoji family. The card
@@ -45,7 +44,7 @@ pub struct Element {
 /// and what paints nothing (`tone`: its colors are resolved in [`CalloutStyle::of`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalloutStyle {
-    /// Paints nothing: it keys the clip ids' hash, as production's `callout_hash` does.
+    /// Paints nothing: it keys the clip ids' hash.
     pub tone: String,
     pub background: String,
     pub border: Border,
@@ -140,7 +139,7 @@ pub struct Plan {
     message: (Block, f64),
     /// The card's least height: its content and padding, at least the minimum card height.
     pub natural_height: f64,
-    /// The texts production hashes its clip ids over: the title and message after their project
+    /// The texts its clip ids are hashed over: the title and message after their project
     /// images resolve.
     title_text: Option<String>,
     message_text: String,
@@ -191,11 +190,11 @@ fn markdown_block(renderer: &SVGRenderer, text: &str, content_width: f64, scope:
     })
 }
 
-/// `image_assets.rewrite_markdown_text_images`: `text` with each project image's destination
-/// replaced by the `data:` URI its host supplies. Production hashes, warns and parses this text,
-/// so the engine does too. The host reads every project image before it draws
+/// `text` with each project image's destination
+/// replaced by the `data:` URI its host supplies. The engine hashes, warns and parses this text.
+/// The host reads every project image before it draws
 /// (`project_images` raises `ERR-IMAGE-REF-UNRESOLVED` for one it cannot), so one missing here is the
-/// host's broken contract. A rewrite that reshapes the markdown is production's `ERR-IMAGE-REF-UNRESOLVED`,
+/// host's broken contract. A rewrite that reshapes the markdown is `ERR-IMAGE-REF-UNRESOLVED`,
 /// naming the first image, else the text's first 40 characters.
 fn resolved_text(text: &str, images: &std::collections::BTreeMap<String, String>, id: &str) -> Result<String, Diagnostic> {
     mdsvg::parser::rewrite_text_images(text, |url| {
@@ -262,7 +261,7 @@ pub fn plan(card: &CalloutCard, book: &FontBook, width: f64) -> Result<Plan, Dia
     // The link color is the title's ink in both blocks.
     let link = &style.title.face.color;
     let mut diagnostics = Vec::new();
-    // Production checks the message, then the title, before it draws either.
+    // The message, then the title, are checked before either is drawn.
     check_images_written_out(&card.callout.authored.message, &card.callout.message)?;
     if let (Some(authored), Some(title)) = (&card.callout.authored.title, &card.callout.title) {
         check_images_written_out(authored, title)?;
@@ -287,7 +286,7 @@ pub fn plan(card: &CalloutCard, book: &FontBook, width: f64) -> Result<Plan, Dia
 }
 
 /// callout.rs:`compose`'s `natural_height` before its floor: the padding, the drawn title and its
-/// gap, and the drawn message, summed left to right as production sums them.
+/// gap, and the drawn message, summed left to right.
 fn content_height(pad: &Padding, title: Option<f64>, section_gap: f64, message: f64) -> f64 {
     let (title_height, title_gap) = title.map_or((0.0, 0.0), |height| (height, section_gap));
     pad.top + pad.bottom + title_height + title_gap + message
@@ -389,7 +388,7 @@ mod tests {
 
     /// Python: `f"{ref.partition(',')[0]},… ({max(1, round(len(ref) / 1024))} KB)"`; `round` ties to even.
     #[test]
-    fn a_data_ref_is_named_by_its_header_and_size_as_production_names_it() {
+    fn a_data_ref_is_named_by_its_header_and_size() {
         assert_eq!(shortened_ref("/img/logo.png".into()), "/img/logo.png");
         assert_eq!(shortened_ref("DATA:image/png;base64,AAAA".into()), "DATA:image/png;base64,… (1 KB)");
         let at = |len: usize| shortened_ref(format!("data:image/png,{}", "A".repeat(len - 15)));
@@ -399,9 +398,9 @@ mod tests {
     }
 
     #[test]
-    fn the_content_height_sums_in_production_s_order() {
+    fn the_content_height_sums_left_to_right() {
         let (top, bottom, title, gap, message) = (12.047730434552244, 27.538651292631567, 48.25813012527192, 16.00904702991617, 96.55198851922388);
-        // Production's `compose` sums these left to right; these
+        // `compose` sums these left to right; these
         // values tell that order from a title grouped with its gap.
         assert_ne!(top + bottom + title + gap + message, top + bottom + (title + gap) + message);
         let pad = Padding { top, bottom, left: 0.0, right: 0.0 };

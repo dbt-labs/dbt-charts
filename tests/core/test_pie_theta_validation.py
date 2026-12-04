@@ -19,15 +19,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import BoardRenderResult, render_dashboard
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.diagnostics.codes_render import (
-    ERR_PIE_NEGATIVE_THETA,
-    ERR_PIE_NULL_THETA,
-)
 from dbt_charts.core.diagnostics.diagnostic import Diagnostic
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import InMemoryBoard
@@ -122,55 +115,3 @@ class TestAcceptedShapes:
         result = _render_pie(tmp_path, [(None, 50), ("B", 30), ("C", 20)])
         assert result.status == "ok"
         assert not result.chart_errors
-
-    def test_theta_naming_a_column_absent_from_data_does_not_false_positive(
-        self,
-    ) -> None:
-        """theta names a column the query never returned — a different, older
-        shape (`compute_shares` already treats it as "no numeric slices").
-        `.get()` would return None for a missing key exactly like a real
-        None value, so the guard must check key presence, not just truthiness.
-        """
-        from dbt_charts.core.compile.resolve.chart.pie_attachment import (
-            validate_theta_values,
-        )
-
-        validate_theta_values("c", "not_a_column", [{"category": "A", "amount": 980}])
-
-
-def test_validate_theta_values_rejects_null() -> None:
-    from dbt_charts.core.compile.resolve.chart.pie_attachment import (
-        validate_theta_values,
-    )
-
-    with pytest.raises(ChartDataError) as exc_info:
-        validate_theta_values("c", "v", [{"v": None}, {"v": 12}, {"v": 7}])
-    assert exc_info.value.code is ERR_PIE_NULL_THETA
-
-
-def test_validate_theta_values_rejects_negative() -> None:
-    from dbt_charts.core.compile.resolve.chart.pie_attachment import (
-        validate_theta_values,
-    )
-
-    with pytest.raises(ChartDataError) as exc_info:
-        validate_theta_values("c", "v", [{"v": -5}, {"v": 12}, {"v": 7}])
-    assert exc_info.value.code is ERR_PIE_NEGATIVE_THETA
-
-
-def test_validate_theta_values_accepts_zero_and_positive() -> None:
-    from dbt_charts.core.compile.resolve.chart.pie_attachment import (
-        validate_theta_values,
-    )
-
-    validate_theta_values("c", "v", [{"v": 0}, {"v": 12}, {"v": 7}])
-
-
-@pytest.mark.parametrize(
-    "values", [[1e308, 1e308], [float("nan"), 1.0], [float("inf")], ["inf", 2]]
-)
-def test_a_non_finite_slice_total_is_refused_by_name(values: list[Any]) -> None:
-    from dbt_charts.core.compile.resolve.chart.pie_attachment import compute_shares
-
-    with pytest.raises(ChartDataError, match="non-finite"):
-        compute_shares("v", [{"v": value} for value in values])

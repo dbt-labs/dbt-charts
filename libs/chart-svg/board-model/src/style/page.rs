@@ -1,4 +1,4 @@
-//! `style/theme/page.py`: page chrome (inputs, footer, timestamp).
+//! Page chrome (inputs, footer, timestamp).
 //!
 //! `clock_hides_zone` and `CLOCK_HIDES_ZONE` are not model shape: they lint a
 //! timestamp format against the board zone, a pass of their own.

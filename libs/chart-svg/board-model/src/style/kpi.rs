@@ -1,4 +1,4 @@
-//! `style/theme/kpi.py`: the KPI chart family and the tone palette it shares with the table.
+//! The KPI chart family and the tone palette it shares with the table.
 //!
 //! - Every KPI text slot's font is [`SingleLineFontStyle`]: a KPI paints one line.
 //! - `KpiSupportFontStyle` is a copy of it whose `color` also takes `auto`: a flatten

@@ -8,11 +8,6 @@ class RenderDiagnostic(TypedDict):
     code: str
     params: dict[str, Any]
 
-class AnchoredDiagnostic(RenderDiagnostic):
-    # Where a draw anchored it in the board file, and the column it names.
-    path: NotRequired[str | list[str] | None]
-    field: NotRequired[str | None]
-
 class DiagnosticRelated(TypedDict):
     path: str | None
     message: str
@@ -65,6 +60,25 @@ class CompiledBoard:
         with no data (`ChartFacts` in `bind::board`)."""
         ...
     def host_facts_json(self) -> str: ...
+    def style_json(self) -> str:
+        """The root board's resolved style as JSON: the `style` a custom template reads."""
+        ...
+    def registry_fonts_json(self) -> str:
+        """`{name: {field: value}}`: each named font's fields as the layers write them, before any
+        `extends` expands (no `extends`, no size ramp, no field no layer sets)."""
+        ...
+    def style_autos(self) -> list[str]:
+        """The dotted paths of the leaves `style_json` decides that the cascade leaves on `auto`
+        (a legend title's `visible`, which the dump reads as `false`)."""
+        ...
+    def swatches_json(self) -> str:
+        """The root board's colors for the design panel's popover (`engine::style_facts::Swatches`)."""
+        ...
+    def inherited_font(self, family: str | None, path: str) -> tuple[str, bool]:
+        """The named font the slot at style `path` reads where the board writes nothing (`family`: the
+        chart family whose text it is, `None` for the board's), and whether a layer on the way sets
+        fields of the slot's own. `("", False)` when none names a font."""
+        ...
     def document_json(self) -> str: ...
     def validate_findings(self) -> list[CompileDiagnostic]: ...
     def locate(
@@ -108,6 +122,23 @@ def compile(
     text: str | None = None,
     anchor: str | None = None,
 ) -> CompiledBoard: ...
+def check_fragment(
+    files: ProjectFiles,
+    path: str,
+    text: str,
+    meta: bool,
+    *,
+    boards_root: str,
+    today: str,
+    default_theme: str,
+) -> list[CompileDiagnostic]:
+    """The findings of a `meta.yml` (`meta`) or partial read on its own as a board patch: what a
+    board built over it would refuse, its `extends:` chain resolved through `files` and its
+    `style:` folded over the chain's theme (`default_theme` when it names none), and
+    `WARN-SCHEMA-MIGRATED` for each migration applied in memory. `text` is the fragment as the
+    host holds it, and `files` serves the same text at `path`. `[]` when it reads."""
+    ...
+
 def index(
     files: ProjectFiles,
     path: str,
@@ -131,14 +162,19 @@ def plan(
     the plan key of each shown chart's and variable's queries; they cover only what is planned."""
     ...
 
+def routing_key(board: CompiledBoard, plan_json: str) -> str:
+    """The digest a host keys the facts it recorded for a run by: it changes when the plan
+    (*plan_json*, exactly the text `plan` returned) or the board's document and host facts do, and
+    keeps through an edit of a palette, font or legend."""
+    ...
+
 class RenderedBoard:
     svg: str
     charts: dict[str, str]
-    diagnostics: list[CellDiagnostic]
+    diagnostics: list[FinishedDiagnostic]
     boxes: dict[str, dict[str, float]]
-    # What each cartesian chart's bind decided, by public chart id: `y_axis`,
-    # `line_mark_connect`, `stacks_series`, `horizontal`, `panel_axes` (`field`, `values`: the canonical strings of the rows' values, in panel order).
-    chart_facts: dict[str, dict[str, Any]]
+    # Whether each cartesian chart the engine bound and drew is horizontal, by public chart id.
+    horizontal: dict[str, bool]
     # Finished lines the plain-text rendering adds under a chart, by public chart id; placed verbatim.
     text_lines: dict[str, list[str]]
     width: float
@@ -152,6 +188,12 @@ class CellDiagnostic(RenderDiagnostic):
     path: str | None
     related: list[DiagnosticRelated]
     field: str | None
+
+class FinishedDiagnostic(CellDiagnostic):
+    """A diagnostic of a whole-board render as the host publishes it: a warning carries its finished `message` and `fix` (an error's are `None`; the host words a chart's error itself)."""
+
+    message: str | None
+    fix: str | None
 
 class RenderedCell:
     svg: str
@@ -271,7 +313,7 @@ class QueryCut:
 
 class RunFacts:
     """What the host measured about one render. `truncations` is `{plan key: QueryCut}`; `chart_errors` is `{chart id: execute error}`;
-    `empty_filters` `{chart id: [(label, text)]}`; `automatic_links` `{chart id: link}`; `x_date_ranges` `{chart id: (start, end)}` ISO dates of the range a bar's x is proven filtered to;
+    `empty_filters` `{chart id: [(label, text)]}`; `automatic_links` `{chart id: link}`; `x_date_ranges` `{plan key: {column: (start, end)}}` ISO dates of the range each query column is proven filtered to;
     `images` / `image_failures` the project images the board's text writes and why the others failed;
     `truncations` the queries the host cut, `{query name: {kept_row_count, reason, upstreams}}` in its order;
     `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
@@ -290,7 +332,7 @@ class RunFacts:
         chart_errors: Mapping[str, Mapping[str, Any]],
         empty_filters: Mapping[str, list[tuple[str, str]]],
         automatic_links: Mapping[str, str],
-        x_date_ranges: Mapping[str, tuple[str, str]],
+        x_date_ranges: Mapping[str, Mapping[str, tuple[str, str]]],
         fk_column_links: Mapping[str, Mapping[str, str]],
         variables: RunVariables,
         clock: Clock,
@@ -308,31 +350,21 @@ class RunFacts:
         listings: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None: ...
 
-class PageBackground:
-    """What paints the page's background rectangle: the board's own, none, or a fill the host
-    names (a color, or a paint server such as `url(#id)`)."""
-
-    class Own(PageBackground):
-        def __init__(self) -> None: ...
-
-    class Transparent(PageBackground):
-        def __init__(self) -> None: ...
-
-    class Override(PageBackground):
-        def __init__(self, fill: str) -> None: ...
-
 class Chrome:
-    """How one render is painted: `emoji_mode` is the board's, from which the engine writes
-    the body of its `<style>`; `grid` draws the 100-pixel grid pattern as the page's
-    background, `margins` the vertical guides at the page padding and `spacing` a see-through box over every
-    margin, padding and gap, titled with its setting. `font_files` (served file
-    name to bytes) makes the render standalone, its `@font-face` block carrying the faces it paints."""
+    """How one render is painted. `background` is `"own"` or the board's own background color
+    for the board's page rectangle, `None` for none, else a fill the host names (a color, or a
+    paint server such as `url(#id)`). The engine reads the board's emoji mode and background off
+    *board* and writes the body of its `<style>` from them; `grid` draws the 100-pixel grid pattern
+    as the page's background, `margins` the vertical guides at the page padding and `spacing` a
+    see-through box over every margin, padding and gap, titled with its setting. `font_files`
+    (served file name to bytes) makes the render standalone, its `@font-face` block carrying the
+    faces it paints."""
 
     def __init__(
         self,
+        board: CompiledBoard,
         *,
-        emoji_mode: str,
-        background: PageBackground,
+        background: str | None,
         grid: bool,
         margins: bool,
         spacing: bool,
@@ -355,10 +387,6 @@ class BoardRequest:
 
 def board_stylesheet(emoji_mode: str) -> str: ...
 def render_board(request: BoardRequest, fonts: ShapedFonts) -> RenderedBoard: ...
-def bind_diagnostics(request: BoardRequest, fonts: ShapedFonts) -> list[CellDiagnostic]:
-    """The finished diagnostics the bind of `render_board`'s run raises, for a board the host does not draw with the engine."""
-    ...
-
 def render_documents(board: CompiledBoard, run: RunFacts, format: Format) -> str: ...
 
 class PreparedBoard:
@@ -382,7 +410,7 @@ class PreparedBoard:
         """The chart placed as `placement` (`RenderedBoard.boxes`' keys) drawn in the host's
         cell: `width` and `height` (`None`: the chart's own) inside the padding `inset`
         (left, right, top, bottom) the slot was shrunk by, under the cols-row
-        `title_shift` (`title_dy`, `body_dy`), as `render_native` takes them, naming
+        `title_shift` (`title_dy`, `body_dy`), naming
         `empty_filters` when it has nothing to show, and `automatic_link` the link production
         resolved for it (read only for a chart that authors none). `images` holds the `data:` URI of each
         project image the chart's text writes, by that reference: the engine reads no
@@ -392,19 +420,14 @@ class PreparedBoard:
         ...
 
 def load_rows(rows_json: str) -> Rows: ...
-def render_chart(
-    rows: Rows, datasets: dict[str, Rows], layout_json: str
-) -> tuple[str, list[AnchoredDiagnostic], float | None, list[str]]: ...
-def pie_layout(
-    rows: Rows, datasets: dict[str, Rows], layout_json: str
-) -> tuple[str, float, float, float | None]: ...
-def measure_table_natural_width(rows: Rows, layout_json: str) -> float | None: ...
-def table_title_geometry(payload_json: str) -> tuple[float, float]: ...
 def svg_to_png(svg: str, scale: float, fonts_dir: Path) -> bytes: ...
 def svg_to_pdf(svg: str, fonts_dir: Path) -> bytes: ...
-def font_loads() -> int: ...
 def geometry_decodes() -> int: ...
 def check_template(source: str) -> None: ...
+def board_json_schema() -> str: ...
+def board_design_schema() -> str: ...
+def board_grammar() -> str: ...
+def board_reference() -> str: ...
 def fit_dash(dashes: list[float], length: float, closed: bool) -> list[float]: ...
 def fit_dash_pattern(pattern: str, length: float, closed: bool) -> str: ...
 def rect_perimeter(w: float, h: float, rx: float) -> float: ...
@@ -416,6 +439,21 @@ def number_locale(tag: str) -> str: ...
 def time_locale(tag: str) -> str: ...
 def magnitude_words(tag: str) -> tuple[list[str], list[str]]: ...
 def week_start(tag: str) -> int: ...
+def has_chart_fence(text: str) -> bool:
+    """Whether markdown `text` holds a chart fence, without reading what is in it."""
+    ...
+
+def is_markdown_board_content(text: str, in_boards: bool, named: bool) -> bool: ...
+def read_markdown_board(
+    text: str,
+) -> tuple[
+    dict[str, Any], dict[str, Any], list[tuple[int, int, int]]
+]:  # type-state: explicit_any — authored board YAML and free-form frontmatter
+    """A markdown board as `(board, metadata, fences)`: the board mapping, the frontmatter's other
+    keys, and each chart fence as `(first_line, last_line, row)` (0-based inclusive lines, index in
+    `rows:`). A frontmatter or fence the engine cannot read is a `ValueError`."""
+    ...
+
 def message(
     lang: str,
     id: str,
@@ -434,6 +472,19 @@ def plan_text_migration(
 ) -> tuple[
     Any, ...
 ]: ...  # type-state: explicit_any — a raw board mapping; ("current",) | ("planned", staged, edits, notices) | (error_kind, message)
+def set_board_values(
+    text: str,
+    updates: list[
+        tuple[
+            list[str], str | int | float | bool | list[str] | list[int | float] | None
+        ]
+    ],
+) -> str: ...
+def migrate_yaml_text(
+    text: str, stop_target: str | None, file: str | None
+) -> tuple[
+    Any, ...
+]: ...  # type-state: explicit_any — ("current",) | ("written", text, changes, notices) | (error_kind, message)
 def retired_keys(
     document: Any, caller: str
 ) -> list[
@@ -441,3 +492,6 @@ def retired_keys(
 ]: ...  # type-state: explicit_any — a raw board mapping
 def retired_theme_renames() -> list[tuple[str, str]]: ...
 def theme_chrome_json(name: str) -> str: ...
+def theme_style_json(name: str) -> str: ...
+def theme_swatches_json(name: str) -> str: ...
+def palette_library_json() -> str: ...

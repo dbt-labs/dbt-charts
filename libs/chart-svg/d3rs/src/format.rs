@@ -571,8 +571,8 @@ pub fn parse_parts(spec: &str) -> Result<SpecParts, String> {
     })
 }
 
-/// Reinsert a currency symbol into a digit-only d3 spec (production's
-/// `with_symbol`, numeral_scale.py). The symbol flag sits AFTER the sign in
+/// Reinsert a currency symbol into a digit-only d3 spec (`with_symbol`
+/// in `numeral_scale.py`). The symbol flag sits AFTER the sign in
 /// d3's spec grammar ([[fill]align][sign][symbol]…), so a signed spec keeps
 /// its sign char first — "+,.1~f" becomes "+$,.1~f", not the unparseable
 /// "$+,.1~f" — and d3's own sign-before-symbol placement then applies
@@ -596,11 +596,11 @@ pub fn without_symbol(spec: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// `numeral_scale.py`'s `sub_unit_digit_format` (:646) and
-/// `sub_unit_scientific_format` (:690): the two specs a sub-1 value paints
+/// `numeral_scale.py`'s `sub_unit_digit_format` and
+/// `sub_unit_scientific_format`: the two specs a sub-1 value paints
 /// with where an SI spec would print milli/micro prefixes — a ladder-less
 /// axis's ticks and a house-register value label, both picking between them
-/// by magnitude (`sub_unit_guarded_vega_expr`, `numeral_expr.py:106`) —
+/// by magnitude (`sub_unit_guarded_vega_expr`) —
 /// derived from the SI spec itself, since there is no ladder step to derive
 /// a fixed-point precision from. The
 /// digit spec swaps the SI type `s` for `r` (significant digits, none of
@@ -608,7 +608,7 @@ pub fn without_symbol(spec: &str) -> Result<String, String> {
 /// same precision; the scientific one swaps it for `e` and drops comma
 /// grouping. Both keep the sign and the currency symbol on the spec itself
 /// (no anchor tick to split it onto), always trim, and default the
-/// precision to 6 when the spec carries none. Production keeps the rest of
+/// precision to 6 when the spec carries none. `with_symbol` keeps the rest of
 /// the spec too (fill, align, zero, width, `#`); this rebuild carries none of
 /// them, so a spec with one refuses by name rather than lose it. Returns
 /// `(digit, scientific)`.
@@ -670,7 +670,7 @@ pub const SUB_UNIT_FLOOR: f64 = 0.005;
 /// grid `_MAX_STEP_PRECISION` (10 places) can write.
 pub const SUB_UNIT_SCIENTIFIC_FLOOR: f64 = 1e-10;
 
-/// `compile/format.py::sub_unit_spec_for_value`: the spec a per-value surface
+/// `core/format.py::sub_unit_spec_for_value`: the spec a per-value surface
 /// paints `value` with when `si_spec` has a plain-digit sibling (`full_spec`).
 /// Zero and `|v| >= 1` keep `si_spec`.
 pub fn sub_unit_spec_for_value(

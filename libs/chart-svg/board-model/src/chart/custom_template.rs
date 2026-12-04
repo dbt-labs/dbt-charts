@@ -1,6 +1,5 @@
 //! A custom chart's template as normalize holds it: the source, the header it declares, and the
-//! chart's channels and options validated against that header (`compile/normalize/charts.py`
-//! `_build_custom`, `compile/template/custom_template.py` `validate_fields`).
+//! chart's channels and options validated against that header (`core/template/custom_template.py` `validate_fields`).
 //!
 //! Python's pydantic words a malformed header's reason; the engine words its own, so the code is the
 //! contract there, and the reason is exact for every other refusal.

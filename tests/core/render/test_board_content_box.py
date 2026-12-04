@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import render
@@ -13,14 +12,11 @@ from ..._run import Run
 
 
 def _render_yaml(yaml: str, local_project: Callable[..., Project]) -> str:
-    result = compile(yaml)
-    assert result.success, result.errors
-    assert result.board is not None
     executor = Run(
-        result.board,
+        yaml,
         env=build_exec_env(local_project(Path.cwd())),
     )
-    output = render(result.board, executor.ctx, executor.ledger, format="svg").output
+    output = render(executor.ctx, executor.ledger, format="svg").output
     assert isinstance(output, str)
     return output
 

@@ -1,10 +1,10 @@
-//! `query/authored.py` and `query/normalized.py`: one [`Query`] per concept.
+//! One [`Query`] per concept.
 //!
 //! Python keeps an authored union (`type`) and a normalized one (`query_type`); the
 //! spine has one tagged enum, `type: sql | values | schema`. The tag is inferred from
 //! the keys when absent (`rows`, `values` or `columns` make a values query, else SQL);
 //! a schema query is never inferred. The field tables are checked against
-//! `tests/fixtures/{query,variable,constants}.json` from `tests/test_board_model_query_fixtures.py`.
+//! `tests/fixtures/{query,variable,constants}.json`, the last recorded answer of the retired Python model.
 //!
 //! - [`QueryBase`] is `_BaseQueryFields`, shared by every variant through `#[flatten]`.
 //! - A query's `source` is a reference by name ([`SourceName`]); the warehouse source
@@ -23,8 +23,8 @@
 //!   `source_description` (derived), and the resolved `cache` policy; the authored `cache:` layer
 //!   is [`crate::cache`]'s.
 //!
-//! Dissolved validators: `_validate_incremental` is [`Incremental`]'s read;
-//! `SchemaQuery._no_jinja` is [`LiteralText`]; the schema query's `Requires` rules are
+//! Dissolved validators: the incremental rules are [`Incremental`]'s read;
+//! a schema query's no-Jinja rule is [`LiteralText`]; the schema query's `Requires` rules are
 //! `requires` constraints, as are the SQL query's `sql` and the values query's two shapes: one
 //! table, read by the JSON Schema and, over a folded query, by [`QueryAuthored::violation`];
 //! `normalize_query_value` is the query union's tag inference
@@ -35,9 +35,10 @@ use crate::facet::{facet, DisplayText, Facet, FormatName};
 use crate::names::WarningCode;
 use crate::string_enum;
 use indexmap::IndexMap;
+use diagnostic::{diag, py_repr, Diagnostic};
 use model_core::{
     first_violation, Cx, FromNode, Keyed, Keywords, Leaf, Merge, Model as _, ModelInfo, Node,
-    ReadScalar, Scalar, Spell, State, Tri, TypeExpr, Unanswerable,
+    MapRead, ReadScalar, Scalar, Spell, State, Tri, TypeExpr, Unanswerable,
 };
 use model_derive::Model;
 use serde_json::Value;
@@ -72,17 +73,21 @@ facet!(
     literal_text
 );
 
-/// A literal value of inline data: any JSON value. A value holding a YAML date or timestamp also
-/// keeps its node, since JSON spells those as strings and Python tells them from text.
+/// A literal value of inline data: any JSON value. A value holding a YAML date, a timestamp or a
+/// non-text key also keeps its node, since JSON spells those as strings and Python tells them from text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cell(pub Value, pub Option<Node>);
 
-fn holds_timestamp(node: &Node) -> bool {
+/// Whether JSON would lose what Python tells apart in `node`: a date or timestamp spelled as a
+/// string, or a mapping key that is not text.
+fn keeps_node(node: &Node) -> bool {
     match &node.kind {
         yaml::Kind::Scalar(yaml::Value::Timestamp(_)) => true,
         yaml::Kind::Scalar(_) => false,
-        yaml::Kind::Seq(items) => items.iter().any(holds_timestamp),
-        yaml::Kind::Map(map) => map.values().any(|e| holds_timestamp(&e.value)),
+        yaml::Kind::Seq(items) => items.iter().any(keeps_node),
+        yaml::Kind::Map(map) => map
+            .values()
+            .any(|e| e.key_kind != yaml::KeyKind::Str || keeps_node(&e.value)),
     }
 }
 
@@ -90,7 +95,7 @@ impl ReadScalar for Cell {
     fn read(node: &Node, _: &mut Cx) -> Option<Self> {
         Some(Self(
             node.to_json(),
-            holds_timestamp(node).then(|| node.clone()),
+            keeps_node(node).then(|| node.clone()),
         ))
     }
 }
@@ -199,6 +204,7 @@ pub struct QueryBase {
     #[model(absent = "the policy inherited from the source and project scopes")]
     pub cache: Option<CacheLayer>,
     /// A column's format, set once on its query, only where the default would misread (currency, percent, a unit); counts and plain numbers need none. Every chart showing the column follows it; a chart sets its own only to differ. A d3 spec needs a `style.formats` name. No entry leaves the column on the default for its kind.
+    #[model(fill = fill_empty)]
     pub formats: IndexMap<String, FormatName>,
     /// Column used as the monotonic watermark for incremental refresh: the executor fetches only rows after the prior watermark and merges them with the cached result. `incremental: false` opts this query out of a board's incremental setting. Inherits from the board-level incremental setting when omitted.
     #[model(absent = "the board's incremental setting, else a full refresh")]
@@ -234,7 +240,7 @@ impl ReadScalar for Row {
             cx.invalid(node.span, "an inline row is a mapping of column to value");
             return None;
         };
-        let cell = |n: &Node| Cell(n.to_json(), holds_timestamp(n).then(|| n.clone()));
+        let cell = |n: &Node| Cell(n.to_json(), keeps_node(n).then(|| n.clone()));
         Some(Self(
             cells
                 .iter()
@@ -370,9 +376,29 @@ fn infer_type(present: &[&str]) -> Option<&'static str> {
     Some(if values { "values" } else { "sql" })
 }
 
+/// A query a board once could write and no longer can (Python's `is_removed_http_query` and the
+/// inline-source rule): `type: http`, or a bare `url:`, and a `source:` that is a connection
+/// rather than a name.
+fn refused_query(m: &MapRead, cx: &Cx) -> Option<Diagnostic> {
+    let typed = ["type", "ref", "schema"].iter().any(|k| m.has(k));
+    let http = matches!(
+        m.entry("type").map(|e| &e.value.kind),
+        Some(yaml::Kind::Scalar(yaml::Value::Str(t))) if t == "http"
+    );
+    if http || (!typed && m.has("url")) {
+        return Some(diag::err_http_query_removed());
+    }
+    let source = m.entry("source")?;
+    matches!(source.value.kind, yaml::Kind::Map(_)).then(|| {
+        let path = cx.path();
+        let name = path.rsplit('.').next().unwrap_or(&path);
+        diag::err_source_inline_forbidden(name, py_repr(&source.value.to_json()))
+    })
+}
+
 /// A query: raw SQL, inline values, or a dbt schema lookup.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(tag = "type", fill = infer_type)]
+#[model(tag = "type", fill = infer_type, explicit = "schema", refuse = refused_query)]
 pub enum Query {
     Sql(SqlQuery),
     Values(ValuesQuery),

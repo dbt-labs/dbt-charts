@@ -11,8 +11,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from dbt_charts.core.compile.config import get_execution_config
-from dbt_charts.core.compile.models.config import ExecutionConfig
+from dbt_charts.core.config import get_execution_config
+from dbt_charts.core.models.config import ExecutionConfig
 
 _VALID_BASE = {
     "max_workers": 4,

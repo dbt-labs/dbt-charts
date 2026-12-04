@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from xml.etree import ElementTree
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import get_theme_style
+from dbt_charts.core.engine.style_facts import theme_style
 from dbt_charts.core.font_measure import get_font_measurer
 
 from ._svg_render import render_board_to_svg as _render_svg
@@ -125,20 +125,12 @@ style:
 """
         from pathlib import Path
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
 
-        from .._run import Run, render_run
+        from .._run import Run
 
-        result = compile(yaml)
-        assert result.board is not None
-        rendered = render_run(
-            result.board,
-            Run(
-                result.board,
-                env=build_exec_env(local_project(Path.cwd())),
-            ),
-            format="svg",
+        rendered = Run(yaml, env=build_exec_env(local_project(Path.cwd()))).render(
+            format="svg"
         )
         svg_output = rendered.output
         assert isinstance(svg_output, str)
@@ -169,20 +161,12 @@ style:
 """
         from pathlib import Path
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
 
-        from .._run import Run, render_run
+        from .._run import Run
 
-        result = compile(yaml)
-        assert result.board is not None
-        rendered = render_run(
-            result.board,
-            Run(
-                result.board,
-                env=build_exec_env(local_project(Path.cwd())),
-            ),
-            format="svg",
+        rendered = Run(yaml, env=build_exec_env(local_project(Path.cwd()))).render(
+            format="svg"
         )
         svg_output = rendered.output
         assert isinstance(svg_output, str)
@@ -214,20 +198,12 @@ style:
 """
         from pathlib import Path
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
 
-        from .._run import Run, render_run
+        from .._run import Run
 
-        result = compile(yaml)
-        assert result.board is not None
-        rendered = render_run(
-            result.board,
-            Run(
-                result.board,
-                env=build_exec_env(local_project(Path.cwd())),
-            ),
-            format="svg",
+        rendered = Run(yaml, env=build_exec_env(local_project(Path.cwd()))).render(
+            format="svg"
         )
         svg_output = rendered.output
         assert isinstance(svg_output, str)
@@ -270,25 +246,17 @@ style:
 """
         from pathlib import Path
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
 
-        from .._run import Run, render_run
+        from .._run import Run
 
-        result = compile(yaml)
-        assert result.board is not None
-        rendered = render_run(
-            result.board,
-            Run(
-                result.board,
-                env=build_exec_env(local_project(Path.cwd())),
-            ),
-            format="svg",
+        rendered = Run(yaml, env=build_exec_env(local_project(Path.cwd()))).render(
+            format="svg"
         )
         assert isinstance(rendered.output, str)
         timestamp = _render_timestamp_element(rendered.output)
-        # Compare against the resolved y rather than pinning the theme literal.
-        assert float(timestamp.attrib["y"]) == result.board.resolved_style.timestamp.y
+        # Compare against the theme's y rather than pinning its literal.
+        assert float(timestamp.attrib["y"]) == theme_style(None)["timestamp"]["y"]
         assert timestamp.attrib["text-anchor"] == "end"
 
     def test_svg_timestamp_footer_left_uses_footer_baseline(
@@ -309,28 +277,21 @@ style:
 """
         from pathlib import Path
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
 
-        from .._run import Run, render_run
+        from .._run import Run
 
-        result = compile(yaml)
-        assert result.board is not None
-        rendered = render_run(
-            result.board,
-            Run(
-                result.board,
-                env=build_exec_env(local_project(Path.cwd())),
-                clock=lambda: _RENDERED_AT,
-            ),
-            format="svg",
-        )
+        rendered = Run(
+            yaml,
+            env=build_exec_env(local_project(Path.cwd())),
+            clock=lambda: _RENDERED_AT,
+        ).render(format="svg")
         assert isinstance(rendered.output, str)
         timestamp = _render_timestamp_element(rendered.output)
         footer = _footer_text_element(rendered.output)
 
         assert timestamp.attrib["y"] == footer.attrib["y"]
-        assert timestamp.attrib["x"] == str(int(get_theme_style().frame.margin))
+        assert timestamp.attrib["x"] == str(int(theme_style(None)["frame"]["margin"]))
         assert timestamp.attrib["text-anchor"] == "start"
 
     def test_svg_timestamp_footer_right_avoids_visible_footer(
@@ -351,22 +312,15 @@ style:
 """
         from pathlib import Path
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
 
-        from .._run import Run, render_run
+        from .._run import Run
 
-        result = compile(yaml)
-        assert result.board is not None
-        rendered = render_run(
-            result.board,
-            Run(
-                result.board,
-                env=build_exec_env(local_project(Path.cwd())),
-                clock=lambda: _RENDERED_AT,
-            ),
-            format="svg",
-        )
+        rendered = Run(
+            yaml,
+            env=build_exec_env(local_project(Path.cwd())),
+            clock=lambda: _RENDERED_AT,
+        ).render(format="svg")
         assert isinstance(rendered.output, str)
         timestamp = _render_timestamp_element(rendered.output)
         footer = _footer_text_element(rendered.output)
@@ -385,11 +339,11 @@ style:
         # narrows this.
         #
         # Tolerance is half a pixel because the run's x is snapped to whole
-        # pixels (svg_utils.px) while the timestamp is placed from the
+        # pixels while the timestamp is placed from the
         # unsnapped width; anything wider than that is a real drift, and the
         # regression this guards is nearly 3x the tolerance.
         left_edge = float(prefix.attrib["x"]) - _text_width(prefix)
-        gap = get_theme_style().timestamp.gap
+        gap = theme_style(None)["timestamp"]["gap"]
         assert abs(left_edge - float(timestamp.attrib["x"]) - gap) <= 0.5
 
     def test_svg_timestamp_footer_right_flushes_when_footer_hidden(
@@ -412,26 +366,18 @@ style:
 """
         from pathlib import Path
 
-        from dbt_charts.core.compile import compile
         from dbt_charts.core.execute.env import build_exec_env
 
-        from .._run import Run, render_run
+        from .._run import Run
 
-        result = compile(yaml)
-        assert result.board is not None
-        rendered = render_run(
-            result.board,
-            Run(
-                result.board,
-                env=build_exec_env(local_project(Path.cwd())),
-            ),
-            format="svg",
+        rendered = Run(yaml, env=build_exec_env(local_project(Path.cwd()))).render(
+            format="svg"
         )
         assert isinstance(rendered.output, str)
         timestamp = _render_timestamp_element(rendered.output)
         root = ElementTree.fromstring(rendered.output)
         view_box = root.attrib["viewBox"].split()
-        right_edge = float(view_box[2]) - get_theme_style().frame.margin
+        right_edge = float(view_box[2]) - theme_style(None)["frame"]["margin"]
 
         assert timestamp.attrib["text-anchor"] == "end"
         assert float(timestamp.attrib["x"]) == right_edge
@@ -446,24 +392,18 @@ def test_render_reads_its_clock_from_the_executor() -> None:
     """
     from pathlib import Path
 
-    from dbt_charts.core.compile import compile
     from dbt_charts.core.execute.env import build_exec_env
-    from dbt_charts.core.render import render
 
     from .._run import Run
     from .._svg_normalize import normalize_same_run_svg
     from ._svg_render import SAMPLE_BOARD_YAML
 
     pinned = datetime(2001, 2, 3, 4, 5, 6, tzinfo=UTC)
-    result = compile(SAMPLE_BOARD_YAML)
-    assert result.board is not None
     registry = build_exec_env(FilesystemProject(Path.cwd()))
 
     def render_once() -> str:
-        executor = Run(result.board, env=registry, clock=lambda: pinned)
-        output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        executor = Run(SAMPLE_BOARD_YAML, env=registry, clock=lambda: pinned)
+        output = executor.render(format="svg").output
         assert isinstance(output, str)
         return output
 

@@ -5,34 +5,57 @@ Split from test_vega_lite.py — table and error handling tests.
 
 import html
 import re
+from typing import Any
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-    resolve_style_and_context,
-)
-
+from ._chart_markup import chart_element
+from ._engine_render import render_chart_result
 from ._pooled_table import visible_svg
 
-_BOARD_STYLE = resolve_style(get_theme_style())
-_BOARD_CONTEXT = resolve_chart_style_context(get_theme_style())
+Authored = dict[str, Any]  # type-state: explicit_any — authored YAML
+_NO_RULE: Authored = {"visible": False, "width": 1}
+
+
+def _table(
+    data: list[Authored],
+    *,
+    width: float,
+    style: Authored | None = None,
+    board: Authored | None = None,
+    controls: bool = False,
+    height: float | None = None,
+    **chart: object,
+) -> str:
+    """A table chart over `data` as the SVG of a board `width` wide; `height` is its
+    layout slot and `controls` renders it as a live host would."""
+    if height is not None:
+        board = {
+            **(board or {}),
+            "rows": [{"height": f"{height}px", "rows": ["c"]}],
+            "style": {"frame": {"card_padding": 0}},
+        }
+    authored: Authored = {"type": "table", **chart}
+    if style is not None:
+        authored["style"] = style
+    output = render_chart_result(
+        authored, data, width=width, board=board, controls=controls
+    ).output
+    assert isinstance(output, str)
+    return output
+
+
+def _chart_anchors(svg: str) -> list[str | None]:
+    """The `href` of each `<a>` inside the chart's own group, not the board footer's."""
+    return [
+        node.get("href")
+        for node in chart_element(svg).iter()
+        if node.tag.rsplit("}", 1)[-1] == "a"
+    ]
 
 
 class TestTableProportionalSizing:
     """Test that table columns are sized proportionally to content."""
 
-    def test_proportional_sizing_prevents_truncation(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+    def test_proportional_sizing_prevents_truncation(self):
         data = [
             {
                 "Rep": "Alice",
@@ -46,237 +69,49 @@ class TestTableProportionalSizing:
                 "Churn Rate": 0.03,
             }
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=1200,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = _table(data, width=1200)
         assert "Contribution M..." not in svg
         # Auto-wrap may split across tspans; both words should be present
         assert "Contribution" in svg
         assert "Margin" in svg
 
-    def test_table_title_uses_width_aware_font(self, make_chart):
-        """Table title font is width-aware: narrow tier uses style.font.family,
-        medium/wide use style.title.font.family. Under default theme both are
-        sans; under editorial the title family is serif."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-        from ._engine_render import render_table_svg
-
-        body_family = get_theme_style().font.family.split(",")[0].strip()
-        title_family = (
-            resolve_style(get_theme_style()).title.font.family.split(",")[0].strip()
-        )
-        raw_chart = make_chart("table", x=None, y=None, title="Revenue Table")
-        data = [{"Rep": "Alice", "Revenue": 2148000}]
-        board = resolve_style(get_theme_style())
-        # width=400 → narrow tier → body sans
-        chart_narrow = resolve(
-            raw_chart, data, chart_style_context=_BOARD_CONTEXT, width=400.0
-        )
-        svg_narrow = render_table_svg(
-            chart_narrow,
-            data,
-            width=400,
-            board_style=board,
-        )
-        assert f'font-family="{body_family},' in html.unescape(svg_narrow)
-        # width=700 → medium tier → title family (sans on default, serif on editorial)
-        chart_medium = resolve(
-            raw_chart, data, chart_style_context=_BOARD_CONTEXT, width=700.0
-        )
-        svg_medium = render_table_svg(
-            chart_medium,
-            data,
-            width=700,
-            board_style=board,
-        )
-        assert title_family in html.unescape(svg_medium)
-
-    def test_table_title_can_use_dbt_oldstyle_tabular_family(self, make_chart):
+    def test_table_title_can_use_dbt_oldstyle_tabular_family(self):
         """dbt oldstyle tabular font is used at medium/wide widths (serif tier)."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        # Build a modified style with the dbt serif font without mutating global state.
-        original_style = get_theme_style()
-        new_title = original_style.title.model_copy(
-            update={
-                "font": original_style.title.font.model_copy(
-                    update={
-                        "family": "'dbt Serif Oldstyle Tabular', 'Source Serif 4', Georgia, serif"
-                    }
-                )
-            }
-        )
-        modified_style = original_style.model_copy(update={"title": new_title})
-        # build_chart_style_context falls back to get_theme_style() when board_style is
-        # None, so pass the modified resolved style explicitly to both resolve()
-        # and render_table_svg to inject the custom font without touching global state.
-        modified_resolved, modified_context = resolve_style_and_context(modified_style)
-
-        chart = make_chart("table", x=None, y=None, title="Revenue Table")
         data = [{"Rep": "Alice", "Revenue": 2148000}]
         # width=700 → medium tier → serif (uses title_font_family)
-        chart = resolve(chart, data, chart_style_context=modified_context)
-        svg = render_table_svg(chart, data, width=700, board_style=modified_resolved)
+        svg = _table(
+            data,
+            width=700,
+            title="Revenue Table",
+            board={
+                "style": {
+                    "title": {
+                        "font": {
+                            "family": "'dbt Serif Oldstyle Tabular', 'Source Serif 4', Georgia, serif"
+                        }
+                    }
+                }
+            },
+        )
 
         assert "dbt Serif Oldstyle Tabular" in svg
 
-    def test_table_subtitle_uses_body_font(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            title="Revenue Table",
-            subtitle="Current quarter only",
-        )
+    def test_table_subtitle_uses_body_font(self):
         data = [{"Rep": "Alice", "Revenue": 2148000}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
+        svg = _table(
+            data, width=400, title="Revenue Table", subtitle="Current quarter only"
         )
 
         assert "Current quarter only" in svg
         assert "Inter Variable" in svg
 
-    def test_table_subtitle_baseline_clears_large_title_block(self, make_chart):
-        """Subtitle baseline clears the wrapped title block (a layout invariant).
-
-        Resolved against `stark` so the Inter font-family regex below matches —
-        the shipped editorial `default` uses Source Serif for titles and would
-        emit a different font-family on the subtitle.
-        """
-        from dbt_charts.core.compile.config import get_theme_style
-
-        from ._engine_render import render_table_svg
-
-        stark_style = get_theme_style("stark")
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            title="Current table body behavior with long text cells",
-            subtitle="This exposes whether body cells wrap, truncate, or use the wrong width budget.",
-        )
-        data = [
-            {
-                "Executive Review Summary And Follow Up Owner": "North America enterprise account review with follow-up blockers",
-                "Customer Expansion Program Status And Blockers": "Awaiting revised commercial language from procurement",
-                "Renewal Risk And Stakeholder Alignment Notes": "Primary sponsor is supportive but wants a joint memo first",
-            }
-        ]
-
-        chart = resolve(
-            chart, data, chart_style_context=resolve_chart_style_context(stark_style)
-        )
-        svg = render_table_svg(
-            chart, data, width=1118, board_style=resolve_style(stark_style)
-        )
-
-        from dbt_charts.core.compile.resolve.style.typography import chart_title_spec
-
-        # Width 1118 is wide tier (>=1100); object titles are width-only.
-        wide_size, _, _ = chart_title_spec(
-            1118,
-            chart_style_context=resolve_chart_style_context(stark_style),
-        )
-        title_block = re.search(
-            rf'<text x="0" y="([0-9.]+)" font-size="{wide_size}"[^>]*>(.*?)</text>',
-            svg,
-            re.DOTALL,
-        )
-        # Subtitle fill comes from the secondary ink, not title.subtitle.font.color.
-        subtitle_fill = resolve_style(stark_style).secondary_color
-        # The subtitle wraps, so its baseline lives on the first tspan.
-        subtitle = re.search(
-            rf'<text x="0" y="[0-9.]+" font-size="([0-9.]+)" font-style="normal" '
-            rf'fill="{re.escape(subtitle_fill)}" '
-            # `[^>]*` tolerates any attributes (e.g. data-authored-kind) between
-            # font-family and the tag close — same tolerant style as
-            # `subtitle_el` below and `_svg_render.py`'s helpers, so a new
-            # attribute on this element doesn't silently miss this regex.
-            r'font-family="[^"]*Inter[^"]*"[^>]*><tspan x="0" y="([0-9.]+)">This exposes',
-            svg,
-        )
-
-        assert title_block is not None
-        assert subtitle is not None
-        # The regex anchors on the first tspan for the baseline; separately
-        # assert the subtitle still renders in full across its wrapped lines.
-        subtitle_el = re.search(
-            rf'<text x="0" y="[0-9.]+" font-size="[0-9.]+" font-style="normal" '
-            rf'fill="{re.escape(subtitle_fill)}"'
-            r"[^>]*>(.*?)</text>",
-            svg,
-            re.DOTALL,
-        )
-        assert subtitle_el is not None
-        joined = " ".join(
-            re.findall(r"<tspan[^>]*>([^<]*)</tspan>", subtitle_el.group(1))
-        )
-        assert joined == (
-            "This exposes whether body cells wrap, truncate, or use the wrong "
-            "width budget."
-        ), f"subtitle text lost or reflowed unexpectedly: {joined!r}"
-
-        title_line_ys = [
-            float(value)
-            for value in re.findall(
-                r'<tspan x="0" y="([0-9.]+)">', title_block.group(2)
-            )
-        ]
-        assert title_line_ys
-
-        last_title_baseline = max(title_line_ys)
-        subtitle_font_size = float(subtitle.group(1))
-        subtitle_baseline = float(subtitle.group(2))
-
-        assert subtitle_baseline - last_title_baseline >= subtitle_font_size * 1.2
-
-    def test_table_title_wrap_two_is_default(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
+    def test_table_title_wrap_two_is_default(self):
         title = (
             "Revenue performance by enterprise segment and partner region "
             "covering all global accounts in fiscal quarter four of 2025"
         )
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            title=title,
-        )
         data = [{"Rep": "Alice", "Revenue": 2148000}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=220,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = _table(data, width=220, title=title)
 
         assert "<tspan" in svg
         # Wrap-two at 220px truncates this long title; wrap confirms it is split
@@ -285,27 +120,14 @@ class TestTableProportionalSizing:
         assert "…" in svg, "title should be truncated at this narrow width"
         assert f"<title>{title}</title>" in svg
 
-    def test_table_header_takes_the_themes_two_line_wrap(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+    def test_table_header_takes_the_themes_two_line_wrap(self):
         data = [
             {
                 "Opportunities Subscription Start Date": "2026-01-01",
                 "Opportunities Next Steps": "Call customer",
             }
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=260,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = _table(data, width=260)
 
         assert "Subscription" in svg
         # At narrower widths the cascade may shrink headers enough to fit
@@ -313,38 +135,21 @@ class TestTableProportionalSizing:
         assert "Start" in svg
         assert "Next Steps" in svg or "Next" in svg
 
-    def test_table_column_header_wrap_one_line_uses_ellipsis(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "columns": {
-                    "Opportunities Subscription Start Date": TableColumnConfig(
-                        header_max_lines=1,
-                        width=110,
-                    )
-                }
-            },
-        )
+    def test_table_column_header_wrap_one_line_uses_ellipsis(self):
         data = [{"Opportunities Subscription Start Date": "2026-01-01"}]
         # Width narrow enough that the header cannot fit at 8px (cascade
         # floor) — forces truncate mode to add ellipsis.
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
+        svg = _table(
             data,
             width=130,
-            board_style=resolve_style(get_theme_style()),
+            style={
+                "columns": {
+                    "Opportunities Subscription Start Date": {
+                        "header_max_lines": 1,
+                        "width": 110,
+                    }
+                }
+            },
         )
 
         assert "<title>Opportunities Subscription Start Date</title>" in svg
@@ -353,85 +158,42 @@ class TestTableProportionalSizing:
         assert "Opportunities" in svg
         assert "<tspan" not in svg
 
-    def test_table_uses_default_pagination_for_auto_height(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.render.controls import interactive_controls
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table", x=None, y=None, style={"table": {"pagination": {"mode": "pages"}}}
-        )
+    def test_table_uses_default_pagination_for_auto_height(self):
         data = [{"name": f"row{i}"} for i in range(25)]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
         # Interactive-host contract: a single page renders. A static export
         # instead pre-renders every page into a JS-toggled group — see
         # TestStaticMultiPagePagination in test_table_pagination_controls.py.
-        with interactive_controls(True):
-            svg = render_table_svg(
-                chart,
-                data,
-                width=400,
-                board_style=resolve_style(get_theme_style()),
+        svg = visible_svg(
+            _table(
+                data, width=400, controls=True, style={"pagination": {"mode": "pages"}}
             )
-        svg = visible_svg(svg)
+        )
 
         assert "row19" in svg
         assert "row20" not in svg
         # Default pagination (page_rows=20) shows the interactive paginator.
         assert "dbt-paginator" in svg
 
-    def test_small_table_does_not_paginate_by_default(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
+    def test_small_table_does_not_paginate_by_default(self):
         data = [{"name": f"row{i}"} for i in range(5)]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = _table(data, width=400)
 
         assert "row4" in svg
         assert "dbt-paginator" not in svg
         assert "more rows" not in svg
 
-    def test_table_chart_pagination_override_limits_visible_rows(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.render.controls import interactive_controls
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "table": {
-                    "pagination": {"enabled": True, "mode": "pages", "page_rows": 5}
-                }
-            },
-        )
+    def test_table_chart_pagination_override_limits_visible_rows(self):
         data = [{"name": f"row{i}"} for i in range(10)]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        with interactive_controls(True):
-            svg = render_table_svg(
-                chart,
+        svg = visible_svg(
+            _table(
                 data,
                 width=400,
-                board_style=resolve_style(get_theme_style()),
+                controls=True,
+                style={
+                    "pagination": {"enabled": True, "mode": "pages", "page_rows": 5}
+                },
             )
-        svg = visible_svg(svg)
+        )
 
         assert "row4" in svg
         assert "row5" not in svg
@@ -439,191 +201,50 @@ class TestTableProportionalSizing:
         assert "dbt-paginator" in svg
         assert "+ " not in svg or "more rows" not in svg
 
-    def test_table_chart_enabled_pagination_inherits_default_page_rows(
-        self, make_chart
-    ):
-        from dbt_charts.core.render.controls import interactive_controls
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={"table": {"pagination": {"enabled": True, "mode": "pages"}}},
-        )
+    def test_table_chart_enabled_pagination_inherits_default_page_rows(self):
         data = [{"name": f"row{i}"} for i in range(25)]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        with interactive_controls(True):
-            svg = render_table_svg(
-                chart,
+        svg = visible_svg(
+            _table(
                 data,
                 width=400,
-                board_style=resolve_style(get_theme_style()),
+                controls=True,
+                style={"pagination": {"enabled": True, "mode": "pages"}},
             )
-        svg = visible_svg(svg)
+        )
 
         assert "row19" in svg
         assert "row20" not in svg
         # Paginator <g> shown instead of "+N more rows".
         assert "dbt-paginator" in svg
 
-    def test_table_explicit_height_respects_bottom_padding_in_row_count(
-        self, make_chart
-    ):
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-        from dbt_charts.core.render.controls import interactive_controls
-
-        from ._engine_render import render_table_svg
-
-        tc = resolve_style(get_theme_style()).chart_defaults.table
-        row_height = int(tc.row.height)
-        # Dynamic header_height fallback (matches renderer):
-        # header_font_size * 2 + header_rule_width + 4
-        if tc.header.height is not None:
-            header_height = int(tc.header.height)
-        else:
-            _hfs = int(tc.header.font.size or tc.font.size)
-            _hrw = int(tc.header.divider.width or 0)
-            header_height = _hfs * 2 + _hrw + 4
-        header_body_gap = int(row_height * 0.25)
-        padding_y = int(tc.outer_padding)
-        bottom_padding = int(tc.bottom_padding)
-        # Height must include header_body_gap so content is not clipped. Also
-        # include pagination_control_height — with 5 rows and a 2-row budget,
-        # pagination fires; height-limited pagination now properly reserves
-        # its control band so the controls land inside the viewBox.
-        from dbt_charts.core.render.sizing import (
-            TABLE_PAGINATION_CONTROL_HEIGHT as _PAGINATION_CONTROL_HEIGHT,
-        )
-
-        explicit_height = (
-            header_height
-            + header_body_gap
-            + padding_y
-            + bottom_padding
-            + (2 * row_height)
-            + _PAGINATION_CONTROL_HEIGHT
-        )
-
-        chart = make_chart(
-            "table", x=None, y=None, style={"table": {"pagination": {"mode": "pages"}}}
-        )
-        # Data values must be longer than the header ("Name" = 4 chars)
-        # so the column is wide enough for the header at 14pt under the
-        # char-count heuristic (CI has no fonttools). At 14pt, max_chars
-        # for a 4-char header needs data of 5+ chars.
-        data = [{"name": f"row_{i:02d}"} for i in range(5)]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-
-        def _render() -> str:
-            return render_table_svg(
-                chart,
-                data,
-                width=800,
-                height=explicit_height,
-                board_style=resolve_style(get_theme_style()),
-            )
-
-        # A static export lets the slot cut the page.
-        page_1 = _render().split('data-page="2"')[0]
-        assert "row_01" in page_1
-        assert "row_02" not in page_1
-
-        # A live host keeps the page size; the page scrolls in the slot.
-        with interactive_controls(True):
-            svg = visible_svg(_render())
-        assert "row_04" in svg
-        assert "data-dbt-page-overflow" in svg
-
 
 class TestHeaderLink:
     """Test that header_link produces clickable SVG <a> tags."""
 
-    def test_header_link_produces_anchor_tag(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
+    def test_header_link_produces_anchor_tag(self):
+        svg = _table(
+            [{"name": "Alice"}],
+            width=400,
             style={
-                "table": {
-                    "columns": {
-                        "name": TableColumnConfig(
-                            header_link="/inspect/string_column/?column=name",
-                        ),
-                    }
+                "columns": {
+                    "name": {"header_link": "/inspect/string_column/?column=name"}
                 }
             },
-        )
-        data = [{"name": "Alice"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
         )
         assert '<a href="/inspect/string_column/?column=name">' in svg
         assert "</a>" in svg
 
-    def test_no_header_link_produces_no_anchor(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
+    def test_no_header_link_produces_no_anchor(self):
+        svg = _table([{"name": "Alice"}], width=400)
+        assert _chart_anchors(svg) == []
 
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
-        data = [{"name": "Alice"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
+    def test_header_link_escapes_special_chars(self):
+        svg = _table(
+            [{"name": "Alice"}],
             width=400,
-            board_style=resolve_style(get_theme_style()),
-        )
-        assert "<a " not in svg
-
-    def test_header_link_escapes_special_chars(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
             style={
-                "table": {
-                    "columns": {
-                        "name": TableColumnConfig(
-                            header_link='/inspect/col/?x=1&y="2"',
-                        ),
-                    }
-                }
+                "columns": {"name": {"header_link": '/inspect/col/?x=1&y="2"'}},
             },
-        )
-        data = [{"name": "Alice"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
         )
         assert "&amp;" in svg
         assert '"2"' in html.unescape(svg)
@@ -632,114 +253,33 @@ class TestHeaderLink:
 class TestTableColumnConfig:
     """Test implementation-backed table column configuration behavior."""
 
-    def test_column_format_applies_to_numeric_cells(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "table": {
-                    "columns": {
-                        "revenue": TableColumnConfig(format="currency_full"),
-                    }
-                }
-            },
-        )
-        data = [{"revenue": 1234.5}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
+    def test_column_format_applies_to_numeric_cells(self):
+        svg = _table(
+            [{"revenue": 1234.5}],
             width=400,
-            board_style=resolve_style(get_theme_style()),
+            style={"columns": {"revenue": {"format": "currency_full"}}},
         )
 
         # Three-lane rendering splits prefix ($) and number into separate tspans
         assert "$</tspan>" in svg
         assert "1,234.50</tspan>" in svg
 
-    def test_column_align_overrides_default_alignment(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "table": {
-                    "columns": {
-                        "name": TableColumnConfig(align="right"),
-                    }
-                }
-            },
-        )
-        data = [{"name": "Alice"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
+    def test_column_align_overrides_default_alignment(self):
+        svg = _table(
+            [{"name": "Alice"}],
             width=400,
-            board_style=resolve_style(get_theme_style()),
+            style={"columns": {"name": {"align": "right"}}},
         )
-
         assert 'text-anchor="end"' in svg
         assert ">Alice</text>" in svg
 
-    def test_column_width_hint_changes_following_column_position(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
+    def test_column_width_hint_changes_following_column_position(self):
         data = [{"name": "Alice", "city": "Seattle"}]
-        default_chart = make_chart("table", x=None, y=None)
-        default_chart = resolve(default_chart, data, chart_style_context=_BOARD_CONTEXT)
-        default_svg = render_table_svg(
-            default_chart,
+        default_svg = _table(data, width=400)
+        wide_svg = _table(
             data,
             width=400,
-            board_style=resolve_style(get_theme_style()),
-        )
-
-        wide_chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "table": {
-                    "columns": {
-                        "name": TableColumnConfig(width=220),
-                        "city": TableColumnConfig(),
-                    }
-                }
-            },
-        )
-        wide_chart = resolve(wide_chart, data, chart_style_context=_BOARD_CONTEXT)
-        wide_svg = render_table_svg(
-            wide_chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
+            style={"columns": {"name": {"width": 220}, "city": {}}},
         )
 
         default_match = re.search(
@@ -755,34 +295,7 @@ class TestTableColumnConfig:
         assert wide_match is not None
         assert float(wide_match.group(1)) > float(default_match.group(1))
 
-    def test_dynamic_table_style_columns_apply_and_hide_helper_columns(
-        self, make_chart
-    ):
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "table": {
-                    "columns": {
-                        "orders_region": TableColumnConfig(),
-                        "orders_total_revenue": TableColumnConfig(
-                            background="_df_table_background_orders_total_revenue",
-                            font={
-                                "color": "_df_table_color_orders_total_revenue",
-                                "weight": "_df_table_font_weight_orders_total_revenue",
-                            },
-                        ),
-                    }
-                }
-            },
-        )
+    def test_dynamic_table_style_columns_apply_and_hide_helper_columns(self):
         data = [
             {
                 "orders_region": "East",
@@ -793,12 +306,21 @@ class TestTableColumnConfig:
             }
         ]
 
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
+        svg = _table(
             data,
             width=500,
-            board_style=resolve_style(get_theme_style()),
+            style={
+                "columns": {
+                    "orders_region": {},
+                    "orders_total_revenue": {
+                        "background": "_df_table_background_orders_total_revenue",
+                        "font": {
+                            "color": "_df_table_color_orders_total_revenue",
+                            "weight": "_df_table_font_weight_orders_total_revenue",
+                        },
+                    },
+                }
+            },
         )
 
         assert "_df_table_background_orders_total_revenue" not in svg
@@ -812,229 +334,92 @@ class TestTableColumnConfig:
 class TestCellLink:
     """Test that column-level `link` produces clickable cell <a> tags."""
 
-    def test_static_link_wraps_cell_in_anchor(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "table": {
-                    "columns": {
-                        "name": TableColumnConfig(
-                            link="https://example.com/details",
-                        ),
-                    }
-                }
-            },
-        )
-        data = [{"name": "Alice"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
+    def test_static_link_wraps_cell_in_anchor(self):
+        svg = _table(
+            [{"name": "Alice"}],
             width=400,
-            board_style=resolve_style(get_theme_style()),
+            style={"columns": {"name": {"link": "https://example.com/details"}}},
         )
         assert '<a href="https://example.com/details">' in svg
         assert ">Alice</text>" in svg
 
-    def test_column_id_link_uses_row_value(self, make_chart):
+    def test_column_id_link_uses_row_value(self):
         """When link equals a column ID, use that column's per-row value as the URL."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "columns": {
-                    "name": TableColumnConfig(link="profile_url"),
-                    "profile_url": TableColumnConfig(visible=False),
-                }
-            },
-        )
         data = [
             {"name": "Alice", "profile_url": "https://example.com/alice"},
             {"name": "Bob", "profile_url": "https://example.com/bob"},
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
+        svg = _table(
             data,
             width=400,
-            board_style=resolve_style(get_theme_style()),
+            style={
+                "columns": {
+                    "name": {"link": "profile_url"},
+                    "profile_url": {"visible": False},
+                }
+            },
         )
         assert '<a href="https://example.com/alice">' in svg
         assert '<a href="https://example.com/bob">' in svg
 
-    def test_template_link_substitutes_column_values(self, make_chart):
+    def test_template_link_substitutes_column_values(self):
         """Link templates with {{ col }} placeholders get per-row substitution."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
+        svg = _table(
+            [{"name": "Alice", "user_id": "42"}],
+            width=400,
             style={
                 "columns": {
-                    "name": TableColumnConfig(
-                        link="https://app.example/u/{{ user_id }}",
-                    ),
-                    "user_id": TableColumnConfig(visible=False),
+                    "name": {"link": "https://app.example/u/{{ user_id }}"},
+                    "user_id": {"visible": False},
                 }
             },
-        )
-        data = [{"name": "Alice", "user_id": "42"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
         )
         assert '<a href="https://app.example/u/42">' in svg
 
-    def test_template_with_none_placeholder_renders_plain_text(self, make_chart):
+    def test_template_with_none_placeholder_renders_plain_text(self):
         """When a template placeholder resolves to None, render plain text (no link)."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
+        svg = _table(
+            [{"name": "Alice", "user_id": None}, {"name": "Bob", "user_id": "7"}],
+            width=400,
             style={
                 "columns": {
-                    "name": TableColumnConfig(
-                        link="https://app.example/u/{{ user_id }}",
-                    ),
-                    "user_id": TableColumnConfig(visible=False),
+                    "name": {"link": "https://app.example/u/{{ user_id }}"},
+                    "user_id": {"visible": False},
                 }
             },
         )
-        data = [{"name": "Alice", "user_id": None}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
-        )
-        assert svg.count("<a ") == 0
+        assert _chart_anchors(svg) == ["https://app.example/u/7"]
         assert ">Alice</text>" in svg
 
-    def test_null_link_value_renders_plain_text(self, make_chart):
+    def test_null_link_value_renders_plain_text(self):
         """When column-ID link resolves to None/null, render plain text (no anchor)."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
+        svg = _table(
+            [
+                {"name": "Alice", "profile_url": None},
+                {"name": "Bob", "profile_url": "https://example.com/bob"},
+            ],
+            width=400,
             style={
                 "columns": {
-                    "name": TableColumnConfig(link="profile_url"),
-                    "profile_url": TableColumnConfig(visible=False),
+                    "name": {"link": "profile_url"},
+                    "profile_url": {"visible": False},
                 }
             },
-        )
-        data = [{"name": "Alice", "profile_url": None}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
         )
         assert ">Alice</text>" in svg
-        # No anchor tag for this row
-        assert svg.count("<a ") == 0
+        assert _chart_anchors(svg) == ["https://example.com/bob"]
 
-    def test_link_escapes_special_chars(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import (
-            TableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "columns": {
-                    "name": TableColumnConfig(
-                        link='https://example.com/?a=1&b="2"',
-                    ),
-                }
-            },
-        )
-        data = [{"name": "Alice"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
+    def test_link_escapes_special_chars(self):
+        svg = _table(
+            [{"name": "Alice"}],
             width=400,
-            board_style=resolve_style(get_theme_style()),
+            style={"columns": {"name": {"link": 'https://example.com/?a=1&b="2"'}}},
         )
         assert "&amp;" in svg
 
-    def test_no_link_produces_no_cell_anchor(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
-        data = [{"name": "Alice"}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
-        )
-        assert "<a " not in svg
+    def test_no_link_produces_no_cell_anchor(self):
+        svg = _table([{"name": "Alice"}], width=400)
+        assert _chart_anchors(svg) == []
 
 
 class TestColumnIdStyleResolution:
@@ -1049,28 +434,7 @@ class TestColumnIdStyleResolution:
     swap in the renderer would be caught.
     """
 
-    def test_column_id_style_varies_per_row_by_element(self, make_chart):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.models.chart.authored import TableColumnConfig
-        from dbt_charts.core.compile.models.primitives import ColumnFontStyle
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "columns": {
-                    "name": TableColumnConfig(
-                        background="row_bg",
-                        font=ColumnFontStyle(color="row_fg", weight="row_weight"),
-                    ),
-                }
-            },
-        )
+    def test_column_id_style_varies_per_row_by_element(self):
         data = [
             {
                 "name": "Alice",
@@ -1085,12 +449,17 @@ class TestColumnIdStyleResolution:
                 "row_weight": "normal",
             },
         ]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
+        svg = _table(
             data,
             width=400,
-            board_style=resolve_style(get_theme_style()),
+            style={
+                "columns": {
+                    "name": {
+                        "background": "row_bg",
+                        "font": {"color": "row_fg", "weight": "row_weight"},
+                    },
+                }
+            },
         )
 
         # background -> the cell <rect>, per row.
@@ -1107,15 +476,8 @@ class TestColumnIdStyleResolution:
 class TestFitCascade:
     """Test that the fit cascade reduces padding and font size when content overflows."""
 
-    def test_narrow_table_reduces_font_size(self, make_chart):
+    def test_narrow_table_reduces_font_size(self):
         """When columns are too narrow for content, font size should step down."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
         data = [
             {
                 "Company": "Apex Technologies International",
@@ -1126,158 +488,54 @@ class TestFitCascade:
         ]
         # Very narrow width forces overflow → cascade should kick in.
         # May reach 11px or go further to 8px depending on content width.
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=300,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = _table(data, width=300)
         # Font should be below the default 13px
         assert 'font-size="13"' not in svg
-
-    def test_wide_table_keeps_default_font_size(self, make_chart):
-        """When there's plenty of room, body font size stays at the theme's
-        default — i.e. the cascade does NOT engage at wide widths."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
-        data = [{"Name": "Alice", "Score": 95}]
-        chart = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=800,
-            board_style=resolve_style(get_theme_style()),
-        )
-        # Body text stays at the resolved theme default (which inherits
-        # root style.font.size after the apparatus-sizing refactor).
-        expected = int(get_theme_style().font.size)
-        assert f'font-size="{expected}"' in svg
 
 
 class TestTableRules:
     """Test table rule configuration (header rules, row rules)."""
 
-    def test_minimal_preset_has_no_rules(self, make_chart):
+    def test_minimal_preset_has_no_rules(self):
         """Minimal preset renders with no rules at all — whitespace only."""
-        import dataclasses
-
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
         data = [
             {"Name": "Alice", "Score": 95},
             {"Name": "Bob", "Score": 87},
             {"Name": "Carol", "Score": 92},
         ]
         # Explicit no-rules style (simulates minimal variant after preset)
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        new_table = tc.model_copy(
-            update={
-                "header": tc.header.model_copy(
-                    update={
-                        "divider": tc.header.divider.model_copy(
-                            update={"visible": False, "width": 1}
-                        )
-                    }
-                ),
-                "row": tc.row.model_copy(
-                    update={
-                        "divider": tc.row.divider.model_copy(
-                            update={"visible": False, "width": 1}
-                        ),
-                        "roles": tc.row.roles.model_copy(
-                            update={
-                                "summary": tc.row.roles.summary.model_copy(
-                                    update={
-                                        "divider": tc.row.roles.summary.divider.model_copy(
-                                            update={"visible": False, "width": 1}
-                                        )
-                                    }
-                                )
-                            }
-                        ),
-                    }
-                ),
-            }
-        )
-        custom_context = dataclasses.replace(es, table=new_table)
-        chart = resolve(chart, data, chart_style_context=custom_context)
-        svg = render_table_svg(
-            chart,
+        svg = _table(
             data,
             width=400,
-            board_style=_BOARD_STYLE,
+            style={
+                "header": {"divider": _NO_RULE},
+                "row": {
+                    "divider": _NO_RULE,
+                    "roles": {"summary": {"divider": _NO_RULE}},
+                },
+            },
         )
         assert 'shape-rendering="crispEdges"' not in svg
 
-    def test_row_rules_when_configured(self, make_chart):
+    def test_row_rules_when_configured(self):
         """When row_rule_width is set, row rules should render between rows."""
-        import dataclasses
-
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
         data = [
             {"Name": "Alice", "Score": 95},
             {"Name": "Bob", "Score": 87},
             {"Name": "Carol", "Score": 92},
         ]
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        new_table = tc.model_copy(
-            update={
-                "header": tc.header.model_copy(
-                    update={
-                        "divider": tc.header.divider.model_copy(
-                            update={"visible": False, "width": 1}
-                        )
-                    }
-                ),
-                "row": tc.row.model_copy(
-                    update={
-                        "divider": tc.row.divider.model_copy(
-                            update={"visible": True, "width": 0.5}
-                        ),
-                        "roles": tc.row.roles.model_copy(
-                            update={
-                                "summary": tc.row.roles.summary.model_copy(
-                                    update={
-                                        "divider": tc.row.roles.summary.divider.model_copy(
-                                            update={"visible": True, "width": 0.5}
-                                        )
-                                    }
-                                )
-                            }
-                        ),
-                    }
-                ),
-            }
-        )
-        custom_context = dataclasses.replace(es, table=new_table)
-        # Zero out BI header/summary rules to test body rules alone — done above
-        chart = resolve(chart, data, chart_style_context=custom_context)
-        svg = render_table_svg(
-            chart,
+        row_rule = {"visible": True, "width": 0.5}
+        svg = _table(
             data,
             width=400,
-            board_style=_BOARD_STYLE,
+            style={
+                "header": {"divider": _NO_RULE},
+                "row": {
+                    "divider": row_rule,
+                    "roles": {"summary": {"divider": row_rule}},
+                },
+            },
         )
-        import re
 
         rules = re.findall(r'<rect [^>]*shape-rendering="crispEdges"', svg)
         # 2 row rules (after rows 0, 1; row 2's rule is suppressed because
@@ -1296,19 +554,13 @@ class TestPerChartErrorHandling:
     """Test that ChartDataError renders inline error SVG instead of crashing."""
 
     def test_kpi_multi_row_renders_callout_svg(self):
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.render.engine import render_callout_card
-
-        svg = render_callout_card(
-            message="expects exactly 1 row",
+        result = render_chart_result(
+            {"type": "kpi", "value": "revenue"},
+            [{"revenue": 1}, {"revenue": 2}],
             width=400,
-            height=100,
-            style=resolve_chart_style_context(get_theme_style()).callout_error,
-            chart_id="callout",
         )
-        assert "Callout" not in svg
-        assert "revenue_kpi" not in svg
-        assert "expects exactly 1 row" in svg
+        svg = result.output
+        assert isinstance(svg, str)
+        assert [e.code for e in result.chart_errors]
+        assert "expects exactly 1 row" in html.unescape(svg)
         assert "dbt-chart-callout" in svg

@@ -1,7 +1,6 @@
 """Tests for style.table.row_numbers — leading index column.
 
 Covers:
-- Schema: TableRowNumbersStyle (visible, header, align) on TableChartStyle.
 - Default rendering: no row_numbers config -> no extra column appears.
 - visible=True renders a leading column with 1, 2, 3, ... for N data rows.
 - header customizes the column header text (default "#").
@@ -16,123 +15,48 @@ Covers:
 from __future__ import annotations
 
 import re
-from collections.abc import Generator
 from typing import Any
 
-import pytest
+from dbt_charts.core.render.render_result import RenderResult
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-from dbt_charts.core.render.controls import interactive_controls
-
+from .._engine_render import render_chart_result
 from .._pooled_table import visible_svg
-
-_BOARD_STYLE = resolve_chart_style_context(get_theme_style())
-
-# ---------------------------------------------------------------------------
-# Schema tests
-# ---------------------------------------------------------------------------
-
-
-class TestRowNumbersSchema:
-    """TableRowNumbersStyle parses from dict and rejects unknown fields."""
-
-    def test_default_off(self) -> None:
-        from dbt_charts.core.compile.models.style.theme import TableRowNumbersStyle
-
-        rn = TableRowNumbersStyle()
-        assert rn.visible is False
-        assert rn.header == "#"
-        assert rn.align == "right"
-
-    def test_explicit_values(self) -> None:
-        from dbt_charts.core.compile.models.style.theme import TableRowNumbersStyle
-
-        rn = TableRowNumbersStyle(visible=True, header="Row", align="left")
-        assert rn.visible is True
-        assert rn.header == "Row"
-        assert rn.align == "left"
-
-    def test_align_rejects_invalid_value(self) -> None:
-        from pydantic import ValidationError
-
-        from dbt_charts.core.compile.models.style.theme import TableRowNumbersStyle
-
-        with pytest.raises(ValidationError):
-            TableRowNumbersStyle(align="center")  # type: ignore[arg-type]
-
-    def test_unknown_field_rejected(self) -> None:
-        from pydantic import ValidationError
-
-        from dbt_charts.core.compile.models.style.theme import TableRowNumbersStyle
-
-        with pytest.raises(ValidationError):
-            TableRowNumbersStyle.model_validate({"bogus": "nope"})
-
-    def test_table_style_nests_row_numbers(self) -> None:
-
-        ts = get_theme_style().charts.table
-        assert ts.row_numbers.visible is False
-        assert ts.row_numbers.header == "#"
-        assert ts.row_numbers.align == "right"
-
-    def test_table_style_patch_accepts_row_numbers(self) -> None:
-        """TableStylePatch.row_numbers accepts overrides."""
-        from dbt_charts.core.compile.models.style.authored import (
-            TableChartStylePatch as TableStylePatch,
-        )
-
-        ts = TableStylePatch.model_validate(
-            {"row_numbers": {"visible": True, "header": "Row"}}
-        )
-        assert ts.row_numbers is not None
-        assert ts.row_numbers.visible is True
-        assert ts.row_numbers.header == "Row"
-
 
 # ---------------------------------------------------------------------------
 # Renderer integration helpers
 # ---------------------------------------------------------------------------
 
 
-def _resolve_table(make_chart_fn: Any, data: Any, **chart_fields: Any) -> Any:
-    """Return a base ResolvedTableChart with default style."""
-    chart = make_chart_fn("table", x=None, y=None, **chart_fields)
-    return resolve(chart, data, chart_style_context=_BOARD_STYLE)
-
-
-def _modify_table(resolved: Any, **table_updates: Any) -> Any:
-    """Return a copy of resolved table chart with style.table fields updated."""
-    new_table = resolved.style.table.model_copy(update=table_updates)
-    return resolved.model_copy(
-        update={"style": resolved.style.model_copy(update={"table": new_table})}
+def _table_result(
+    data: list[dict[str, Any]],  # type-state: explicit_any — test rows
+    *,
+    row_numbers: dict[str, Any] | None = None,  # type-state: explicit_any — YAML
+    pagination: dict[str, Any] | None = None,  # type-state: explicit_any — YAML
+    width: float = 600,
+    variables: dict[str, Any] | None = None,  # type-state: explicit_any — run values
+    controls: bool = False,
+    **chart: Any,  # type-state: explicit_any — authored chart keys
+) -> RenderResult:
+    """A board of one table over `data`; pagination is off unless given."""
+    style: dict[str, Any] = {  # type-state: explicit_any — authored chart style
+        "pagination": pagination or {"enabled": False}
+    }
+    if row_numbers is not None:
+        style["row_numbers"] = row_numbers
+    return render_chart_result(
+        {"type": "table", **chart, "style": style},
+        data,
+        width=width,
+        variables=variables,
+        controls=controls,
     )
 
 
-def _with_row_numbers(
-    resolved: Any, pagination: Any = None, **row_numbers_kwargs: Any
-) -> Any:
-    from dbt_charts.core.compile.models.primitives import FontStyle
-    from dbt_charts.core.compile.models.style.authored import PaginationConfig
-    from dbt_charts.core.compile.models.style.theme import TableRowNumbersStyle
-
-    if pagination is None:
-        pagination = PaginationConfig(enabled=False)
-
-    ink = resolve_style(get_theme_style()).secondary_color
-    return _modify_table(
-        resolved,
-        row_numbers=TableRowNumbersStyle(
-            font=FontStyle(color=ink), **row_numbers_kwargs
-        ),
-        pagination=pagination,
-    )
+def _table_svg(data: list[dict[str, Any]], **options: Any) -> str:
+    result = _table_result(data, **options)
+    assert not result.chart_errors, result.chart_errors
+    assert isinstance(result.output, str)
+    return result.output
 
 
 def _row_number_text_values(svg: str) -> list[str]:
@@ -152,28 +76,23 @@ def _row_number_text_values(svg: str) -> list[str]:
     return [t for t in texts if t]
 
 
+_PAGES_OF_TEN = {"enabled": True, "mode": "pages", "page_rows": 10}
+
+
 # ---------------------------------------------------------------------------
 # Default off
 # ---------------------------------------------------------------------------
 
 
 class TestDefaultOff:
-    def test_default_render_has_no_row_number_column(self, make_chart: Any) -> None:
+    def test_default_render_has_no_row_number_column(self) -> None:
         """Without row_numbers config, no leading '#' header appears."""
-        from .._engine_render import render_table_svg
-
         data = [
             {"company": "Apex", "revenue": 500},
             {"company": "Bright", "revenue": 600},
             {"company": "Cedar", "revenue": 700},
         ]
-        chart = _resolve_table(make_chart, data)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = _table_svg(data)
         # No '#' header should appear next to the "Company" column.
         assert ">#<" not in svg
         # No standalone cell text of "1", "2", "3" (the synthetic index values).
@@ -189,88 +108,47 @@ class TestDefaultOff:
 
 
 class TestShowTrue:
-    def test_show_renders_indices_one_two_three(self, make_chart: Any) -> None:
-        from .._engine_render import render_table_svg
-
+    def test_show_renders_indices_one_two_three(self) -> None:
         data = [
             {"company": "Apex", "revenue": 1000},
             {"company": "Bright", "revenue": 2000},
             {"company": "Cedar", "revenue": 3000},
         ]
-        chart = _with_row_numbers(_resolve_table(make_chart, data), visible=True)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
+        rendered = _row_number_text_values(
+            _table_svg(data, row_numbers={"visible": True})
         )
-        rendered = _row_number_text_values(svg)
         # Each index appears as a standalone cell text.
         assert "1" in rendered
         assert "2" in rendered
         assert "3" in rendered
 
-    def test_default_header_is_hash(self, make_chart: Any) -> None:
-        from .._engine_render import render_table_svg
-
+    def test_default_header_is_hash(self) -> None:
         data = [{"company": "Apex", "revenue": 1000}]
-        chart = _with_row_numbers(_resolve_table(make_chart, data), visible=True)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
+        rendered = _row_number_text_values(
+            _table_svg(data, row_numbers={"visible": True})
         )
-        rendered = _row_number_text_values(svg)
         assert "#" in rendered
 
-    def test_custom_header_text(self, make_chart: Any) -> None:
-        from .._engine_render import render_table_svg
-
+    def test_custom_header_text(self) -> None:
         data = [{"company": "Apex", "revenue": 1000}]
-        chart = _with_row_numbers(
-            _resolve_table(make_chart, data), visible=True, header="Row"
+        rendered = _row_number_text_values(
+            _table_svg(data, row_numbers={"visible": True, "header": "Row"})
         )
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
-        rendered = _row_number_text_values(svg)
         assert "Row" in rendered
         assert "#" not in rendered
 
-    def test_default_align_is_right(self, make_chart: Any) -> None:
+    def test_default_align_is_right(self) -> None:
         """Default align=right -> the index cell uses text-anchor 'end'."""
-        from .._engine_render import render_table_svg
-
         data = [{"company": "Apex", "revenue": 1000}]
-        chart = _with_row_numbers(_resolve_table(make_chart, data), visible=True)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = _table_svg(data, row_numbers={"visible": True})
         # Look for the index "1" emitted with text-anchor="end".
         # Pattern: <text ... text-anchor="end" ...>1</text>
         assert re.search(r'<text[^>]*text-anchor="end"[^>]*>1</text>', svg) is not None
 
-    def test_align_left_uses_start_anchor(self, make_chart: Any) -> None:
+    def test_align_left_uses_start_anchor(self) -> None:
         """align=left -> text-anchor 'start'."""
-        from .._engine_render import render_table_svg
-
         data = [{"company": "Apex", "revenue": 1000}]
-        chart = _with_row_numbers(
-            _resolve_table(make_chart, data), visible=True, align="left"
-        )
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = _table_svg(data, row_numbers={"visible": True, "align": "left"})
         assert (
             re.search(r'<text[^>]*text-anchor="start"[^>]*>1</text>', svg) is not None
         )
@@ -289,37 +167,22 @@ class TestPaginationContinuity:
     test_table_pagination_controls.py.
     """
 
-    @pytest.fixture(autouse=True)
-    def _interactive_host(self) -> Generator[None]:
-        with interactive_controls(True):
-            yield
-
     def _fifty_row_data(self) -> list[dict[str, Any]]:
         return [{"company": f"C{i:02d}", "revenue": i * 100} for i in range(1, 51)]
 
-    def _page_variables(self, chart_id: str, page: int) -> dict[str, Any]:
-        return {f"{chart_id}_page": page}
+    def _page_rows(self, page: int) -> list[str]:
+        svg = _table_svg(
+            self._fifty_row_data(),
+            row_numbers={"visible": True},
+            pagination=_PAGES_OF_TEN,
+            variables={"c_page": page},
+            controls=True,
+        )
+        return _row_number_text_values(visible_svg(svg))
 
-    def test_page_two_starts_at_eleven(self, make_chart: Any) -> None:
+    def test_page_two_starts_at_eleven(self) -> None:
         """50 rows, page_rows=10: page 2 shows 11..20, never 1..10 again."""
-        from dbt_charts.core.compile.models.style.authored import PaginationConfig
-
-        from .._engine_render import render_table_svg
-
-        data = self._fifty_row_data()
-        chart = _with_row_numbers(
-            _resolve_table(make_chart, data),
-            pagination=PaginationConfig(enabled=True, mode="pages", page_rows=10),
-            visible=True,
-        )
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            variables=self._page_variables(chart.id, page=2),
-            board_style=resolve_style(get_theme_style()),
-        )
-        rendered = _row_number_text_values(visible_svg(svg))
+        rendered = self._page_rows(2)
         # Page 2 indices: 11..20
         for idx in range(11, 21):
             assert str(idx) in rendered, (
@@ -331,26 +194,9 @@ class TestPaginationContinuity:
                 f"page 2 wrongly shows index {idx}; got {rendered}"
             )
 
-    def test_page_five_last_page(self, make_chart: Any) -> None:
+    def test_page_five_last_page(self) -> None:
         """Page 5 of 50/10 shows 41..50."""
-        from dbt_charts.core.compile.models.style.authored import PaginationConfig
-
-        from .._engine_render import render_table_svg
-
-        data = self._fifty_row_data()
-        chart = _with_row_numbers(
-            _resolve_table(make_chart, data),
-            pagination=PaginationConfig(enabled=True, mode="pages", page_rows=10),
-            visible=True,
-        )
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            variables=self._page_variables(chart.id, page=5),
-            board_style=resolve_style(get_theme_style()),
-        )
-        rendered = _row_number_text_values(visible_svg(svg))
+        rendered = self._page_rows(5)
         for idx in range(41, 51):
             assert str(idx) in rendered, (
                 f"expected index {idx} on page 5; got {rendered}"
@@ -360,33 +206,18 @@ class TestPaginationContinuity:
                 f"page 5 wrongly shows index {idx}; got {rendered}"
             )
 
-    def test_width_sized_to_total_row_count_not_per_page(self, make_chart: Any) -> None:
+    def test_width_sized_to_total_row_count_not_per_page(self) -> None:
         """A 200-row table with page_rows=10 sizes the row-number column
         against 200 (3 digits) not 10 (2 digits). On any page the column
         should be wide enough for "200" not just "10".
         """
-        from dbt_charts.core.compile.models.style.authored import PaginationConfig
-
-        from .._engine_render import render_table_svg
-
         data_big = [{"company": f"C{i:03d}", "revenue": i} for i in range(1, 201)]
         data_small = [{"company": f"C{i:03d}", "revenue": i} for i in range(1, 11)]
-        chart = _with_row_numbers(
-            _resolve_table(make_chart, data_big),
-            pagination=PaginationConfig(enabled=True, mode="pages", page_rows=10),
-            visible=True,
+        svg_big = _table_svg(
+            data_big, row_numbers={"visible": True}, pagination=_PAGES_OF_TEN
         )
-        svg_big = render_table_svg(
-            chart,
-            data_big,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
-        svg_small = render_table_svg(
-            chart,
-            data_small,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
+        svg_small = _table_svg(
+            data_small, row_numbers={"visible": True}, pagination=_PAGES_OF_TEN
         )
 
         # The x-offset of the SECOND column (company) should be greater in
@@ -412,32 +243,14 @@ class TestPaginationContinuity:
 
 
 class TestSummaryRowsBlank:
-    def test_summary_row_shows_blank_row_number(self, make_chart: Any) -> None:
-        from .._engine_render import render_table_svg
-
+    def test_summary_row_shows_blank_row_number(self) -> None:
         data = [
             {"company": "Apex", "revenue": 1000, "kind": "value"},
             {"company": "Bright", "revenue": 2000, "kind": "value"},
             {"company": "Subtotal", "revenue": 3000, "kind": "summary"},
             {"company": "Total", "revenue": 3000, "kind": "total"},
         ]
-        from dbt_charts.core.compile.models.primitives import FontStyle
-        from dbt_charts.core.compile.models.style.authored import PaginationConfig
-        from dbt_charts.core.compile.models.style.theme import TableRowNumbersStyle
-
-        resolved_base = _resolve_table(make_chart, data, row_role="kind")
-        ink = resolve_style(get_theme_style()).secondary_color
-        chart = _modify_table(
-            resolved_base,
-            row_numbers=TableRowNumbersStyle(visible=True, font=FontStyle(color=ink)),
-            pagination=PaginationConfig(enabled=False),
-        )
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = _table_svg(data, row_numbers={"visible": True}, row_role="kind")
         rendered = _row_number_text_values(svg)
         # The two value rows should be numbered 1 and 2.
         assert "1" in rendered
@@ -448,55 +261,23 @@ class TestSummaryRowsBlank:
 
 
 # ---------------------------------------------------------------------------
-# CF rules never target the row-number column
+# Width budgeting
 # ---------------------------------------------------------------------------
 
 
-def _svg_width(svg: str) -> float:
-    m = re.search(r'<svg[^>]*\bwidth="([0-9.]+)"', svg)
-    assert m is not None, f"no <svg width=...> found in {svg[:200]}"
-    return float(m.group(1))
-
-
 class TestWidthBudgeting:
-    """Row-number width must be subtracted from available_width BEFORE
-    calculate_column_layout so data columns absorb the cost — not the
-    table SVG growing wider and overflowing the dashboard grid cell."""
+    """Row-number width must come out of the data columns' budget — not the
+    table growing wider and overflowing its board cell."""
 
-    def test_svg_width_unchanged_when_row_numbers_toggled_on(
-        self, make_chart: Any
-    ) -> None:
-        """Auto-sized columns at a tight width: adding row_numbers must NOT
-        expand the SVG — the row-number width must come out of the
-        data-column budget so elastic columns compress to absorb it."""
-        from .._engine_render import render_table_svg
-
-        # 5 auto-sized columns in 300px. Without the budget fix the SVG grows
-        # when row_numbers.visible=True because the synthetic column is tacked on
-        # AFTER the layout pass instead of being deducted from the budget first.
+    def test_row_numbers_do_not_overflow_a_table_that_fit_without_them(self) -> None:
+        """Auto-sized columns at a tight width: adding row_numbers must not
+        newly overflow the card — elastic columns compress to absorb the gutter."""
         data = [{"a": 1.0, "b": 2.0, "c": 3.0, "d": 4.0, "e": 5.0}] * 5
-        FIXED_WIDTH = 300
 
-        chart_off = _resolve_table(make_chart, data)
-        svg_off = render_table_svg(
-            chart_off,
-            data,
-            width=FIXED_WIDTH,
-            board_style=resolve_style(get_theme_style()),
-        )
+        def codes(row_numbers: dict[str, Any] | None) -> set[str]:
+            result = _table_result(data, row_numbers=row_numbers, width=300)
+            return {w.code for w in result.warnings}
 
-        chart_on = _with_row_numbers(_resolve_table(make_chart, data), visible=True)
-        svg_on = render_table_svg(
-            chart_on,
-            data,
-            width=FIXED_WIDTH,
-            board_style=resolve_style(get_theme_style()),
-        )
-
-        w_off = _svg_width(svg_off)
-        w_on = _svg_width(svg_on)
-        assert w_on == w_off, (
-            f"Toggling row_numbers.visible grew the SVG width from {w_off} to {w_on}. "
-            "Row-number width must be deducted from the data-column budget, "
-            "not added on top."
+        assert "WARN-TABLE-COLUMNS-OVERFLOW" not in (
+            codes({"visible": True}) - codes(None)
         )

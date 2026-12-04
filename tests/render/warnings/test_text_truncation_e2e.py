@@ -1,11 +1,8 @@
 """End-to-end wiring tests: text truncation warnings through the real render path.
 
-Each test calls render_dashboard so that truncation is detected during the
-real render_board_svg (not a synthetic re-render at a different width), and
+Each test calls render_dashboard so the engine measures truncation at the
+slot's real width (not a synthetic re-render at a different width), and
 asserts the expected warning code appears in result.warnings.
-
-HIGH-4: These tests can detect the loss of any recording site — deleting a
-record_text_truncation call from the source makes its surface's test fail.
 """
 
 from __future__ import annotations
@@ -13,11 +10,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.execute.env import ExecEnv
+from dbt_charts.core.sources.models import (
     DuckDBSourceConfig,
     ResolvedSourceConfig,
 )
-from dbt_charts.core.execute.env import ExecEnv
 
 from ..._scripted_env import ScriptedBackend, scripted_env
 
@@ -40,8 +37,8 @@ def test_kpi_label_truncated_fires_warning(tmp_path, local_project) -> None:
 
     The label must be tested at the REAL slot width (not the full board width),
     since the slot is narrower: internal padding removes ~32px from the render
-    width.  This pins that collect_text_truncations() is open during
-    render_board_svg — not during a synthetic re-render at the full board width.
+    width.  This pins that truncation is measured at the slot's width, not at
+    the full board width.
     """
     from dbt_charts.core.board import render_dashboard
     from dbt_charts.core.diagnostics import WARN_KPI_LABEL_TRUNCATED
@@ -165,10 +162,7 @@ rows:
 def test_kpi_inline_fallback_fires_warning(tmp_path, local_project) -> None:
     """style.variant: inline whose run overflows the card -> WARN_KPI_INLINE_VARIANT_FALLBACK_TO_STACKED.
 
-    HIGH-4 (review): the fallback from inline to stacked must be reported,
-    not silent. Mirrors the label-truncation test above — same real-render
-    path (not a synthetic re-render), so a deleted `record_text_truncation`
-    call at the fallback site fails this test.
+    The fallback from inline to stacked must be reported, not silent.
 
     `type: kpi` doesn't accept a chart-level `width:` (`ERR-EXTRA-FIELD`), so
     both boards size the card off the theme's default `preferred_width`
@@ -645,9 +639,8 @@ rows:
 def test_kpi_align_overflow_fires_warning(tmp_path, local_project) -> None:
     """align: right on a value too wide for the card -> WARN_KPI_ALIGN_OVERFLOW.
 
-    Real-render path, not a synthetic re-render, so deleting the
-    `record_text_truncation` call at the clamp site fails this test. The clean
-    board pins the other half: a value that fits must apply align silently.
+    The clean board pins the other half: a value that fits must apply align
+    silently.
     """
     from dbt_charts.core.board import render_dashboard
     from dbt_charts.core.diagnostics import WARN_KPI_ALIGN_OVERFLOW
@@ -731,8 +724,7 @@ rows:
 def test_support_table_cell_overflow_fires_warning(tmp_path, local_project) -> None:
     """Dense strip cells wider than their band -> WARN_SUPPORT_TABLE_CELL_OVERFLOW.
 
-    Real-render path, so dropping the detector from the registry or the record
-    call from the post-pass fails it; the sparse board pins the quiet half.
+    The sparse board pins the quiet half.
     """
     from dbt_charts.core.board import render_dashboard
     from dbt_charts.core.diagnostics import WARN_SUPPORT_TABLE_CELL_OVERFLOW

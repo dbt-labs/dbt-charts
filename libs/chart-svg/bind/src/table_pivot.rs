@@ -385,11 +385,11 @@ pub fn dim_value(cell: &Value, tag: Option<&CellTag>) -> Value {
     }
 }
 
-/// A list or object cell is unhashable: production's row-key lookup raises
+/// A list or object cell is unhashable: the engine's row-key lookup raises
 /// `TypeError`, so it is refused by name.
 pub fn py_key(column: &str, cell: &Value) -> Result<PyKey, Diagnostic> {
     if matches!(cell, Value::Array(_) | Value::Object(_)) {
-        return Err(Diagnostic::refused(format!("table: pivot row dimension '{column}' holds a list or object cell, which Python cannot key a wide row by")));
+        return Err(diag::err_table_shape_invalid(format!("pivot row dimension '{column}' holds a list or object cell, which cannot key a pivoted row")));
     }
     Ok(py_scalar_key(cell))
 }
@@ -618,12 +618,12 @@ pub fn pivot_for(
     let (row_dims, values) = validate_pivot_fields(query_rows, fields.rows, fields.columns, fields.values, row_role)?;
     // The row-detail template names BASE columns; a pivot reshapes the rows into leaf columns, so no row could resolve it.
     if chart_link {
-        return Err(Diagnostic::refused("table: a chart-root link on a pivot table not supported"));
+        return Err(diag::err_table_shape_invalid("a pivot table takes no chart-root link, since its rows no longer carry the columns the link names"));
     }
     pivot_table_data(query_rows, types, cell_text, &row_dims, fields.columns, &values, row_role).map(Some)
 }
 
-/// The codes of the errors production raises on a table's pivot or spanners, each reported on its own chart.
+/// The codes of the errors the engine raises on a table's pivot or spanners, each reported on its own chart.
 pub fn is_pivot_error(code: &str) -> bool {
     [
         codes::ERR_TABLE_PIVOT_DIMENSIONS_AMBIGUOUS.id,

@@ -12,11 +12,6 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    DbtTargetSourceConfig,
-    DuckDBSourceConfig,
-)
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_DBT_PROJECT_NO_LOCAL_WAREHOUSE,
@@ -27,6 +22,11 @@ from dbt_charts.core.execute.plan_reader import with_adhoc_query
 from dbt_charts.core.execute.plan_sources import resolve_query_source
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.source_resolver import DbtContext
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    DbtTargetSourceConfig,
+    DuckDBSourceConfig,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -122,23 +122,17 @@ def test_the_executor_chooses_the_source_on_the_expanded_sql(
 ) -> None:
     """A query with no Jinja of its own that composes one using ``ref()`` runs on
     the dbt target; choosing on the authored text would send it to local DuckDB."""
-    from dbt_charts.core.compile import compile as compile_board
-
     from ..._run import Run
 
     registry = _registry(tmp_path / "shop", local_project)
-    compiled = compile_board(
+    executor = Run(
         yaml.dump(
             {
                 "source": "wh",
                 "queries": {"base": "select * from {{ ref('orders') }}"},
                 "charts": {"c": {"query": "base", "type": "table"}},
             }
-        )
-    )
-    assert compiled.board is not None, compiled.errors
-    executor = Run(
-        compiled.board,
+        ),
         env=registry,
     )
     # The engine refuses a board naming an undeclared source, so the plan that

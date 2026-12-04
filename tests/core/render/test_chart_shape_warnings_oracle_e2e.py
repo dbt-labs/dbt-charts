@@ -11,6 +11,7 @@ import pytest
 from ._oracle_table import Case, found, recorded
 
 _MONTHS = ["Jan", "Feb", "Mar"]
+
 _CODES = {
     "scatter_stacked_in_columns": "WARN-SCATTER-STACKED-IN-COLUMNS",
     "pie_dominant_segment": "WARN-PIE-DOMINANT-SEGMENT",
@@ -40,8 +41,11 @@ def _headcount() -> list[dict[str, Any]]:
 
 
 _PIN = {"axis_y": {"position": "right"}}
+
 _BAR = {"type": "bar", "x": "month", "y": "revenue"}
+
 _TICKS_ON = {"orientation": "vertical", "axis_x": {"ticks": {"visible": True}}}
+
 _CATS = [{"cat": c, "val": i} for i, c in enumerate("abc")]
 
 _TABLES: dict[str, dict[str, Case]] = {

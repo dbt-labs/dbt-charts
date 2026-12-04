@@ -9,10 +9,6 @@ Tests the map rendering functionality in dbt_charts.core.render.vega_lite module
 - Terminal fallback behavior
 """
 
-from dbt_charts.core.compile.config import get_theme_style
-
-_KPI_COMPACT = get_theme_style().charts.kpi.value.compact
-
 
 # Uses make_chart fixture from tests/conftest.py
 

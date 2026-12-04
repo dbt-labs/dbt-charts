@@ -16,7 +16,7 @@ use crate::bound::Failure;
 use crate::style::title::walked_title;
 use crate::style::{set, Tier, Tiers};
 
-/// The site production links error codes to when the host sets none (`_docs_site.py::DEFAULT_DOCS_SITE_URL`).
+/// The site the engine links error codes to when the host sets none (`_docs_site.py::DEFAULT_DOCS_SITE_URL`).
 pub const DEFAULT_DOCS_SITE: &str = "https://docs.dbtcharts.com";
 
 /// The words of a failed chart's card.
@@ -33,13 +33,13 @@ pub struct FailedText {
 }
 
 impl FailedText {
-    /// The card's text for `failure`. `docs_site` is the resolved docs site URL (production reads
+    /// The card's text for `failure`. `docs_site` is the resolved docs site URL (the engine reads
     /// `DCT_DOCS_URL` for it; bind reads no environment), without a trailing slash.
     ///
     /// The hint is the diagnostic's own: set where it was raised, else written by the code's
     /// generator. A code whose generator is not ported (`diagnostic::hints::PORTED`) and that
     /// carries no hint is refused: Python would write one, and a card without it would not be
-    /// production's.
+    /// the engine's.
     pub fn of(failure: &Failure, docs_site: &str) -> Result<Self, Diagnostic> {
         let diagnostic = &failure.diagnostic;
         let code = diagnostic.registered().ok_or_else(|| {
@@ -96,7 +96,7 @@ pub fn display_message(message: String, query: Option<&str>) -> String {
     }
 }
 
-/// The authored texts production resolves when it resolves `chart`, in the order its family does (`_resolve_text`): a table's, pie's,
+/// The authored texts the engine resolves when it resolves `chart`, in the order its family does: a table's, pie's,
 /// cartesian's and custom chart's title then subtitle, a KPI's label then its support label, a callout's message then title. A pie
 /// resolves its slice labels first ([`crate::run::Ledger::Labels`]). A family with no templated text of its own here resolves none.
 pub fn resolve_texts(chart: &Chart) -> Vec<&str> {
@@ -136,7 +136,7 @@ pub fn authored_title(chart: &Chart) -> Option<&str> {
 }
 
 /// A failed chart's authored title (a KPI's label, a callout's title), filled from the board's
-/// variables alone as production fills it (`title_band.py::failed_title_text`): none when it has
+/// variables alone fills it (`failed_title_text`): none when it has
 /// none, and none when filling it fails (it reads a query result), because the card reports the
 /// failure and raw template text is never drawn. A construct the engine does not fill stays the
 /// chart's refusal, as a healthy chart's title does.

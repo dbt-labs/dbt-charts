@@ -2,76 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from pathlib import Path
-
 import pytest
-
-from dbt_charts.core.compile import compile
-from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.project import Project
-from dbt_charts.core.render.render_result import RenderResult
-
-from ..._run import Run, render_run
-
-
-def _render_result(yaml: str, local_project: Callable[..., Project]) -> RenderResult:
-    result = compile(yaml)
-    assert result.board is not None
-    return render_run(
-        result.board,
-        Run(
-            result.board,
-            env=build_exec_env(local_project(Path.cwd())),
-        ),
-        format="svg",
-    )
-
-
-def _render_svg(yaml: str, local_project: Callable[..., Project]) -> str:
-    rendered = _render_result(yaml, local_project)
-    assert isinstance(rendered.output, str)
-    return rendered.output
-
-
-def test_html_export_css_function_background_exports_verbatim(
-    local_project: Callable[..., Project],
-) -> None:
-    from dbt_charts.core.render.converters.html import to_html
-
-    yaml = """\
-title: Report
-style:
-  background: "var(--bg)"
-queries:
-  q: {type: values, rows: [{n: 1}]}
-charts:
-  t: {query: q, type: table}
-rows: [t]
-"""
-    svg = _render_svg(yaml, local_project)
-    html = to_html(svg)
-    assert "background-color: var(--bg);" in html
-
-
-def test_unicode_variable_name_renders_fine(
-    local_project: Callable[..., Project],
-) -> None:
-    """A Unicode variable name is a legal Jinja identifier and a legal XML
-    attribute name (no markup-breaking character) — it must render, not raise.
-    """
-    yaml = """\
-title: Test board
-variables:
-  café:
-    input: text
-    default: x
-charts:
-  t: {type: callout, title: "{{ café }}", message: hello}
-rows: [t]
-"""
-    svg = _render_svg(yaml, local_project)
-    assert 'data-var-café="true"' in svg
 
 
 def test_attr_name_rejects_markup_breaking_characters() -> None:

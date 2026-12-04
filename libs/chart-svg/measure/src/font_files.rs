@@ -21,16 +21,16 @@ pub fn font_path(fonts_dir: &str, family_css: &str) -> String {
     format!("{fonts_dir}/{}", font_file(family_css))
 }
 
-/// One measured row of production's `FONT_REGISTRY`: the file a family's style is measured against and whether it is a
-/// variable font, which a run is instanced at its weight on (`weight_range`).
+/// One measured row of the Python `FONT_REGISTRY`: the file a family's style is measured against
+/// and whether it is a variable font, which a run is instanced at its weight on (`weight_range`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RegistryFace {
     pub file: &'static str,
     pub variable: bool,
 }
 
-/// `FONT_REGISTRY`'s rows: (family, italic, measure file, variable). Pinned to production by
-/// `tests/fixtures/registry_faces.json` (`tests/test_registry_faces_fixture.py`).
+/// `FONT_REGISTRY`'s rows: (family, italic, measure file, variable). Pinned to the Python registry
+/// by `tests/fixtures/registry_faces.json` (`tests/test_registry_faces_fixture.py`).
 pub const REGISTRY_FACES: &[(&str, bool, &str, bool)] = &[
     ("Inter Variable", false, "InterVariable.ttf", true),
     ("Inter Variable", true, "InterVariable-Italic.ttf", true),
@@ -67,7 +67,7 @@ pub fn registry_face(family_css: &str, italic: bool) -> Option<RegistryFace> {
         .map(|&(_, _, file, variable)| RegistryFace { file, variable })
 }
 
-/// `fonts.py::get_mono_font_path` — always Source Code Pro, no family input.
+/// `get_mono_font_path` — always Source Code Pro, no family input.
 pub const MONO_FILE: &str = "SourceCodePro-Regular.ttf";
 
 // legacy: the chart-renderer measures from a font directory.

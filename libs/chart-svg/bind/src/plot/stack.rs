@@ -28,13 +28,13 @@ pub fn max_total<'a, K: Hash + Eq>(rows: impl IntoIterator<Item = (K, &'a [Optio
 }
 
 /// `stack: normalize` forces `.0%` labels unconditionally, bypassing any ruler, baked `tick_label`, or authored
-/// `labels.format` (`pin_normalize_axis_format`, `emitters/_cartesian.py`, which pops the composed `labelExpr`
+/// `labels.format` (`pin_normalize_axis_format`, which pops the composed `labelExpr`
 /// too): neither a ruler's compaction nor an unauthored SI `tick_label` default ever reaches a normalized axis.
 pub fn normalized_label(value: f64) -> Result<String, String> {
     crate::formats::locale::d3_format(".0%", value).map_err(|e| format!("normalize tick label: {e}"))
 }
 
-/// A normalized bar stack's rungs: the quartiles the bar emitter bakes (`_NORMALIZE_QUARTILE_TICKS`); an
+/// A normalized bar stack's rungs: the quartiles the bar emitter bakes; an
 /// area's normalize axis bakes the domain alone.
 pub const NORMALIZE_QUARTILES: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
@@ -57,9 +57,9 @@ pub fn bar_normalized(text: RungText) -> Result<ValueDomain, Invalid> {
 }
 
 /// A normalized area stack's domain: `[0, 1]` where an endpoint rail pins it, whatever the author set, else the pair the author wrote
-/// (`authored`; production bakes `[0, 1]` where none was: `layout.rs`' `authored_domain`), with no ladder baked
+/// (`authored`; the engine bakes `[0, 1]` where none was: `layout.rs`' `authored_domain`), with no ladder baked
 /// (`_CartesianTickResolution((), None)`) and no tick-step floor (`ay_floors_tick_step`): Vega ticks it by the plot's size, or, under
-/// layers (`counted`), at the theme's count, which production keeps there.
+/// layers (`counted`), at the theme's count, which the engine keeps there.
 pub fn area_normalized(authored: Option<(f64, f64)>, counted: Option<usize>) -> Result<ValueDomain, Invalid> {
     let (first, last) = authored.unwrap_or((0.0, 1.0));
     let extent = Extent::new(first.min(last), first.max(last))?;
@@ -90,7 +90,7 @@ fn pinned_top(tallest: f64, annotations: &[f64], axis: &Axis, floor: f64) -> Opt
     (total > 0.0).then(|| headroom_top(total, axis.headroom, axis.percent, (floor, total)))
 }
 
-/// Whether the format's `min_step` leaves a negative floor no baked ladder (production's `_resolve_stacked_bar_ticks` returns `()`): the floored ladder
+/// Whether the format's `min_step` leaves a negative floor no baked ladder: the floored ladder
 /// reaches below the unfloored one, or its first step is the floor's own and a negative reach under half of it is a zero, not a row.
 fn ladder_dropped(ticks: &[f64], (tick_min, tick_max, target): (f64, f64, usize), min_step: Option<f64>) -> bool {
     let Some(min_step) = min_step.filter(|_| tick_min < 0.0) else { return false };
@@ -128,7 +128,7 @@ pub fn linear(
         Some(authored) => Bounds { extent: authored.extent, reason: BoundsReason::Authored },
         None => {
             let top = max.map_or(tallest, |pin| pin.value);
-            // An area stack whose zero is not pinned takes production's `d3_nice(floor, total, 10)` floor whatever its ladder steps (`line/layout.rs`'s stacked domain); a zero-pinned one takes the baked ladder's lowest rung (`y_zero_scale`: `zero_anchor_floor`), which rounds below the pile, and the data's floor where no ladder is baked.
+            // An area stack whose zero is not pinned takes the engine's `d3_nice(floor, total, 10)` floor whatever its ladder steps (`line/layout.rs`'s stacked domain); a zero-pinned one takes the baked ladder's lowest rung (`y_zero_scale`: `zero_anchor_floor`), which rounds below the pile, and the data's floor where no ladder is baked.
             let area_floor = axis.mark == Mark::Plotted && flush_top && axis.values.is_none() && domain_floor < 0.0;
             let low = match (area_floor, axis.zero == Zero::Pinned(true), axis.count) {
                 (false, ..) => domain_floor,
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn a_zero_area_stack_rounds_its_negative_floor_against_its_raw_tallest_total() {
-        // Production nices the floor against the stacked total (`domain_col_total`), before headroom grows the top past a d3 step.
+        // The engine nices the floor against the stacked total (`domain_col_total`), before headroom grows the top past a d3 step.
         let axis = Axis { headroom: 0.08, mark: Mark::Plotted, ..axis() };
         let domain = linear(&axis, &[64.0], -5.0, &[], Some(64.0), true, &digits).unwrap().unwrap();
         assert_eq!(domain.bounds.extent.lo(), -5.0);

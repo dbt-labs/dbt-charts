@@ -35,7 +35,7 @@ pub(super) struct Framed<'a> {
 }
 
 /// The frame of `plane` (`x` and `y` the axes' ladders) over the formats of its labels, `id` naming the chart in an error. The
-/// checks run in the order production's do: the shapes, the axis keys, each axis' range, the halo, the series' glyphs and key.
+/// checks run in the order the engine's do: the shapes, the axis keys, each axis' range, the halo, the series' glyphs and key.
 pub(super) fn range_frame(id: &str, plane: &Plane, halo: Option<f64>, symbols: Option<&[ScatterSeriesSymbol]>, planned: bool, x: &Framed<'_>, y: &Framed<'_>) -> Result<RangeFrame, Diagnostic> {
     refuse_shape(id, plane)?;
     let [layer] = plane.layers() else { return Err(diag::err_scatter_frame_shape(id, "`layers:`")) };
@@ -121,12 +121,12 @@ fn refuse_axis(id: &str, axis: &Framed<'_>, style: &crate::bound::AxisStyle, (si
     }
 }
 
-/// Whether production bakes a magnitude ruler on the axis (`_build_ruler`): the y axis' tick ladder, as the bound axis carries it
+/// Whether the engine bakes a magnitude ruler on the axis: the y axis' tick ladder, as the bound axis carries it
 /// (the authored one or the baked one, with the theme's headroom and any authored domain applied), compacts under an SI-shaped
-/// label format the axis authors. An x axis bakes no ladder in production, so it takes none, and a y axis whose tick count is unset
+/// label format the axis authors. An x axis bakes no ladder in the engine, so it takes none, and a y axis whose tick count is unset
 /// bakes none either (a ladder sized by the plot), so neither can carry a ruler.
 fn takes_ruler(axis: &Framed<'_>, kind: &ScaleKind) -> Result<bool, Diagnostic> {
-    // An axis that authors no label format prints through no SI spec, and production's resolve bakes no ruler for it.
+    // An axis that authors no label format prints through no SI spec, and the engine's resolve bakes no ruler for it.
     let (ScaleKind::Linear(value), Some(format), "axis_y") = (kind, axis.format, axis.name) else { return Ok(false) };
     let ticks: Vec<f64> = match &value.domain.ladder {
         Ladder::Authored(rungs) => rungs.iter().map(|rung| rung.value).collect(),

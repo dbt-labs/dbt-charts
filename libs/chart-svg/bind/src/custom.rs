@@ -1,5 +1,4 @@
-//! A custom chart (`type: custom`) as bound: the template's resolved chart, `_resolve_custom`
-//! (`compile/resolve/chart/custom.py`).
+//! A custom chart (`type: custom`) as bound: the template's resolved chart.
 //!
 //! What it reads: the template and its checked fields from normalize (`ChartStyles::templates`),
 //! each color option resolved as a token against the scope's palettes and roles, the format every
@@ -99,7 +98,7 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
     Ok(Chart { title, subtitle, frame: None, family })
 }
 
-/// `_resolve_token`: a color option that is a palette token is its hex; any other value stands.
+/// A color option that is a palette token is its hex; any other value stands.
 /// A token no palette resolves is `ERR-CUSTOM-FIELDS`, the chart's error card.
 fn color_option(chart: &str, name: &str, value: &str, colors: &ThemeColors) -> Result<String, Diagnostic> {
     if !color::is_color_token(value) {

@@ -1,12 +1,8 @@
-"""Tests for the WARN_LOW_TEXT_CONTRAST render-warning detector.
+"""Tests for the WARN_LOW_TEXT_CONTRAST render warning.
 
-Detection rule: ``check_text_contrast``/``check_markdown_contrast``
-(``render/contrast_warning.py``) run wherever a text block's resolved font
-is about to paint — heading and body ink — and record a ``ContrastRecord``
-when the ink and its opaque background clear less than the configured WCAG
-floor (``constants/contrast.py``).
-``render/warnings/low_text_contrast.py`` turns each record into a
-``Diagnostic``.
+The engine checks every text block's heading and body ink against the opaque
+background it paints on and warns when the contrast falls below the WCAG floor
+(``constants/contrast.py``).
 
 Colors are authored explicitly on every board below (never a bare theme
 default) per the repo rule against pinning theme/default values in tests.
@@ -180,55 +176,6 @@ def test_alpha_container_silent_once_the_full_composite_passes(
     )
 
 
-def test_quick_guide_example_reports_the_real_backgrounds(
-    local_project: Callable[..., FilesystemProject],
-) -> None:
-    """The shipped ``quick-guide`` example nests a text row with its own
-    dark background inside a board whose ``style.charts.background`` is
-    white. Its styling-demo section once shipped a body paragraph below the
-    WCAG floor against the board's own cream background (fixed by the
-    public-board audit); this pins the fixed, warning-free state so a
-    regression — any text painted under the floor against its real resolved
-    background, not ``charts.background`` — is caught again."""
-    from dbt_charts.core.board import plan_for_board
-    from dbt_charts.core.compile import compile_file
-    from dbt_charts.core.diagnostics import WARN_LOW_TEXT_CONTRAST
-    from dbt_charts.core.execute.env import build_exec_env
-    from dbt_charts.core.execute.lookup import Ledger
-    from dbt_charts.core.execute.plan import make_context, utc_now
-    from dbt_charts.core.execute.plan_reader import env_sources
-    from dbt_charts.core.render import render
-
-    from ..._paths import DBT_CHARTS_DIR
-
-    project = local_project(DBT_CHARTS_DIR)
-    board_file = project.path(
-        "examples/playground/charts/reference/quick-guide.yml"
-    ).read_board()
-    result = compile_file(board_file)
-    assert result.success, result.errors
-    assert result.board is not None
-    env = build_exec_env(project)
-    ctx = make_context(
-        plan_for_board(
-            board_file,
-            project,
-            None,
-            None,
-            utc_now(),
-            False,
-            False,
-            sources=env_sources(env),
-        ),
-        env,
-    )
-    rendered = render(result.board, ctx, Ledger(), format="svg")
-    matches = [w for w in rendered.warnings if w.code == WARN_LOW_TEXT_CONTRAST.code]
-    assert matches == [], (
-        f"the shipped quick-guide example should carry no low-contrast text: {matches}"
-    )
-
-
 # ── validation ordering and unparseable backgrounds ─────────────────────────
 
 
@@ -276,3 +223,21 @@ rows:
     assert WARN_LOW_TEXT_CONTRAST.code not in codes, (
         f"expected a skip, not a check against the wrong background: {result.warnings}"
     )
+
+
+def test_quick_guide_example_reports_the_real_backgrounds() -> None:
+    """The shipped `quick-guide` example nests a text row with its own dark
+    background inside a board whose `style.charts.background` is white; any text
+    painted under the contrast floor against its real resolved background, not
+    the board's, is reported."""
+    from ..._paths import DBT_CHARTS_DIR
+    from ...core._svg_render import render_board_svg_result
+
+    board = (
+        DBT_CHARTS_DIR / "examples/playground/charts/reference/quick-guide.yml"
+    ).read_text(encoding="utf-8")
+
+    rendered = render_board_svg_result(board)
+
+    matches = [w for w in rendered.warnings if w.code == "WARN-LOW-TEXT-CONTRAST"]
+    assert matches == [], matches

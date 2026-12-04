@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -47,12 +46,8 @@ queries:
 
 
 def _codes(board: str, rows: list[dict[str, Any]]) -> list[str]:
-    result = compile(board)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    return [
-        w.code for w in render(result.board, run.ctx, run.ledger, format="svg").warnings
-    ]
+    run = Run(board, env=scripted_env(ScriptedBackend(rows)))
+    return [w.code for w in render(run.ctx, run.ledger, format="svg").warnings]
 
 
 @pytest.mark.parametrize("chart_type", ["bar", "line", "area", "scatter", "heatmap"])
@@ -79,10 +74,8 @@ def test_a_bar_over_many_time_buckets_words_itself_in_time_buckets() -> None:
         "bar",
         "    style:\n      orientation: vertical\n      axis_x:\n        type: temporal\n",
     ).replace("x: cat", "x: month")
-    result = compile(board)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(board, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     [found] = [w for w in rendered.warnings if w.code == _CODE]
     message = found.message + " | " + (found.fix or "")
     assert "distinct time buckets" in message and "coarser time grain" in message

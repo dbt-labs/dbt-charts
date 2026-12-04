@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.render import render
 
 from .._run import Run
@@ -47,18 +46,13 @@ def _month_end(index: int) -> str:
 
 
 def _render_blank(rows: list[dict[str, Any]]) -> list[str]:
-    result = compile_board(_BOARD)
-    assert result.success and result.board is not None, result.errors
     env = scripted_env(ScriptedBackend(rows))
     executor = Run(
-        result.board,
+        _BOARD,
         env=env,
     )
     return [
-        e.code
-        for e in render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).chart_errors
+        e.code for e in render(executor.ctx, executor.ledger, format="svg").chart_errors
     ]
 
 

@@ -52,22 +52,17 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
             return Err("scatter: unfilled point marks need style.marks.point.fill".into());
         }
     }
-    // A wide (`y: [a, b]`) chart unfolds into long rows once, here, before
-    // any other law runs — same seam as bar.rs/line.rs (`common::
-    // unfold_wide_rows`'s own doc comment). Scatter's fold has no
-    // dimension/stack-order complexity to carry: `_wide_scatter_fold`
-    // (`emitters/scatter.py:65-95`) passes `fold_order=raw_wide_series_
-    // names(measures, dimension, data)`, and `raw_wide_series_names`
-    // (`compile/resolve/chart/_wide_fields.py`) is the authored `y:` order with
-    // no dimension — production paints in that order — so this seam folds in
-    // it; a `color:` dimension sorts the measures and composes `value - measure`
-    // labels like bar/line. Unlike bar/line, the row's own `WIDE_LABEL_FIELD` is overwritten
-    // to the HUMANIZED text directly (not the raw measure name) —
-    // production's real VL `calculate` expression (`_label_expression`)
-    // bakes the humanized label straight onto the row, and scatter's
-    // `color_domain`/`series_of` both read that field verbatim with no
-    // further humanization step of their own, so this is the one
-    // substitution that keeps them correct with no new plumbing.
+    // A wide (`y: [a, b]`) chart unfolds into long rows once, here, before any other law runs —
+    // same seam as bar.rs/line.rs (`common::unfold_wide_rows`'s own doc comment). Scatter's fold
+    // has no dimension/stack-order complexity to carry: wide scatter fold passes
+    // `fold_order=raw_wide_series_names(measures, dimension, data)`, and `raw_wide_series_names` is
+    // the authored `y:` order with no dimension — the engine paints in that order — so this seam
+    // folds in it; a `color:` dimension sorts the measures and composes `value - measure` labels
+    // like bar/line. Unlike bar/line, the row's own `WIDE_LABEL_FIELD` is overwritten to the
+    // HUMANIZED text directly (not the raw measure name) — the engine's real VL `calculate`
+    // expression bakes the humanized label straight onto the row, and scatter's
+    // `color_domain`/`series_of` both read that field verbatim with no further humanization step of
+    // their own, so this is the one substitution that keeps them correct with no new plumbing.
     let mut prepared: Cow<Payload> = Cow::Borrowed(payload);
     let mut wide_series: Vec<String> = Vec::new();
     if !r.wide_measures.is_empty() {
@@ -121,7 +116,7 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
         prepared = Cow::Owned(prepared.with_inputs(prepared.resolved.clone(), rows).with_row_types(row_types));
     }
 
-    // A column types the way production's `infer_vega_type_from_data` reads
+    // A column types the way type inference reads
     // it: its first ten cells decide, so a quantitative column drops a later
     // string row (`kept_reading`) and anything else is a nominal band, whose
     // domain order comes from `bind::rows::vega_ascending_sort`.
@@ -130,7 +125,7 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
     let y_numeric = column_is_measure(&r.y)?;
     let x_nominal = !x_numeric;
     // A column of ISO dates types `temporal` (a UTC time scale), not a
-    // category band (`type_inference.py`'s strict `all_temporal` gate). A
+    // category band (a strict `all_temporal` gate). A
     // date-LIKE column (`2024-01`) that `detect_time_unit` buckets is also
     // `temporal` on a scatter (`resolve_cartesian_x_type`), which this arm
     // does not draw; any other date-like column stays a band.
@@ -158,14 +153,13 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
     };
     let time = x_time_axis(&r, &prepared, &overlays, x_dates)?;
     let y_nominal = !y_numeric;
-    // A time spec on a categorical y paints through a UTC labelExpr over date
-    // bands (`emitters/scatter.py`); over any other value `gate_label_format`
-    // raises instead of painting "Invalid Date".
+    // A time spec on a categorical y paints through a UTC labelExpr over date bands; over any other
+    // value `gate_label_format` raises instead of painting "Invalid Date".
     if let Some(spec) = r.style.axis_y.labels.spec().filter(|s| y_nominal && d3rs::format_spec::is_time_format(s)) {
         ::bind::x_errors::time_format(spec, "axis_y.labels.format", &r.y, &prepared.rows, None)?;
     }
     let y_log = r.style.axis_y.is_log_scale();
-    // A log axis is never baked (`_resolve_cartesian_ticks` returns no
+    // A log axis is never baked (resolve cartesian ticks returns no
     // ladder for it): its ticks come from the scale itself.
     // An independent facet scale is never baked: each panel draws Vega's own ticks.
     let independent_facet = r.multiples.as_ref().is_some_and(|m| m.scale == "independent");

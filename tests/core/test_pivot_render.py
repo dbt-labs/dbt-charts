@@ -13,25 +13,29 @@ from __future__ import annotations
 
 from typing import Any
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.chart.normalized import TableChart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_style,
-    resolve_style_and_context,
-)
-
-from .._results import rows_schema
-
-_BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
+from ._engine_render import render_chart_svg
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
-def _board_style() -> Any:
-    return resolve_style(get_theme_style())
+def _empty_table_svg(
+    result_columns: list[str],
+    width: float,
+    **chart: Any,  # type-state: explicit_any — authored table keys
+) -> str:
+    """A table over a result of these `result_columns` with no rows."""
+    return render_chart_svg(
+        {"type": "table", **chart},
+        [],
+        width=width,
+        board={
+            "queries": {
+                "q": {"type": "values", "columns": result_columns, "values": []}
+            }
+        },
+    )
 
 
 class TestPivotTableDataNotAPivot:
@@ -96,22 +100,16 @@ class TestPivotSingleMeasureSVG:
     ]
 
     def test_single_measure_pivot_renders(self) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
-        chart = TableChart(
-            id="pivot_test",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
-            rows=["region"],
-            columns=["month"],
-            values=["amount"],
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "rows": ["region"],
+                "columns": ["month"],
+                "values": ["amount"],
+            },
+            self.DATA,
+            width=600,
         )
-        resolved = resolve(chart, self.DATA, chart_style_context=_BOARD_CTX)
-        board = _board_style()
-        svg = render_table_svg(resolved, self.DATA, width=600, board_style=board)
         assert isinstance(svg, str)
         assert "<svg" in svg
         # Col-value column headers "Jan" and "Feb" must appear as header labels
@@ -125,28 +123,22 @@ class TestPivotSingleMeasureSVG:
 
     def test_conditional_formatting_keys_by_col_value(self) -> None:
         """Conditional formatting keyed by col-value (e.g. game-of-life c1..c32)."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
         data = [
             {"row_key": "r1", "col": "c1", "val": "#"},
             {"row_key": "r2", "col": "c1", "val": "."},
         ]
         rules = [{"eq": "#", "background": "#000000"}]
-        chart = TableChart(
-            id="cf_test",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
-            rows=["row_key"],
-            columns=["col"],
-            values=["val"],
-            style={"columns": {"c1": {"conditional": rules}}},
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "rows": ["row_key"],
+                "columns": ["col"],
+                "values": ["val"],
+                "style": {"columns": {"c1": {"conditional": rules}}},
+            },
+            data,
+            width=400,
         )
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        board = _board_style()
-        svg = render_table_svg(resolved, data, width=400, board_style=board)
         # Must render without error; background fill #000000 must appear
         assert "#000000" in svg, (
             "Conditional formatting must apply to pivot col-value columns"
@@ -164,22 +156,16 @@ class TestPivotMultiMeasureSVG:
     ]
 
     def _get_svg(self) -> str:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
-        chart = TableChart(
-            id="multi_pivot_test",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
-            rows=["region"],
-            columns=["month"],
-            values=["revenue", "cost"],
+        return render_chart_svg(
+            {
+                "type": "table",
+                "rows": ["region"],
+                "columns": ["month"],
+                "values": ["revenue", "cost"],
+            },
+            self.DATA,
+            width=800,
         )
-        resolved = resolve(chart, self.DATA, chart_style_context=_BOARD_CTX)
-        board = _board_style()
-        return render_table_svg(resolved, self.DATA, width=800, board_style=board)
 
     def test_svg_renders_without_error(self) -> None:
         svg = self._get_svg()
@@ -237,22 +223,15 @@ class TestPivotMultiMeasureHeaderNotDuplicated:
 
     def test_measure_names_appear_exactly_once_in_header(self) -> None:
         """'revenue' must appear exactly once in the SVG header text."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
-        chart = TableChart(
-            id="no_dup_test",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
-            rows=["region"],
-            columns=["month"],
-            values=["revenue", "cost"],
-        )
-        resolved = resolve(chart, self.DATA, chart_style_context=_BOARD_CTX)
-        svg = render_table_svg(
-            resolved, self.DATA, width=800, board_style=_board_style()
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "rows": ["region"],
+                "columns": ["month"],
+                "values": ["revenue", "cost"],
+            },
+            self.DATA,
+            width=800,
         )
         # Count how many times "revenue" appears as a header text element.
         # The leaf header (1 occurrence) is all that's allowed — group-header level
@@ -268,22 +247,13 @@ class TestPivotEmptyData:
     """Empty data falls through to the normal empty-state (no pivot attempted)."""
 
     def test_empty_data_renders_no_data_state(self) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
-        chart = TableChart(
-            id="empty_pivot",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
+        svg = _empty_table_svg(
+            ["region", "month", "amount"],
+            400,
             rows=["region"],
             columns=["month"],
             values=["amount"],
         )
-        resolved = resolve(chart, [], chart_style_context=_BOARD_CTX)
-        board = _board_style()
-        svg = render_table_svg(resolved, [], width=400, board_style=board)
         # Must render without error; the normal empty state should appear
         assert "<svg" in svg
 
@@ -306,27 +276,15 @@ class TestPivotStyleColumnsIsStylingOnly:
     ]
 
     def _render(self, style_columns: dict[str, Any] | None) -> str:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
-        kwargs: dict[str, Any] = {}
+        chart: dict[str, Any] = {
+            "type": "table",
+            "rows": ["region"],
+            "columns": ["quarter"],
+            "values": ["amt"],
+        }
         if style_columns is not None:
-            kwargs["style"] = {"columns": style_columns}
-        chart = TableChart(
-            id="pivcol",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
-            rows=["region"],
-            columns=["quarter"],
-            values=["amt"],
-            **kwargs,
-        )
-        resolved = resolve(chart, self.DATA, chart_style_context=_BOARD_CTX)
-        return render_table_svg(
-            resolved, self.DATA, width=600, board_style=_board_style()
-        )
+            chart["style"] = {"columns": style_columns}
+        return render_chart_svg(chart, self.DATA, width=600)
 
     def test_styling_the_row_group_field_still_renders_the_cross_tab(self) -> None:
         svg = self._render({"region": {"label": "Rgn"}})
@@ -390,38 +348,25 @@ class TestPivotStyleColumnsIsStylingOnly:
 
     def test_flat_table_style_columns_never_hides_an_unnamed_column(self) -> None:
         """Not a pivot — style.columns is styling-only here too."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
         data = [{"region": "East", "amt": 10, "helper": "x"}]
-        chart = TableChart(
-            id="flat",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
-            style={"columns": {"region": {"label": "Rgn", "visible": True}}},
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "style": {"columns": {"region": {"label": "Rgn", "visible": True}}},
+            },
+            data,
+            width=600,
         )
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        svg = render_table_svg(resolved, data, width=600, board_style=_board_style())
         assert "rgn" in svg.lower()
         assert ">x<" in svg, "helper wasn't marked visible: false — it must render"
 
     def test_flat_table_visible_false_hides_the_helper_column(self) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
         data = [{"region": "East", "amt": 10, "helper": "x"}]
-        chart = TableChart(
-            id="flathidden",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
-            style={"columns": {"helper": {"visible": False}}},
+        svg = render_chart_svg(
+            {"type": "table", "style": {"columns": {"helper": {"visible": False}}}},
+            data,
+            width=600,
         )
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        svg = render_table_svg(resolved, data, width=600, board_style=_board_style())
         assert "East" in svg
         assert ">x<" not in svg
 
@@ -429,50 +374,21 @@ class TestPivotStyleColumnsIsStylingOnly:
         """Zero rows: there is no post-pivot key space to read a column list
         from, so the empty-state render falls back to the resolved mapping's
         keys and still shows the declared header."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
-        chart = TableChart(
-            id="pivempty",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
+        svg = _empty_table_svg(
+            ["region", "quarter", "amt"],
+            600,
             rows=["region"],
             columns=["quarter"],
             values=["amt"],
             style={"columns": {"region": {"label": "Rgn"}}},
         )
-        resolved = resolve(chart, self.DATA, chart_style_context=_BOARD_CTX)
-        svg = render_table_svg(
-            resolved,
-            [],
-            width=600,
-            board_style=_board_style(),
-            schema=rows_schema(self.DATA),
-        )
         assert "rgn" in svg.lower()
 
     def test_empty_data_flat_table_with_style_columns_renders(self) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
-        chart = TableChart(
-            id="flatempty",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
+        svg = _empty_table_svg(
+            ["region", "amt"],
+            600,
             style={"columns": {"region": {"label": "Rgn", "visible": True}}},
-        )
-        rows = [{"region": "East", "amt": 10}]
-        resolved = resolve(chart, rows, chart_style_context=_BOARD_CTX)
-        svg = render_table_svg(
-            resolved,
-            [],
-            width=600,
-            board_style=_board_style(),
-            schema=rows_schema(rows),
         )
         assert "rgn" in svg.lower()
 
@@ -480,25 +396,20 @@ class TestPivotStyleColumnsIsStylingOnly:
         """The measure field is consumed by the reshape, so a pivoted value
         that collides with its name is an ordinary new column — it renders
         (the #7712 guard that raised here is deleted)."""
-        from dbt_charts.core.compile.models.query.normalized import SqlQuery
-
-        from ._engine_render import render_table_svg
-
         data = [
             {"region": "East", "quarter": "amt", "amt": 10},
             {"region": "East", "quarter": "Q2", "amt": 20},
         ]
-        chart = TableChart(
-            id="collide",
-            type="table",
-            query=SqlQuery(sql="SELECT 1", source="test"),
-            query_name="q",
-            rows=["region"],
-            columns=["quarter"],
-            values=["amt"],
-            style={"columns": {"region": {"label": "Rgn"}}},
+        svg = render_chart_svg(
+            {
+                "type": "table",
+                "rows": ["region"],
+                "columns": ["quarter"],
+                "values": ["amt"],
+                "style": {"columns": {"region": {"label": "Rgn"}}},
+            },
+            data,
+            width=600,
         )
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        svg = render_table_svg(resolved, data, width=600, board_style=_board_style())
         assert "East" in svg
         assert ">10<" in svg and ">20<" in svg

@@ -1,13 +1,13 @@
-//! The number vocabulary of the board being drawn: production's
+//! The number vocabulary of the board being drawn: the engine's
 //! `HouseLocale` (`core/text/format_d3.py`), a d3 `formatLocale` definition
 //! plus the words its magnitudes print in each register.
 //!
-//! Production reads it from the `number_locale_scope` context variable; every
+//! The engine reads it from the `number_locale_scope` context variable; every
 //! `d3_format` under it speaks the board's `regional` locale. The renderer
 //! does the same: [`with_number_locale`] opens the scope for one render and
 //! [`d3_format`] is the single formatting entry every family goes through.
 //! The engine opens the board's own `regional.locale.number`. Outside any scope the
-//! locale is en-US, production's `HOUSE_EN_US`: the host default of the chart-renderer
+//! locale is en-US, the engine's `HOUSE_EN_US`: the host default of the chart-renderer
 //! entry points, which open no scope of their own, and of unit tests.
 //!
 //! The board's locale is `board_style.format_locale`; the active-scope `d3_format` is
@@ -20,8 +20,7 @@ use std::rc::Rc;
 use d3rs::format::{Grouping, Locale};
 use serde::{Deserialize, Serialize};
 
-/// `DEFAULT_REGIONAL.format_locale` as the payload carries it, generated from
-/// production (`libs/chart-svg/tests/test_format_locale.py` pins it).
+/// The `en-US` locale as the payload carries it (`libs/chart-svg/tests/test_format_locale.py` pins it).
 pub const EN_US_WIRE: &str = include_str!("../../data/format_locale_en_us.json");
 
 /// A d3 locale and the words its magnitudes print: thousand, million,
@@ -84,7 +83,7 @@ pub fn with_symbol(before: &str, after: &str, symbol: &str) -> Result<[String; 2
 }
 
 
-/// `HouseLocale` as `chart_svg_dev._sweep.board_style_envelope` writes it:
+/// `HouseLocale` on the wire:
 /// d3's locale definition (`locale_definition`) plus the two word registers.
 /// `thousands` and `grouping` travel together or not at all.
 #[derive(Deserialize, Serialize)]
@@ -231,12 +230,12 @@ impl NumberLocale {
     }
 
     /// `HOUSE_EN_US`: what a format outside any board's scope speaks, read
-    /// from the definition production resolved (`DEFAULT_REGIONAL`).
+    /// from the recorded definition (`DEFAULT_REGIONAL`).
     pub fn en_us() -> NumberLocale {
         serde_json::from_str(EN_US_WIRE).expect("data/format_locale_en_us.json is a valid format_locale")
     }
 
-    /// `currency_suffix(spec)` (`format_d3.py:218`): the text the locale's
+    /// `currency_suffix(spec)` (`text/format_d3.py`): the text the locale's
     /// currency places after the digits of `spec`.
     pub fn currency_suffix(&self, spec: &str) -> &str {
         if spec.contains('$') {
@@ -246,7 +245,7 @@ impl NumberLocale {
         }
     }
 
-    /// `currency_front` (`format_d3.py:209`): the locale's currency ahead of
+    /// `currency_front` (`text/format_d3.py`): the locale's currency ahead of
     /// the digits; a word keeps a gap (`kr 12`).
     pub fn currency_front(&self) -> String {
         let [before, after] = &self.locale.currency;
@@ -260,8 +259,7 @@ impl NumberLocale {
         }
     }
 
-    /// `composed_currency(symbol, repeats)` (`format_d3.py:223`): the
-    /// `(lead, trail)` a `$` composes outside d3 around digits ending in a
+    /// The `(lead, trail)` a `$` composes outside d3 around digits ending in a
     /// magnitude word. Both empty where the locale's currency leads (d3 places
     /// it); else trailing where it repeats (`500k €`) and leading where
     /// declared once.
@@ -276,16 +274,15 @@ impl NumberLocale {
         }
     }
 
-    /// `magnitude_suffixes()` (`compile/format_value.py:104`): the suffixes a
-    /// numeric lane splits out as a magnitude, bare: d3's raw SI letters and
-    /// both registers' words.
+    /// The suffixes a numeric lane splits out as a magnitude, bare: d3's raw SI
+    /// letters and both registers' words.
     pub fn magnitude_suffixes(&self) -> impl Iterator<Item = &str> {
         ["k", "M", "G", "T", "P", "E", "Z", "Y"]
             .into_iter()
             .chain(self.analytic.iter().chain(&self.narrative).map(|word| word.trim()))
     }
 
-    /// `HouseLocale.magnitudes(register)[letter]` (`format_d3.py:146-158`):
+    /// `HouseLocale.magnitudes(register)[letter]` (`text/format_d3.py`):
     /// the word for d3's SI letter (`k M G T` take the register's word,
     /// `P E Z Y` d3's own letter at both registers, whatever the locale), or
     /// `None` for any other letter (milli, micro, ...), which d3 prints as is.
@@ -338,7 +335,7 @@ pub fn d3_format(spec: &str, value: f64) -> Result<String, String> {
 }
 
 /// Whether `values` printed through `digit_spec` reach more than one number of fractional digits: the gate on which
-/// production bakes a column's decimal pad table (`axis_cascade.py`'s `frac_depths`).
+/// the engine bakes a column's decimal pad table (`frac_depths`).
 pub fn mixed_fraction_depths(digit_spec: &str, values: &[f64]) -> Result<bool, String> {
     let mut first = None;
     for &value in values {
@@ -397,7 +394,7 @@ pub fn en_us_with_words(analytic: [&str; 4], narrative: [&str; 4]) -> NumberLoca
     serde_json::from_value(wire).expect("locale parses")
 }
 
-/// `styling_6`'s de-DE locale as production resolved it, for a test that runs
+/// `styling_6`'s de-DE locale resolved it, for a test that runs
 /// a family under a non-en-US board.
 #[cfg(any(test, feature = "test-support"))]
 pub fn de_de() -> NumberLocale {
@@ -408,7 +405,7 @@ pub fn de_de() -> NumberLocale {
         .expect("fixture locale parses")
 }
 
-/// `fr-FR` as production resolved it (percent `\u{202f}%`, currency after the
+/// `fr-FR` resolved it (percent `\u{202f}%`, currency after the
 /// digits), for a test that runs a family under a non-en-US board.
 #[cfg(any(test, feature = "test-support"))]
 pub fn fr_fr() -> NumberLocale {

@@ -1,7 +1,7 @@
 //! The stroke knockout: a mark outlined in the canvas color cuts what is under it instead of
 //! painting a canvas-colored rim (`chart-renderer/src/knockout.rs`'s `knock_out`, copied because
 //! the engine does not import chart-renderer). The mask id's digest is chart-renderer's SHA-256, so
-//! a mask is named as production names it.
+//! a mask is named as chart-renderer names it.
 //!
 //! The undercoat, the `ClipPath` handling and the second stroke pass serve the cartesian families
 //! that paint over annotations; they are kept whole so the cartesian ports reuse this one law. The

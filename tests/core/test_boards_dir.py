@@ -19,10 +19,7 @@ from fastapi.testclient import TestClient
 from dbt_charts.agent_api._paths import resolve_board_or_error
 from dbt_charts.agent_api.validate import validate_paths
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.compiler import compile_file
-from dbt_charts.core.compile.config import read_boards_dir
-from dbt_charts.core.compile.parse.meta import find_meta_files
-from dbt_charts.core.compile.sizing import board_container_width
+from dbt_charts.core.config import read_boards_dir
 from dbt_charts.core.diagnostics.diagnostic import Diagnostic
 from dbt_charts.core.project import (
     ProjectDirectory,
@@ -197,21 +194,6 @@ class TestFilesystemProjectWithBoardsDirAtRoot:
         with pytest.raises(FileNotFoundError):
             notes_project.read_text("a.md")
 
-    def test_the_boards_meta_cascade_is_read_once(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        _write(
-            tmp_path,
-            {
-                "dbt_charts.yml": "boards_dir: .\n",
-                "meta.yml": "width: 900\n",
-                "b.md": "# B\n",
-            },
-        )
-        project = local_project(tmp_path)
-        found = find_meta_files(project.path("charts/b.md"), project.directory("."))
-        assert [m.relpath for m in found] == ["charts/meta.yml"]
-
     def test_a_dotdot_through_the_boards_path_cannot_escape(
         self, notes_project: FilesystemProject
     ) -> None:
@@ -283,29 +265,6 @@ class TestFilesystemProjectWithBoardsDirAtRoot:
         assert (notes_project.root / "new" / "c.yml").read_text() == "title: C\n"
         notes_project.delete_text("charts/new/c.yml")
         assert not (notes_project.root / "new" / "c.yml").exists()
-
-    def test_a_board_compiles_with_the_boards_folders_meta_cascade(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        _write(
-            tmp_path,
-            {
-                "dbt_charts.yml": "boards_dir: .\n",
-                "meta.yml": "width: 900\n",
-                "sub/b.yml": (
-                    "title: B\n"
-                    "queries:\n  q:\n    type: values\n    rows:\n      - k: a\n        v: 1\n"
-                    "charts:\n  c1:\n    query: q\n    type: kpi\n    value: v\n"
-                    "rows:\n  - c1\n"
-                ),
-            },
-        )
-        board = local_project(tmp_path).path("charts/sub/b.yml").read_board()
-        result = compile_file(board)
-        assert result.success, result.errors
-        assert (
-            board_container_width(result.board, result.board.variable_defaults) == 900
-        )
 
     def test_a_real_file_path_resolves_to_its_board(
         self, notes_project: FilesystemProject

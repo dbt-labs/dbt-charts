@@ -9,6 +9,7 @@ pub mod bar_labels;
 pub mod bars;
 pub mod bins;
 pub mod cartesian;
+pub mod fill_between;
 pub mod constants;
 pub mod continuous_bars;
 pub mod empty;

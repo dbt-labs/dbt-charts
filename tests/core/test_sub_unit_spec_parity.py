@@ -2,7 +2,7 @@
 
 import pytest
 
-from dbt_charts.core.compile.format_value import format_kpi_parts
+from dbt_charts.core.format_value import format_kpi_parts
 
 
 @pytest.mark.parametrize(

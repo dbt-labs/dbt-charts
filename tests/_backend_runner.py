@@ -11,12 +11,6 @@ from pathlib import Path  # noqa: TID251 — a test's data_dir
 from typing import TYPE_CHECKING
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.board.normalized import VariableValues
-from dbt_charts.core.compile.models.query.normalized import AnyQuery, is_sql_query
-from dbt_charts.core.compile.models.source import (
-    DuckDBSourceConfig,
-    ResolvedSourceConfig,
-)
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.backends.duckdb_local import (
     DuckDBBackend,
@@ -27,6 +21,12 @@ from dbt_charts.core.execute.env import close_env, make_exec_env
 from dbt_charts.core.execute.query_result import QueryParams, QueryResult
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.project import Project
+from dbt_charts.core.query.normalized import AnyQuery, is_sql_query
+from dbt_charts.core.sources.models import (
+    DuckDBSourceConfig,
+    ResolvedSourceConfig,
+)
+from dbt_charts.core.template.variables import VariableValues
 
 if TYPE_CHECKING:
     import duckdb

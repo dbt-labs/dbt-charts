@@ -16,9 +16,7 @@ import nanoarrow as na
 import pyarrow as pa
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.query.authored import QueryDialect
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.dialects import SQLDialect
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.compose import ResolvedQuery
@@ -26,6 +24,9 @@ from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+from dbt_charts.core.query.normalized import QueryDialect, SqlQuery
+
+from ..._run import Run
 
 _SNOWFLAKE = {"type": "snowflake", "account": "xy12345", "database": "analytics"}
 
@@ -157,52 +158,41 @@ def test_ref_and_variables_run_end_to_end_on_a_different_warehouse(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:
     """BigQuery-written SQL with a ref() and a quote-bearing variable runs on DuckDB."""
-    from dbt_charts.core.compile.compiler import compile
     from dbt_charts.core.execute.env import build_exec_env
 
     _duckdb_project_with_orders(tmp_path)
-    board = compile(
+    board = (
         "variables:\n  cutoff:\n    input: text\n    default: x\n"
         "queries:\n  q:\n    dialect: bigquery\n    source: wh\n    sql: |\n"
         "      select date_trunc(placed, month) as m, {{ cutoff }} as note\n"
         "      from {{ ref('orders') }}\n      order by id\n"
         "charts:\n  c:\n    type: table\n    query: q\nrows:\n  - c\n"
-    ).board
-    assert board is not None
+    )
     registry = build_exec_env(local_project(tmp_path), read_only=True)
 
-    result = run_query(registry, board.queries["q"], {"cutoff": "it's"}, query_name="q")
+    data = Run(board, registry).execute_query("q", {"cutoff": "it's"})
 
-    assert result.error is None, result.error
-    assert [row["note"] for row in result.data] == ["it's", "it's"]
-    assert [str(row["m"])[:10] for row in result.data] == ["2024-05-01", "2024-06-01"]
+    assert [row["note"] for row in data] == ["it's", "it's"]
+    assert [str(row["m"])[:10] for row in data] == ["2024-05-01", "2024-06-01"]
 
 
 def test_variable_value_that_looks_like_a_ref_arrives_verbatim(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:
-    from dbt_charts.core.compile.compiler import compile
     from dbt_charts.core.execute.env import build_exec_env
 
     _duckdb_project_with_orders(tmp_path)
-    board = compile(
+    board = (
         "variables:\n  v:\n    input: text\n    default: x\n"
         "queries:\n  q:\n    dialect: bigquery\n    source: wh\n"
         "    sql: select {{ v }} as v\n"
         "charts:\n  c:\n    type: table\n    query: q\nrows:\n  - c\n"
-    ).board
-    assert board is not None
+    )
     registry = build_exec_env(local_project(tmp_path), read_only=True)
 
-    result = run_query(
-        registry,
-        board.queries["q"],
-        {"v": "{{ ref('orders') }}"},
-        query_name="q",
-    )
+    data = Run(board, registry).execute_query("q", {"v": "{{ ref('orders') }}"})
 
-    assert result.error is None, result.error
-    assert result.data == [{"v": "{{ ref('orders') }}"}]
+    assert data == [{"v": "{{ ref('orders') }}"}]
 
 
 def test_interval_variable_cannot_inject_through_a_string_literal(

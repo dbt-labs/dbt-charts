@@ -1,9 +1,7 @@
 //! Anchors a render's geometry warnings on the authored key each concerns: the `path` (and `field`, where the
 //! warning names a column) a host squiggles in the board file. A warning is raised where the engine measures it, with
 //! only the params its message reads; this adds the key, from the chart's public id and those params, once per render.
-//! Each arm is the path composition of the detector it replaces, `core/render/warnings/<code in snake case>.py` (the
-//! `WARN-KPI-ALIGN-OVERFLOW` arm is `kpi_align_overflow.py`'s `path=`), carried over unchanged.
-//! The key rides in the sink params too, since the host's geometry sinks keep a warning's params alone.
+//! A warning this module does not anchor keeps `charts.<id>`, which `finish` gives it.
 
 use diagnostic::{codes, Diagnostic, ModelPath};
 use serde_json::Value;

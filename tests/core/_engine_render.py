@@ -1,201 +1,83 @@
-"""Render one chart in the engine, for tests that assert on its SVG."""
+"""Render one chart as a one-chart board through the public render entry, for tests that
+assert on its SVG or its diagnostics."""
 
-import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from typing import Any
 
-from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.board.normalized import (
-    NO_TITLE_SHIFT,
-    TitleShift,
-    VariableValues,
-)
-from dbt_charts.core.compile.models.chart.normalized import Chart, PieChart
-from dbt_charts.core.compile.models.chart.resolved import (
-    ResolvedKpiChart,
-    ResolvedPieChart,
-    ResolvedSparkBarChart,
-    ResolvedTableChart,
-)
-from dbt_charts.core.compile.models.query.normalized import ValuesQuery
-from dbt_charts.core.compile.models.style.authored import StylePatch
-from dbt_charts.core.compile.models.style.context import ChartStyleContext
-from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
-from dbt_charts.core.compile.models.style.theme import Style
-from dbt_charts.core.compile.normalize.charts import normalize_chart
-from dbt_charts.core.compile.resolve import default_chart_width, resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.execute.cache_backend import ResultRows
-from dbt_charts.core.render.engine import render_native
-from dbt_charts.core.utils import Rows
+import yaml
 
-from .._results import rows_result
-from ._board_utils import merged_patch
+from dbt_charts.core.render.render_result import RenderResult
+
+from ._svg_render import render_board_svg_result
 
 
-def render_kpi_svg(
-    chart: ResolvedKpiChart,
-    data: list[dict[str, Any]],
-    width: float | None = None,
-    height: float | None = None,
+def one_chart_board(
+    chart: Mapping[str, Any],  # type-state: explicit_any — authored chart YAML
+    rows: list[dict[str, Any]],  # type-state: explicit_any — test rows
     *,
-    board_style: ResolvedStyle,
-    inset: dict[str, float] | None = None,
-) -> str:
-    kpi = chart.style.kpi
-    assert kpi is not None
-    svg, _ = render_native(
-        chart,
-        rows_result(data),
-        width=kpi.preferred_width if width is None else width,
-        height=height or kpi.default_height,
-        padding=inset,
-        board_style=board_style,
-    )
-    return svg
-
-
-def render_spark_bar_svg(
-    chart: ResolvedSparkBarChart,
-    data: list[dict[str, Any]],
     width: float | None = None,
-    height: float | None = None,
-    *,
-    board_style: ResolvedStyle,
-    title_shift: TitleShift = NO_TITLE_SHIFT,
+    style: Mapping[str, Any]
+    | None = None,  # type-state: explicit_any — board style YAML
+    board: Mapping[str, Any]
+    | None = None,  # type-state: explicit_any — extra board keys
 ) -> str:
-    spark_bar = chart.style.spark_bar
-    assert spark_bar is not None
-    svg, _ = render_native(
-        chart,
-        rows_result(data),
-        width=spark_bar.preferred_width if width is None else width,
-        height=0.0 if height is None else height,
-        padding=None,
-        board_style=board_style,
-        title_shift=title_shift,
-    )
-    return svg
+    """The YAML of a board that places `chart` (authored chart keys, no `query`) over a
+    `values` query of `rows`. `width` is the board's own width, `style` its `style:`
+    block and `board` any further board keys (`title`, `variables`, `queries`)."""
+    document: dict[str, Any] = {  # type-state: explicit_any — authored board YAML
+        "queries": {"q": {"type": "values", "rows": rows}},
+        "charts": {"c": {**chart, "query": "q"}},
+        "rows": ["c"],
+    }
+    if width is not None:
+        document["width"] = width
+    if style is not None:
+        document["style"] = dict(style)
+    document.update(board or {})
+    return yaml.safe_dump(document, sort_keys=False)
 
 
-def render_table_svg(
-    chart: ResolvedTableChart,
-    data: Rows,
+def render_chart_result(
+    chart: Mapping[str, Any],  # type-state: explicit_any — authored chart YAML
+    rows: list[dict[str, Any]],  # type-state: explicit_any — test rows
+    *,
     width: float | None = None,
-    height: float = 0.0,
-    *,
-    board_style: ResolvedStyle,
-    variables: VariableValues | None = None,
-    inset: dict[str, float] | None = None,
-    schema: dict[str, ColumnType] | None = None,
-) -> str:
-    """``schema`` declares the columns of a result the rows cannot type (none)."""
-    slot_width = chart.style.table.preferred_width if width is None else width
-    return render_native(
-        chart,
-        rows_result(data) if schema is None else ResultRows(data, schema),
-        width=slot_width,
-        height=height,
-        padding=inset,
-        board_style=board_style,
+    style: Mapping[str, Any]
+    | None = None,  # type-state: explicit_any — board style YAML
+    board: Mapping[str, Any]
+    | None = None,  # type-state: explicit_any — extra board keys
+    variables: dict[str, Any] | None = None,  # type-state: explicit_any — run values
+    controls: bool = False,
+) -> RenderResult:
+    """`one_chart_board` rendered to SVG: the output, `chart_errors` and `warnings`."""
+    return render_board_svg_result(
+        one_chart_board(chart, rows, width=width, style=style, board=board),
+        controls=controls,
         variables=variables,
-    )[0]
-
-
-def render_pie_svg(
-    chart: PieChart | ResolvedPieChart,
-    data: Rows,
-    width: float = 400.0,
-    height: float = 300.0,
-    *,
-    padding: dict[str, float] | None = None,
-    theme: Style | None = None,
-    patches: tuple[StylePatch, ...] = (),
-) -> str:
-    """A pie through the production render entry. A normalized chart resolves
-    under ``theme`` (the default theme when omitted) and ``patches`` at
-    ``width`` first."""
-    board_style, context = resolve_style_and_context(
-        get_theme_style() if theme is None else theme, merged_patch(*patches)
     )
-    if isinstance(chart, PieChart):
-        resolved = resolve(chart, data, chart_style_context=context, width=width)
-        assert isinstance(resolved, ResolvedPieChart)
-        chart = resolved
-    return render_native(
-        chart,
-        rows_result(data),
-        width=width,
-        height=height,
-        padding=padding,
-        board_style=board_style,
-    )[0]
 
 
 def render_chart_svg(
-    chart: Chart,
-    data: Rows,
+    chart: Mapping[str, Any],  # type-state: explicit_any — authored chart YAML
+    rows: list[dict[str, Any]],  # type-state: explicit_any — test rows
     *,
     width: float | None = None,
-    height: float | None = None,
-    board_style: ResolvedStyle | None = None,
-    chart_style_context: ChartStyleContext | None = None,
+    style: Mapping[str, Any]
+    | None = None,  # type-state: explicit_any — board style YAML
+    board: Mapping[str, Any]
+    | None = None,  # type-state: explicit_any — extra board keys
+    variables: dict[str, Any] | None = None,  # type-state: explicit_any — run values
+    controls: bool = False,
 ) -> str:
-    """A normalized chart through resolve and the production render entry.
-
-    ``board_style`` and ``chart_style_context`` come together or not at all
-    (the default theme's cascade when omitted).
-    """
-    assert (board_style is None) == (chart_style_context is None)
-    if board_style is None or chart_style_context is None:
-        board_style, chart_style_context = resolve_style_and_context(get_theme_style())
-    resolved = resolve(
-        chart, data, chart_style_context=chart_style_context, width=width
-    )
-    return render_native(
-        resolved,
-        rows_result(data),
-        width=default_chart_width(resolved.chart_type, board_style.chart_defaults)
-        if width is None
-        else width,
-        height=board_style.chart_defaults.view.continuous_height
-        if height is None
-        else height,
-        padding=None,
-        board_style=board_style,
-    )[0]
-
-
-def kpi_gradient_chart(
-    cell: object, palette: list[str], low: float, high: float
-) -> tuple[ResolvedKpiChart, ResolvedStyle]:
-    """A KPI whose background is a gradient over its own value, with the style
-    it renders under."""
-    rows = [{"v": cell}]
-    chart_def = {
-        "type": "kpi",
-        "query": "q",
-        "value": "v",
-        "style": {
-            "background": {
-                "column": "v",
-                "scale": {"palette": palette, "domain": [low, high]},
-            }
-        },
-    }
-    flat = normalize_chart("c1", chart_def, {"q": ValuesQuery(rows=rows)}, sources={})
-    board_style, context = resolve_style_and_context(get_theme_style())
-    chart = resolve(flat, rows, chart_style_context=context)
-    assert isinstance(chart, ResolvedKpiChart)
-    return chart, board_style
-
-
-def kpi_gradient_fill(cell: object, palette: list[str], low: float, high: float) -> str:
-    """The card fill of a KPI whose background is a gradient over its own value."""
-    chart, board_style = kpi_gradient_chart(cell, palette, low, high)
-    svg = render_kpi_svg(
-        chart, [{"v": cell}], width=300, height=160, board_style=board_style
-    )
-    rect = ET.fromstring(svg).find("{http://www.w3.org/2000/svg}rect")
-    assert rect is not None
-    return rect.attrib["fill"]
+    """The SVG of `one_chart_board`."""
+    output = render_chart_result(
+        chart,
+        rows,
+        width=width,
+        style=style,
+        board=board,
+        variables=variables,
+        controls=controls,
+    ).output
+    assert isinstance(output, str)
+    return output

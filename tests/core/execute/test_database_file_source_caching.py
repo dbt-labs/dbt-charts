@@ -11,7 +11,6 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import (
     LOCAL_AUTHORING_ENV_KWARGS,
     build_exec_env,
@@ -44,17 +43,14 @@ def _executor(
     cache: TrivialDuckDBCache,
     registry_kwargs: dict[str, Any] | None = None,
 ) -> Run:
-    board = compile_board(
-        yaml.dump(
-            {
-                "queries": {
-                    "q": {"sql": "SELECT amount FROM sales ORDER BY 1", "source": "db"}
-                },
-                "charts": {"c": {"query": "q", "type": "table"}},
-            }
-        )
-    ).board
-    assert board is not None
+    board = yaml.dump(
+        {
+            "queries": {
+                "q": {"sql": "SELECT amount FROM sales ORDER BY 1", "source": "db"}
+            },
+            "charts": {"c": {"query": "q", "type": "table"}},
+        }
+    )
     return Run(
         board,
         env=build_exec_env(project, **(registry_kwargs or {})),
@@ -129,7 +125,7 @@ def test_duckdb_with_external_access_stays_a_warehouse_hit(tmp_path: Path) -> No
 
 
 def test_duckdb_source_with_attach_stays_unversioned(tmp_path: Path) -> None:
-    from dbt_charts.core.compile.models.source import DuckDBSourceConfig
+    from dbt_charts.core.sources.models import DuckDBSourceConfig
 
     (tmp_path / "shop.duckdb").touch()
     registry = build_exec_env(FilesystemProject(tmp_path))
@@ -168,15 +164,12 @@ def test_cache_key_never_resolves_a_warehouse_source(tmp_path: Path) -> None:
             }
         )
     )
-    board = compile_board(
-        yaml.dump(
-            {
-                "queries": {"q": {"sql": "SELECT 1 AS v", "source": "wh"}},
-                "charts": {"c": {"query": "q", "type": "table"}},
-            }
-        )
-    ).board
-    assert board is not None
+    board = yaml.dump(
+        {
+            "queries": {"q": {"sql": "SELECT 1 AS v", "source": "wh"}},
+            "charts": {"c": {"query": "q", "type": "table"}},
+        }
+    )
     resolver = Mock()
     resolver.resolve.side_effect = RuntimeError("blocked host")
     executor = Run(
@@ -191,7 +184,7 @@ def test_cache_key_never_resolves_a_warehouse_source(tmp_path: Path) -> None:
 
 def test_host_without_a_sqlite_adapter_never_stats_the_path(tmp_path: Path) -> None:
     # A host that cannot open the file must not probe the disk for it.
-    from dbt_charts.core.compile.models.source import SQLiteSourceConfig
+    from dbt_charts.core.sources.models import SQLiteSourceConfig
 
     registry = make_exec_env(FilesystemProject(tmp_path))
     source = SQLiteSourceConfig(type="sqlite", path=str(tmp_path / "missing.db"))

@@ -14,18 +14,18 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    ResolvedSourceConfig,
-    TrinoSourceConfig,
-)
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.backends.dbt_profile import resolve_target_type
 from dbt_charts.core.execute.drivers import is_driver_source
 from dbt_charts.core.execute.env import make_exec_env
 from dbt_charts.core.execute.plan_sources import resolve_query_source
 from dbt_charts.core.execute.source_resolver import DbtContext, DefaultSourceResolver
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    ResolvedSourceConfig,
+    TrinoSourceConfig,
+)
 
 _TARGET = {
     "type": "trino",

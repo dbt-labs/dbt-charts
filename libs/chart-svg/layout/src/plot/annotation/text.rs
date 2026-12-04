@@ -16,7 +16,7 @@ pub(crate) struct Metrics {
     pub ascent: f64,
 }
 
-/// What annotation text is measured with: a font book, production's or the engine's.
+/// What annotation text is measured with: a font book.
 pub trait Fonts {
     /// The advance of `text` in the face `family` names, at `size` px and the weight axis `weight`.
     fn advance(&self, text: &str, family: &str, size: f64, weight: Option<f32>) -> Result<f64, String>;
@@ -41,7 +41,7 @@ impl Fonts for measure::shaped::FontBook {
     }
 
     fn extent_em(&self, family: &str) -> Result<(f64, f64), String> {
-        let face = self.production_measurer(family);
+        let face = self.stack_measurer(family);
         Ok((face.ascent_em(), face.descent_em()))
     }
 }

@@ -1,9 +1,8 @@
 """Guard: every attribute-value or CSS-declaration-value interpolation under
 ``src/mdsvg/**`` routes through the one sanctioned escaper.
 
-Mirrors dbt-charts' ``tests/test_svg_attribute_escaping.py`` (same AST-scan
-shape, same stateful quote-tracking) for this package's own escaper,
-``mdsvg.utils.escape_xml``, since this library cannot import ``dbt_charts``.
+An AST scan with stateful quote-tracking for this package's own escaper,
+``mdsvg.utils.escape_xml``.
 mdsvg's one dynamic attribute *name* (``_XhtmlSerializer.handle_starttag``'s
 ``{name}=``) is safe only because nh3 already validated it as a legal HTML
 attribute name upstream, so there is no ``attr_name``-equivalent guard here.

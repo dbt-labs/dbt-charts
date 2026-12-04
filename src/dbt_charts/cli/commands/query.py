@@ -50,8 +50,8 @@ def _diagnostic_wire_dict(d: QueryDiagnostic) -> dict[str, Any]:
     `QueryDiagnostic.to_dict()` used to produce.
 
     Builds the adapter lazily: `dbt_charts.core.inspect.query_validator`
-    (QueryDiagnostic's module) imports `core.compile.sql_guard`, and
-    `dbt_charts.cli.main` must not eagerly load `dbt_charts.core.compile`
+    (QueryDiagnostic's module) imports `core.query.sql_guard`, and
+    `dbt_charts.cli.main` must not eagerly load the query validator
     (test_lazy_imports.py).
     """
     global _diagnostic_adapter

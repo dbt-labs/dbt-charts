@@ -5,10 +5,10 @@ from __future__ import annotations
 import threading
 from unittest.mock import MagicMock, patch
 
-from dbt_charts.core.compile.models.source import DbtTargetSourceConfig
 from dbt_charts.core.execute.backends.dbt_core import DbtBackend
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.query_result import RowFetchLimit
+from dbt_charts.core.sources.models import DbtTargetSourceConfig
 from dbt_charts.core.text.time_zones import UTC
 
 _POSTGRES = DbtTargetSourceConfig(

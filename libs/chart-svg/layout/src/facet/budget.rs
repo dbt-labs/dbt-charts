@@ -1,12 +1,12 @@
-//! The per-panel pixel budget and facet diagnostics shared by every faceting family. Ports
-//! `compile/resolve/chart/adaptive_stroke.py`'s `facet_panel_width`.
+//! The per-panel pixel budget and facet diagnostics shared by every faceting family. The budget is
+//! `facet_panel_width`.
 
 use serde_json::Value;
 
 use super::constants::{FACET_CHROME_PX, FACET_MIN_PANEL_PX, FACET_MIRROR_AXIS_PX};
 
 /// Per-panel pixel width for a small-multiples chart —
-/// `adaptive_stroke.py::facet_panel_width`. `chrome_px`/`mirror_axis_px` are
+/// `facet_panel_width`. `chrome_px`/`mirror_axis_px` are
 /// `FACET_CHROME_PX` / `FACET_MIRROR_AXIS_PX`.
 pub fn facet_panel_width(
     width: f64,
@@ -43,8 +43,7 @@ pub fn extra_axis_is_affordable(unnarrowed_panel_width: f64, extra_axis_px: f64)
     extra_axis_px <= 0.0 || unnarrowed_panel_width - extra_axis_px >= FACET_MIN_PANEL_PX
 }
 
-/// Production resolve rejects a both-edge mirror under an independent scale
-/// (`_axes.py::_apply_multiples_mirror`): each panel owns its scale, so
+/// A both-edge mirror under an independent scale is rejected: each panel owns its scale, so
 /// mirroring a shared one to both edges is meaningless.
 pub fn independent_mirror_error(chart_id: &str) -> diagnostic::Diagnostic {
     diagnostic::Diagnostic::new(
@@ -53,8 +52,8 @@ pub fn independent_mirror_error(chart_id: &str) -> diagnostic::Diagnostic {
     )
 }
 
-/// `WARN-FACET-PANEL-WIDTH-BELOW-MINIMUM` (`facet_panel_width_below_minimum.py`):
-/// production judges the `facet_panel_width` its spec gives each panel, before
+/// `WARN-FACET-PANEL-WIDTH-BELOW-MINIMUM` (`facet_panel_width_below_minimum`):
+/// the warning judges the `facet_panel_width` its spec gives each panel, before
 /// any composite width correction.
 pub fn warn_panel_below_minimum(chart_id: &str, panel_cols: usize, panel_width: f64) {
     if panel_width < FACET_MIN_PANEL_PX {

@@ -15,11 +15,11 @@ import nanoarrow as na
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.execute.arrow_ingest import table
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 pytestmark = pytest.mark.usefixtures("typed_via_execute")
 
@@ -31,7 +31,7 @@ class TestAdapterParamsPassthrough:
         self, local_project: FilesystemProject
     ):
         """Pre-computed params reach the DuckDB backend unchanged."""
-        from dbt_charts.core.compile.models.source import DuckDBSourceConfig
+        from dbt_charts.core.sources.models import DuckDBSourceConfig
 
         from ..._backend_runner import DuckDBRunner
 
@@ -56,10 +56,10 @@ class TestAdapterParamsPassthrough:
         import nanoarrow as na
         import pyarrow as pa
 
-        from dbt_charts.core.compile.models.source import DuckDBSourceConfig
         from dbt_charts.core.execute.backends.base import BackendRegistry
         from dbt_charts.core.execute.env import make_exec_env
         from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+        from dbt_charts.core.sources.models import DuckDBSourceConfig
 
         backend = MagicMock()
         backend.param_style = INLINE_PLACEHOLDERS
@@ -93,8 +93,6 @@ class TestExecuteQueryParameterization:
         the injected SQL fragment would appear in the sql argument and this test
         would fail.
         """
-        from dbt_charts.core.compile import compile
-
         from ..._run import Run
 
         yaml_content = """\
@@ -114,10 +112,7 @@ charts:
 rows:
   - c
 """
-        result = compile(yaml_content)
-        assert result.success, result.errors
-
-        from dbt_charts.core.compile.config import ProjectSourcesConfig
+        from dbt_charts.core.config import ProjectSourcesConfig
 
         project = local_project(Path.cwd())
         project.__dict__["sources"] = ProjectSourcesConfig(
@@ -140,7 +135,7 @@ rows:
 
         with patch.object(backend, "execute", side_effect=capture_duckdb):
             executor = Run(
-                result.board,
+                yaml_content,
                 env=registry,
                 use_cache=False,
             )
@@ -173,17 +168,13 @@ class TestPlaceholderShapedLiteralsThroughExecutor:
         query_name: str,
         variables: dict,
     ):
-        """Compile a board, execute one query via Executor, return (result, driver SQL)."""
+        """Execute one query of a board via Run, return the driver SQL."""
         from unittest.mock import MagicMock
 
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.compile.config import ProjectSourcesConfig
+        from dbt_charts.core.config import ProjectSourcesConfig
         from dbt_charts.core.execute.env import build_exec_env, close_env
 
         from ..._run import Run
-
-        result = compile(yaml_content)
-        assert result.success, result.errors
 
         # tmp_path, not CWD: a dbt_project.yml in the CWD would silently
         # reroute these queries to the dbt target.
@@ -217,7 +208,7 @@ class TestPlaceholderShapedLiteralsThroughExecutor:
                 return_value=mock_adapter,
             ):
                 executor = Run(
-                    result.board,
+                    yaml_content,
                     env=registry,
                     use_cache=False,
                 )

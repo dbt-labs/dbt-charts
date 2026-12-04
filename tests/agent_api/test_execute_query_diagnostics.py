@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dbt_charts.core.column_types import literal_schema
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.query_result import QueryResult
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 from .._scripted_env import ScriptedBackend, scripted_env
 

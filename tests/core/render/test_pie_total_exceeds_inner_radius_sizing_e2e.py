@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -45,10 +44,8 @@ _ROWS = [{"category": "a", "amount": 113135}, {"category": "b", "amount": 1}]
 
 
 def _codes() -> set[str]:
-    result = compile(_YAML)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(_YAML, env=scripted_env(ScriptedBackend(_ROWS)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     return {w.code for w in rendered.warnings}
 
 

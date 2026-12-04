@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     get_default_theme_name,
     reset_config,
 )

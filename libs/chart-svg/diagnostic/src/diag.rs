@@ -98,12 +98,20 @@ pub fn err_axis_position_wrong_edge(chart_id: impl Into<Value>, axis: impl Into<
     Diagnostic::new(&codes::ERR_AXIS_POSITION_WRONG_EDGE, [("chart_id", chart_id.into()), ("axis", axis.into()), ("position", position.into()), ("role", role.into()), ("orientation", orientation.into()), ("allowed", allowed.into()), ("hint", hint.into())])
 }
 
+pub fn err_axis_scale_invalid(reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_AXIS_SCALE_INVALID, [("reason", reason.into())])
+}
+
 pub fn err_band_step_multi_metric(chart_type: impl Into<Value>, chart_id: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_BAND_STEP_MULTI_METRIC, [("chart_type", chart_type.into()), ("chart_id", chart_id.into())])
 }
 
 pub fn err_bar_duplicate_rows(chart_type: impl Into<Value>, chart_id: impl Into<Value>, field_list: impl Into<Value>, duplicate_preview: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_BAR_DUPLICATE_ROWS, [("chart_type", chart_type.into()), ("chart_id", chart_id.into()), ("field_list", field_list.into()), ("duplicate_preview", duplicate_preview.into())])
+}
+
+pub fn err_bar_group_unsupported(chart_id: impl Into<Value>, option: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_BAR_GROUP_UNSUPPORTED, [("chart_id", chart_id.into()), ("option", option.into())])
 }
 
 pub fn err_bar_grouped_time_support_table(chart_id: impl Into<Value>) -> Diagnostic {
@@ -282,6 +290,10 @@ pub fn err_chart_ref_query_undeclared(chart_ref: impl Into<Value>, name: impl In
     Diagnostic::new(&codes::ERR_CHART_REF_QUERY_UNDECLARED, [("chart_ref", chart_ref.into()), ("name", name.into()), ("file", file.into())])
 }
 
+pub fn err_chart_slot_too_small(reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_CHART_SLOT_TOO_SMALL, [("reason", reason.into())])
+}
+
 pub fn err_chart_sources_ambiguous(chart: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_CHART_SOURCES_AMBIGUOUS, [("chart", chart.into())])
 }
@@ -314,8 +326,16 @@ pub fn err_concat_overshoot_nonpositive(new_w: impl Into<Value>, orig_w: impl In
     Diagnostic::new(&codes::ERR_CONCAT_OVERSHOOT_NONPOSITIVE, [("new_w", new_w.into()), ("orig_w", orig_w.into()), ("overshoot", overshoot.into()), ("target_width", target_width.into())])
 }
 
+pub fn err_conditional_axis_label_rule(column: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_CONDITIONAL_AXIS_LABEL_RULE, [("column", column.into()), ("reason", reason.into())])
+}
+
 pub fn err_conditional_not_a_date(column: impl Into<Value>, value: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_CONDITIONAL_NOT_A_DATE, [("column", column.into()), ("value", value.into())])
+}
+
+pub fn err_conditional_rule_invalid(family: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_CONDITIONAL_RULE_INVALID, [("family", family.into()), ("reason", reason.into())])
 }
 
 pub fn err_config_key_moved(key: impl Into<Value>, replacement: impl Into<Value>) -> Diagnostic {
@@ -344,6 +364,10 @@ pub fn err_custom_svg(chart_id: impl Into<Value>, reason: impl Into<Value>) -> D
 
 pub fn err_custom_template(chart_id: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_CUSTOM_TEMPLATE, [("chart_id", chart_id.into()), ("reason", reason.into())])
+}
+
+pub fn err_date_axis_value_unparsed(family: impl Into<Value>, value: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_DATE_AXIS_VALUE_UNPARSED, [("family", family.into()), ("value", value.into())])
 }
 
 pub fn err_dbt_call_unsupported(call: impl Into<Value>) -> Diagnostic {
@@ -606,6 +630,10 @@ pub fn err_gap_fill_bucket_collision(x_field: impl Into<Value>, value_a: impl In
     Diagnostic::new(&codes::ERR_GAP_FILL_BUCKET_COLLISION, [("x_field", x_field.into()), ("value_a", value_a.into()), ("value_b", value_b.into()), ("time_unit", time_unit.into()), ("bucket", bucket.into()), ("dim_desc", dim_desc.into())])
 }
 
+pub fn err_geo_option_conflict(reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_GEO_OPTION_CONFLICT, [("reason", reason.into())])
+}
+
 pub fn err_geo_projection_required(chart_id: impl Into<Value>, chart_type: impl Into<Value>, field_path: impl Into<Value>, maps_docs_url: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_GEO_PROJECTION_REQUIRED, [("chart_id", chart_id.into()), ("chart_type", chart_type.into()), ("field_path", field_path.into()), ("maps_docs_url", maps_docs_url.into())])
 }
@@ -616,6 +644,10 @@ pub fn err_geo_source_unavailable(source: impl Into<Value>, reason: impl Into<Va
 
 pub fn err_geoshape_shading_without_lookup(value_field: impl Into<Value>, field_path: impl Into<Value>, geo_join_key: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_GEOSHAPE_SHADING_WITHOUT_LOOKUP, [("value_field", value_field.into()), ("field_path", field_path.into()), ("geo_join_key", geo_join_key.into())])
+}
+
+pub fn err_geoshape_source_missing(reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_GEOSHAPE_SOURCE_MISSING, [("reason", reason.into())])
 }
 
 pub fn err_glob_empty(source_name: impl Into<Value>, table_name: impl Into<Value>, pattern: impl Into<Value>) -> Diagnostic {
@@ -636,6 +668,10 @@ pub fn err_heatmap_color_no_values(field: impl Into<Value>) -> Diagnostic {
 
 pub fn err_heatmap_label_divides_unsupported(chart_id: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_HEATMAP_LABEL_DIVIDES_UNSUPPORTED, [("chart_id", chart_id.into()), ("reason", reason.into())])
+}
+
+pub fn err_heatmap_pattern_color_mismatch(chart_id: impl Into<Value>, field: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_HEATMAP_PATTERN_COLOR_MISMATCH, [("chart_id", chart_id.into()), ("field", field.into()), ("reason", reason.into())])
 }
 
 pub fn err_heatmap_sort_date_axes(sort_by: impl Into<Value>, x: impl Into<Value>, y: impl Into<Value>) -> Diagnostic {
@@ -672,6 +708,22 @@ pub fn err_html_policy_ceiling_invalid(message: impl Into<Value>) -> Diagnostic 
 
 pub fn err_http_query_removed() -> Diagnostic {
     Diagnostic::new(&codes::ERR_HTTP_QUERY_REMOVED, [])
+}
+
+pub fn err_identifier_no_options(query: impl Into<Value>, variable: impl Into<Value>, problem: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_IDENTIFIER_NO_OPTIONS, [("query", query.into()), ("variable", variable.into()), ("problem", problem.into())])
+}
+
+pub fn err_identifier_not_a_variable(r#where: impl Into<Value>, argument: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_IDENTIFIER_NOT_A_VARIABLE, [("where", r#where.into()), ("argument", argument.into())])
+}
+
+pub fn err_identifier_options_unavailable(variable: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_IDENTIFIER_OPTIONS_UNAVAILABLE, [("variable", variable.into())])
+}
+
+pub fn err_identifier_value_invalid(variable: impl Into<Value>, problem: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_IDENTIFIER_VALUE_INVALID, [("variable", variable.into()), ("problem", problem.into())])
 }
 
 pub fn err_ignore_error_code(code: impl Into<Value>) -> Diagnostic {
@@ -794,6 +846,10 @@ pub fn err_layer_step_orientation(chart_id: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_LAYER_STEP_ORIENTATION, [("chart_id", chart_id.into())])
 }
 
+pub fn err_layer_style_invalid(reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_LAYER_STYLE_INVALID, [("reason", reason.into())])
+}
+
 pub fn err_layer_x_domain_mismatch(chart_id: impl Into<Value>, x_field: impl Into<Value>, layer_type: impl Into<Value>, base_field: impl Into<Value>, base_type: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_LAYER_X_DOMAIN_MISMATCH, [("chart_id", chart_id.into()), ("x_field", x_field.into()), ("layer_type", layer_type.into()), ("base_field", base_field.into()), ("base_type", base_type.into())])
 }
@@ -846,6 +902,10 @@ pub fn err_link_channel_not_encoded(chart_id: impl Into<Value>, channel: impl In
     Diagnostic::new(&codes::ERR_LINK_CHANNEL_NOT_ENCODED, [("chart_id", chart_id.into()), ("channel", channel.into())])
 }
 
+pub fn err_link_placeholder_unknown(placeholder: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_LINK_PLACEHOLDER_UNKNOWN, [("placeholder", placeholder.into())])
+}
+
 pub fn err_link_scheme_unanchored(link: impl Into<Value>, field_path: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_LINK_SCHEME_UNANCHORED, [("link", link.into()), ("field_path", field_path.into())])
 }
@@ -880,6 +940,10 @@ pub fn err_log_size_scale_requires_positive_data(chart_id: impl Into<Value>, siz
 
 pub fn err_map_lookup_key_mismatch(chart_id: impl Into<Value>, lookup_field: impl Into<Value>, geo_source: impl Into<Value>, geo_key: impl Into<Value>, expected_format: impl Into<Value>, expected_samples: impl Into<Value>, query_samples: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_MAP_LOOKUP_KEY_MISMATCH, [("chart_id", chart_id.into()), ("lookup_field", lookup_field.into()), ("geo_source", geo_source.into()), ("geo_key", geo_key.into()), ("expected_format", expected_format.into()), ("expected_samples", expected_samples.into()), ("query_samples", query_samples.into())])
+}
+
+pub fn err_markdown_font_case_unsupported(scope: impl Into<Value>, case: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_MARKDOWN_FONT_CASE_UNSUPPORTED, [("scope", scope.into()), ("case", case.into())])
 }
 
 pub fn err_markdown_not_board() -> Diagnostic {
@@ -940,6 +1004,10 @@ pub fn err_mirror_unmeasurable_align(chart_id: impl Into<Value>, align: impl Int
 
 pub fn err_multi_y_color_conflict(chart_id: impl Into<Value>, chart_type: impl Into<Value>, color_field: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_MULTI_Y_COLOR_CONFLICT, [("chart_id", chart_id.into()), ("chart_type", chart_type.into()), ("color_field", color_field.into())])
+}
+
+pub fn err_multiples_dual_axis_layer(chart_type: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_MULTIPLES_DUAL_AXIS_LAYER, [("chart_type", chart_type.into())])
 }
 
 pub fn err_multiples_endpoint_labels(chart_id: impl Into<Value>) -> Diagnostic {
@@ -1058,12 +1126,20 @@ pub fn err_pie_slice_format_quotes(chart_id: impl Into<Value>, text: impl Into<V
     Diagnostic::new(&codes::ERR_PIE_SLICE_FORMAT_QUOTES, [("chart_id", chart_id.into()), ("text", text.into())])
 }
 
+pub fn err_pie_theta_invalid(chart_id: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_PIE_THETA_INVALID, [("chart_id", chart_id.into()), ("reason", reason.into())])
+}
+
 pub fn err_pie_total_without_hole(field_path: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_PIE_TOTAL_WITHOUT_HOLE, [("field_path", field_path.into())])
 }
 
 pub fn err_project_config_schema(message: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_PROJECT_CONFIG_SCHEMA, [("message", message.into())])
+}
+
+pub fn err_project_file_not_recorded(operation: impl Into<Value>, path: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_PROJECT_FILE_NOT_RECORDED, [("operation", operation.into()), ("path", path.into())])
 }
 
 pub fn err_project_file_unreadable(path: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
@@ -1162,12 +1238,20 @@ pub fn err_retired_field(old: impl Into<Value>, parent: impl Into<Value>, histor
     Diagnostic::new(&codes::ERR_RETIRED_FIELD, [("old", old.into()), ("parent", parent.into()), ("history", history.into())])
 }
 
+pub fn err_ribbon_label_multiline(lines: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_RIBBON_LABEL_MULTILINE, [("lines", lines.into())])
+}
+
 pub fn err_ribbon_labels_funnel_only(chart_id: impl Into<Value>, field_path: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_RIBBON_LABELS_FUNNEL_ONLY, [("chart_id", chart_id.into()), ("field_path", field_path.into())])
 }
 
 pub fn err_scale_domain_requires_continuous_x(chart_id: impl Into<Value>, vl_type: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_SCALE_DOMAIN_REQUIRES_CONTINUOUS_X, [("chart_id", chart_id.into()), ("vl_type", vl_type.into())])
+}
+
+pub fn err_scale_palette_unresolved(reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SCALE_PALETTE_UNRESOLVED, [("reason", reason.into())])
 }
 
 pub fn err_scale_type_scatter_only(chart_id: impl Into<Value>, chart_type: impl Into<Value>, axis: impl Into<Value>, scale_type: impl Into<Value>) -> Diagnostic {
@@ -1286,6 +1370,10 @@ pub fn err_sql_literal_newlines(query_name: impl Into<Value>, field_label: impl 
     Diagnostic::new(&codes::ERR_SQL_LITERAL_NEWLINES, [("query_name", query_name.into()), ("field_label", field_label.into())])
 }
 
+pub fn err_sql_not_recorded(sql: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SQL_NOT_RECORDED, [("sql", sql.into())])
+}
+
 pub fn err_stacked_middle_aligned_labels() -> Diagnostic {
     Diagnostic::new(&codes::ERR_STACKED_MIDDLE_ALIGNED_LABELS, [])
 }
@@ -1382,12 +1470,20 @@ pub fn err_table_row_role_not_found(row_role: impl Into<Value>, observed: impl I
     Diagnostic::new(&codes::ERR_TABLE_ROW_ROLE_NOT_FOUND, [("row_role", row_role.into()), ("observed", observed.into())])
 }
 
+pub fn err_table_shape_invalid(reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_TABLE_SHAPE_INVALID, [("reason", reason.into())])
+}
+
 pub fn err_table_spanner_not_adjacent(chart_id: impl Into<Value>, label: impl Into<Value>, spanner_columns: impl Into<Value>, visible_columns: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_TABLE_SPANNER_NOT_ADJACENT, [("chart_id", chart_id.into()), ("label", label.into()), ("spanner_columns", spanner_columns.into()), ("visible_columns", visible_columns.into())])
 }
 
 pub fn err_table_spanner_unknown_column(chart_id: impl Into<Value>, label: impl Into<Value>, unknown: impl Into<Value>, columns: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_TABLE_SPANNER_UNKNOWN_COLUMN, [("chart_id", chart_id.into()), ("label", label.into()), ("unknown", unknown.into()), ("columns", columns.into())])
+}
+
+pub fn err_table_spark_cell_not_numbers(spark_type: impl Into<Value>, column: impl Into<Value>, value: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_TABLE_SPARK_CELL_NOT_NUMBERS, [("spark_type", spark_type.into()), ("column", column.into()), ("value", value.into())])
 }
 
 pub fn err_table_spark_column_type(spark_type: impl Into<Value>, column: impl Into<Value>, declared: impl Into<Value>) -> Diagnostic {
@@ -1646,6 +1742,10 @@ pub fn err_yaml_syntax(source: impl Into<Value>, r#where: impl Into<Value>, prob
     Diagnostic::new(&codes::ERR_YAML_SYNTAX, [("source", source.into()), ("where", r#where.into()), ("problem", problem.into()), ("quoted_line", quoted_line.into())])
 }
 
+pub fn err_yaml_value_unsupported(what: impl Into<Value>, r#where: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_YAML_VALUE_UNSUPPORTED, [("what", what.into()), ("where", r#where.into())])
+}
+
 pub fn warn_adjacent_text_rows(count: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_ADJACENT_TEXT_ROWS, [("count", count.into())])
 }
@@ -1810,8 +1910,8 @@ pub fn warn_gradient_hinge_mismatch(chart_id: impl Into<Value>, field: impl Into
     Diagnostic::new(&codes::WARN_GRADIENT_HINGE_MISMATCH, [("chart_id", chart_id.into()), ("field", field.into()), ("problem", problem.into())])
 }
 
-pub fn warn_heading_margin_redefined(key: impl Into<Value>, meaning: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_HEADING_MARGIN_REDEFINED, [("key", key.into()), ("meaning", meaning.into())])
+pub fn warn_heading_margin_redefined(file: impl Into<Value>, key: impl Into<Value>, meaning: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_HEADING_MARGIN_REDEFINED, [("file", file.into()), ("key", key.into()), ("meaning", meaning.into())])
 }
 
 pub fn warn_heading_trailing_period(text: impl Into<Value>) -> Diagnostic {

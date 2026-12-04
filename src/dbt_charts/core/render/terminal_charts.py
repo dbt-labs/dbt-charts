@@ -299,7 +299,7 @@ def _render_bar_chart_terminal(
     # Set labels
     if x_data and len(x_data) == len(y_data):
         # Limit x-axis labels to avoid overflow (from config)
-        from dbt_charts.core.compile.config import get_terminal_config
+        from dbt_charts.core.config import get_terminal_config
 
         max_labels = get_terminal_config().max_labels
         if len(x_data) > max_labels:
@@ -396,7 +396,7 @@ def _render_line_chart_terminal(
     # Set labels
     if x_data:
         # Limit x-axis labels to avoid overflow - plotext can struggle with many labels
-        from dbt_charts.core.compile.config import get_terminal_config
+        from dbt_charts.core.config import get_terminal_config
 
         max_labels = get_terminal_config().max_labels
         if len(x_data) > max_labels:

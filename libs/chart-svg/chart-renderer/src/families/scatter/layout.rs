@@ -172,9 +172,8 @@ pub(super) fn fit(
     let ax_x = &r.style.axis_x;
     let x_edge = ax_x.x_edge();
     let ax_y = &r.style.axis_y;
-    // `mirror_axis.py` appends an invisible rule layer on the same x, and a
-    // layered nominal x compiles to a band scale (padding 0) instead of the
-    // theme's point scale: centers at `(i + 0.5) / n`.
+    // A mirror appends an invisible rule layer on the same x, and a layered nominal x compiles to a
+    // band scale (padding 0) instead of the theme's point scale: centers at `(i + 0.5) / n`.
     let mirror_wants_band = x_nominal
         && match panel {
             None => ax_y.mirror_requested("scatter")?,
@@ -193,8 +192,8 @@ pub(super) fn fit(
     });
 
     // ── BaselineFeature's zero rule, scatter's half (#8241) ───────────────
-    // Production's `_insert_zero_rule`: a `datum: 0` rule on the measure y,
-    // gated off a rotated (dot-plot) axis by `_y_carries_the_measure`
+    // The zero rule: a `datum: 0` rule on the measure y,
+    // gated off a rotated (dot-plot) axis by the measure check
     // (`chart.style.axis_y.is_quantitative`, the RESOLVED classification —
     // never re-derived from `y_nominal` here, which is this file's own
     // channel-kind heuristic and would answer the same on every swept case
@@ -203,11 +202,11 @@ pub(super) fn fit(
     // gate. Scatter carries no `layers` (`bind` rejects them); its own wide-
     // measure fold runs in `bind`, before this point, so
     // `payload.rows`/`r.y` are already the FOLDED long rows/`WIDE_VALUE_
-    // FIELD` on a wide chart — production's shared-domain union (both the
+    // FIELD` on a wide chart — the engine's shared-domain union (both the
     // zero rule's straddle check and the unity rule's `effective_measure_
     // domain` data fallback) is exactly the base y column's own raw extent
     // over those folded rows (`column_extent`, unconditioned on whether x
-    // parsed, matching production's `numeric_column_values` scan), with no
+    // parsed, matching the numeric column scan), with no
     // separate union step needed.
     // BaselineFeature asks whether 0 lies in the domain every mark on the scale
     // shares: a bar layer always counts, as it paints from 0.
@@ -224,11 +223,11 @@ pub(super) fn fit(
     let fires = if independent_scale { RuleFires::none() } else { RuleFires::of(r, domain_rows, rule_layer_y, !overlays.is_empty()) };
     let zero_rule_fires = fires.y_zero;
     // ── BaselineFeature's unity rule, scatter's other half ────────────────
-    // Production's `_apply_unity`: a percent-formatted measure axis with a
+    // The unity rule: a percent-formatted measure axis with a
     // visible grid draws a `datum: 1` rule wherever the domain the emitter
     // PINS reaches 1.0 — `common::unity_rule_fires`, the exact gate
     // `line.rs` already ports (`effective_measure_domain`), reused verbatim
-    // rather than copied; it owns its own `_y_carries_the_measure`
+    // rather than copied; it owns its own y carries the measure
     // (`is_quantitative`) check, gating off a dot plot's categorical y the
     // same as the zero rule above. Unlike the zero rule this one never
     // pulls its datum into the domain: the gate already demands the pinned
@@ -236,18 +235,17 @@ pub(super) fn fit(
     // A pinned layer makes the scale independent, which skips `BaselineFeature`.
     let unity_rule_fires = fires.y_unity && !independent;
 
-    // ── BaselineFeature's x-threshold rules, independent of the y ones ────
-    // Production's `_apply_x_threshold` (`baseline.py`): a `datum: 0`/
-    // `datum: 1` rule on a QUANTITATIVE x axis — a chart can straddle 0 (or
-    // reach 1.0 on a ratio) on x AND y at once, an ordinary x-y scatter, and
-    // each axis earns its own rule. `x_data_min`/`x_data_max` mirror the
-    // y-side raw scan above, over the base x column alone.
+    // ── BaselineFeature's x-threshold rules, independent of the y ones ──── The engine's
+    // apply x threshold: a `datum: 0`/ `datum: 1` rule on a QUANTITATIVE x axis — a chart can
+    // straddle 0 (or reach 1.0 on a ratio) on x AND y at once, an ordinary x-y scatter, and each
+    // axis earns its own rule. `x_data_min`/`x_data_max` mirror the y-side raw scan above, over the
+    // base x column alone.
     let (x_zero_rule_fires, x_unity_rule_fires) = (fires.x_zero, fires.x_unity);
     let rule_shape = fires.shape_layer(r);
 
-    // `BaselineFeature`'s `datum` rule fracs, in PRODUCTION'S paint order —
-    // `apply()` calls `_apply_zero_or_top`, `_apply_unity`, then
-    // `_apply_x_threshold` for datum 0 and 1, and `_insert_rule` routes
+    // `BaselineFeature`'s `datum` rule fracs, in the engine's paint order —
+    // `apply()` runs the zero-or-top rule, the unity rule, then
+    // apply x threshold for datum 0 and 1, and insert rule routes
     // every one of a scatter's rules to `spec.underlays` (beneath the
     // points, #8343), appended in that call order. `baseline_rule_fracs`
     // holds the two Y rules (index 0 zero, index 1 unity, as a fraction of
@@ -341,7 +339,7 @@ pub(super) fn fit(
         .unwrap_or_else(|| drawn.clone());
     let whole_kept: Vec<(f64, &serde_json::Map<String, Value>)> = drawn.iter().map(|&row| (0.0, row)).collect();
     let (category_rows, category_kept) = if r.whole_rows.is_some() { (domain_rows, whole_kept.as_slice()) } else { (payload.rows.as_slice(), shown_kept.as_slice()) };
-    // `_value_tooltip_field`'s own type inference (`infer_vega_type_from_
+    // value tooltip field's own type inference (`infer_vega_type_from_
     // data`) would call an all-date-like nominal y "temporal" and format it
     // through `tooltip_header_date_expr` -- this port has no ported
     // detection for that. Same posture as line/area's own unmodeled shapes:
@@ -353,19 +351,15 @@ pub(super) fn fit(
         && kept.iter().all(|&(_, row)| {
             ::bind::time_axis::parse_iso_date(&row_str(row, &r.y)).is_some()
         });
-    // `StructuredTooltipFeature.applies_to` refuses a wide scatter outright
-    // (`features/structured_tooltip.py`: "a wide scatter falls back to the
-    // plain per-mark VL tooltip instead of reading a field that isn't
-    // there") — a wide chart's own point aria is built separately below
-    // (`wide_tooltip`), and a baseline rule fired on a wide chart (no
-    // corpus row does) silently paints with none, the same accepted
-    // "skip wiring rather than refuse" convention every unmodeled aria
-    // shape in this crate already follows.
+    // A wide scatter gets no structured tooltip (it falls back to the plain per-mark VL tooltip
+    // instead of reading a field that isn't there) — a wide chart's own point aria is built
+    // separately below (`wide_tooltip`), and a baseline rule fired on a wide chart (no corpus row
+    // does) silently paints with none, the same accepted "skip wiring rather than refuse"
+    // convention every unmodeled aria shape in this crate already follows.
 
-    // A quantitative x row paints its own `x_tooltip_format` when the resolve
-    // bakes one, else the measure's digits bare: the affix is y's own
-    // currency/unit label and never paints x's unrelated measure
-    // (`_scatter_roles`, `structured_tooltip.py:567`).
+    // A quantitative x row paints its own `x_tooltip_format` when the resolve bakes one, else the
+    // measure's digits bare: the affix is y's own currency/unit label and never paints x's
+    // unrelated measure.
     let x_tooltip_format = r.x_tooltip_row_format();
     let tooltip_labels =
         r.wide_measures.is_empty() && !r.style.tooltip_format.spec.is_empty() && !y_is_date_like;
@@ -446,7 +440,7 @@ pub(super) fn fit(
     let kept_x_frac: Vec<f64> = if temporal_x.is_some() || plain_x.is_some() {
         vec![0.0; kept.len()]
     } else if x_nominal {
-        // Production orders only a categorical y (a dot plot) by `chart.sort`.
+        // The engine orders only a categorical y (a dot plot) by `chart.sort`.
         // The layers' union scale lists its categories in paint order, never sorted.
         let domain = if overlays.is_empty() {
             point_scale_domain(category_rows, category_kept, &r.x, None)?
@@ -476,10 +470,9 @@ pub(super) fn fit(
             x_labels.push(category.clone());
         }
         x_shown = crate::labels_expr::band_texts("x", &x_labels, &ax_x.labels).map_err(|e| format!("scatter: {e}"))?;
-        // `resolve_axis_x_overlap` (`emitters/_label_overlap.py:718-731`)
-        // short-circuits on an AUTHORED `labels.angle` before the crowding
-        // ladder ever runs — bar's own category axis reads it the same way
-        // (`bar.rs`'s own `cat_angle` match, `Some(angle) => angle` first).
+        // `resolve_axis_x_overlap` short-circuits on an AUTHORED `labels.angle` before the crowding
+        // ladder ever runs — bar's own category axis reads it the same way (`bar.rs`'s own
+        // `cat_angle` match, `Some(angle) => angle` first).
         let x_label_font_size = ax_x.labels.font.size_or(11.0);
         let x_label_layout = match ax_x.labels.angle {
             Some(angle) => vega_fit::CategoryLabels { angle, collision: None },
@@ -613,7 +606,7 @@ pub(super) fn fit(
 
     // ── Y scale ──────────────────────────────────────────────────────────
     // Both shapes resolve to a fraction of the plot height (0 at the top):
-    // the measure from production's baked ladder and domain, a categorical
+    // the measure from the baked ladder and domain, a categorical
     // channel from Vega's point scale (`padding 0.5` — step = extent / n,
     // band center i = step · (0.5 + i)).
     let series_of = |row: &serde_json::Map<String, Value>| {
@@ -756,7 +749,7 @@ pub(super) fn fit(
         y_scale = Some(YScale::Bent(y_transform, (y_lo, y_hi)));
         layer_y_frac = Box::new(y_frac.clone());
         let y_eps = y_span.abs() * 1e-9;
-        // A ladder production bakes is drawn as is; an unbaked one is Vega's
+        // A ladder the engine bakes is drawn as is; an unbaked one is Vega's
         // own d3 ticks at `ceil(height / 40)`, which the fitted height decides
         // (settled below, one pass per change).
         let ladder: Vec<f64> = if y_span.is_nan() {
@@ -823,18 +816,15 @@ pub(super) fn fit(
         .iter()
         .map(|lbl| if y_labels_hidden { Ok(0.0) } else { fonts.measure_shaped(lbl, y_family, y_font_size) })
         .collect::<Result<_, _>>()?;
-    // Right-axis label geometry: `y_label_off` is the labels' anchor past
-    // the plot edge, `y_label_edge` the ink the rotated title clears. The
-    // measure ladder is right-aligned against production's baked gutter
-    // (the measured labelPadding of the DRAWN ladder, `axis.drawn_tick_values`:
-    // the baked rungs inside the baked domain, `common::drawn_tick_values`,
-    // in the proportional Inter stand-in); a point scale's categories are
-    // start-aligned at labelPadding and run outward, so their own width is
-    // the edge.
-    // An unset `labels.align` is Vega's own default for a right axis: labels
-    // start at `labelPadding` and run outward, as a point scale's do.
-    // The measured `labelPadding` of the DRAWN ladder, the gutter a right-aligned
-    // axis reserves past the tick (`mirror_axis.py` re-measures the ghost's the same way).
+    // Right-axis label geometry: `y_label_off` is the labels' anchor past the plot edge,
+    // `y_label_edge` the ink the rotated title clears. The measure ladder is right-aligned against
+    // the engine's baked gutter (the measured labelPadding of the DRAWN ladder,
+    // `axis.drawn_tick_values`: the baked rungs inside the baked domain,
+    // `common::drawn_tick_values`, in the proportional Inter stand-in); a point scale's categories
+    // are start-aligned at labelPadding and run outward, so their own width is the edge. An unset
+    // `labels.align` is Vega's own default for a right axis: labels start at `labelPadding` and run
+    // outward, as a point scale's do. The measured `labelPadding` of the DRAWN ladder, the gutter a
+    // right-aligned axis reserves past the tick.
     let measured_off = || -> Result<f64, String> {
         if y_labels_hidden {
             return Ok(y_tick_eff);
@@ -852,7 +842,7 @@ pub(super) fn fit(
                 ax_y.tick_label.as_ref(),
                 ax_y.labels.format.as_ref(),
                 ax_y,
-                // Production sizes the gutter once over the whole dataset.
+                // The engine sizes the gutter once over the whole dataset.
                 if independent_scale { whole_y.0 } else { y_dmin },
                 if independent_scale { whole_y.1 } else { y_dmax },
             )? - crate::common::VALUE_AXIS_BREATHING_ROOM;
@@ -871,11 +861,10 @@ pub(super) fn fit(
         }
         Ok(y_tick_eff + max_w.min(y_limit) + crate::common::VALUE_AXIS_BREATHING_ROOM)
     };
-    // A left axis puts its labels end-anchored `labelPadding` past the tick, so
-    // the gutter is the widest label itself; `labels.align` is a right-axis
-    // control. A pinned layer forces the base to the complementary side regardless of
-    // its own baked position (`_resolved_layer_y_orients`, `_overlay.py`), where Vega
-    // pops the base axis's own `labelAlign` and `labelPadding`.
+    // A left axis puts its labels end-anchored `labelPadding` past the tick, so the gutter is the
+    // widest label itself; `labels.align` is a right-axis control. A pinned layer forces the base
+    // to the complementary side regardless of its own baked position, where Vega pops the base
+    // axis's own `labelAlign` and `labelPadding`.
     let y_left = y_sides.as_ref().map_or(baked_left, |s| s.base == LayerSide::Left);
     // A facet's shared left value axis is the composite's `row_header`, a role apart from the cell.
     let shared_left = y_left && panel.is_some_and(|o| !o.embedded_y);
@@ -911,9 +900,9 @@ pub(super) fn fit(
         register_axis("y", AxisSpec { orient, offset: y_label_off, shift: 0.0, align: Some(y_label_align), baseline: None, angle: 0.0, flush: None, style: ax_y.labels.item_style()? });
     }
 
-    // `axis_y.mirror: true`: a ghost axis on the opposite edge repeating the
-    // primary's labels and ticks at the primary's own reserved offset
-    // (`mirror_axis.py`); a facet's panels paint theirs through the composer.
+    // `axis_y.mirror: true`: a ghost axis on the opposite edge repeating the primary's labels and
+    // ticks at the primary's own reserved offset; a facet's panels paint theirs through the
+    // composer.
     let ghost = ax_y.mirror_ghost("scatter")?;
     let mirror_active = panel.is_none() && ghost.is_some();
     // The ghost's own labels and their widths (a format or ruler of its own relabels the primary's).
@@ -924,9 +913,9 @@ pub(super) fn fit(
     let ghost_ws = ghost
         .as_ref()
         .map_or(Ok(Vec::new()), |g| g.widths(&y_tick_values, &y_labels, &y_label_ws, |label| if y_labels_hidden { Ok(0.0) } else { fonts.measure_shaped(label, y_family, y_font_size) }))?;
-    // A left axis authored `labels.align: right` is the ghost's own edge: the
-    // ghost copies it and `mirror_axis.py` re-measures its `labelPadding` over
-    // the labels, so they end-anchor one label width past the start-anchored spot.
+    // A left axis authored `labels.align: right` is the ghost's own edge: the ghost copies it and
+    // the mirror re-measures its `labelPadding` over the labels, so they end-anchor one label width
+    // past the start-anchored spot.
     let ghost_widest = ghost_ws.iter().fold(0.0_f64, |acc, &w| acc.max(w.min(y_limit)));
     let (ghost_off, ghost_anchor) = if y_left && mirror_active && ax_y.labels.align.as_deref() == Some("right") {
         (measured_off()?, "end")
@@ -973,11 +962,9 @@ pub(super) fn fit(
     // The far edge of a left axis's mirrored ghost, which the legend clears.
     let ghost_edge_at = |pw: f64, ph: f64| -> f64 { if ghost_anchor == "end" { ghost_off } else { y_edge_at(pw, ph) } };
 
-    // `r.y` is the synthetic `WIDE_VALUE_FIELD` on a wide chart — its own
-    // default title is production's joined measure-name list
-    // (`wide_measures_title`, mirrors `emitters/scatter.py`'s own
-    // `chart.y_label or wide_measures_title(chart.wide_measures)?`), never
-    // `slug_to_text` on the synthetic field name.
+    // `r.y` is the synthetic `WIDE_VALUE_FIELD` on a wide chart — its own default title is the
+    // joined measure-name list (`wide_measures_title`), never `slug_to_text` on the synthetic field
+    // name.
     let y_title_plain = crate::common::measure_title(&r.y, r.y_label.as_deref(), &r.wide_measures, &r.field_labels)?;
     let y_title_plain = if overlays.is_empty() || independent {
         y_title_plain
@@ -1108,7 +1095,7 @@ pub(super) fn fit(
     // alphabetical color_domain position.
     let category_scale: Option<&crate::common::CategoryColorScale> =
         r.color.as_deref().and_then(|cf| crate::common::category_scale_for(&r.category_colors, cf));
-    // `_dot_plot_roles`: one category axis, one measure axis, a color split.
+    // One category axis, one measure axis, a color split.
     let dot_plot = r.color.is_some()
         && match (infer_vega_type(&payload.schema.rows, &payload.rows, &r.x)?, infer_vega_type(&payload.schema.rows, &payload.rows, &r.y)?) {
             (VegaType::Nominal, VegaType::Quantitative) | (VegaType::Quantitative, VegaType::Nominal) => true,
@@ -1188,10 +1175,9 @@ pub(super) fn fit(
     } else {
         None
     };
-    // `_stamp_series_keys` (`converters/chart.py:467-488`) stamps a legend
-    // label when a tooltip names a series row and none ranks it with a
-    // `ROLE_ORDER`: a dot plot's tooltip always names its series
-    // (`_dot_plot_roles`) and ranks it only under a board color scale.
+    // stamp series keys stamps a legend label when a tooltip names a series row and none ranks
+    // it with a `ROLE_ORDER`: a dot plot's tooltip always names its series and ranks it only under
+    // a board color scale.
     let stamp_legend_series = tooltip_labels && dot_plot && category_scale.is_none();
     let (legend_w, legend_h) = color_legend.as_ref().map_or((0.0, 0.0), |(_, lg)| (lg.box_w, lg.box_h()));
 
@@ -1237,7 +1223,7 @@ pub(super) fn fit(
     let color_legend_shown = legend_shown || gradient_title.is_some();
     let edge_stack = color_legend_shown || size_legend_shown;
 
-    // Production's `value_labels` text layer (`_POINT_POS_MAP`) draws one label
+    // The `value_labels` text layer draws one label
     // per kept point at the board font; its ink joins the fit like any mark's,
     // so text and measured advance are fixed ahead of the plot rect.
     let value_labels = r.style.point_mark.labels.as_ref().filter(|l| l.visible);
@@ -1705,7 +1691,7 @@ pub(super) fn fit(
                 // margins are wrong once it paints (it can land outside
                 // [0, ph]/[0, pw] entirely, e.g. an all-negative measure
                 // axis). Each pair shares ONE `grid.threshold` style
-                // (production styles them from the same zero_style object
+                // (the engine styles them from the same zero_style object
                 // per axis), so the width is read once per axis.
                 if let Some(z) = ax_y.grid.threshold.as_ref() {
                     for frac in baseline_rule_fracs.into_iter().flatten() {
@@ -2028,7 +2014,7 @@ pub(super) fn fit(
         .as_ref()
         .and_then(Value::as_str)
         .and_then(|symbol| crate::families::scatter_shape::miter_limit(crate::families::scatter_shape::half_extents(symbol, 1.0)));
-    // Front-end contract: `_scatter_roles`, ported. y (dependent) leads, x
+    // Front-end contract: scatter roles, ported. y (dependent) leads, x
     // (independent) follows; a bound color channel promotes to a swatched
     // header. `xv` here is already the row's raw x reading (not the scaled
     // position) -- reused directly rather than re-reading the row.
@@ -2039,9 +2025,9 @@ pub(super) fn fit(
         None => String::new(),
     };
     // Baseline rules — `BaselineFeature`'s `datum: 0`/`datum: 1` layers.
-    // Production's `_insert_rule` (#8343) routes a scatter's rule to
+    // The rule insertion routes a scatter's rule to
     // `spec.underlays`, painted BENEATH the points. `apply()` calls
-    // `_apply_zero_or_top`, `_apply_unity`, then `_apply_x_threshold` for
+    // apply zero or top, apply unity, then apply x threshold for
     // datum 0 and 1 — so the Y-zero rule (`baseline_rule_fracs[0]`) always
     // paints before the Y-unity rule (`baseline_rule_fracs[1]`), which
     // paints before the X-zero rule (`baseline_rule_fracs_x[0]`), which
@@ -2049,14 +2035,12 @@ pub(super) fn fit(
     // array's own index order, Y before X. Each paints at its EXACT scale
     // position — Vega rounds grid and tick positions but never a rule mark.
     //
-    // Mark-group ids: `translate.py`'s `_translate_standard` only promotes
-    // to a VL `layer[]` spec when a baseline feature actually appends an
-    // underlay/rule layer — `vl["layer"] = [*under_layers, main_layer,
-    // *rule_layers]` — so a fired rule's layer index is its position in
-    // the UNDERLAYS list (only the rules that actually fire), not its
-    // fixed slot in `baseline_rule_fracs`/`baseline_rule_fracs_x`.
-    // `fired_rule_count` tracks that running position across BOTH loops;
-    // the points inherit whatever index comes after the last fired rule.
+    // Mark-group ids: The spec only becomes a VL `layer[]` when a baseline feature actually appends
+    // an underlay/rule layer (`[*under_layers, main_layer, *rule_layers]`), so a fired rule's layer
+    // index is its position in the UNDERLAYS list (only the rules that actually fire), not its
+    // fixed slot in `baseline_rule_fracs`/`baseline_rule_fracs_x`. `fired_rule_count` tracks that
+    // running position across BOTH loops; the points inherit whatever index comes after the last
+    // fired rule.
     let mut fired_rule_count = 0;
     if let Some(z) = ax_y.grid.threshold.as_ref() {
         let zc = z.stroke();
@@ -2117,7 +2101,7 @@ pub(super) fn fit(
     }
 
     // The points sit one layer index past the last fired rule (`main_layer`
-    // in `_translate_standard`'s `[*under_layers, main_layer,
+    // in translate standard's `[*under_layers, main_layer,
     // *rule_layers]`); with no fired rule the spec stays un-layered, so
     // Vega's own default group name ("marks") applies instead.
     let points_layer_name = if fired_rule_count > 0 || value_labels.is_some() {
@@ -2183,8 +2167,8 @@ pub(super) fn fit(
             let series_value = row_str(row, series_field);
             Some(crate::contract::dot_plot_aria_label(&crate::contract::DotPlotTooltip {
                 category: &row_str(row, category_field),
-                // A bound category-color scale bakes its domain, and the
-                // tooltip then ranks the series in it (`_series_order_role`).
+                // A bound category-color scale bakes its domain, and the tooltip then ranks the
+                // series in it.
                 order: category_scale.map(|_| crate::contract::tooltip_order_rank(&color_domain, &series_value)),
                 series: &series_value,
                 value_title,
@@ -2250,14 +2234,11 @@ pub(super) fn fit(
             };
             Some(crate::contract::scatter_aria_label(&tt)?)
         } else if !r.wide_measures.is_empty() && !r.style.tooltip_format.spec.is_empty() {
-            // `StructuredTooltipFeature` refuses a wide scatter (see
-            // `tooltip_labels`'s own doc comment above), so production's
-            // `NativeTooltipAffixFeature` (`native_tooltip.py:213`) writes the
-            // description straight off `_emit_wide_scatter`'s own
-            // `encoding.tooltip` array: `[x, value, Series]`, plain
-            // "title: value" rows joined "; ", no `ROLE_HEADER`/swatch markers
-            // at all, the measure composed like every other affix. The x row
-            // names no format of its own: a date prints its unit's `timeUnit`
+            // `StructuredTooltipFeature` refuses a wide scatter (see `tooltip_labels`'s own doc
+            // comment above), so the description is written straight off the wide scatter's own
+            // `encoding.tooltip` array: `[x, value, Series]`, plain "title: value" rows joined ";
+            // ", no `ROLE_HEADER`/swatch markers at all, the measure composed like every other
+            // affix. The x row names no format of its own: a date prints its unit's `timeUnit`
             // text, any other x its value.
             let x_str = match &temporal_x {
                 Some(axis) => axis.tooltip_date(&row_str(row, &r.x))?,
@@ -2414,12 +2395,12 @@ pub(super) fn fit(
                 own_radius: *mark_r,
                 outside: false,
                 gutter: None,
+                shift: 0.0,
             })
             .collect();
         let obstacles = ::layout::plot::placement::obstacles(&plot, &[(&value_axis_nodes, (0.0, 0.0))], &r.canvas).map_err(|e| e.to_string())?;
         let mut field = ::layout::plot::placement::Field { plot: (plot_w, plot_h), obstacles, paths: reqs.iter().map(|req| vec![req.anchor]).collect() };
-        let order: Vec<usize> = (0..reqs.len()).collect();
-        let spots = ::layout::plot::placement::place_value_labels(&reqs, &order, value_label_size, &mut field);
+        let spots = ::layout::plot::placement::place_value_labels(&reqs, &::layout::plot::placement::Priority::in_order(reqs.len()), value_label_size, &mut field);
         for ((cx, cy, aria, color, label_weight, href, _), ((text, w), spot)) in value_label_marks.iter().zip(value_label_texts.iter().zip(&spots)) {
             let Some(spot) = spot else { continue };
             let ink = vega_fit::text_ink(cx + spot.dx, cy + spot.dy, *w, value_label_size, spot.align, spot.baseline);
@@ -2829,7 +2810,7 @@ pub(super) fn fit(
     if let Some(sl) = &shape_legend {
         rects.push((shape_x, shape_y, sl.w, sl.h));
     }
-    // Production slides only a shown legend (`vega_lite.py`'s `needs_slide`).
+    // The engine slides only a shown legend.
     let slide = if r.legend.visible {
         legend::slide_union(&r.id, &r.legend.position, &rects, (plot_w, plot_h)).map_err(|d| d.to_string())?
     } else {
@@ -3092,13 +3073,10 @@ pub(super) struct Fitted {
     pub(super) geometry: Option<PanelGeometry>,
 }
 
-/// The fit arm's y domain when the author pinned `scale.continuous.domain`
-/// (a descending pair keeps its order and inverts the axis). Production hands
-/// the pair to Vega verbatim (`emitters/scatter.py:354-369`, through
-/// `vl_field_maps.py:114-119`'s `emit_resolved_scale_vl`); resolve bakes no
-/// `domain_min`/`domain_max` beside it and the baked ladder spans the pair,
-/// so the axis draws the rungs that land inside it (the caller's range
-/// filter, `validTicks`, `vega.js:14547-14572`).
+/// The fit arm's y domain when the author pinned `scale.continuous.domain` (a descending pair keeps
+/// its order and inverts the axis). The engine hands the pair to Vega verbatim; resolve bakes no
+/// `domain_min`/`domain_max` beside it and the baked ladder spans the pair, so the axis draws the
+/// rungs that land inside it (the caller's range filter, `validTicks`, `vega.js:14547-14572`).
 ///
 /// An authored `scale.nice: true` re-rounds the pair outward at d3's count 10
 /// (`authored_domain_pair`), exactly as the legacy arm does. `scale.padding`
@@ -3134,22 +3112,17 @@ pub(super) fn y_px(extent: f64, frac: f64, round: bool) -> f64 {
     if round { px.round() } else { px }
 }
 
-/// The `(lo, hi)` of a measure axis with no authored domain. It is Vega's
-/// linear scale as the scatter emitter compiles it (`emitters/scatter.py:282`
-/// for x, `:354-358` for y), in `configureDomain` order: the column's extent
-/// joined with 0 (Vega-Lite's default `zero: true`; `scale.continuous.zero:
-/// false` skips the join), a baked `domain_min`/`domain_max` overwriting its
-/// edge verbatim (`apply_domain_headroom_bounds`, `emitters/_cartesian.py:
-/// 1265-1287`), `scale.padding` pixels widening the pair, then d3 nice at
-/// count 10 (the default `nice: true`) only when neither edge is baked,
-/// since Vega-Lite drops `nice` once `domainMin`/`domainMax` is set. A scale
-/// shared with layers (`layered`) brings Vega-Lite's default `nice` back, which
-/// rounds a baked bound too. A `zero: false` domain with neither edge baked
-/// then clears a non-zero edge a data value sits on by one tick step
-/// (`nice_clear_of_data`), never across zero.
-/// Headroom reaches an edge only as a baked bound (`_domain.py:456-661`).
-/// `data_lo`/`data_hi` are the extent of the rows Vega keeps and `extent` the
-/// plot length the padding is measured on.
+/// The `(lo, hi)` of a measure axis with no authored domain. It is Vega's linear scale as the
+/// scatter emitter compiles it, in `configureDomain` order: the column's extent joined with 0
+/// (Vega-Lite's default `zero: true`; `scale.continuous.zero: false` skips the join), a baked
+/// `domain_min`/`domain_max` overwriting its edge verbatim, `scale.padding` pixels widening the
+/// pair, then d3 nice at count 10 (the default `nice: true`) only when neither edge is baked, since
+/// Vega-Lite drops `nice` once `domainMin`/`domainMax` is set. A scale shared with layers
+/// (`layered`) brings Vega-Lite's default `nice` back, which rounds a baked bound too. A `zero:
+/// false` domain with neither edge baked then clears a non-zero edge a data value sits on by one
+/// tick step (`nice_clear_of_data`), never across zero. Headroom reaches an edge only as a baked
+/// bound. `data_lo`/`data_hi` are the extent of the rows Vega keeps and `extent` the plot length
+/// the padding is measured on.
 pub(super) fn unauthored_measure_domain(ax: &AxisStyle, data_lo: f64, data_hi: f64, extent: f64, layered: bool) -> (f64, f64) {
     let pad = ax.scale.get("padding").and_then(Value::as_f64).unwrap_or(0.0);
     let (lo, hi) = if ax.is_zero_false() { (data_lo, data_hi) } else { (data_lo.min(0.0), data_hi.max(0.0)) };

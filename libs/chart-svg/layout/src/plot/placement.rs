@@ -7,7 +7,7 @@ use serde_json::json;
 
 pub use crate::plot::annotation::intersection;
 use crate::plot::annotation::DataMark;
-use crate::text_ink::text_ink;
+use crate::text_ink::{slide_within, text_ink};
 use crate::vega_bounds::Bounds;
 
 /// The WCAG contrast against the canvas at which a gridline reads as text-strength ink.
@@ -16,7 +16,7 @@ const HEAVY_GRID_CONTRAST: f64 = 4.5;
 /// Overlap areas and distances closer than this tie.
 pub const EPS: f64 = 1e-6;
 
-/// `_LINE_POS_MAP` and `_POINT_POS_MAP` (`features/value_labels.py`, identical but
+/// The line and point position maps (identical but
 /// for `middle`'s align): the (align, baseline, dx, dy) of a point value label at an authored `position`; `None` for an unknown one.
 pub fn value_label_anchor(position: &str) -> Option<(&'static str, &'static str, f64, f64)> {
     Some(match position {
@@ -48,11 +48,11 @@ impl CaptionSpot {
         CaptionSpot { edge: None, align, baseline, dx, dy }
     }
 
-    /// The spot of a layer's captions: the authored position's anchor (`_POINT_POS_MAP`/`_LINE_POS_MAP`), an
+    /// The spot of a layer's captions: the authored position's anchor, an
     /// authored `dx`/`dy` replacing the anchor's own offset. On a band-width mark `band` says whether the
     /// caption's band is the domain's `(leading, trailing)` one: `left`/`right` anchor at their band's edge, and
     /// a caption whose band has no room on that side falls back to `top` at the band's center with `top`'s own
-    /// offsets (`build_line_text_layers`, `_BAND_EDGE_FALLBACK`).
+    /// offsets (`build_line_text_layers`).
     pub fn of(position: &str, (dx, dy): (Option<f64>, Option<f64>), band: Option<(bool, bool)>) -> Result<CaptionSpot, String> {
         let (align, baseline, anchor_dx, anchor_dy) = value_label_anchor(position)
             .ok_or_else(|| format!("value labels position {position:?} is none of top, bottom, left, right or middle"))?;
@@ -97,6 +97,10 @@ const PAIR_REACH: f64 = 12.0;
 const DIAGONAL: f64 = 4.0;
 /// The radius a label's default offset already clears; a larger marker pushes it out.
 const OWN_REF_RADIUS: f64 = 3.0;
+/// A label with no clear spot slides sideways along its row in steps this wide before it drops.
+const SLIDE_STEP: f64 = 2.0;
+/// How far a slid label's ink may end from its point's x and still read as that point's.
+const SLIDE_REACH: f64 = 12.0;
 
 /// Something a value label keeps off, with the gap it keeps from it: a box, or a
 /// stroked segment (`stroke`: its ends and half width), which `b` bounds.
@@ -164,6 +168,15 @@ impl Obstacle {
         self.gap(b) - self.pad
     }
 
+    /// Whether this line or rule runs between a point at `from` and its label at `to`, so the label would read
+    /// across it. A line or rule through the point itself (its own line) parts nothing.
+    pub fn parts(&self, from: (f64, f64), to: (f64, f64)) -> bool {
+        match &self.stroke {
+            Some(([a, z], _)) => path_distance(&[*a, *z], from) > EPS && segments_cross((from, to), (*a, *z)),
+            None => self.pad == RULE_PAD && segment_box_distance(from, from, &self.b) > 0.0 && segment_box_distance(from, to, &self.b) == 0.0,
+        }
+    }
+
     /// The distance from `b` to this obstacle's ink (0 when they touch).
     pub fn gap(&self, b: &Bounds) -> f64 {
         let Some(([a, z], half)) = &self.stroke else { return gap(b, &self.b) };
@@ -172,6 +185,12 @@ impl Obstacle {
         }
         (segment_box_distance(*a, *z, b) - half).max(0.0)
     }
+}
+
+/// Whether segments `p` and `q` cross at a point inside both.
+fn segments_cross(p: ((f64, f64), (f64, f64)), q: ((f64, f64), (f64, f64))) -> bool {
+    let side = |(a, b): ((f64, f64), (f64, f64)), c: (f64, f64)| ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).signum();
+    side(p, q.0) * side(p, q.1) < 0.0 && side(q, p.0) * side(q, p.1) < 0.0
 }
 
 /// The distance between segment `p`-`q` and `b`.
@@ -201,13 +220,13 @@ pub fn segment_box_distance(p: (f64, f64), q: (f64, f64), b: &Bounds) -> f64 {
 pub type Frame<'a> = (&'a [Node], (f64, f64));
 
 /// What a value label keeps off, read from the laid-out nodes: the marks among `plot`, and in
-/// `plot` and every `beside` frame the gridlines (`Role::Grid` lines), reference rules
-/// (`Role::Rule` lines) and measured axis and label text. A line is inflated by its stroke width.
+/// `plot` and every `beside` frame the gridlines (`Role::Grid` lines), reference and annotation rules
+/// (`Role::Rule` and drawn `Role::Annotation` lines) and measured axis, label and annotation text. A line is inflated by its stroke width.
 /// A gridline at `HEAVY_GRID_CONTRAST` or more against `canvas` is heavy.
 pub fn obstacles(plot: &[Node], beside: &[Frame], canvas: &str) -> Result<Vec<Obstacle>, Diagnostic> {
     let mut out: Vec<Obstacle> = DataMark::plot_marks(plot).iter().flat_map(Obstacle::of_mark).collect();
     for (nodes, (dx, dy)) in std::iter::once((plot, (0.0, 0.0))).chain(beside.iter().copied()) {
-        for d in scene::drawn(nodes, |role| matches!(role, Role::Grid | Role::Rule | Role::Axis | Role::Label)) {
+        for d in scene::drawn(nodes, |role| matches!(role, Role::Grid | Role::Rule | Role::Annotation | Role::Axis | Role::Label)) {
             // 1 is SVG's initial `stroke-width`: a line that sets none draws that wide.
             let (b, half) = (&d.bounds, d.paint_num("stroke-width").unwrap_or(1.0) * d.map.a.hypot(d.map.b) / 2.0);
             let shifted = |pad: f64| Bounds::new(b.x1 - pad + dx, b.y1 - pad + dy, b.x2 + pad + dx, b.y2 + pad + dy);
@@ -224,7 +243,9 @@ pub fn obstacles(plot: &[Node], beside: &[Frame], canvas: &str) -> Result<Vec<Ob
                     out.push(Obstacle::grid(shifted(half), heavy));
                 }
                 (Role::Rule, Shape::Line { .. }) => out.push(Obstacle::rule(shifted(half))),
-                (Role::Axis | Role::Label, Shape::Text { .. }) => out.push(Obstacle::mark(shifted(0.0))),
+                // An annotation's hover target is an invisible wide line: only its drawn rule is in the way.
+                (Role::Annotation, Shape::Line { .. }) if d.paint_num("opacity").unwrap_or(1.0) > 0.0 => out.push(Obstacle::rule(shifted(half))),
+                (Role::Axis | Role::Label | Role::Annotation, Shape::Text { .. }) => out.push(Obstacle::mark(shifted(0.0))),
                 _ => {}
             }
         }
@@ -277,9 +298,9 @@ pub fn warn_value_labels_thinned(chart_id: &str, dropped: usize, total: usize) -
     fires
 }
 
-/// `WARN-VALUE-LABELS-NO-MARKERS`: a line or area with value labels and no point markers,
-/// where a label left its default spot or several series are labeled, so a label
-/// cannot be traced to its point.
+/// `WARN-VALUE-LABELS-NO-MARKERS`: a line or area with value labels on several series and no
+/// point markers, so a label cannot be traced to its own series' point. A label that moved stays
+/// within reach of its point; one that cannot is dropped and counts toward the thinned warning.
 pub fn warn_value_labels_no_markers(chart_id: &str) {
     diagnostic::warn(Diagnostic::new(&codes::WARN_VALUE_LABELS_NO_MARKERS, [("chart_id", json!(chart_id))]));
 }
@@ -344,6 +365,28 @@ pub struct LabelReq {
     pub outside: bool,
     /// The value axis' label gutter beside the datum, the spot of last resort.
     pub gutter: Option<Gutter>,
+    /// How far a centered spot slides so the anchor stands inside the label's digits (`text_ink::numeral_dx`); 0 for text a number
+    /// format did not paint.
+    pub shift: f64,
+}
+
+/// What the fit reserved around a label: `reserved`, its preferred spot's box with no slide, and the plot.
+fn room(reserved: &Bounds, plot: (f64, f64)) -> Bounds {
+    Bounds::new(reserved.x1.min(0.0), reserved.y1.min(0.0), reserved.x2.max(plot.0), reserved.y2.max(plot.1))
+}
+
+/// The box of `spot` for `r`, with no slide.
+fn flat(r: &LabelReq, s: &CaptionSpot, size: f64) -> Bounds {
+    text_ink(r.anchor.0 + s.dx, r.anchor.1 + s.dy, r.width, size, s.align, s.baseline)
+}
+
+/// How far a centered `spot` of `r` slides: its `shift`, held to `room` (the fit never saw the slide).
+fn slide(r: &LabelReq, s: &CaptionSpot, size: f64, room: &Bounds) -> f64 {
+    if s.align == "center" {
+        slide_within(r.shift, &flat(r, s, size), room)
+    } else {
+        0.0
+    }
 }
 
 /// A spot in the value axis' label gutter, level with the datum.
@@ -408,10 +451,25 @@ pub fn path_distance(path: &[(f64, f64)], p: (f64, f64)) -> f64 {
     }
 }
 
+/// The order labels are placed in, and which of them are their series' extremes.
+pub struct Priority {
+    pub order: Vec<usize>,
+    /// A series' first, last, highest and lowest label: the news a reader looks for. Only an extreme slides, or
+    /// sets its push aside, to keep its label.
+    pub extreme: Vec<bool>,
+}
+
+impl Priority {
+    /// `n` labels placed in their own order, none an extreme: a scatter's.
+    pub fn in_order(n: usize) -> Priority {
+        Priority { order: (0..n).collect(), extreme: vec![false; n] }
+    }
+}
+
 /// The labels' placement order: every series' last datum, then each series' first,
-/// highest and lowest, then local peaks and troughs, then everything else in data
+/// highest and lowest (its extremes), then local peaks and troughs, then everything else in data
 /// order. `series[i]` and `values[i]` describe label `i`; a series' labels are taken in data order.
-pub fn priority_order(series: &[usize], values: &[f64]) -> Vec<usize> {
+pub fn priority_order(series: &[usize], values: &[f64]) -> Priority {
     let mut seen: Vec<usize> = Vec::new();
     for &s in series {
         if !seen.contains(&s) {
@@ -428,6 +486,7 @@ pub fn priority_order(series: &[usize], values: &[f64]) -> Vec<usize> {
             }
         }
     }
+    let extreme = (0..series.len()).map(|i| order.contains(&i)).collect();
     let turns = |i: &usize| {
         let own: Vec<usize> = (0..series.len()).filter(|&j| series[j] == series[*i]).collect();
         let at = own.iter().position(|j| j == i).expect("its own series");
@@ -436,13 +495,13 @@ pub fn priority_order(series: &[usize], values: &[f64]) -> Vec<usize> {
     let (peaks, slopes): (Vec<usize>, Vec<usize>) = (0..series.len()).filter(|i| !order.contains(i)).partition(turns);
     order.extend(peaks);
     order.extend(slopes);
-    order
+    Priority { order, extreme }
 }
 
 /// Where each `auto` value label goes, or `None` when it has no acceptable spot
 /// and is dropped. Authored labels (`movable == false`) stay at their preferred
 /// spot and are placed first, so the rest keep off them. The rest are placed in
-/// `order`, each joining the obstacles for the next.
+/// `priority.order`, each joining the obstacles for the next.
 ///
 /// A spot is acceptable when it keeps its pad from every obstacle and stays within
 /// the plot, or no further out than the preferred spot already sat. Gridlines
@@ -459,18 +518,33 @@ pub fn priority_order(series: &[usize], values: &[f64]) -> Vec<usize> {
 ///
 /// A second pass moves each group to the side most of its labels took, where any
 /// acceptable spot there will do. It stands unless it drops more labels.
-pub fn place_value_labels(reqs: &[LabelReq], order: &[usize], size: f64, field: &mut Field) -> Vec<Option<CaptionSpot>> {
-    let mut spots: Vec<Option<CaptionSpot>> = vec![None; reqs.len()];
-    let ink = |r: &LabelReq, s: &CaptionSpot| text_ink(r.anchor.0 + s.dx, r.anchor.1 + s.dy, r.width, size, s.align, s.baseline);
+pub fn place_value_labels(reqs: &[LabelReq], priority: &Priority, size: f64, field: &mut Field) -> Vec<Option<CaptionSpot>> {
+    place_slid(reqs, priority, size, field).into_iter().map(|placed| placed.map(slid_spot)).collect()
+}
+
+/// A spot of [`place_slid`] with its slide taken.
+pub fn slid_spot((spot, slide): (CaptionSpot, f64)) -> CaptionSpot {
+    CaptionSpot { dx: spot.dx + slide, ..spot }
+}
+
+/// [`place_value_labels`]' spots with no slide, each with the slide it takes; every box it tests is the drawn one.
+pub fn place_slid(reqs: &[LabelReq], priority: &Priority, size: f64, field: &mut Field) -> Vec<Option<(CaptionSpot, f64)>> {
+    let mut spots: Vec<Option<(CaptionSpot, f64)>> = vec![None; reqs.len()];
+    let plot = field.plot;
+    let ink = |r: &LabelReq, s: &(CaptionSpot, f64)| {
+        let b = flat(r, &s.0, size);
+        Bounds::new(b.x1 + s.1, b.y1, b.x2 + s.1, b.y2)
+    };
     for (i, r) in reqs.iter().enumerate().filter(|(_, r)| !r.movable) {
-        spots[i] = Some(r.preferred);
-        field.obstacles.push(Obstacle::mark(ink(r, &r.preferred)));
+        let held = (r.preferred, slide(r, &r.preferred, size, &room(&flat(r, &r.preferred, size), plot)));
+        field.obstacles.push(Obstacle::mark(ink(r, &held)));
+        spots[i] = Some(held);
     }
     let fixed = field.obstacles.len();
     let pass = |reqs: &[LabelReq], comfort: f64, field: &mut Field| {
         let mut placed = spots.clone();
-        for &i in order.iter().filter(|&&i| reqs[i].movable) {
-            placed[i] = place_one(&reqs[i], size, comfort, field);
+        for &i in priority.order.iter().filter(|&&i| reqs[i].movable) {
+            placed[i] = place_one(&reqs[i], size, comfort, priority.extreme[i], field);
             if let Some(s) = &placed[i] {
                 field.obstacles.push(Obstacle::label(ink(&reqs[i], s)));
             }
@@ -481,7 +555,7 @@ pub fn place_value_labels(reqs: &[LabelReq], order: &[usize], size: f64, field: 
     field.obstacles.truncate(fixed);
     let sided = with_majority_sides(reqs, &first);
     let second = pass(&sided, 0.0, field);
-    let drops = |placed: &[Option<CaptionSpot>]| placed.iter().filter(|s| s.is_none()).count();
+    let drops = |placed: &[Option<(CaptionSpot, f64)>]| placed.iter().filter(|s| s.is_none()).count();
     if drops(&second) > drops(&first) {
         return first;
     }
@@ -490,10 +564,10 @@ pub fn place_value_labels(reqs: &[LabelReq], order: &[usize], size: f64, field: 
 
 /// `reqs` with each movable label preferring the side, above or below its datum,
 /// that most of its group's `placed` labels took. A tied group keeps its preference.
-fn with_majority_sides(reqs: &[LabelReq], placed: &[Option<CaptionSpot>]) -> Vec<LabelReq> {
+fn with_majority_sides(reqs: &[LabelReq], placed: &[Option<(CaptionSpot, f64)>]) -> Vec<LabelReq> {
     let lean = |group: usize| -> i32 {
         let spots = reqs.iter().zip(placed).filter(|(r, _)| r.group == group);
-        spots.filter_map(|(_, s)| s.as_ref()).map(|s| if s.dx != 0.0 { 0 } else { s.dy.signum() as i32 }).sum()
+        spots.filter_map(|(_, s)| s.as_ref()).map(|(s, _)| if s.dx != 0.0 { 0 } else { s.dy.signum() as i32 }).sum()
     };
     reqs.iter()
         .map(|r| {
@@ -511,10 +585,9 @@ fn with_majority_sides(reqs: &[LabelReq], placed: &[Option<CaptionSpot>]) -> Vec
         .collect()
 }
 
-fn place_one(r: &LabelReq, size: f64, comfort: f64, field: &Field) -> Option<CaptionSpot> {
+fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, field: &Field) -> Option<(CaptionSpot, f64)> {
     let push = (r.own_radius - OWN_REF_RADIUS).max(0.0);
     let out = |d: f64| if d == 0.0 { 0.0 } else { d + push * d.signum() };
-    let ink = |s: &CaptionSpot| text_ink(r.anchor.0 + s.dx, r.anchor.1 + s.dy, r.width, size, s.align, s.baseline);
     let spot = |align, baseline, dx: f64, dy: f64| CaptionSpot { edge: None, align, baseline, dx: out(dx), dy: out(dy) };
     let preferred = spot(r.preferred.align, r.preferred.baseline, r.preferred.dx, r.preferred.dy);
     let anchors = ["top", "bottom", "right", "left"].map(|position| {
@@ -530,72 +603,102 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, field: &Field) -> Option<Cap
         .chain(anchors.into_iter().flat_map(stepped).map(|s| (2, s)))
         .chain(diagonals.into_iter().map(|s| (3, s)))
         .collect();
-    let start = ink(&preferred);
     // A bubble's push may not carry a label past what the fit reserved; an outside spot is reserved.
-    let reserved = if r.outside { start } else { ink(&r.preferred) };
-    let room = Bounds::new(reserved.x1.min(0.0), reserved.y1.min(0.0), reserved.x2.max(field.plot.0), reserved.y2.max(field.plot.1));
+    let room = room(&flat(r, if r.outside { &preferred } else { &r.preferred }, size), field.plot);
+    let slid = |s: &CaptionSpot| slide(r, s, size, &room);
+    let ink = |s: &CaptionSpot| {
+        let (b, by) = (flat(r, s, size), slid(s));
+        Bounds::new(b.x1 + by, b.y1, b.x2 + by, b.y2)
+    };
+    let start = ink(&preferred);
     let (sx, sy) = ((start.x1 + start.x2) / 2.0, (start.y1 + start.y2) / 2.0);
     // A box centered on the datum is its own marker; the offset clears its radius instead.
     let own_marker = |o: &Obstacle| o.stroke.is_none() && o.pad != RULE_PAD && (o.b.x1 + o.b.x2 - 2.0 * r.anchor.0).abs() < 1.0 && (o.b.y1 + o.b.y2 - 2.0 * r.anchor.1).abs() < 1.0;
     let slack_of = |b: &Bounds| field.obstacles.iter().filter(|o| o.hard() && !own_marker(o)).map(|o| o.slack(b)).fold(size, f64::min);
-    // (spot index, tier, slack, nearer a foreign series, over a fill, on a gridline, move distance)
-    let mut best: Option<(usize, u8, f64, bool, bool, bool, f64)> = None;
-    for (k, (tier, s)) in spots.iter().enumerate() {
-        let b = ink(s);
-        if b.x1 < room.x1 - EPS || b.y1 < room.y1 - EPS || b.x2 > room.x2 + EPS || b.y2 > room.y2 + EPS {
-            continue;
-        }
-        let slack = slack_of(&b);
-        let over_fill = field.obstacles.iter().any(|o| o.soft && gap(&b, &o.b) < EPS);
-        // A vertical gridline barely touches the digits it passes through; a horizontal one runs along them.
-        // A heavy gridline strikes through either way.
-        let on_grid = field.obstacles.iter().any(|o| o.faint && (o.heavy || o.b.x2 - o.b.x1 > 3.0) && gap(&b, &o.b) < EPS);
-        let on_heavy = field.obstacles.iter().any(|o| o.heavy && gap(&b, &o.b) < EPS);
-        if slack < -EPS {
-            continue;
-        }
-        let center = ((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0);
-        // Outside the plot a label reads only at its point's height.
-        if (r.outside || r.gutter.is_some()) && k > 0 && (center.0 < -EPS || center.0 > field.plot.0 + EPS) {
-            continue;
-        }
-        let own = path_distance(&field.paths[r.owner], center);
-        let foreign = field.paths.iter().enumerate().filter(|(o, _)| *o != r.owner).map(|(_, p)| path_distance(p, center)).fold(f64::INFINITY, f64::min);
-        let (nearer_foreign, moved) = (nearer_foreign(own, foreign), (center.0 - sx).hypot(center.1 - sy));
-        if k == 0 && (r.outside || (slack >= comfort && !nearer_foreign && !over_fill && !on_heavy)) {
-            return Some(*s);
-        }
-        let better = |(_, bt, bs, bf, bo, bg, bd): (usize, u8, f64, bool, bool, bool, f64)| {
-            if nearer_foreign != bf {
-                return !nearer_foreign;
+    let rank = |spots: &[(u8, CaptionSpot)]| -> Option<CaptionSpot> {
+        // (spot, tier, slack, nearer a foreign series, over a fill, on a gridline, move distance)
+        let mut best: Option<(CaptionSpot, u8, f64, bool, bool, bool, f64)> = None;
+        for (k, (tier, s)) in spots.iter().enumerate() {
+            let (mut s, mut b) = (*s, ink(s));
+            // An extreme's marker push gives way to the room the fit reserved, but never sets the label over the marker.
+            let back = ((room.x1 - b.x1).max(0.0) - (b.x2 - room.x2).max(0.0), (room.y1 - b.y1).max(0.0) - (b.y2 - room.y2).max(0.0));
+            if extreme && back != (0.0, 0.0) && back.0.abs().max(back.1.abs()) <= push + EPS {
+                s = CaptionSpot { dx: s.dx + back.0, dy: s.dy + back.1, ..s };
+                b = ink(&s);
+                if segment_box_distance(r.anchor, r.anchor, &b) < r.own_radius - EPS {
+                    continue;
+                }
             }
-            if over_fill != bo {
-                return !over_fill;
+            if b.x1 < room.x1 - EPS || b.y1 < room.y1 - EPS || b.x2 > room.x2 + EPS || b.y2 > room.y2 + EPS {
+                continue;
             }
-            if on_grid != bg {
-                return !on_grid;
+            let slack = slack_of(&b);
+            let over_fill = field.obstacles.iter().any(|o| o.soft && gap(&b, &o.b) < EPS);
+            // A vertical gridline barely touches the digits it passes through; a horizontal one runs along them.
+            // A heavy gridline strikes through either way.
+            let on_grid = field.obstacles.iter().any(|o| o.faint && (o.heavy || o.b.x2 - o.b.x1 > 3.0) && gap(&b, &o.b) < EPS);
+            let on_heavy = field.obstacles.iter().any(|o| o.heavy && gap(&b, &o.b) < EPS);
+            if slack < -EPS {
+                continue;
             }
-            let (open, best_open) = (slack.min(OPEN_ENOUGH), bs.min(OPEN_ENOUGH));
-            if (open - best_open).abs() > EPS {
-                return open > best_open;
+            let center = ((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0);
+            if field.obstacles.iter().any(|o| o.hard() && o.parts(r.anchor, center)) {
+                continue;
             }
-            if *tier != bt {
-                return *tier < bt;
+            // Outside the plot a label reads only at its point's height.
+            if (r.outside || r.gutter.is_some()) && k > 0 && (center.0 < -EPS || center.0 > field.plot.0 + EPS) {
+                continue;
             }
-            moved < bd - EPS
-        };
-        if best.is_none_or(better) {
-            best = Some((k, *tier, slack, nearer_foreign, over_fill, on_grid, moved));
+            let own = path_distance(&field.paths[r.owner], center);
+            let foreign = field.paths.iter().enumerate().filter(|(o, _)| *o != r.owner).map(|(_, p)| path_distance(p, center)).fold(f64::INFINITY, f64::min);
+            let (nearer_foreign, moved) = (nearer_foreign(own, foreign), (center.0 - sx).hypot(center.1 - sy));
+            if k == 0 && *tier == 0 && (r.outside || (slack >= comfort && !nearer_foreign && !over_fill && !on_heavy)) {
+                return Some(s);
+            }
+            let better = |(_, bt, bs, bf, bo, bg, bd): (CaptionSpot, u8, f64, bool, bool, bool, f64)| {
+                if nearer_foreign != bf {
+                    return !nearer_foreign;
+                }
+                if over_fill != bo {
+                    return !over_fill;
+                }
+                if on_grid != bg {
+                    return !on_grid;
+                }
+                let (open, best_open) = (slack.min(OPEN_ENOUGH), bs.min(OPEN_ENOUGH));
+                if (open - best_open).abs() > EPS {
+                    return open > best_open;
+                }
+                if *tier != bt {
+                    return *tier < bt;
+                }
+                moved < bd - EPS
+            };
+            if best.is_none_or(better) {
+                best = Some((s, *tier, slack, nearer_foreign, over_fill, on_grid, moved));
+            }
         }
-    }
-    if let Some((k, ..)) = best {
-        return Some(spots[k].1);
+        best.map(|(s, ..)| s)
+    };
+    // An extreme with no clear spot slides sideways within reach of its point before it drops.
+    let sideways = || -> Vec<(u8, CaptionSpot)> {
+        spots
+            .iter()
+            .flat_map(|&(_, s)| (1..).map(move |k| k as f64 * SLIDE_STEP).take_while(move |d| *d <= r.width + SLIDE_REACH).flat_map(move |d| [-d, d].map(|d| (4, CaptionSpot { dx: s.dx + d, ..s }))))
+            .filter(|(_, s)| {
+                let b = ink(s);
+                b.x1 - r.anchor.0 <= SLIDE_REACH + EPS && r.anchor.0 - b.x2 <= SLIDE_REACH + EPS
+            })
+            .collect()
+    };
+    if let Some(s) = rank(&spots).or_else(|| if extreme { rank(&sideways()) } else { None }) {
+        return Some((s, slid(&s)));
     }
     let g = r.gutter?;
     // A label in a right axis' gutter keeps the ordinary offset from its marker: the gutter's edge may stand nearer than that.
     let spot = if g.spot.align == "left" { CaptionSpot { dx: g.spot.dx.max(out(4.0)), ..g.spot } } else { g.spot };
     let b = ink(&spot);
-    (b.x1 >= g.x.0 - EPS && b.x2 <= g.x.1 + EPS && slack_of(&b) >= -EPS).then_some(spot)
+    (b.x1 >= g.x.0 - EPS && b.x2 <= g.x.1 + EPS && slack_of(&b) >= -EPS).then(|| (spot, slid(&spot)))
 }
 
 #[cfg(test)]
@@ -633,6 +736,16 @@ mod tests {
     }
 
     #[test]
+    fn an_annotation_rule_and_its_text_are_obstacles_and_its_hit_target_is_not() {
+        let rule = Node::line(Role::Annotation, (0.0, 120.0), (200.0, 120.0), Attrs::new().num("stroke-width", 2.0).num("opacity", 0.9));
+        let hit = Node::line(Role::Annotation, (0.0, 120.0), (200.0, 120.0), Attrs::new().num("stroke-width", 12.0).num("opacity", 0.0));
+        let caption = Node::text(Role::Annotation, (0.0, 0.0), Attrs::new(), "Target").with_text_bounds(scene::Bounds { x1: 150.0, y1: 106.0, x2: 190.0, y2: 117.0 });
+        let found = obstacles(&[rule, hit, caption], &[], "#ffffff").unwrap();
+        let kinds: Vec<(f64, f64, f64)> = found.iter().map(|o| (o.pad, o.b.y1, o.b.y2)).collect();
+        assert_eq!(kinds, vec![(RULE_PAD, 119.0, 121.0), (LABEL_PAD, 106.0, 117.0)]);
+    }
+
+    #[test]
     fn a_tick_label_is_the_measured_axis_text_and_its_height() {
         let tick = Node::text(Role::Axis, (0.0, 0.0), Attrs::new(), "20%").with_text_bounds(scene::Bounds { x1: -30.0, y1: 95.0, x2: -6.0, y2: 106.0 });
         let other = Node::text(Role::Label, (0.0, 0.0), Attrs::new(), "x").with_text_bounds(scene::Bounds { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 });
@@ -649,7 +762,7 @@ mod tests {
     }
 
     fn req(anchor: (f64, f64), owner: usize) -> LabelReq {
-        LabelReq { anchor, width: 20.0, preferred: top(), movable: true, owner, group: owner, own_radius: 0.0, outside: false, gutter: None }
+        LabelReq { anchor, width: 20.0, preferred: top(), movable: true, owner, group: owner, own_radius: 0.0, outside: false, gutter: None, shift: 0.0 }
     }
 
     fn field(obstacles: Vec<Obstacle>, paths: Vec<Vec<(f64, f64)>>) -> Field {
@@ -665,7 +778,7 @@ mod tests {
     }
 
     fn place(r: LabelReq, f: &mut Field) -> Option<CaptionSpot> {
-        place_value_labels(&[r], &[0], 11.0, f)[0]
+        place_value_labels(&[r], &Priority { order: vec![0], extreme: vec![true] }, 11.0, f)[0]
     }
 
     #[test]
@@ -719,10 +832,23 @@ mod tests {
     }
 
     #[test]
+    fn a_slide_never_leaves_the_room_the_fit_reserved() {
+        // The label's unslid box spans 185..205 on a 200-wide plot: the fit reserved up to 205.
+        let at = |shift| {
+            let reqs = [LabelReq { shift, ..req((195.0, 100.0), 0) }];
+            let mut f = field(vec![], vec![vec![(195.0, 100.0)]]);
+            place_value_labels(&reqs, &Priority::in_order(1), 11.0, &mut f)[0].expect("a spot").dx
+        };
+        assert_eq!(at(6.0), 0.0, "sliding out past the reserved edge is clamped");
+        assert_eq!(at(-6.0), -6.0, "sliding in uses the room the fit left");
+        assert_eq!(at(0.0), 0.0);
+    }
+
+    #[test]
     fn labels_of_different_series_keep_a_gap_from_each_other() {
         let reqs = [req((100.0, 100.0), 0), req((104.0, 102.0), 1)];
         let mut f = field(vec![], vec![vec![(100.0, 100.0)], vec![(104.0, 102.0)]]);
-        let spots = place_value_labels(&reqs, &[0, 1], 11.0, &mut f);
+        let spots = place_value_labels(&reqs, &Priority::in_order(2), 11.0, &mut f);
         let a = ink(&spots[0].expect("first"), &reqs[0]);
         let b = ink(&spots[1].expect("second"), &reqs[1]);
         assert!(gap(&a, &b) >= LABEL_PAD - EPS, "{a:?} {b:?}");
@@ -756,7 +882,7 @@ mod tests {
         obstacles.extend([(100.0, 96.0), (100.0, 104.0)].map(|(x, y)| Obstacle::mark(Bounds::new(x - 3.0, y - 3.0, x + 3.0, y + 3.0))));
         let mut f = Field { plot: (200.0, 200.0), obstacles, paths: vec![a.to_vec(), b.to_vec()] };
         let reqs = [req((100.0, 96.0), 0), req((100.0, 104.0), 1)];
-        let spots = place_value_labels(&reqs, &[0, 1], 11.0, &mut f);
+        let spots = place_value_labels(&reqs, &Priority::in_order(2), 11.0, &mut f);
         assert!(spots.iter().any(Option::is_some), "a crossing keeps a label");
     }
 
@@ -839,7 +965,7 @@ mod tests {
         let wall = Bounds::new(90.0, top_box.y1 - 6.0, 110.0, top_box.y1 - 4.0);
         let path = reqs.iter().map(|r| r.anchor).collect();
         let mut f = field(vec![Obstacle::mark(wall)], vec![path]);
-        let spots = place_value_labels(&reqs, &[0, 1, 2], 11.0, &mut f);
+        let spots = place_value_labels(&reqs, &Priority::in_order(3), 11.0, &mut f);
         assert!(spots.iter().all(|s| s.expect("a spot").dy < 0.0));
     }
 
@@ -848,7 +974,7 @@ mod tests {
         let series = [0; 7];
         let values = [1.0, 2.0, 3.0, 9.0, 4.0, 5.0, 2.0];
         // Last 6, first 0, max 3, min 0; then the local peak 5 and trough 4; the slopes last.
-        assert_eq!(priority_order(&series, &values), vec![6, 0, 3, 4, 5, 1, 2]);
+        assert_eq!(priority_order(&series, &values).order, vec![6, 0, 3, 4, 5, 1, 2]);
     }
 
     #[test]
@@ -856,7 +982,16 @@ mod tests {
         let series = [0, 0, 0, 0, 0, 1, 1, 1];
         let values = [5.0, 9.0, 1.0, 4.0, 6.0, 2.0, 3.0, 1.0];
         // Every series' last point goes first, then each series' first, max and min.
-        assert_eq!(priority_order(&series, &values), vec![4, 7, 0, 1, 2, 5, 6, 3]);
+        assert_eq!(priority_order(&series, &values).order, vec![4, 7, 0, 1, 2, 5, 6, 3]);
+    }
+
+    #[test]
+    fn each_series_first_last_highest_and_lowest_are_its_extremes() {
+        let series = [0, 0, 0, 0, 0, 1, 1, 1];
+        let values = [5.0, 9.0, 1.0, 4.0, 6.0, 2.0, 3.0, 1.0];
+        assert_eq!(priority_order(&series, &values).extreme, vec![true, true, true, false, true, true, true, true]);
+        let zigzag = [1.0, 9.0, 1.0, 9.0, 1.0, 9.0];
+        assert_eq!(priority_order(&[0; 6], &zigzag).extreme, vec![true, true, false, false, false, true], "a repeated extreme counts once");
     }
 
     #[test]
@@ -976,17 +1111,85 @@ mod tests {
         r.own_radius = 15.0;
         let top = text_ink(100.0, 8.0 + top().dy, 20.0, 11.0, top().align, top().baseline).y1;
         let spot = place(r, &mut field(Vec::new(), vec![vec![(100.0, 8.0)]])).expect("placed");
-        let y1 = text_ink(100.0 + spot.dx, 8.0 + spot.dy, 20.0, 11.0, spot.align, spot.baseline).y1;
-        assert!(y1 >= top.min(0.0) - EPS, "{y1} past {top}");
+        let b = text_ink(100.0 + spot.dx, 8.0 + spot.dy, 20.0, 11.0, spot.align, spot.baseline);
+        assert!(b.y1 >= top.min(0.0) - EPS, "{} past {top}", b.y1);
+        assert!(segment_box_distance((100.0, 8.0), (100.0, 8.0), &b) >= 15.0 - EPS, "clear of its own bubble: {b:?}");
     }
 
     #[test]
     fn the_first_pass_stands_when_the_shared_side_costs_a_label() {
         let points = [(28.0, 28.0), (76.0, 74.0), (82.0, 88.0), (54.0, 34.0), (78.0, 46.0), (34.0, 22.0)];
         let reqs: Vec<LabelReq> = points.iter().map(|p| req(*p, 0)).collect();
-        let order: Vec<usize> = (0..points.len()).collect();
         let mut f = field(vec![Obstacle::mark(Bounds::new(116.0, 92.0, 140.0, 104.0))], vec![points.to_vec()]);
-        assert!(place_value_labels(&reqs, &order, 11.0, &mut f).iter().all(Option::is_some));
+        assert!(place_value_labels(&reqs, &Priority::in_order(points.len()), 11.0, &mut f).iter().all(Option::is_some));
+    }
+
+    /// A lone dip to the plot's floor: its point at `(100, 196)`, its steep arms rising to the neighbors either side.
+    fn dip_to_the_floor() -> (LabelReq, Field) {
+        let path = vec![(60.0, 10.0), (100.0, 196.0), (140.0, 10.0)];
+        let strokes = path.windows(2).flat_map(|w| Obstacle::of_mark(&DataMark::Line { points: vec![w[0], w[1]], width: 2.0 }));
+        (LabelReq { width: 32.0, ..req((100.0, 196.0), 0) }, field(strokes.collect(), vec![path]))
+    }
+
+    #[test]
+    fn a_label_with_no_clear_spot_slides_sideways_before_it_drops() {
+        let (r, mut f) = dip_to_the_floor();
+        let b = ink(&place(dip_to_the_floor().0, &mut f).expect("slid clear of its own line instead of dropping"), &r);
+        assert!(b.y2 <= 200.0 + EPS && b.y1 >= 150.0, "stays level with its point: {b:?}");
+        assert!(b.x1 - 100.0 <= SLIDE_REACH + EPS && 100.0 - b.x2 <= SLIDE_REACH + EPS, "still traceable to its point: {b:?}");
+    }
+
+    #[test]
+    fn only_an_extreme_slides() {
+        let (r, mut f) = dip_to_the_floor();
+        assert!(place_value_labels(&[r], &Priority { order: vec![0], extreme: vec![false] }, 11.0, &mut f)[0].is_none(), "an ordinary value drops rather than slides");
+    }
+
+    /// A peak 9.6 below the plot's top, its marker 3.4 wide, its steep arms falling either side and its neighbors'
+    /// labels beside it: only the spot above it is open.
+    fn peak_at_the_top() -> (LabelReq, Field) {
+        let path = vec![(450.0, 60.0), (492.0, 9.6), (534.0, 60.0)];
+        let strokes = path.windows(2).flat_map(|w| Obstacle::of_mark(&DataMark::Line { points: vec![w[0], w[1]], width: 2.0 }));
+        let neighbors = [Bounds::new(400.0, 0.0, 476.0, 40.0), Bounds::new(508.0, 0.0, 580.0, 40.0)].map(Obstacle::label);
+        let f = Field { plot: (600.0, 150.0), obstacles: strokes.chain(neighbors).collect(), paths: vec![path] };
+        (LabelReq { own_radius: 3.4, width: 18.0, ..req((492.0, 9.6), 0) }, f)
+    }
+
+    #[test]
+    fn a_marker_push_gives_way_to_the_room_the_fit_reserved() {
+        let (r, mut f) = peak_at_the_top();
+        let reserved = ink(&top(), &r).y1;
+        let spot = place(peak_at_the_top().0, &mut f).expect("the peak keeps its label");
+        assert!(ink(&spot, &r).y1 >= reserved - EPS, "{:?} past {reserved}", ink(&spot, &r));
+    }
+
+    #[test]
+    fn an_ordinary_value_keeps_its_push() {
+        let (r, mut f) = peak_at_the_top();
+        assert!(place_value_labels(&[r], &Priority { order: vec![0], extreme: vec![false] }, 11.0, &mut f)[0].is_none());
+    }
+
+    #[test]
+    fn a_label_never_hops_a_rule_or_another_line_to_reach_a_clear_spot() {
+        // F3's first point: just above a rule, its own line rising steeply to the right, the plot's edge on the left.
+        let own = vec![(5.0, 126.8), (94.0, 40.0)];
+        let mut obstacles: Vec<Obstacle> = Obstacle::of_mark(&DataMark::Line { points: own.clone(), width: 2.0 });
+        obstacles.push(Obstacle::rule(Bounds::new(0.0, 128.7, 600.0, 130.2)));
+        let other = vec![(0.0, 100.0), (600.0, 100.0)];
+        obstacles.extend(Obstacle::of_mark(&DataMark::Line { points: other.clone(), width: 2.0 }));
+        let mut f = Field { plot: (600.0, 150.0), obstacles, paths: vec![own, other] };
+        let r = LabelReq { width: 18.0, ..req((5.0, 126.8), 0) };
+        let spot = place(LabelReq { width: 18.0, ..req((5.0, 126.8), 0) }, &mut f);
+        let b = spot.map(|s| ink(&s, &r));
+        assert!(b.is_none_or(|b| b.y2 <= 128.7 && b.y1 >= 101.0), "kept between the rule and the other line, or dropped: {b:?}");
+    }
+
+    #[test]
+    fn a_slide_never_carries_a_label_out_of_reach_of_its_point() {
+        let (r, mut f) = dip_to_the_floor();
+        // A wall over every spot the slide could reach.
+        f.obstacles.push(Obstacle::mark(Bounds::new(100.0 - SLIDE_REACH - 40.0, 150.0, 100.0 + SLIDE_REACH + 40.0, 200.0)));
+        assert!(place(r, &mut f).is_none(), "dropped rather than slid out of reach");
     }
 
     #[test]

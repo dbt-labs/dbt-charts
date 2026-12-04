@@ -110,7 +110,7 @@ pub fn observe_ranked(drawn: &Dataset, ranking: &Dataset, field: &str, pinned: b
 }
 
 /// Each series' sum of `measure` over `rows` (`series_totals`), or its mean (`series_means`), in first-seen order.
-/// A ranged bar's measure is each bar's drawn length from `start` (`_bar_lengths`), not where it ends.
+/// A ranged bar's measure is each bar's drawn length from `start`, not where it ends.
 pub fn series_sizes(dataset: &Dataset, field: &str, sizing: &Sizing<'_>) -> IndexMap<String, f64> {
     let Some(measure) = sizing.measure else { return IndexMap::new() };
     let number = |row: &serde_json::Map<String, Value>, column: &str| row.get(column).filter(|cell| cell.is_number()).and_then(Value::as_f64);
@@ -254,17 +254,16 @@ pub fn category_scale_for<'a>(scales: &'a [CategoryColorScale], field: &str) -> 
     scales.iter().find(|scale| scale.field == field)
 }
 
-/// The scale a chart that draws `field` over `palette` paints from (`_bound_scales`, then
-/// `category_scale_for`). The plan seats against the board's palette, but a chart's own palette can be
+/// The scale a chart that draws `field` over `palette` paints from (`category_scale_for`). The plan seats against the board's palette, but a chart's own palette can be
 /// shorter: a scale whose highest slot it cannot seat is dropped and the chart colors by position,
 /// as it did before the board seated the field.
 pub fn scale_for<'a>(scales: &'a [CategoryColorScale], field: &str, palette: &[String]) -> Option<&'a CategoryColorScale> {
     category_scale_for(scales, field).filter(|scale| scale.slots.values().all(|slot| *slot < palette.len()))
 }
 
-/// The palette slot `value` owns under `scale`, valid for a palette of `palette_len` swatches
-/// (`_slot_for`). The plan seats every value any chart draws for the field, so a missing one is a
-/// defect upstream; a slot past a scope's shorter palette is production's `ChartDataError`, never
+/// The palette slot `value` owns under `scale`, valid for a palette of `palette_len` swatches.
+/// The plan seats every value any chart draws for the field, so a missing one is a
+/// defect upstream; a slot past a scope's shorter palette is the engine's `ChartDataError`, never
 /// a silent wrap.
 pub fn slot_for(scale: &CategoryColorScale, value: &str, palette_len: usize) -> Result<usize, String> {
     let slot = *scale.slots.get(value).ok_or_else(|| {
@@ -288,7 +287,7 @@ pub fn color_at(scale: &CategoryColorScale, value: &str, palette: &[String]) -> 
 }
 
 /// The ink a label on `value`'s fill takes (`category_ink`): a pinned literal's own ink against
-/// `canvas` (`_pin_companions`), else the companion of its palette slot in `companions`.
+/// `canvas`, else the companion of its palette slot in `companions`.
 pub fn ink_at(scale: &CategoryColorScale, value: &str, companions: &[String], canvas: &str, ink: Option<&str>) -> Result<String, String> {
     match scale.overrides.get(value) {
         Some(pinned) => color::mark_ink(pinned, canvas, ink).map_err(|e| e.to_string()),
@@ -422,14 +421,14 @@ impl<'a> Seats<'a> {
 
 /// The cells of a choice variable's options, as authored or queried.
 pub fn option_cells(name: &str, variable: &board_model::variable::Variable, run: &RunResult, styles: &ChartStyles) -> Result<Vec<Value>, Diagnostic> {
-    Ok(match crate::variables::static_options(variable) {
+    Ok(match variable.static_options() {
         Some(StaticOptions::Strings(texts)) => texts.iter().cloned().map(Value::String).collect(),
         Some(StaticOptions::Numbers(numbers)) => numbers.iter().cloned().map(Value::Number).collect(),
         None => crate::variables::query_option_cells(name, variable, run, &styles.root_queries)?.into_iter().cloned().collect(),
     })
 }
 
-/// The options a choice variable's linked charts seed their color field with (`_linked_options`): a
+/// The options a choice variable's linked charts seed their color field with: a
 /// chart whose authored link is exactly `?name={{ color }}`, where `name` is a select, radio or
 /// multiselect the board declares, seeds its `color:` field with that variable's options in option
 /// order, so a filter that leaves rows for one option moves no series' swatch. Each option is the text
@@ -478,7 +477,7 @@ fn scalar_text(cell: &Value) -> Option<String> {
     }
 }
 
-/// `WARN-CATEGORY-COLOR-PIN-UNSEEN` (`render/warnings/category_color_pin_unseen.py`): one warning per
+/// `WARN-CATEGORY-COLOR-PIN-UNSEEN`: one warning per
 /// field whose scale dropped a pin because this render never draws its value, when the absence is
 /// definite: a chart drawing the field reads no board variable, so no filter can have hidden the
 /// value, or a dropped pin is a near miss of a drawn value, a likely typo. A pin absent only from

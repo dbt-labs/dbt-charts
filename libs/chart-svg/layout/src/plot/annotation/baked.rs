@@ -129,7 +129,7 @@ fn text_style(text: &AnnotationText, maps: &Maps) -> Result<TextStyle, Diagnosti
         max_width: None,
         max_share: text.max_share,
     };
-    // `_auto_measure`: an `auto` wrap is about 28 characters of the text's own font, kept inside the plot by placement.
+    // An `auto` wrap is about 28 characters of the text's own font, kept inside the plot by placement.
     style.max_width = match text.max_width {
         None => None,
         Some(AnnotationSize::Px(px)) => Some(px),
@@ -139,7 +139,7 @@ fn text_style(text: &AnnotationText, maps: &Maps) -> Result<TextStyle, Diagnosti
 }
 
 const AUTO_WRAP_CHARS: usize = 28;
-/// `_resolved_circle`: an `auto` circle clears the annotated point by this gap, and is at least `MIN_AUTO_RADIUS`.
+/// An `auto` circle clears the annotated point by this gap, and is at least `MIN_AUTO_RADIUS`.
 const TEXT_GAP: f64 = 4.0;
 const MIN_AUTO_RADIUS: f64 = 6.0;
 
@@ -314,8 +314,8 @@ fn overhang_of(maps: &Maps, ctx: &AnnotationCtx) -> Insets {
     })
 }
 
-/// The background plane: the clip and the tints, behind the line. A chart with a rail reserves production's own
-/// room past the plot for text, and refuses what overruns it as production does; any other chart grew its margin
+/// The background plane: the clip and the tints, behind the line. A chart with a rail reserves its own
+/// room past the plot for text, and refuses what overruns it; any other chart grew its margin
 /// to hold the text ([`overhang`]).
 pub fn background(maps: &Maps, baked: &[bound::Annotation]) -> Result<Vec<Node>, Diagnostic> {
     let anns = annotations(maps, baked)?;
@@ -362,7 +362,7 @@ fn bar_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach, 
                 .and_then(|texts| ::bind::time_axis::Dates::read(&texts).day.into_iter().collect());
             XMap::Bands { domain: domain.text(), geometry, horizontal, days }
         }
-        // A number x's padded domain already carries the bars' padding, as a scatter's does; an `x` anchor has widened it (production: `bar/continuous.rs`, `widen_numbers` over the x extent, and `annotation_ctx`'s `AxisMap`).
+        // A number x's padded domain already carries the bars' padding, as a scatter's does; an `x` anchor has widened it (see `bar/continuous.rs`, `widen_numbers` over the x extent, and `annotation_ctx`'s `AxisMap`).
         bound::ScaleKind::Padded(padded) => XMap::Linear { extent: crate::plot::value_axis::direction(&padded.domain_at(size.width)?), scale: bound::ValueScale::Linear },
         _ => return Err(diag::err_internal("a bar's annotations need its x scale to be a band or a number scale")),
     };

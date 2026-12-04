@@ -13,7 +13,7 @@ from textwrap import dedent
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import render_dashboard
-from dbt_charts.core.compile.config import reset_config
+from dbt_charts.core.config import reset_config
 from dbt_charts.core.execute.env import build_exec_env
 
 _BOARD = """

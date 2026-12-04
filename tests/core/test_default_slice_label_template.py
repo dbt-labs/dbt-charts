@@ -6,19 +6,9 @@ error blamed on a template the author never wrote.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from pathlib import Path
-
 import pytest
 
-from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.resolve.chart.label_data import _jinja_string_literal
-from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
-
-from .._run import Run
+from ._svg_render import render_board_svg_result
 
 _BOARD = """\
 style:
@@ -38,35 +28,10 @@ rows: [p]
 
 
 @pytest.mark.parametrize("affix", ["prefix", "suffix"])
-def test_a_brace_in_a_slice_format_affix_is_a_chart_error(
-    affix: str, local_project: Callable[..., FilesystemProject]
-) -> None:
-    result = compile_board(_BOARD.format(affix=affix))
-    assert result.success, result.errors
-    assert result.board is not None
-    executor = Run(
-        result.board,
-        env=build_exec_env(local_project(Path.cwd())),
-    )
-
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+def test_a_brace_in_a_slice_format_affix_is_a_chart_error(affix: str) -> None:
+    rendered = render_board_svg_result(_BOARD.format(affix=affix))
 
     assert any(
         "Pie chart 'p'" in str(error) and "contains '{'" in str(error)
         for error in rendered.chart_errors
     ), rendered.chart_errors
-
-
-def test_a_spec_with_both_quote_characters_cannot_be_written() -> None:
-    with pytest.raises(CompilationError, match="both quote characters"):
-        _jinja_string_literal("a'b\"c", "p")
-
-
-@pytest.mark.parametrize(
-    ("text", "literal"),
-    [(",.0f", "',.0f'"), ("'>8,.0f", '"\'>8,.0f"'), ("\\>8,.0f", "'\\\\>8,.0f'")],
-)
-def test_the_spec_literal_uses_the_quote_it_does_not_contain(
-    text: str, literal: str
-) -> None:
-    assert _jinja_string_literal(text, "p") == literal

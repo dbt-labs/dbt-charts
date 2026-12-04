@@ -1,7 +1,6 @@
 """A percent-formatted quantitative x axis anchors at 0, the way a percent y does.
 
-Resolve bakes ``scale.continuous.zero`` for it (``_bake_zero_flag``, the y
-law), so the engine anchors the axis at zero instead of fitting the data extent. A
+The engine anchors the axis at zero instead of fitting the data extent (the y law). A
 non-percent x and an author's own ``zero``/``domain`` are untouched.
 """
 
@@ -9,10 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dbt_charts.core.compile.config import get_theme_style, reset_config
-from dbt_charts.core.compile.models.chart.normalized import ScatterChart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
+from ._engine_render import render_chart_svg
 
 _ROWS: list[dict[str, Any]] = [
     {"x": 0.35, "y": 1.0},
@@ -20,47 +16,12 @@ _ROWS: list[dict[str, Any]] = [
 ]
 
 
-def _zero_flag(axis_x: dict[str, Any]) -> bool | str | None:
-    reset_config()
-    ctx = resolve_chart_style_context(get_theme_style())
-    chart = ScatterChart(id="t", type="scatter", x="x", y="y", style={"axis_x": axis_x})
-    cont = resolve(chart, _ROWS, chart_style_context=ctx).style.axis_x.scale.continuous
-    return cont.zero if cont is not None else None
-
-
-def test_percent_x_with_all_positive_data_starts_at_zero() -> None:
-    assert _zero_flag({"labels": {"format": ".0%"}}) is True
-
-
-def test_non_percent_numeric_x_is_unchanged() -> None:
-    assert _zero_flag({"labels": {"format": ",.2f"}}) is False
-
-
-def test_authored_domain_is_not_anchored_on_a_percent_x() -> None:
-    """Any spelling, string ends included: the bake abstains, the pair stands."""
-    for pair in ([0.2, 0.8], ["0.2", "0.8"]):
-        scale = {"continuous": {"domain": pair}}
-        assert _zero_flag({"labels": {"format": ".0%"}, "scale": scale}) is None
-
-
-def test_authored_zero_false_is_respected_on_a_percent_x() -> None:
-    scale = {"continuous": {"zero": False}}
-    assert _zero_flag({"labels": {"format": ".0%"}, "scale": scale}) is False
-
-
 _RULE_COLOR = "#abcdef"
 
 
 def _svg(chart_type: str, rows: list[dict[str, Any]]) -> str:
-    from pydantic import TypeAdapter
-
-    from dbt_charts.core.compile.models.chart.normalized import Chart
-
-    from ._engine_render import render_chart_svg
-
-    chart = TypeAdapter(Chart).validate_python(
+    return render_chart_svg(
         {
-            "id": "t",
             "type": chart_type,
             "x": "x",
             "y": "y",
@@ -73,9 +34,9 @@ def _svg(chart_type: str, rows: list[dict[str, Any]]) -> str:
                     },
                 }
             },
-        }
+        },
+        rows,
     )
-    return render_chart_svg(chart, rows)
 
 
 def test_percent_x_scatter_draws_the_zero_rule() -> None:
@@ -92,53 +53,34 @@ def test_percent_x_line_and_area_are_not_anchored() -> None:
         assert ">0%<" not in svg, chart_type
 
 
-def test_string_domain_percent_x_scatter_draws_no_zero_rule() -> None:
-    from pydantic import TypeAdapter
-
-    from dbt_charts.core.compile.models.chart.normalized import Chart
-
-    from ._engine_render import render_chart_svg
-
-    chart = TypeAdapter(Chart).validate_python(
-        {
-            "id": "t",
-            "type": "scatter",
-            "x": "x",
-            "y": "y",
-            "style": {
-                "axis_x": {
-                    "labels": {"format": ".0%"},
-                    "scale": {"continuous": {"domain": ["0.2", "0.8"]}},
-                    "grid": {
-                        "visible": True,
-                        "threshold": {"color": _RULE_COLOR, "width": 2.0},
-                    },
-                }
-            },
-        }
-    )
+def test_authored_domain_percent_x_scatter_draws_no_zero_rule() -> None:
+    chart = {
+        "type": "scatter",
+        "x": "x",
+        "y": "y",
+        "style": {
+            "axis_x": {
+                "labels": {"format": ".0%"},
+                "scale": {"continuous": {"domain": [0.2, 0.8]}},
+                "grid": {
+                    "visible": True,
+                    "threshold": {"color": _RULE_COLOR, "width": 2.0},
+                },
+            }
+        },
+    }
     assert _RULE_COLOR not in render_chart_svg(chart, _ROWS)
 
 
 def _render(
     chart_type: str, xs: list[float], axis_x: dict[str, Any] | None = None
 ) -> str:
-
-    from pydantic import TypeAdapter
-
-    from dbt_charts.core.compile.models.chart.normalized import Chart
-
-    from ._engine_render import render_chart_svg
-
-    chart = TypeAdapter(Chart).validate_python(
-        {
-            "id": "t",
-            "type": chart_type,
-            "x": "x",
-            "y": "y",
-            **({} if axis_x is None else {"style": {"axis_x": axis_x}}),
-        }
-    )
+    chart = {
+        "type": chart_type,
+        "x": "x",
+        "y": "y",
+        **({} if axis_x is None else {"style": {"axis_x": axis_x}}),
+    }
     rows = [{"x": x, "y": 1000.0 * (i + 1)} for i, x in enumerate(xs)]
     return render_chart_svg(chart, rows)
 
@@ -200,5 +142,3 @@ def test_edge_extension_never_crosses_zero() -> None:
         _x_domain([2.0, 3.0, 12.0], {"scale": {"continuous": {"zero": False}}})[0]
         == 0.0
     )
-    # An authored tick step can exceed the step the domain was niced to.
-    assert _x_domain([3.0, 7.0, 11.0], {"ticks": {"step": 5}})[0] == 0.0

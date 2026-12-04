@@ -16,8 +16,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from dbt_charts.core.compile import compile as df_compile
-from dbt_charts.core.compile.models.board.normalized import Board
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure
 from dbt_charts.core.execute.cache_keys import stored_query_hash
@@ -35,7 +33,7 @@ def _ok_adapter(value: int = 1) -> ExecEnv:
     return scripted_env(ScriptedBackend([{"value": value}]))
 
 
-def _key(board: Board, env: ExecEnv, name: str = "q") -> CacheKey:
+def _key(board: str, env: ExecEnv, name: str = "q") -> CacheKey:
     """The key the plan gives *name*: what a run reads and writes the store under."""
     return plan(Run(board, env).ctx, [name])[0].cache_key
 
@@ -64,10 +62,10 @@ class TestCacheDisabledIsNoStore:
     def test_disabled_query_never_writes_to_persistent_cache(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache: false"))
+            board = _board_yaml("cache: false")
             adapter = _ok_adapter()
             executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -77,7 +75,7 @@ class TestCacheDisabledIsNoStore:
             # A fresh Executor sharing the same persistent cache must see
             # nothing — the first run must not have written through.
             executor2 = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -92,10 +90,10 @@ class TestCacheDisabledIsNoStore:
     def test_disabled_query_never_reads_a_pre_seeded_persistent_entry(
         self, tmp_path
     ) -> None:
-        result = df_compile(_board_yaml("cache: false"))
+        board = _board_yaml("cache: false")
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            key = _key(result.board, _ok_adapter())
+            key = _key(board, _ok_adapter())
             cache.put(
                 *key,
                 rows_result([{"value": 999}]),
@@ -105,7 +103,7 @@ class TestCacheDisabledIsNoStore:
 
             adapter = _ok_adapter(value=1)
             executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -148,10 +146,10 @@ rows:
   - c1
   - c2
 """
-        result = df_compile(two_charts)
+        board = two_charts
         adapter = _ok_adapter()
         executor = Run(
-            result.board,
+            board,
             env=adapter,
             result_cache=None,
         )
@@ -168,10 +166,10 @@ rows:
 
         Why the memo is unconditional: `execute_query`'s Step 3 comment.
         """
-        result = df_compile(_board_yaml("cache: 1h"))
+        board = _board_yaml("cache: 1h")
         adapter = _ok_adapter()
         executor = Run(
-            result.board,
+            board,
             env=adapter,
             result_cache=None,
         )
@@ -193,7 +191,7 @@ class TestDisabledRootStillHonorsANearerOptIn:
         """
         from dbt_charts.agent_api.cache import project_cache_ctx
         from dbt_charts.cli.filesystem_project import FilesystemProject
-        from dbt_charts.core.compile.config import load_config, reset_config
+        from dbt_charts.core.config import load_config, reset_config
 
         reset_config()
         (tmp_path / "dbt_charts.yml").write_text("cache: false\n")
@@ -205,12 +203,12 @@ class TestDisabledRootStillHonorsANearerOptIn:
                     "a disabled root must still open the store — otherwise the "
                     "query's cache: 1h opt-in has nowhere to land"
                 )
-                result = df_compile(_board_yaml("cache: 1h"))
-                assert result.board.queries["q"].cache.enabled is True
+                board = _board_yaml("cache: 1h")
                 adapter = _ok_adapter()
+                assert Run(board, adapter).plan["queries"]["q"]["cache"]["enabled"]
                 for _ in range(2):
                     Run(
-                        result.board,
+                        board,
                         env=adapter,
                         result_cache=cache,
                     ).execute_query("q")
@@ -227,10 +225,10 @@ class TestTtlLazyExpiry:
     def test_expired_entry_re_executes_and_replaces(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache:\n      ttl: 1s"))
+            board = _board_yaml("cache:\n      ttl: 1s")
             adapter = _ok_adapter(value=1)
             executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -239,7 +237,7 @@ class TestTtlLazyExpiry:
 
             # Directly age the stored entry past the 1s ttl — no sleep, no
             # timing flake.
-            key = _key(result.board, adapter)
+            key = _key(board, adapter)
             with cache._connection() as conn:
                 conn.execute(
                     "UPDATE _query_outcomes SET written_at_utc = TIMESTAMP '2000-01-01' "
@@ -251,7 +249,7 @@ class TestTtlLazyExpiry:
             # A fresh Executor forces the persistent-cache path (bypasses the
             # first executor's own in-memory _cache memo).
             executor2 = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -266,17 +264,17 @@ class TestTtlLazyExpiry:
     def test_unexpired_entry_served_from_cache(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache:\n      ttl: 1h"))
+            board = _board_yaml("cache:\n      ttl: 1h")
             adapter = _ok_adapter(value=1)
             executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
             executor.execute_query("q")
 
             executor2 = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -291,13 +289,11 @@ class TestTtlLazyExpiry:
     def test_ttl_forever_does_not_expire(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache:\n      ttl: forever"))
-            query = result.board.queries["q"]
-            assert query.cache.ttl_timedelta is None
-
+            board = _board_yaml("cache:\n      ttl: forever")
             adapter = _ok_adapter(value=1)
+            assert Run(board, adapter).plan["queries"]["q"]["cache"]["ttl"] is None
             executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -305,7 +301,7 @@ class TestTtlLazyExpiry:
 
             # Age the stored entry far beyond any realistic ttl — the reader's
             # ttl is None, so no age can evict it.
-            key = _key(result.board, adapter)
+            key = _key(board, adapter)
             with cache._connection() as conn:
                 conn.execute(
                     "UPDATE _query_outcomes SET written_at_utc = TIMESTAMP '2000-01-01' "
@@ -314,7 +310,7 @@ class TestTtlLazyExpiry:
                 )
 
             executor2 = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -333,17 +329,17 @@ class TestUseCacheFalseIsNoStore:
     def test_use_cache_false_does_not_write_through(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache: true"))
+            board = _board_yaml("cache: true")
             adapter = _ok_adapter()
             executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
             executor.execute_query("q", use_cache=False)
 
             executor2 = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -362,9 +358,9 @@ class TestCacheHitAts:
     def test_no_cache_hit_stays_empty(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache: true"))
+            board = _board_yaml("cache: true")
             executor = Run(
-                result.board,
+                board,
                 env=_ok_adapter(),
                 result_cache=cache,
             )
@@ -378,17 +374,17 @@ class TestCacheHitAts:
     def test_persistent_cache_hit_records_the_entry_timestamp(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache: true"))
+            board = _board_yaml("cache: true")
             adapter = _ok_adapter()
             seed_executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
             seed_executor.execute_query("q")
 
             hit_executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -446,7 +442,7 @@ _TTL_1H = "cache:\n      ttl: 1h"
 _SIBLING_YAML = _sibling_yaml(_TTL_24H, _TTL_1H)
 
 
-def _sibling_executor(board, registry, adapter, cache) -> Run:
+def _sibling_executor(board: str, adapter: ExecEnv, cache: TrivialDuckDBCache) -> Run:
     return Run(
         board,
         env=adapter,
@@ -499,26 +495,22 @@ class TestSiblingQueriesKeepTheirOwnTtl:
     ) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_SIBLING_YAML)
+            board = _SIBLING_YAML
             adapter = _ok_adapter(value=1)
 
             # The 24h query populates the shared entry.
-            _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            ).execute_query("patient")
+            _sibling_executor(board, adapter, cache).execute_query("patient")
             assert backend_of(adapter).execute.call_count == 1
 
             # Two hours pass: past the 1h policy, well inside the 24h one.
-            _age_shared_entry(
-                cache, result.board, adapter, ("patient", "impatient"), hours=2
-            )
+            _age_shared_entry(cache, board, adapter, ("patient", "impatient"), hours=2)
 
             # A distinguishable value proves a re-run rather than a stale hit.
             backend_of(adapter).rows = [{"value": 2}]
 
-            impatient = _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            ).execute_query("impatient")
+            impatient = _sibling_executor(board, adapter, cache).execute_query(
+                "impatient"
+            )
             assert backend_of(adapter).execute.call_count == 2, (
                 "the 1h query must re-execute: its own ttl has elapsed, even "
                 "though the 24h query wrote the entry"
@@ -533,21 +525,15 @@ class TestSiblingQueriesKeepTheirOwnTtl:
         """The converse: sharing must still work, or the fix has just broken caching."""
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_SIBLING_YAML)
+            board = _SIBLING_YAML
             adapter = _ok_adapter(value=1)
 
-            _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            ).execute_query("impatient")
+            _sibling_executor(board, adapter, cache).execute_query("impatient")
             assert backend_of(adapter).execute.call_count == 1
 
-            _age_shared_entry(
-                cache, result.board, adapter, ("patient", "impatient"), hours=2
-            )
+            _age_shared_entry(cache, board, adapter, ("patient", "impatient"), hours=2)
 
-            patient = _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            ).execute_query("patient")
+            patient = _sibling_executor(board, adapter, cache).execute_query("patient")
             assert backend_of(adapter).execute.call_count == 1, (
                 "the 24h query is still inside its own ttl and must be served "
                 "the entry the 1h query wrote"
@@ -569,11 +555,9 @@ class TestForceRefreshClearsEveryPolicySlot:
     def test_a_different_policy_siblings_slot_is_cleared_too(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_SIBLING_YAML)
+            board = _SIBLING_YAML
             adapter = _ok_adapter(value=1)
-            executor = _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            )
+            executor = _sibling_executor(board, adapter, cache)
 
             # Both siblings warm their own policy slot off one execution.
             assert executor.execute_query("patient") == [{"value": 1}]
@@ -605,15 +589,15 @@ class TestNoStoreIsEnforcedAtTheStoreRead:
     def test_lookup_refuses_a_disabled_policy(self, tmp_path) -> None:
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache: false"))
-            key = _key(result.board, _ok_adapter())
+            board = _board_yaml("cache: false")
+            key = _key(board, _ok_adapter())
             # A fresh entry the disabled query must not be handed.
             cache.put(
                 *key, rows_result([{"value": 999}]), board_slug="test", query_name="q"
             )
 
             executor = Run(
-                result.board,
+                board,
                 env=_ok_adapter(),
                 result_cache=cache,
             )
@@ -663,24 +647,18 @@ class TestSiblingsDoNotShareOneMemoSlot:
         """A 1h query must not be handed 2h-old rows a 24h sibling warmed."""
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_SIBLING_YAML)
+            board = _SIBLING_YAML
             adapter = _ok_adapter(value=1)
 
             # Seed the shared entry, then age it past the 1h policy but well
             # inside the 24h one.
-            _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            ).execute_query("patient")
+            _sibling_executor(board, adapter, cache).execute_query("patient")
             assert backend_of(adapter).execute.call_count == 1
-            _age_shared_entry(
-                cache, result.board, adapter, ("patient", "impatient"), hours=2
-            )
+            _age_shared_entry(cache, board, adapter, ("patient", "impatient"), hours=2)
 
             # Both queries now run on ONE executor, the 24h one first: it takes a
             # legitimate persistent hit and warms the memo.
-            executor = _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            )
+            executor = _sibling_executor(board, adapter, cache)
             assert executor.execute_query("patient") == [{"value": 1}]
             assert backend_of(adapter).execute.call_count == 1, (
                 "the 24h query is inside its ttl"
@@ -705,19 +683,15 @@ class TestSiblingsDoNotShareOneMemoSlot:
         """`cache: false` must not read a sibling's persistent rows via the memo."""
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(self._DISABLED_SIBLING_YAML)
-            assert result.board.queries["live"].cache.enabled is False
+            board = self._DISABLED_SIBLING_YAML
             adapter = _ok_adapter(value=1)
+            assert not Run(board, adapter).plan["queries"]["live"]["cache"]["enabled"]
 
             # Seed a *fresh* entry — no aging, so only the opt-out can save us.
-            _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            ).execute_query("patient")
+            _sibling_executor(board, adapter, cache).execute_query("patient")
             assert backend_of(adapter).execute.call_count == 1
 
-            executor = _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            )
+            executor = _sibling_executor(board, adapter, cache)
             assert executor.execute_query("patient") == [{"value": 1}]
             assert backend_of(adapter).execute.call_count == 1
 
@@ -738,11 +712,9 @@ class TestSiblingsDoNotShareOneMemoSlot:
         """The memoization win must survive the fix, not be traded away for it."""
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(self._SAME_POLICY_YAML)
+            board = self._SAME_POLICY_YAML
             adapter = _ok_adapter(value=1)
-            executor = _sibling_executor(
-                result.board, result.query_registry, adapter, cache
-            )
+            executor = _sibling_executor(board, adapter, cache)
             probes = Mock(wraps=cache.get)
             cache.get = probes  # type: ignore[method-assign]
 
@@ -770,12 +742,12 @@ class TestQueryDataAgesOnFailure:
     """
 
     def test_failed_adapter_query_contributes_data_age_record(self) -> None:
-        result = df_compile(_board_yaml("cache: false"))
+        board = _board_yaml("cache: false")
         registry_backend = ScriptedBackend(error=RuntimeError("warehouse down"))
         registry = scripted_env(registry_backend)
 
         executor = Run(
-            result.board,
+            board,
             env=registry,
             result_cache=None,
         )
@@ -794,15 +766,15 @@ class TestQueryDataAgesOnFailure:
         """A cached failure (within retry window) also contributes a record."""
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache:\n      ttl: 1h"))
-            key = _key(result.board, _ok_adapter())
+            board = _board_yaml("cache:\n      ttl: 1h")
+            key = _key(board, _ok_adapter())
             # Seed a cached failure still inside the 1h retry window.
             cache.put(
                 *key, RuntimeError("seed failure"), board_slug="test", query_name="q"
             )
 
             executor = Run(
-                result.board,
+                board,
                 env=_ok_adapter(),
                 result_cache=cache,
             )
@@ -833,11 +805,11 @@ class TestResultLimitsEnforcedBeforeCacheWrite:
         monkeypatch.setenv("DCT_MAX_ROWS_CEILING", "3")
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache: true"))
+            board = _board_yaml("cache: true")
             adapter_backend = ScriptedBackend([{"value": i} for i in range(10)])
             adapter = scripted_env(adapter_backend)
             executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -845,7 +817,7 @@ class TestResultLimitsEnforcedBeforeCacheWrite:
             data = executor.execute_query("q")
             assert len(data) == 3
 
-            key = _key(result.board, adapter)
+            key = _key(board, adapter)
             cached = cache.get(*key, ttl=None)
             assert cached is not None
             assert len(cached.rows) == 3, (
@@ -863,7 +835,7 @@ class TestResultLimitsEnforcedBeforeCacheWrite:
         monkeypatch.setenv("DCT_MAX_RESULT_BYTES_CEILING", "200")
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache: true"))
+            board = _board_yaml("cache: true")
             adapter = scripted_env(
                 ScriptedBackend(
                     [
@@ -874,7 +846,7 @@ class TestResultLimitsEnforcedBeforeCacheWrite:
                 )
             )
             executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -882,7 +854,7 @@ class TestResultLimitsEnforcedBeforeCacheWrite:
             data = executor.execute_query("q")
             assert data == [{"value": "small"}]
 
-            key = _key(result.board, adapter)
+            key = _key(board, adapter)
             cached = cache.get(*key, ttl=None)
             assert cached is not None
             assert cached.rows == [{"value": "small"}], (
@@ -904,13 +876,13 @@ class TestResultLimitsEnforcedBeforeCacheWrite:
         monkeypatch.setenv("DCT_MAX_RESULT_BYTES_CEILING", "200")
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            result = df_compile(_board_yaml("cache: true"))
+            board = _board_yaml("cache: true")
             adapter_backend = ScriptedBackend(
                 [{"value": "x" * 500}, {"value": "small"}]
             )
             adapter = scripted_env(adapter_backend)
             executor = Run(
-                result.board,
+                board,
                 env=adapter,
                 result_cache=cache,
             )
@@ -920,7 +892,7 @@ class TestResultLimitsEnforcedBeforeCacheWrite:
             assert executor.ledger.truncations["q"].reason == "max_result_bytes"
             assert executor.ledger.truncations["q"].kept_row_count == 0
 
-            key = _key(result.board, adapter)
+            key = _key(board, adapter)
             cached = cache.get(*key, ttl=None)
             assert cached is not None
             assert cached.rows == []

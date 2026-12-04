@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 
 import pytest
+import yaml
 
 from .._svg_render import render_board_to_svg
 
@@ -121,25 +122,6 @@ def test_a_column_block_header_names_the_unit_and_its_cells_are_bare() -> None:
     assert {"4.2", "1.8"} <= set(texts), texts
 
 
-def test_a_per_series_row_label_cuts_its_name_never_its_unit() -> None:
-    from ..test_format_slot_invariants import (
-        BANDS,
-        _support_table_per_series_entry,
-        _to_yaml,
-    )
-
-    board = _support_table_per_series_entry("currency", BANDS["large"])
-    board["queries"]["s"]["values"][0][1] = "Electronics and accessories"
-    board["queries"]["s"]["values"][0][0] = "2026-01-05"
-    board["queries"]["s"]["values"].append(
-        ["2026-01-12", "Electronics and accessories", 8000000.0]
-    )
-    board["charts"]["c"]["type"] = "line"
-    del board["charts"]["c"]["support_table"]["entries"][0]["label"]
-    texts = _texts(_to_yaml(board))
-    assert any(t.endswith("…, $M") for t in texts), texts
-
-
 def test_a_mixed_tier_row_prints_full_digits_and_names_no_tier() -> None:
     chart = """    type: bar
     style:
@@ -153,3 +135,34 @@ def test_a_mixed_tier_row_prints_full_digits_and_names_no_tier() -> None:
     texts = _texts(board)
     assert {"4,200,000", "120"} <= set(texts), texts
     assert "Pipeline, $" in texts, texts
+
+
+def test_a_per_series_row_label_cuts_its_name_never_its_unit() -> None:
+    name = "Electronics and accessories"
+    board = {
+        "title": "t",
+        "charts": {
+            "c": {
+                "type": "line",
+                "query": "s",
+                "x": "channel",
+                "y": "v",
+                "color": "seg",
+                "support_table": {
+                    "entries": [{"per_series": "v", "format": "currency"}]
+                },
+            }
+        },
+        "rows": ["c"],
+        "queries": {
+            "s": {
+                "columns": ["channel", "seg", "v"],
+                "values": [
+                    ["2026-01-05", name, 12_400_000.0],
+                    ["2026-01-12", name, 8000000.0],
+                ],
+            }
+        },
+    }
+    texts = _texts(yaml.safe_dump(board, sort_keys=False))
+    assert any(t.endswith("…, $M") for t in texts), texts

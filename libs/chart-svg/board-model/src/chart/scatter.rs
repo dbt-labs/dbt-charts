@@ -1,4 +1,4 @@
-//! `chart/authored/scatter.py`: points on an x/y plane, optionally sized and shaped by a column.
+//! Points on an x/y plane, optionally sized and shaped by a column.
 
 use super::annotation::Annotation;
 use super::layer::CartesianLayer;
@@ -38,7 +38,7 @@ pub struct ScatterChart {
     #[model(absent = "points share one shape")]
     pub shape: Option<Channel>,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: ScatterChartStyle,
     /// Extra marks on one shared x, each with its own type.
     #[model(fill = fill_empty, nullable)]

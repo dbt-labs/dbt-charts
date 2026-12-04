@@ -25,14 +25,7 @@ from pydantic import ValidationError
 from dbt_charts.agent_api.query import execute_query
 from dbt_charts.agent_api.semantics import describe_semantics, semantic_diagnostics
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    CsvSourceConfig,
-    DbtProfileSourceConfig,
-    DuckDBSourceConfig,
-    MetricFlowConfig,
-)
+from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute import metricflow
 from dbt_charts.core.execute.compose import semantic_layer
 from dbt_charts.core.execute.env import build_exec_env
@@ -41,6 +34,13 @@ from dbt_charts.core.execute.plan import plan
 from dbt_charts.core.execute.plan_sources import resolve_query_source
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.semantic_bundle import SemanticDataset
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    CsvSourceConfig,
+    DbtProfileSourceConfig,
+    DuckDBSourceConfig,
+    MetricFlowConfig,
+)
 
 from ..._run import Run
 
@@ -163,31 +163,33 @@ def _project(
     return FilesystemProject(tmp_path)
 
 
-def _board(project: FilesystemProject, sql: str) -> Any:
-    """A compiled board whose one query, `q`, is `sql`."""
-    board_yaml = _VARIABLES + (
+def _board(sql: str) -> str:
+    """A board whose one query, `q`, is `sql`."""
+    return _VARIABLES + (
         "queries:\n  q:\n    type: sql\n    source: db\n    sql: |\n"
         f"{textwrap.indent(sql, '      ')}\n"
         "charts:\n  c:\n    type: table\n    query: q\nrows:\n  - c\n"
     )
-    result = compile(board_yaml, project_sources=project.sources)
-    assert result.success, result.errors
-    assert result.board is not None
-    return result
 
 
 def _run(
     project: FilesystemProject, sql: str, variables: dict[str, Any] | None = None
-) -> Any:
-    """Run `sql` as a board query named `q`; the QueryResult."""
-    result = _board(project, sql)
-    registry = build_exec_env(project)
-    return run_query(
-        registry,
-        result.board.queries["q"],
-        variables or {},
-        query_name="q",
-    )
+) -> list[dict[str, Any]]:
+    """Run `sql` as a board query named `q`."""
+    run = Run(_board(sql), env=build_exec_env(project), variables=variables)
+    return run.execute_query("q", variables)
+
+
+def _failure(
+    project: FilesystemProject, sql: str, variables: dict[str, Any] | None = None
+) -> QueryError:
+    with pytest.raises(QueryError) as raised:
+        _run(project, sql, variables)
+    return raised.value
+
+
+def _table(rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    return sorted((tuple(row.values()) for row in rows), key=repr)
 
 
 def _rows(result: Any) -> list[tuple[Any, ...]]:
@@ -203,7 +205,7 @@ needs_metricflow = pytest.mark.skipif(
 
 @needs_metricflow
 def test_dataset_query_compiles_and_runs(tmp_path: Path) -> None:
-    rows = _rows(
+    rows = _table(
         _run(
             _project(tmp_path),
             "SELECT account.industry AS industry, AGG(invoiced_total) AS total\n"
@@ -215,14 +217,14 @@ def test_dataset_query_compiles_and_runs(tmp_path: Path) -> None:
 
 @needs_metricflow
 def test_plain_query_on_a_semantic_source_is_untouched(tmp_path: Path) -> None:
-    rows = _rows(_run(_project(tmp_path), "SELECT COUNT(*) AS n FROM raw_events"))
+    rows = _table(_run(_project(tmp_path), "SELECT COUNT(*) AS n FROM raw_events"))
     assert rows == [(3,)]
 
 
 @needs_metricflow
 def test_variables_bind_once_per_branch_of_a_constellation(tmp_path: Path) -> None:
     """A constellation copies the WHERE into every dataset branch; each copy binds."""
-    rows = _rows(
+    rows = _table(
         _run(
             _project(tmp_path),
             "SELECT account.industry AS industry, AGG(invoiced_total) AS invoiced,\n"
@@ -236,7 +238,7 @@ def test_variables_bind_once_per_branch_of_a_constellation(tmp_path: Path) -> No
 
 @needs_metricflow
 def test_variable_in_a_dataset_query_binds(tmp_path: Path) -> None:
-    rows = _rows(
+    rows = _table(
         _run(
             _project(tmp_path),
             "SELECT AGG(invoice_count) AS n FROM invoices WHERE created_at >= '{{ since }}'",
@@ -258,37 +260,34 @@ def test_ad_hoc_sql_without_a_board_compiles(tmp_path: Path) -> None:
 
 @needs_metricflow
 def test_unknown_attribute_is_a_named_error(tmp_path: Path) -> None:
-    result = _run(
+    error = _failure(
         _project(tmp_path),
         "SELECT account.region, AGG(invoiced_total) FROM invoices GROUP BY 1",
     )
-    assert result.error is not None
-    assert result.error.code.code == "ERR-METRICFLOW-COMPILE-FAILED"
-    assert "region" in str(result.error)
+    assert error.code.code == "ERR-METRICFLOW-COMPILE-FAILED"
+    assert "region" in str(error)
 
 
 @needs_metricflow
 def test_a_table_outside_the_bundle_beside_a_dataset_fails_loudly(
     tmp_path: Path,
 ) -> None:
-    result = _run(
+    error = _failure(
         _project(tmp_path),
         "SELECT AGG(invoiced_total) FROM invoices JOIN raw_events ON TRUE",
     )
-    assert result.error is not None
-    assert result.error.code.code == "ERR-METRICFLOW-COMPILE-FAILED"
-    assert "raw_events" in str(result.error)
+    assert error.code.code == "ERR-METRICFLOW-COMPILE-FAILED"
+    assert "raw_events" in str(error)
 
 
 @needs_metricflow
 def test_bundle_without_fragments_is_a_named_error(tmp_path: Path) -> None:
-    result = _run(
+    error = _failure(
         _project(tmp_path, metricflow="empty"),
         "SELECT AGG(invoiced_total) FROM invoices",
     )
-    assert result.error is not None
-    assert result.error.code.code == "ERR-METRICFLOW-BUNDLE-INVALID"
-    assert "empty" in str(result.error)
+    assert error.code.code == "ERR-METRICFLOW-BUNDLE-INVALID"
+    assert "empty" in str(error)
 
 
 def test_a_bundle_path_outside_the_project_is_a_named_error(tmp_path: Path) -> None:
@@ -308,27 +307,25 @@ def test_a_bundle_path_outside_the_project_is_a_named_error(tmp_path: Path) -> N
             }
         )
     )
-    result = _run(project, "SELECT AGG(invoiced_total) FROM invoices")
-    assert result.error is not None
-    assert result.error.code.code == "ERR-METRICFLOW-BUNDLE-INVALID"
-    assert "../elsewhere" in str(result.error)
+    error = _failure(project, "SELECT AGG(invoiced_total) FROM invoices")
+    assert error.code.code == "ERR-METRICFLOW-BUNDLE-INVALID"
+    assert "../elsewhere" in str(error)
 
 
 def test_missing_library_is_a_named_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setitem(sys.modules, "metricflow_sql", None)
-    result = _run(_project(tmp_path), "SELECT AGG(invoiced_total) FROM invoices")
-    assert result.error is not None
-    assert result.error.code.code == "ERR-METRICFLOW-NOT-INSTALLED"
-    assert "metricflow-sql" in str(result.error)
+    error = _failure(_project(tmp_path), "SELECT AGG(invoiced_total) FROM invoices")
+    assert error.code.code == "ERR-METRICFLOW-NOT-INSTALLED"
+    assert "metricflow-sql" in str(error)
 
 
 def test_source_without_a_bundle_never_loads_the_library(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setitem(sys.modules, "metricflow_sql", None)
-    rows = _rows(
+    rows = _table(
         _run(
             _project(tmp_path, metricflow=None), "SELECT COUNT(*) AS n FROM raw_events"
         )
@@ -541,14 +538,11 @@ def test_a_changed_bundle_changes_the_cache_key(tmp_path: Path) -> None:
     the edit.
     """
     project = _project(tmp_path)
-    result = _board(project, "SELECT AGG(invoiced_total) AS total FROM invoices")
+    board = _board("SELECT AGG(invoiced_total) AS total FROM invoices")
 
     def key() -> tuple[str, str, str]:
-        executor = Run(
-            result.board,
-            env=build_exec_env(project),
-        )
-        return plan(executor.ctx, ["q"], {})[0].cache_key
+        executor = Run(board, env=build_exec_env(project))
+        return plan(executor.ctx, ["q"])[0].cache_key
 
     before = key()
     assert before == key()
@@ -584,7 +578,7 @@ def test_metricflow_short_form_is_the_mapping_form_without_required() -> None:
 
 @needs_metricflow
 def test_required_source_compiles_semantic_queries(tmp_path: Path) -> None:
-    rows = _rows(
+    rows = _table(
         _run(
             _project(tmp_path, metricflow=REQUIRED),
             "SELECT account.industry AS industry, AGG(invoiced_total) AS total\n"
@@ -598,13 +592,12 @@ def test_required_source_compiles_semantic_queries(tmp_path: Path) -> None:
 def test_required_source_refuses_a_board_query_outside_the_bundle(
     tmp_path: Path,
 ) -> None:
-    result = _run(
+    error = _failure(
         _project(tmp_path, metricflow=REQUIRED), "SELECT COUNT(*) AS n FROM raw_events"
     )
-    assert result.error is not None
-    assert result.error.code.code == "ERR-METRICFLOW-OUTSIDE-BUNDLE"
-    assert "raw_events" in str(result.error)
-    assert "requires" in str(result.error)
+    assert error.code.code == "ERR-METRICFLOW-OUTSIDE-BUNDLE"
+    assert "raw_events" in str(error)
+    assert "requires" in str(error)
 
 
 @needs_metricflow
@@ -629,20 +622,19 @@ def test_required_source_refuses_the_agent_execute_sql_path(tmp_path: Path) -> N
 def test_required_source_names_a_foreign_table_joined_to_a_dataset(
     tmp_path: Path,
 ) -> None:
-    result = _run(
+    error = _failure(
         _project(tmp_path, metricflow=REQUIRED),
         "SELECT AGG(invoiced_total) FROM invoices JOIN main.raw_events ON TRUE",
     )
-    assert result.error is not None
-    assert result.error.code.code == "ERR-METRICFLOW-OUTSIDE-BUNDLE"
-    assert "reads `main.raw_events`, which" in str(result.error)
+    assert error.code.code == "ERR-METRICFLOW-OUTSIDE-BUNDLE"
+    assert "reads `main.raw_events`, which" in str(error)
 
 
 @needs_metricflow
 def test_required_source_does_not_mistake_a_cte_for_a_warehouse_table(
     tmp_path: Path,
 ) -> None:
-    rows = _rows(
+    rows = _table(
         _run(
             _project(tmp_path, metricflow=REQUIRED),
             "WITH totals AS (SELECT AGG(invoiced_total) AS total FROM invoices)\n"
@@ -654,7 +646,7 @@ def test_required_source_does_not_mistake_a_cte_for_a_warehouse_table(
 
 @needs_metricflow
 def test_optional_source_still_passes_a_plain_query_through(tmp_path: Path) -> None:
-    rows = _rows(
+    rows = _table(
         _run(
             _project(tmp_path, metricflow={"path": "semantics", "required": False}),
             "SELECT COUNT(*) AS n FROM raw_events",
@@ -669,12 +661,9 @@ def test_a_changed_required_flag_changes_the_cache_key(tmp_path: Path) -> None:
     project = _project(tmp_path)
 
     def key(project: FilesystemProject) -> tuple[str, str, str]:
-        result = _board(project, "SELECT COUNT(*) AS n FROM raw_events")
-        executor = Run(
-            result.board,
-            env=build_exec_env(project),
-        )
-        return plan(executor.ctx, ["q"], {})[0].cache_key
+        board = _board("SELECT COUNT(*) AS n FROM raw_events")
+        executor = Run(board, env=build_exec_env(project))
+        return plan(executor.ctx, ["q"])[0].cache_key
 
     before = key(project)
     (tmp_path / "dbt_charts.yml").write_text(

@@ -1,10 +1,8 @@
 //! `autosize: pad`, the sizing a plot takes when a strip floats around it: the plot keeps its view
 //! and each margin is the ink reach past it, rounded up, so the canvas grows around the plot
 //! (`vega_fit::pad_plot`). A board's slot is the target in both directions: the first pass's overshoot
-//! is taken off the view's width and the plot is padded again (`support_table_width_correction`,
-//! `layout_sizing.py::_make_data_aware_height_provider`), and a canvas that overshoots its slot's height
-//! is drawn again that much shorter at the width the first render settled on (`support_table_height_correction`,
-//! `_align_cols_heights`); [`view_height_in_slot`] decides which render a card keeps.
+//! is taken off the view's width and the plot is padded again (`support_table_width_correction`), and a canvas that overshoots its slot's height
+//! is drawn again that much shorter at the width the first render settled on (`support_table_height_correction`); [`view_height_in_slot`] decides which render a card keeps.
 
 use crate::geom::{Insets, Rect, Size};
 use crate::plot::constants::SUPPORT_TABLE_PLOT_WIDTH_FLOOR_RATIO;
@@ -34,10 +32,10 @@ fn pass(view: Size, padding: Insets, reach: &mut impl FnMut(Size) -> Result<Reac
     Ok(Padded { plot: Rect { x: padding.left + margins.left, y: padding.top + margins.top, width: view.width, height: view.height }, canvas, margins })
 }
 
-/// `support_table_width_correction` (`layout_sizing.py`'s width correction, [`overshoot_correction`]) for a render that wore a
+/// `support_table_width_correction` ([`overshoot_correction`]) for a render that wore a
 /// support table: where the category axis is vertical (a horizontal bar's column block) the corrected width must leave the
-/// plot [`SUPPORT_TABLE_PLOT_WIDTH_FLOOR_RATIO`] of the card, or the card is a missing chart, not a squeezed one: production's
-/// error, in its words.
+/// plot [`SUPPORT_TABLE_PLOT_WIDTH_FLOOR_RATIO`] of the card, or the card is a missing chart, not a
+/// squeezed one: the error, in its words.
 pub fn support_table_width_correction(chart_id: &str, category_axis_vertical: bool, width: f64, actual_width: f64) -> Result<Option<f64>, String> {
     let Some(would_be_width) = overshoot(width, actual_width) else {
         return Ok(None);
@@ -56,7 +54,7 @@ pub fn support_table_width_correction(chart_id: &str, category_axis_vertical: bo
     Ok(overshoot_correction(width, actual_width))
 }
 
-/// `support_table_width_correction` and `support_table_height_correction` (`layout_sizing.py`): a canvas whose `actual`
+/// `support_table_width_correction` and `support_table_height_correction`: a canvas whose `actual`
 /// size overshoots the `target` it was asked for is drawn again at the target less the overshoot, floored at a pixel.
 /// `None` when it does not overshoot. One law for both directions; chart-renderer's sizing imports it.
 pub fn overshoot_correction(target: f64, actual: f64) -> Option<f64> {
@@ -99,7 +97,7 @@ pub type Settled = (f64, f64);
 /// overshoot, at the width the first render settled on. A card keeps its `natural` render while the slot holds the
 /// canvas it measured to within a pixel, and is drawn at the slot's height otherwise. A card in a `cols` row is first
 /// fixed at its natural canvas (`fix_slot_heights`), and that render is kept while the row's height holds its
-/// corrected canvas to within a pixel (`_align_cols_heights`).
+/// corrected canvas to within a pixel.
 pub fn view_height_in_slot(natural: f64, slot: f64, in_cols: bool, mut settle_at: impl FnMut(f64, Option<f64>) -> Result<Settled, Diagnostic>) -> Result<Settled, Diagnostic> {
     let natural_settled = settle_at(natural, None)?;
     let drawn_at = |settle_at: &mut dyn FnMut(f64, Option<f64>) -> Result<Settled, Diagnostic>, target: f64| -> Result<Settled, Diagnostic> {
@@ -157,7 +155,7 @@ mod tests {
     fn a_strip_card_draws_at_the_height_the_slot_and_its_overshoot_leave() {
         let cases = [
             ("a slot that holds the natural canvas keeps the natural render", 400.0, 504.0, 104.0, 400.0),
-            ("a canvas half a pixel over the slot is drawn again at the slot less the overshoot, as production writes it", 400.0, 503.5, 104.0, 503.0),
+            ("a canvas half a pixel over the slot is drawn again at the slot less the overshoot", 400.0, 503.5, 104.0, 503.0),
             ("a slot a pixel over the canvas keeps it", 400.0, 504.5, 104.0, 400.0),
             ("a taller slot draws fresh at the slot, less the overhead", 400.0, 732.0, 104.0, 628.0),
             ("a shorter slot draws fresh at the slot, less the overhead", 400.0, 300.0, 104.0, 196.0),

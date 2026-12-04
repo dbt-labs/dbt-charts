@@ -1,6 +1,6 @@
 //! Decode (spec § 5.1, pass 1), the first board-wide pass: a dataset's cells against its declared schema, once, into
 //! one [`Key`] variant per column. The declared type picks the variant, never the cell. A
-//! number or date key keeps its wire text, so `2` and `2.0` are two keys, as production's
+//! number or date key keeps its wire text, so `2` and `2.0` are two keys, as the engine's
 //! canonical-JSON partition key keeps them.
 //!
 //! A date or timestamp is read by the time axis's one parser; an aware timestamp's

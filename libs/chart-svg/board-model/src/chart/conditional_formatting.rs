@@ -1,4 +1,4 @@
-//! `models/conditional_predicate.py`: the predicate half of a conditional rule.
+//! The predicate half of a conditional rule.
 //!
 //! A rule is one predicate (`eq`, `lt`, `between`, `in`, `is_null`, `default`, ...) and the style
 //! it applies, which each family's rule model carries beside the flattened [`Predicate`]. Exactly

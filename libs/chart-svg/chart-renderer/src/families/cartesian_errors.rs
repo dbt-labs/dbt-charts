@@ -1,6 +1,6 @@
-//! Input production rejects with a registered ERR code, decided from the
+//! Input the engine rejects with a registered ERR code, decided from the
 //! resolved payload before any cartesian family models it. Each check names
-//! the production raise site it ports; Rust carries the code and params only.
+//! the rule it enforces; the check carries the code and params only.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -64,7 +64,7 @@ struct Layer {
 }
 
 impl Layer {
-    /// `_layer_label_slots`: the label slots this layer's own marks carry.
+    /// The label slots this layer's own marks carry.
     fn label_slots(&self) -> Vec<&LabelSlot> {
         let marks = match self.kind.as_str() {
             "bar" => [self.bar_mark.as_ref(), None],
@@ -229,7 +229,7 @@ impl Facts {
 /// Position of a row in the query, carried through the panel split.
 const ROW_INDEX: &str = "__row_index";
 
-/// Raises the first ERR production raises for this chart, in production's order.
+/// Raises the first ERR the engine raises for this chart, in the engine's order.
 pub fn check(payload: &Payload, chart_type: &str) -> Result<(), Diagnostic> {
     if !matches!(chart_type, "bar" | "line" | "area" | "scatter" | "heatmap" | "histogram") {
         return Ok(());
@@ -303,7 +303,7 @@ pub fn check(payload: &Payload, chart_type: &str) -> Result<(), Diagnostic> {
     legend_align(&facts)
 }
 
-/// `validation.py::validate_preaggregated_data`, for one panel's rows (`bind::checks::duplicate_rows`).
+/// Refuses duplicate pre-aggregated rows in one panel's rows (`bind::checks::duplicate_rows`).
 fn duplicate_rows(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
     // `connect:` draws one vertex per row, so a shared x is a revisit, not a duplicate.
     let Some(x) = facts.x.as_deref().filter(|_| facts.connect.is_none()) else { return Ok(()) };
@@ -317,7 +317,7 @@ fn duplicate_rows(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<()
     ::bind::checks::duplicate_rows(facts.chart_id_or_unknown(), &facts.title(), &fields, rows)
 }
 
-/// `validation.py::validate_color_series`: a NULL in a categorical series column.
+/// A NULL in a categorical series column.
 fn null_series(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
     let Some(channel) = facts.resolved_channels.get("color").filter(|c| c.mode == "series") else { return Ok(()) };
     if channel.data_field.as_deref().is_none_or(str::is_empty) {
@@ -343,9 +343,8 @@ fn null_series(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), D
     ))
 }
 
-/// `endpoint_labels.py::EndpointLabelFeature.apply`: the rail anchors on a
-/// cumulative stack, so a center stack, a negative segment or a sort column
-/// with no numbers has no rail to draw.
+/// The endpoint-label rail anchors on a cumulative stack, so a center stack, a negative segment or
+/// a sort column with no numbers has no rail to draw.
 fn endpoint_rail(facts: &Facts, rows: &[Row]) -> Result<(), Diagnostic> {
     let Some(rail) = facts.rail() else { return Ok(()) };
     if !facts.resolved_channels.get("color").is_some_and(|c| c.mode == "series") {
@@ -378,7 +377,7 @@ fn endpoint_rail(facts: &Facts, rows: &[Row]) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// `mirror_axis.py::MirrorAxisFeature.apply`.
+/// Mirror-axis refusals.
 fn mirror(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
     if !facts.mirrored() {
         return Ok(());
@@ -486,7 +485,7 @@ fn unmeasurable_align(facts: &Facts) -> Result<(), Diagnostic> {
     ))
 }
 
-/// `facet.py::FacetFeature.apply`.
+/// Refusals for conflicting `multiples` settings.
 fn multiples_conflicts(facts: &Facts, payload: &Payload) -> Result<(), Diagnostic> {
     let Some(multiples) = &facts.multiples else { return Ok(()) };
     let chart_id = || json!(facts.chart_id());
@@ -511,7 +510,7 @@ fn multiples_conflicts(facts: &Facts, payload: &Payload) -> Result<(), Diagnosti
     Ok(())
 }
 
-/// `bar.py::_emit_histogram` and `validation.py::validate_raw_rows_for_histogram`.
+/// Histogram input refusals: non-numeric fields and pre-aggregated rows.
 fn histogram(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
     let non_numeric = |field: &str, vl_type: &str| {
         Diagnostic::new(
@@ -527,8 +526,7 @@ fn histogram(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Dia
     ::bind::checks::histogram_preaggregated(&facts.chart_id_or_unknown(), x, facts.color_field(), types, rows)
 }
 
-/// `value_labels.py::ValueLabelFeature.apply`: a `labels.field` must name a
-/// column of the rows it labels, and a stacked or span bar has no
+/// A `labels.field` must name a column of the rows it labels, and a stacked or span bar has no
 /// `middle_aligned` position.
 fn value_labels(facts: &Facts, payload: &Payload) -> Result<(), Diagnostic> {
     let style = &facts.style;
@@ -596,8 +594,8 @@ fn value_labels(facts: &Facts, payload: &Payload) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// `_overlay.py`: a layer's pinned y-axis side and a band-aware step curve
-/// both need a vertical base, and a band-aware step is a single-series idiom.
+/// A layer's pinned y-axis side and a band-aware step curve both need a vertical base, and a
+/// band-aware step is a single-series idiom.
 fn layers(facts: &Facts, payload: &Payload) -> Result<(), Diagnostic> {
     let chart_id = || json!(facts.chart_id());
     let step_curve = |layer: &Layer| {
@@ -643,8 +641,8 @@ fn layers(facts: &Facts, payload: &Payload) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// `_overlay.py::_resolve_layer_x_encoding`: a layer authoring its own x column
-/// shares the base's x scale, so its type must be one that scale takes.
+/// A layer authoring its own x column shares the base's x scale, so its type must be one that scale
+/// takes.
 fn layer_x(facts: &Facts, payload: &Payload) -> Result<(), Diagnostic> {
     let Some(base_field) = facts.x.as_deref().filter(|_| facts.layers.iter().any(|l| l.x.is_some())) else { return Ok(()) };
     let Some(base_type) = super::cartesian_x_errors::base_x_type(&payload.resolved, &payload.schema.rows, &payload.rows)? else { return Ok(()) };
@@ -691,9 +689,8 @@ fn layer_x(facts: &Facts, payload: &Payload) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// `vega_lite.py::_stamp_legend_align_sentinel`: a legend slid along its edge
-/// needs one plot to slide along; small multiples and endpoint-label rails
-/// compose several.
+/// A legend slid along its edge needs one plot to slide along; small multiples and endpoint-label
+/// rails compose several.
 fn legend_align(facts: &Facts) -> Result<(), Diagnostic> {
     let Some(position) = facts.legend.position.as_ref() else { return Ok(()) };
     let slides = match position.align.as_deref() {

@@ -134,8 +134,8 @@ fn donut_total(placed: &Resolved<Style>, recipe: &model_core::Patch<board_model:
     placed.apply(&layer).and_then(|over_pie| over_pie.apply(own)).map_err(fold)
 }
 
-/// A histogram's own `style:` is typed as a bar's and folds into `charts.bar`; production merges it over the
-/// histogram's family style (`_resolve_histogram`: `merge_unset(board_family_style, primary)`), so the frame and
+/// A histogram's own `style:` is typed as a bar's and folds into `charts.bar`, merged over the
+/// histogram's family style, so the frame and
 /// bar-mark leaves it shares with the histogram slot land there. Its `color` is read from the own tier alone.
 fn histogram_total(placed: &Resolved<Style>, own: &<Style as model_core::Leaf>::Patch) -> Result<Resolved<Style>, Diagnostic> {
     let mut slot = <board_model::style::histogram::HistogramChartStyle as model_core::Leaf>::Patch::default();

@@ -26,6 +26,30 @@ ERR_UNKNOWN_VARIABLE = REGISTRY.register(
     )
 )
 
+ERR_IDENTIFIER_NOT_A_VARIABLE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-IDENTIFIER-NOT-A-VARIABLE",
+        domain="compile",
+        title="identifier() was not given a board variable",
+        message_template="{where}identifier() takes one board variable by name, as in identifier(table_choice); got {argument}.",
+        fix_template="Declare a select or radio variable whose options list the allowed names and pass it by name.",
+        doc="Fired when `identifier()` in query SQL is called with anything but the bare name of a variable the board declares, such as a literal, an expression, a `{% set %}` or loop name, no argument or several. `identifier()` writes a variable's value as a quoted SQL identifier, and only a value the variable's own options list can reach SQL that way, so the argument must be the variable itself.",
+        docs_topic="variables",
+    )
+)
+
+ERR_IDENTIFIER_NO_OPTIONS = REGISTRY.register(
+    ErrorCode(
+        code="ERR-IDENTIFIER-NO-OPTIONS",
+        domain="compile",
+        title="identifier() needs a variable with text options",
+        message_template="Query {query!r}: identifier({variable}) needs a select or radio variable with text options, but {problem}.",
+        fix_template="Give the variable a static `options:` list of names, or an `options.query` and no `data_type`.",
+        doc="Fired when `identifier()` in query SQL names a variable that cannot vouch for a name. The variable must be a select or radio whose options are a static list of text values or come from `options.query` with no `data_type`. A variable without options, with numeric options, with a `data_type`, or of another input kind is refused, because `identifier()` writes a value as SQL only when it is one of those options.",
+        docs_topic="variables",
+    )
+)
+
 ERR_DUPLICATE_VARIABLE_NAME = REGISTRY.register(
     ErrorCode(
         code="ERR-DUPLICATE-VARIABLE-NAME",
@@ -1219,6 +1243,19 @@ ERR_YAML_SYNTAX = REGISTRY.register(
     )
 )
 
+ERR_YAML_VALUE_UNSUPPORTED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-YAML-VALUE-UNSUPPORTED",
+        domain="compile",
+        title="The YAML holds a value a board cannot carry",
+        message_template="{what} at {where} is not supported.",
+        fix_template="Write the value as text, a number JSON can hold, a list or a mapping with text keys; quote a value to keep it text.",
+        doc="Fired when a board file holds a YAML value JSON cannot carry, such as an explicit tag, an integer beyond 64 bits, `.inf` or `.nan`, a timestamp, null or tuple mapping key, `!!binary` or `!!set`.",
+        summary="A YAML value a board cannot carry, such as a tag or an out-of-range number.",
+        docs_topic="board",
+    )
+)
+
 ERR_NOTHING_TO_RENDER = REGISTRY.register(
     ErrorCode(
         code="ERR-NOTHING-TO-RENDER",
@@ -1726,7 +1763,7 @@ WARN_UNREFERENCED_QUERY = REGISTRY.register(
         title="Query is defined but nothing reads it",
         message_template="Query `{query}` is not used by any chart, variable, text or query; remove it.",
         fix_template="Delete the query, or reference it from a chart or variable.",
-        doc="Fires at compile time for a query defined in the board tree that no chart (or layer), variable option list or `enabled`/`visible` probe, board title or text, or other query's `{{ queries.<name> }}` reads. A chart-focused board is judged against the unfocused one. Emitted by `compile/validate/board_warnings.py`.",
+        doc="Fires at compile time for a query defined in the board tree that no chart (or layer), variable option list or `enabled`/`visible` probe, board title or text, or other query's `{{ queries.<name> }}` reads. A chart-focused board is judged against the unfocused one.",
         summary="Fired when a query is defined but no chart, variable, text or query reads it.",
         docs_topic="queries",
         redundant=True,
@@ -1740,7 +1777,7 @@ WARN_UNREFERENCED_CHART = REGISTRY.register(
         title="Chart is defined but not placed in any layout",
         message_template="Chart {chart_id!r} is defined but not referenced in any layout (rows/cols/grid/tabs). It will not appear in the rendered dashboard.",
         fix_template="Add the chart to a layout block, or delete it if it is no longer needed.",
-        doc="Fires at compile time for charts that are defined somewhere in the board tree but never placed in any layout (rows/cols/grid/tabs). The board still compiles because content-only boards are valid; this warning surfaces lazy authoring: an author defined a chart and forgot to display it. Emitted by `compile/validate/board_warnings.py`.",
+        doc="Fires at compile time for charts that are defined somewhere in the board tree but never placed in any layout (rows/cols/grid/tabs). The board still compiles because content-only boards are valid; this warning surfaces lazy authoring: an author defined a chart and forgot to display it.",
         docs_topic="charts",
         redundant=True,
     )
@@ -1831,7 +1868,7 @@ WARN_ADJACENT_TEXT_ROWS = REGISTRY.register(
         title="Consecutive text-only rows each flow into their own columns",
         message_template="{count} text-only rows in a row: each is measured and flowed on its own, so the column grid restarts at every one; the column edges do not line up, and whichever block half-fills its last column leaves a gap mid-page.",
         fix_template="Merge them into one `- text:` block. Prose in a single block flows through one set of columns and fills them evenly; the headings that separated the rows still separate the sections inside it.",
-        doc="Fires when two or more consecutive `rows:` items are body prose and nothing else. Every prose block picks its own column count from its own line count and balances its own lines, with no flow between blocks, so stacking them renders unrelated grids rather than one continuous passage. One diagnostic per run, marking the second row of it; a run of four rows is one authoring decision, not three. A `title:` on the row does not exempt it: `- title:` + `text:` is how a section of prose is written, and two of those fragment the same way, so the fix is to merge them and let the later titles become headings inside the merged block. Four shapes do not participate, and each of them also ends a run rather than being skipped over; a row between two passages is something the author put there. They are: a row holding a layout of its own (a section, not a block of prose); a row carrying anything only a slot can carry: `style:`, `visible:`, a `details:` disclosure, an authored height, an `extends:` theme, since a merged block has one of each and merging would have to discard one; a row with no flowing prose in it, a markdown table or a code block on its own, because merging one of those into a prose column squeezes it to the measure; and prose too short to reach a second column, which is one column wide at any board width and so cannot misalign against anything; a caption rather than a passage. A `cols:` layout never fires: prose side by side is an authored spread. A row imported from another file or generated by a `foreach` is not reported either; it has no authored coordinates to mark, and the merge it would ask for is not the author's to make here. Emitted by `compile/validate/board_warnings.py`.",
+        doc="Fires when two or more consecutive `rows:` items are body prose and nothing else. Every prose block picks its own column count from its own line count and balances its own lines, with no flow between blocks, so stacking them renders unrelated grids rather than one continuous passage. One diagnostic per run, marking the second row of it; a run of four rows is one authoring decision, not three. A `title:` on the row does not exempt it: `- title:` + `text:` is how a section of prose is written, and two of those fragment the same way, so the fix is to merge them and let the later titles become headings inside the merged block. Four shapes do not participate, and each of them also ends a run rather than being skipped over; a row between two passages is something the author put there. They are: a row holding a layout of its own (a section, not a block of prose); a row carrying anything only a slot can carry: `style:`, `visible:`, a `details:` disclosure, an authored height, an `extends:` theme, since a merged block has one of each and merging would have to discard one; a row with no flowing prose in it, a markdown table or a code block on its own, because merging one of those into a prose column squeezes it to the measure; and prose too short to reach a second column, which is one column wide at any board width and so cannot misalign against anything; a caption rather than a passage. A `cols:` layout never fires: prose side by side is an authored spread. A row imported from another file or generated by a `foreach` is not reported either; it has no authored coordinates to mark, and the merge it would ask for is not the author's to make here.",
         docs_topic="layout",
     )
 )
@@ -1866,9 +1903,9 @@ WARN_HEADING_MARGIN_REDEFINED = REGISTRY.register(
         code="WARN-HEADING-MARGIN-REDEFINED",
         domain="compile",
         title="Authored heading margin now sizes fewer headings",
-        message_template="`style.text.heading.{key}` no longer sets the space around every heading: {meaning}",
+        message_template="{file}`style.text.heading.{key}` no longer sets the space around every heading: {meaning}",
         fix_template="Delete the key to take the theme's spacing, or keep it for the levels it still sizes. `style.text.paragraph` sets the gap the other levels take.",
-        doc="Fires when a board authors `style.text.heading.margin_top` or `margin_bottom`. Both used to set the space above and below every markdown heading and below every board and section title. Now `margin_top` sets the space above H1 and H2 only and `margin_bottom` the space below H2 to H6 only; H3 to H6 take the paragraph gap above them, H1 takes it below, and a board or section title takes it below from `style.text.paragraph`. The authored value is unchanged and valid, so the board renders differently with nothing else to tell the author. Emitted by `compile/validate/authoring_warnings.py`.",
+        doc="Fires when a board authors `style.text.heading.margin_top` or `margin_bottom`. Both used to set the space above and below every markdown heading and below every board and section title. Now `margin_top` sets the space above H1 and H2 only and `margin_bottom` the space below H2 to H6 only; H3 to H6 take the paragraph gap above them, H1 takes it below, and a board or section title takes it below from `style.text.paragraph`. The authored value is unchanged and valid, so the board renders differently with nothing else to tell the author. `file` leads the message with the `meta.yml` or `extends:` file that authored the key, empty for the board's own.",
         summary="Fired when a board authors a heading margin that now sizes fewer levels.",
         docs_topic="styling",
     )
@@ -1881,7 +1918,7 @@ WARN_DOUBLE_HEADER = REGISTRY.register(
         title="Board title is repeated by a heading at the top of the body",
         message_template="Board title {title!r} is followed immediately by a level-{level} markdown heading {heading!r}; the board renders both, so the dashboard headers itself twice.",
         fix_template="Delete the heading line from the body; `title:` already renders as the board header. If you would rather keep the heading, drop `title:` instead and let it be the header.",
-        doc="Fires when a board sets `title:` and the first block of its body markdown is a heading that either is level 1 (a document has one document title) or repeats the board title. The board prints the board title as its header and the markdown heading directly beneath it. A heading further down the body, or a lower-level heading with different text (`## Overview` under `title: Sales`), is ordinary section structure and does not fire. Heading detection uses the same markdown parser that renders the text, so a fenced code block opening with a `#` comment is not mistaken for a heading. Checked on the board itself, not on nested boards; a section card pairing its title with a styled body heading is a deliberate pattern. Emitted by `compile/validate/board_warnings.py`.",
+        doc="Fires when a board sets `title:` and the first block of its body markdown is a heading that either is level 1 (a document has one document title) or repeats the board title. The board prints the board title as its header and the markdown heading directly beneath it. A heading further down the body, or a lower-level heading with different text (`## Overview` under `title: Sales`), is ordinary section structure and does not fire. Heading detection uses the same markdown parser that renders the text, so a fenced code block opening with a `#` comment is not mistaken for a heading. Checked on the board itself, not on nested boards; a section card pairing its title with a styled body heading is a deliberate pattern.",
         docs_topic="board",
         redundant=True,
     )
@@ -1894,7 +1931,7 @@ WARN_BODY_HEADING_NO_TITLE = REGISTRY.register(
         title="Text opens with a heading but the board has no title",
         message_template="Text opens with the markdown heading {heading!r} and this board has no `title:`, so the heading renders as prose rather than a section title.",
         fix_template="Set `title: {heading}` and delete the heading line from the text; section titles belong on the board, not in the markdown. If this text isn't a new section, it shouldn't be its own row: merge it into the text before it.",
-        doc="Fires when a board or `rows:` item has no `title:` and its `text:` opens with a markdown heading at any level. A prose row is a section, and a section's title is the board's `title:`: it renders above the columns at the title size and spacing, where a markdown heading renders inside the prose. Headings further down a block stay in the markdown. A `cols:` or `grid:` cell is not checked, because its opening heading titles the card beside its neighbors, and neither is a tab pane's own text, which opens under its tab label. Heading detection uses the same markdown parser that renders the text, so a fenced code block opening with a `#` comment is not mistaken for a heading. Emitted by `compile/validate/board_warnings.py`.",
+        doc="Fires when a board or `rows:` item has no `title:` and its `text:` opens with a markdown heading at any level. A prose row is a section, and a section's title is the board's `title:`: it renders above the columns at the title size and spacing, where a markdown heading renders inside the prose. Headings further down a block stay in the markdown. A `cols:` or `grid:` cell is not checked, because its opening heading titles the card beside its neighbors, and neither is a tab pane's own text, which opens under its tab label. Heading detection uses the same markdown parser that renders the text, so a fenced code block opening with a `#` comment is not mistaken for a heading.",
         docs_topic="board",
     )
 )
@@ -1945,7 +1982,7 @@ WARN_HTML_POLICY_CAPPED = REGISTRY.register(
         title="Board html_policy downgraded by deployment ceiling",
         message_template="Board requested html_policy={requested!r} but the {ceiling_source} ceiling is {ceiling!r}; effective policy is {effective!r}. Raw HTML in this board will be treated as {effective!r}.",
         fix_template="Either lower the board's `html_policy:` to {effective!r} to match what is actually rendered, or raise the deployment ceiling (DCT_HTML_POLICY_CEILING or html_policy_ceiling in dbt_charts.yml) if the deployment operator permits it.",
-        doc="Fires when a board's authored `html_policy` is above the effective deployment ceiling (set by DCT_HTML_POLICY_CEILING env var or `html_policy_ceiling` in dbt_charts.yml). The board compiles successfully but the policy is downgraded at normalize time; this warning makes the downgrade visible so the author knows their html_policy setting is not being honored. Emitted by `compile/compiler.py`.",
+        doc="Fires when a board's authored `html_policy` is above the effective deployment ceiling (set by DCT_HTML_POLICY_CEILING env var or `html_policy_ceiling` in dbt_charts.yml). The board compiles successfully but the policy is downgraded at normalize time; this warning makes the downgrade visible so the author knows their html_policy setting is not being honored.",
         summary="Fired when the board's html_policy exceeds the deployment ceiling and is silently downgraded to the ceiling value.",
         docs_topic="board",
     )
@@ -2056,7 +2093,7 @@ WARN_FORMAT_UNUSED_NAME = REGISTRY.register(
         title="style.formats name is defined but nothing uses it",
         message_template="`style.formats.{name}` is defined but nothing uses it.{did_you_mean} To restyle an engine format, redefine its name (`number`, `currency`, `date_short`, ...).",
         fix_template="Name it in a `format:` slot, redefine an engine name instead, or delete it.",
-        doc="Fires at compile time for a name this board file's own `style.formats` defines that no format slot on the board references and that is not an engine format name. The engine's names are the keys that restyle every chart (`number`, `currency`, `percent`, `date_short`, ...). A name inherited from `meta.yml` or `extends` never warns here, since a sibling board may use it. Emitted by `compile/validate/board_warnings.py`.",
+        doc="Fires at compile time for a name this board file's own `style.formats` defines that no format slot on the board references and that is not an engine format name. The engine's names are the keys that restyle every chart (`number`, `currency`, `percent`, `date_short`, ...). A name inherited from `meta.yml` or `extends` never warns here, since a sibling board may use it.",
         summary="A style.formats name is defined in a board file that nothing uses.",
         docs_topic="charts",
     )
@@ -2487,6 +2524,28 @@ ERR_PROJECT_FILE_UNREADABLE = REGISTRY.register(
         title="A project file exists but could not be read",
         message_template="Could not read {path}: {reason}. Fix the file or its permissions and compile again.",
         doc="Fired when the host fails to read a project file that may be there: a permission error, an I/O failure or text that is not UTF-8. A file that does not exist is reported as missing, never as this.",
+        docs_topic="errors",
+    )
+)
+
+ERR_PROJECT_FILE_NOT_RECORDED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-PROJECT-FILE-NOT-RECORDED",
+        domain="compile",
+        title="A recorded project holds no answer for a file",
+        message_template="The recorded project has no answer to {operation} {path}. Compile on the server, which reads the whole project.",
+        doc="Fired when a host that compiles over a recorded copy of the project (the browser) is asked to read, list or check a path its record does not hold: the board now reaches a file it did not when the record was made. Not an authoring error: the host falls back to the one that reads the project.",
+        docs_topic="errors",
+    )
+)
+
+ERR_SQL_NOT_RECORDED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SQL-NOT-RECORDED",
+        domain="compile",
+        title="A recorded SQL analysis holds no answer for a query",
+        message_template="The recorded SQL analysis has no answer for this query: {sql}. Compile on the server, which analyzes SQL.",
+        doc="Fired when a host that replays recorded SQL analyses (the browser) is asked about a query it holds none for: the SQL changed since the analyses were recorded. Not an authoring error: the host falls back to the one that analyzes SQL.",
         docs_topic="errors",
     )
 )

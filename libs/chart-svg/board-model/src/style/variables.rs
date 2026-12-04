@@ -1,8 +1,7 @@
-//! `style/theme/variables.py`: variable controls chrome.
+//! Variable controls chrome.
 //!
-//! `presets` holds daterange preset names. Python checks each against the
-//! preset grammar (`parse_daterange_preset`); no Rust parser of that grammar
-//! exists yet, so the check stays with the template pass that gains one.
+//! `presets` holds daterange preset names, each checked against the preset grammar
+//! (`parse_daterange_preset`) as it is read.
 
 use crate::primitives::BorderStyle;
 use crate::string_enum;
@@ -63,6 +62,10 @@ impl ReadScalar for Presets {
                 node.span,
                 "Tuple should have at least 1 item after validation, not 0",
             );
+            return None;
+        }
+        if let Some(why) = items.iter().find_map(|name| crate::preset::refusal(name)) {
+            cx.invalid(node.span, format!("Value error, {why}"));
             return None;
         }
         Some(Self(items))

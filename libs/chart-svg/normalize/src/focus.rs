@@ -9,7 +9,7 @@ use crate::compile::CompileError;
 use crate::deps::Dependencies;
 use crate::index::BoardIndex;
 use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::diag;
 use board_model::variable::Variable;
 use model_core::{Leaf, ToPatch, Tri};
 
@@ -47,12 +47,10 @@ pub fn focus(
         .charts
         .get(key.as_str())
         .ok_or_else(|| CompileError::internal("a focused chart has no dependencies"))?;
-    if needed.iter().any(|n| index.variable_boards.contains_key(n)) {
-        return Err(CompileError::Invalid(vec![Diagnostic::refused(refuse!(
-            "a `chart_focus` on a chart that reads a variable a nested board declares is not supported"
-        ))]));
-    }
+    let mut elsewhere = Vec::new();
+    patch.body.layout.iter().for_each(|layout| declared_in_layout(layout, &mut elsewhere));
     patch.body.variables.retain(|name, _| needed.contains(name));
+    keep_declared(patch, elsewhere, |name| needed.contains(name));
     patch.body.layout = Some(LayoutAuthored::Rows(vec![LayoutItemAuthored::Chart(key.clone())]));
     patch.body.title = Tri::Unset;
     patch.width = Tri::Unset;
@@ -70,7 +68,7 @@ pub fn focus_item(patch: &mut Patch, at: usize, all: &Dependencies) -> Result<()
         return Err(CompileError::internal("an item focus names an item the board does not have"));
     }
     let item = items.swap_remove(at);
-    // Python's registry keeps a variable the focused charts read wherever the page declares it (`_kept_registry`), though its own
+    // A variable the focused charts read is kept wherever the page declares it, though its own
     // board went with a dropped item: it stays declared, hidden, so nothing draws a control for it.
     let mut elsewhere = Vec::new();
     items.iter().for_each(|dropped| declared_variables(dropped, &mut elsewhere));
@@ -81,17 +79,22 @@ pub fn focus_item(patch: &mut Patch, at: usize, all: &Dependencies) -> Result<()
     placed_charts_of_item(&item, &mut placed);
     let needed: std::collections::BTreeSet<&String> = placed.iter().filter_map(|id| all.charts.get(id.as_str())).flatten().collect();
     patch.body.variables.retain(|name, _| needed.contains(name));
+    keep_declared(patch, elsewhere, |name| needed.contains(name));
+    patch.body.layout = Some(LayoutAuthored::Rows(vec![item]));
+    patch.body.title = Tri::Unset;
+    patch.width = Tri::Unset;
+    Ok(())
+}
+
+/// Declares hidden, on the focused board, each of `elsewhere` that `needed` names and it does not declare itself.
+fn keep_declared(patch: &mut Patch, elsewhere: Vec<(String, <Variable as Leaf>::Authored)>, needed: impl Fn(&String) -> bool) {
     for (name, variable) in elsewhere {
-        if needed.contains(&name) && !patch.body.variables.contains_key(&name) {
+        if needed(&name) && !patch.body.variables.contains_key(&name) {
             let mut hidden = variable.to_patch();
             hidden.visible = Some(false);
             patch.body.variables.insert(name, hidden);
         }
     }
-    patch.body.layout = Some(LayoutAuthored::Rows(vec![item]));
-    patch.body.title = Tri::Unset;
-    patch.width = Tri::Unset;
-    Ok(())
 }
 
 /// The variables the boards nested in `item` declare.

@@ -4,20 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
+import yaml
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style_and_context,
-)
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.engine import render_native
+from dbt_charts.core.render import render
 
-from ...._results import rows_result
-
-_STYLE, _CTX = resolve_style_and_context(get_theme_style("stark"))
+from ...._run import Run
+from ...._scripted_env import ScriptedBackend, scripted_env
 
 _ROWS: list[dict[str, Any]] = [
     {"x": "N", "y": 100, "z": 40, "lo": 20, "xn": 1, "num": 1, "grp": "a"},
@@ -25,42 +17,23 @@ _ROWS: list[dict[str, Any]] = [
     {"x": "E", "y": 110, "z": 60, "lo": 10, "xn": 3, "num": 3, "grp": "a"},
 ]
 
-_BASES: dict[str, dict[str, Any]] = {
-    "bar": {"chart_type": "bar"},
-    "bar-stacked": {"chart_type": "bar", "color": "grp"},
-    "bar-ranged": {"chart_type": "bar", "y_start": "lo"},
-    "line": {"chart_type": "line"},
-    "area": {"chart_type": "area"},
-    "scatter": {"chart_type": "scatter", "x": "xn"},
-}
 
-_LAYERS: dict[str, dict[str, Any]] = {
-    "bar": {"type": "bar", "y": "z"},
-    "line": {"type": "line", "y": "z"},
-    "area": {"type": "area", "y": "z"},
-    "scatter": {"type": "scatter", "y": "z"},
-    "bar-ranged": {"type": "bar", "y": "y", "y_start": "lo"},
-}
-
-
-def test_an_all_null_layer_color_is_refused_by_name(make_chart: Any) -> None:
+def test_an_all_null_layer_color_is_refused_by_name() -> None:
+    """A values query refuses a column with no value to type, so the rows come from a
+    scripted query that declares the column a string."""
     rows = [{**row, "num": None} for row in _ROWS]
-    chart = make_chart(
-        chart_type="bar",
-        x="x",
-        y="y",
-        layers=[{"type": "line", "y": "z", "color": "num"}],
-    )
-    ctx = resolve_chart_style_context(get_theme_style("stark"))
-    resolved = resolve(chart, rows, chart_style_context=ctx)
-    with pytest.raises(ChartDataError) as err:
-        render_native(
-            resolved,
-            rows_result(rows),
-            width=400,
-            height=300.0,
-            padding=None,
-            board_style=_STYLE,
-        )
-    assert err.value.code is not None
-    assert err.value.code.code == "ERR-LAYER-COLOR-ALL-NULL"
+    chart = {
+        "type": "bar",
+        "x": "x",
+        "y": "y",
+        "layers": [{"type": "line", "y": "z", "color": "num"}],
+    }
+    board = {
+        "queries": {"q": {"sql": "SELECT * FROM t", "source": "test_source"}},
+        "charts": {"c": {**chart, "query": "q"}},
+        "rows": ["c"],
+        "width": 700,
+    }
+    run = Run(yaml.safe_dump(board), env=scripted_env(ScriptedBackend(rows)))
+    errors = render(run.ctx, run.ledger, format="svg").chart_errors
+    assert "ERR-LAYER-COLOR-ALL-NULL" in {e.code for e in errors}

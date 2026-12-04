@@ -4,7 +4,7 @@ Decision D-01 (initiative make-resolved-models-a-final-read-only-boundary):
 a ``Resolved*`` instance is created only after every decision it represents
 has been made. No ``Resolved*`` instance may be passed to
 ``dataclasses.replace()`` or ``.model_copy(update=...)`` anywhere under
-``dbt-charts/src`` — compile, execute, sizing, and render alike.
+``dbt-charts/src``.
 
 Detector shape mirrors ``scripts/type_state_counter.py``: intentionally
 approximate, accepting false negatives on operands it cannot statically
@@ -21,8 +21,7 @@ The gate is empty and carries no allowlist: at the time this test was
 written, a whole-tree scan found zero qualifying call sites. Any new one is
 a defect — either the operand shouldn't be ``Resolved*``-typed yet (finish
 resolution earlier), or the value it copies from should never have been
-built as ``Resolved*`` in the first place (see ``ChartStyleContext`` for the
-sibling non-Resolved type these working values belong on instead).
+built as ``Resolved*`` in the first place.
 
 This is the single canonical guard for "no mutated copy of a Resolved*
 value" anywhere in the tree, including render/ — it supersedes and replaces
@@ -46,9 +45,9 @@ SRC_DIR = DBT_CHARTS_DIR / "src"
 def _annotation_name(node: ast.expr | None) -> str | None:
     """Return the leading identifier of a type annotation, or None.
 
-    Handles ``ResolvedStyle``, ``ResolvedStyle | None``,
-    ``"ResolvedStyle"`` (string forward ref), and
-    ``Optional[ResolvedStyle]`` — enough shapes to catch this repo's actual
+    Handles ``ResolvedChart``, ``ResolvedChart | None``,
+    ``"ResolvedChart"`` (string forward ref), and
+    ``Optional[ResolvedChart]`` — enough shapes to catch this repo's actual
     annotation styles without a full typing evaluator.
     """
     if node is None:
@@ -56,7 +55,7 @@ def _annotation_name(node: ast.expr | None) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        # Forward-ref string annotation: "ResolvedStyle" or "ResolvedStyle | None".
+        # Forward-ref string annotation: "ResolvedChart" or "ResolvedChart | None".
         head = node.value.split("|")[0].strip()
         head = head.split("[")[0].strip()
         return head or None
@@ -185,6 +184,6 @@ def test_no_resolved_operand_reaches_replace_or_model_copy_update() -> None:
         "Found dataclasses.replace()/model_copy(update=...) call(s) whose operand "
         "is annotated Resolved* — a Resolved* value is construction-final and must "
         "never be copied-with-update. Fix resolution to produce the right value "
-        "the first time, or move the working type off the Resolved* name (see "
-        f"ChartStyleContext). Violations: {violations}"
+        "the first time, or move the working type off the Resolved* name. "
+        f"Violations: {violations}"
     )

@@ -14,7 +14,7 @@
 //!
 //! [`KpiFaces::of`] reads each slot's face off the chart's own total `KpiChartStyle` (a chart-local
 //! font differs from its neighbor's); a weight outside the valid set is
-//! painted as 500; the vertical rhythm is production's, ported as cited constants.
+//! painted as 500; the vertical rhythm is set by cited constants.
 
 use bind::bound::{Kpi, KpiSupport};
 use crate::families::failed::Weight;
@@ -186,8 +186,8 @@ impl Plan {
 /// The card at `width`: its vertical rhythm, its arrangement (an inline row that overflows stacks),
 /// and the label wrapped or cut by its line limit.
 ///
-/// `book` holds the served faces; the label is wrapped as production's `wrap_label_lines` does
-/// (instanced at the label's weight). Whether text was cut, and whether an inline card stacked, are
+/// `book` holds the served faces; the label is wrapped
+/// in faces instanced at the label's weight. Whether text was cut, and whether an inline card stacked, are
 /// on the plan for the host to report as warnings.
 pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnostic> {
     let style = card.style;
@@ -439,8 +439,7 @@ fn value_runs(card: &KpiCard, value_baseline: f64, prefix_baseline: f64, glyph_b
     runs
 }
 
-/// A row of card text, stamped with the role token (`kpi-value`, `kpi-label` or `kpi-support`) the
-/// equivalence comparator's quirk classes find it by.
+/// A row of card text, stamped with its role token (`kpi-value`, `kpi-label` or `kpi-support`).
 fn text_row(role: &str, at: (f64, f64), runs: Vec<Run>) -> Node {
     Node::new(Role::Label, Attrs::new().quick("text-anchor", "start").quick("data-dct-role", role), Shape::Text { at, bounds: None, runs })
 }
@@ -500,7 +499,7 @@ pub fn draw(card: &KpiCard, plan: &Plan, height: f64) -> Vec<Node> {
             }
         }
     };
-    // Production wraps the value row alone on a stacked card and every row on the others.
+    // The value row alone wraps on a stacked card, and every row on the others.
     let parts = match (&kpi.link, plan.variant) {
         (None, _) => parts,
         (Some(href), KpiVariant::Stacked) => {
@@ -584,13 +583,13 @@ impl Family for KpiCard<'_> {
 
 impl KpiCard<'_> {
     /// The card's own fill, a rounded rect reaching back out over the padding the card was shrunk by
-    /// (`_emit_card_chrome`); beside the card's `<svg>`, which would clip it.
+    /// beside the card's `<svg>`, which would clip it.
     fn chrome(&self, width: f64, height: f64) -> Vec<Node> {
         let pad = &self.pad;
         self.kpi.fill.iter().map(|fill| Node::new(Role::Chrome, Attrs::new().set("fill", fill.as_str()), Shape::Rect { x: -pad.left, y: -pad.top, w: width + pad.left + pad.right, h: height + pad.top + pad.bottom, rx: self.style.border.radius })).collect()
     }
 
-    /// What the plan cut or fell back from, as production warns it.
+    /// What the plan cut or fell back from.
     fn warnings(&self, plan: &Plan) -> Vec<Diagnostic> {
         let (id, kpi) = (self.id, self.kpi);
         let mut warnings = Vec::new();

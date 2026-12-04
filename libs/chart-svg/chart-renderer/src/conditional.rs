@@ -55,7 +55,7 @@ impl<'de> Deserialize<'de> for Threshold {
 /// Whether `a` and `b` compare equal — a scalar-only port of Python's `==`:
 /// numbers compare by value (`1 == 1.0`), everything else must match type
 /// AND value. `value` is `None` for both a missing key and an explicit JSON
-/// `null` (production's `row.get(col)`), so a `None` operand is treated as
+/// `null` (the engine's `row.get(col)`), so a `None` operand is treated as
 /// `Value::Null`.
 pub(crate) fn json_loose_eq(value: Option<&Value>, want: &Value) -> bool {
     let value = value.unwrap_or(&Value::Null);
@@ -76,7 +76,7 @@ pub(crate) fn is_bool_value(v: Option<&Value>) -> bool {
 
 /// `match_predicate` — the single active predicate on `rule` against
 /// `value`, a cell of `column`. Errors only on a rule with no predicate op set (unreachable on
-/// a Pydantic-validated payload; `_validate_exactly_one_predicate` requires
+/// a Pydantic-validated payload; validate exactly one predicate requires
 /// exactly one) and an `in` list holding a non-scalar candidate (JS/Python
 /// equality on nested arrays/objects is not modeled here).
 pub(crate) fn match_predicate(rule: &Predicate, column: &str, value: Option<&Value>) -> Result<bool, Diagnostic> {

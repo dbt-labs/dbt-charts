@@ -88,10 +88,8 @@ pub(super) fn board_alias(name: &str) -> Result<Option<String>, String> {
     Ok(board_alias_format(name)?.map(|format| format.spec))
 }
 
-/// A column's symbol mode: its format's `repeat`, else the table's
-/// (`column_symbol_mode`, `compile/format.py:488`). The one read of a column
-/// `repeat`, shared by the prefix/unit lane and the shared-scale magnitude
-/// word gate.
+/// A column's symbol mode: its format's `repeat`, else the table's. The one read of a column
+/// `repeat`, shared by the prefix/unit lane and the shared-scale magnitude word gate.
 pub(super) fn column_symbol_mode<'a>(format: Option<&ResolvedFormat>, table_mode: &'a str) -> &'a str {
     match format.and_then(|f| f.repeat.map(Repeat::as_str)) {
         None => table_mode,
@@ -100,10 +98,9 @@ pub(super) fn column_symbol_mode<'a>(format: Option<&ResolvedFormat>, table_mode
     }
 }
 
-/// `font_weight_as_css` (theme/board.py): a whole-number JSON float prints
-/// as its bare integer string ("700"), a fractional one prints via Rust's
-/// own `Display` (matching Python's `str(w)`), a JSON string passes
-/// through unchanged.
+/// `font_weight_as_css`: a whole-number JSON float prints as its bare integer string ("700"), a
+/// fractional one prints via Rust's own `Display` (matching Python's `str(w)`), a JSON string
+/// passes through unchanged.
 pub(crate) fn font_weight_as_css(w: &Value) -> String {
     match w {
         Value::String(s) => s.clone(),
@@ -182,7 +179,7 @@ pub(super) fn apply_rule_outputs(
 /// `resolve_conditional_styles`: every non-default rule that matches
 /// contributes (last-match-wins per key); a trailing `default: true` rule
 /// fires only when nothing else matched. Empty `rules` short-circuits to
-/// "no overrides", same as production's `if not when_rules: return {}`.
+/// "no overrides", same as an empty rule set.
 pub(crate) fn resolve_conditional_styles(
     rules: &[WhenRule],
     column: &str,
@@ -312,13 +309,13 @@ pub(super) fn expand_hex(c: &str) -> String {
     }
 }
 
-/// `_parse_hex` over `_expand_hex`: a `#rgb` or `#rrggbb` stop, which production's `int(h[0:2], 16)` raises on
+/// parse hex over expand hex: a `#rgb` or `#rrggbb` stop, which `int(h[0:2], 16)` raised on
 /// when it is anything else.
 fn parse_stop(c: &str) -> Result<Rgb, String> {
     d3rs::color::parse_hex(&expand_hex(c)).ok_or_else(|| format!("table: scale palette stop {c:?} is not a #rgb or #rrggbb color"))
 }
 
-/// `_lerp_color` along the whole of `stops` (the palette, or one diverging arm) at `t`: production's
+/// lerp color along the whole of `stops` (the palette, or one diverging arm) at `t`:
 /// `segment = t * n_segments; i = min(int(segment), n_segments - 1)` is d3's `piecewise(interpolateRgb)`, and its
 /// `int(a + (b - a) * t + 0.5)` is `Math.round` for the non-negative channels here.
 fn lerp_stops(stops: &[Rgb], t: f64) -> Result<String, String> {
@@ -328,7 +325,7 @@ fn lerp_stops(stops: &[Rgb], t: f64) -> Result<String, String> {
 
 /// `resolve_palette_stops`: an inline literal hex list passes through; a
 /// named palette's baked `resolved_stops` is used otherwise. Refuses a
-/// named-palette scheme with no baked stops (a caller bug in production,
+/// named-palette scheme with no baked stops (a caller bug in the engine,
 /// per `resolve_palette_stops`'s own docstring — reachable here only from a
 /// hand-built payload).
 pub(crate) fn resolve_palette_stops(target: &ScaleTarget) -> Result<Vec<String>, String> {
@@ -437,8 +434,8 @@ pub(crate) fn interpolate_scale_color(
 
 /// `compute_scale_domain`: explicit `min`/`max` win outright; otherwise the
 /// domain is `rows`' own numeric extent over `fields` (`(0, 1)` when no row
-/// has a numeric value — production's "no numerics" fallback). `rows` must
-/// already exclude summary/total rows (`scale_rows` in production — a
+/// has a numeric value — the engine's "no numerics" fallback). `rows` must
+/// already exclude summary/total rows (the scale rows — a
 /// grand-total value would otherwise skew the gradient toward one end).
 pub(crate) fn compute_scale_domain(
     rows: &[&serde_json::Map<String, Value>],
@@ -509,8 +506,8 @@ pub(super) fn column_font_lanes(
 /// supplies the base `background`; a matching when-rule then overrides
 /// `background`/`color`/`weight`/`style`/`decoration` on top (over the
 /// column's own static `style`/`decoration`), and supplies
-/// `glyph`/`glyph_color` unconditionally (production's `resolve_cell_glyph_
-/// from_overrides` always reads the WITH-tones `overrides`, never the
+/// `glyph`/`glyph_color` unconditionally (the cell-glyph resolution
+/// always reads the WITH-tones `overrides`, never the
 /// scale-path's own tones-less recomputation — see this file's module doc
 /// for why one call covers both). One evaluation path, so both paint sites
 /// (the numeric lane and the text cell) and this file's two glyph-only
@@ -595,7 +592,7 @@ pub(super) fn resolve_cell_style(
         .map_err(|e| e.in_context("table"))?;
     // The one caller that actually paints `glyph_color` — a matched tone
     // rule that needed board tones and had none is a genuinely malformed
-    // payload here (production's own `tones` is a required board field,
+    // payload here (the engine's own `tones` is a required board field,
     // never structurally absent at a real render), unlike a glyph-only
     // caller (`resolve_cell_glyph`), which never even looks at this flag.
     if overrides.tone_needs_board_tones {
@@ -638,7 +635,7 @@ pub(super) fn is_word(s: &str) -> bool {
     !s.is_empty() && s.chars().all(is_py_word)
 }
 
-/// Parses the text between `{{`/`}}` against `_TEMPLATE_RE`'s inner grammar
+/// Parses the text between `{{`/`}}` against template re's inner grammar
 /// (`\s*(\w+)(?:\s*\|\s*(\w+))?\s*`) — `None` when the
 /// whole span doesn't match, exactly like a regex non-match: the `{{ }}` is
 /// then left as literal text rather than treated as a placeholder.
@@ -663,9 +660,9 @@ pub(super) fn parse_template_inner(inner: &str) -> Option<(String, Option<String
 /// `row[col]`'s string form — `urlencode` percent-encodes it
 /// (`quote_plus`), any other filter name is an
 /// `Err` (never a silent pass-through), and a `None` placeholder anywhere
-/// makes the WHOLE row's link `None` (production's `has_none` short-
+/// makes the WHOLE row's link `None` (a `has_none` short-
 /// circuit). A template-free string with no `{{ }}` match anywhere is the
-/// href verbatim, same as production's `_TEMPLATE_RE.search()` miss. An
+/// href verbatim, same as a template-search miss. An
 /// all-templates-resolved-to-empty-string result is also `None`
 /// (`resolved or None`) — mirrored here as
 /// `out.is_empty()`.
@@ -731,15 +728,12 @@ pub(super) fn resolve_cell_link(
 
 pub(crate) use ::layout::chrome::axis_ladder::count_decimals;
 
-/// Select the trailing decimal-alignment pad for `num_str` from a pre-built
-/// `pad_table` — production's `decimal_pad_for` (numeral_scale.py:434-455).
-/// `precision = pad_table.len() - 2`; a whole number (no fractional digits)
-/// takes the `precision + 1` slot, a value with `frac` fractional digits
-/// takes `precision - frac`. An empty `pad_table` means the column bakes no
-/// alignment at all — every call site can call this unconditionally, the
-/// Python caller's own `if pad_table` guard folded in here. A value deeper
-/// than the table was built for is `Err`, named, matching production's
-/// `IndexError`.
+/// Select the trailing decimal-alignment pad for `num_str` from a pre-built `pad_table` —
+/// `precision = pad_table.len() - 2`; a whole number (no fractional
+/// digits) takes the `precision + 1` slot, a value with `frac` fractional digits takes `precision -
+/// frac`. An empty `pad_table` means the column bakes no alignment at all — every call site can
+/// call this unconditionally, the Python caller's own `if pad_table` guard folded in here. A value
+/// deeper than the table was built for is `Err`, named, matching an index error.
 pub(crate) fn decimal_pad_for<'a>(
     pad_table: &'a [String],
     num_str: &str,
@@ -794,13 +788,11 @@ pub(super) fn check_row_role(
     ))
 }
 
-/// A suffix token that carries the number's magnitude rather than a unit like
-/// "%": production's `magnitude_suffixes()` (`compile/format_value.py:104`)
-/// gates `suffix_gap` on it. A magnitude suffix sits 3px off the number, a
-/// unit suffix touches it directly. The set is d3's raw SI letters and both
-/// registers' words of the ACTIVE locale, bare. d3's milli `m` takes a 0px gap
-/// unless the locale spells a magnitude word the same way, as en-US's narrative
-/// million does.
+/// A suffix token that carries the number's magnitude rather than a unit like "%": the engine's
+/// `magnitude_suffixes()` gates `suffix_gap` on it. A magnitude suffix sits 3px off the number, a
+/// unit suffix touches it directly. The set is d3's raw SI letters and both registers' words of the
+/// ACTIVE locale, bare. d3's milli `m` takes a 0px gap unless the locale spells a magnitude word
+/// the same way, as en-US's narrative million does.
 pub(crate) fn is_magnitude_suffix(s: &str) -> bool {
     let bare = s.trim();
     ::bind::formats::locale::active_number_locale()
@@ -808,23 +800,21 @@ pub(crate) fn is_magnitude_suffix(s: &str) -> bool {
         .any(|suffix| suffix == bare)
 }
 
-/// The string production measures a numeric/date cell by — one rule, used at
-/// both of its measurement sites (`measure_column_demands` and
-/// `_has_overflow`): `format_table_cell_value`'s DISPLAY string, in which a
-/// magnitude word sits behind the gap it carries (`display-text/locale/magnitude_words.json`:
-/// a no-break space or none) though the lanes paint the two apart. A
-/// shared-scale column measures its scaled digit string
-/// (`prefix + number + suffix`), since that, not the whole-precision SI
-/// string, is what its cells paint.
-/// Affixes are the UNGATED ones: production formats every sampled cell as its
-/// own anchor, so `symbol_mode: anchors` never narrows what is measured.
+/// The string the engine measures a numeric/date cell by — one rule, used at both of its
+/// measurement sites (`measure_column_demands`): `format_table_cell_value`'s DISPLAY string, in
+/// which a magnitude word sits behind the gap it carries
+/// (`display-text/locale/magnitude_words.json`: a no-break space or none) though the lanes paint
+/// the two apart. A shared-scale column measures its scaled digit string (`prefix + number +
+/// suffix`), since that, not the whole-precision SI string, is what its cells paint. Affixes are
+/// the UNGATED ones: the engine formats every sampled cell as its own anchor, so `symbol_mode:
+/// anchors` never narrows what is measured.
 pub(super) fn measured_cell_text(cell: &Cell) -> String {
     compose_measured_text(cell, &cell.text)
 }
 
 /// `measured_cell_text` without the decimal pad: the fit cascade measures the
 /// text `format_table_cell_value` returns, not the padded lane text the demand
-/// and floor passes read (`_has_overflow` vs `_rendered_cell_text`).
+/// and floor passes read (has overflow vs rendered cell text).
 pub(super) fn unpadded_cell_text(cell: &Cell) -> String {
     let number = cell
         .text
@@ -842,10 +832,9 @@ pub(super) fn compose_measured_text(cell: &Cell, number: &str) -> String {
     format!("{prefix}{number}{suffix}")
 }
 
-/// A non-anchor row of a `symbol_mode: anchors` column keeps no prefix, and a
-/// suffix only when it opens with a magnitude word (`table.py:2657-2663`): the
-/// authored suffix is peeled off first, since it is never a magnitude
-/// ("EUR" starts with E).
+/// A non-anchor row of a `symbol_mode: anchors` column keeps no prefix, and a suffix only when it
+/// opens with a magnitude word: the authored suffix is peeled off first, since it is never a
+/// magnitude ("EUR" starts with E).
 pub(super) fn non_anchor_suffix(suffix: String, explicit_suffix: &str) -> Option<String> {
     let computed = suffix
         .strip_suffix(py_rstrip(explicit_suffix))
@@ -1007,9 +996,8 @@ pub(super) fn format_magnitudes(
             let by_anchor = (symbol_mode == "anchors").then(|| {
                 [false, true].map(|symbol_anchor| painted(&lanes, symbol_anchor))
             });
-            // Width measurement reads the cell as every row's own anchor, in
-            // the locale's own currency placement: a shared-scale cell as its
-            // lanes (`_rendered_cell_text`), any other as `format_value`
+            // Width measurement reads the cell as every row's own anchor, in the locale's own
+            // currency placement: a shared-scale cell as its lanes, any other as `format_value`
             // wraps it, authored whitespace included.
             let measured = format_kpi_parts(
                 v,
@@ -1086,7 +1074,7 @@ pub(super) fn temporal_spec(format: Option<&ResolvedFormat>) -> Result<String, S
 /// `format_table_cell_value`'s temporal path for a cell of a declared date or
 /// timestamp column: it paints through the strftime spec. `Ok(None)` (verbatim)
 /// for any other cell: a `string` column's text prints as the source spelled it. A non-strftime
-/// spec meeting a temporal value is production's
+/// spec meeting a temporal value is the engine's
 /// `ERR_TABLE_FORMAT_KIND_MISMATCH`; a directive `table_dates::strftime` does
 /// not reach errs by name.
 pub(super) fn format_temporal_cell(
@@ -1130,7 +1118,7 @@ pub(super) fn format_kind_mismatch(fmt: &str, remedy: &str) -> Diagnostic {
 /// Format a date-lane column (invariant #11: right-aligned + date-like
 /// content). Every temporal string paints through `format_temporal_cell`; every
 /// other string (US/short/quarter/year-month/year shapes, and an impossible
-/// calendar date) falls through verbatim. A shape production would format that
+/// calendar date) falls through verbatim. A shape the engine would format that
 /// the port does not reach (a timestamp under an authored format) errs by name.
 pub(super) fn format_date_col(
     rows: &[serde_json::Map<String, Value>],
@@ -1202,7 +1190,7 @@ pub(super) fn is_hidden(cfg: &Value) -> bool {
     cfg.get("visible") == Some(&Value::Bool(false))
 }
 
-/// `_transpose_data_for_render`'s two input errors: a transposed table reads
+/// transpose data for render's two input errors: a transposed table reads
 /// exactly one row, and a `visible: false` entry must name one of its columns.
 pub(super) fn check_transpose_input(
     columns: &serde_json::Map<String, Value>,
@@ -1212,9 +1200,9 @@ pub(super) fn check_transpose_input(
     ::bind::table::check_transpose_input(hidden, rows)
 }
 
-/// A transposed table: its one row becomes N `(label, value)` rows, each value
-/// formatted as its source column would print it, drawn as a two-column table
-/// headed by the board language's "Metric" and "Value" words (`_transpose_data_for_render`).
+/// A transposed table: its one row becomes N `(label, value)` rows, each value formatted as its
+/// source column would print it, drawn as a two-column table headed by the board language's
+/// "Metric" and "Value" words.
 pub(super) fn transposed_inputs(
     resolved: &Value,
     rows: &[serde_json::Map<String, Value>],
@@ -1253,9 +1241,8 @@ pub(super) fn transposed_types() -> ColumnTypes {
     ColumnTypes::default().with(::bind::table::METRIC_KEY, ColumnType::String).with(::bind::table::VALUE_KEY, ColumnType::String)
 }
 
-/// A `visible: false` entry must address a post-pivot column or a measure key
-/// the pivot fanned out; anything else is a typo that would silently hide
-/// nothing (`_prepare_columns`).
+/// A `visible: false` entry must address a post-pivot column or a measure key the pivot fanned out;
+/// anything else is a typo that would silently hide nothing.
 pub(super) fn check_visible_addressable(
     chart_id: &str,
     columns: &serde_json::Map<String, Value>,
@@ -1368,7 +1355,7 @@ pub(super) fn spark_series(value: &Value) -> &[Value] {
     }
 }
 
-/// `SparkConfig.thresholds` as `_get_threshold_color` walks it: ascending by
+/// `SparkConfig.thresholds` as get threshold color walks it: ascending by
 /// numeric key. Keys reach the payload as JSON object keys (strings).
 pub(super) fn parse_spark_thresholds(
     column: &str,
@@ -1417,15 +1404,15 @@ pub(super) fn spark_threshold_color<'a>(
 /// Format every column's cells over `rows`, called with
 /// whatever row slice its caller passes. A numeric column's `symbol_mode:
 /// anchors` prefix/suffix (`format_numeric_col`'s `is_symbol_anchor`) reads
-/// `i == 0` relative to THIS slice — production's own `row_idx == 0`/
+/// `i == 0` relative to THIS slice — `row_idx == 0`/
 /// `shared_scale_anchor_row` are computed the same way, over whichever
-/// `rows` `_render_data_rows`'s caller handed it: the caller decides whether that is the whole table
+/// `rows` render data rows's caller handed it: the caller decides whether that is the whole table
 /// or one page. `render()`'s single global call feeds MEASUREMENT (which
 /// reads only the anchor-independent `.full_prefix`/`.full_suffix`) and the
 /// non-paginated paint path; the paginated `static_multi_page` loop below
 /// calls this AGAIN per page, over that page's own row slice, so each
-/// page's own row 0 anchors independently — matching production's
-/// `page_visible_data`/`_paint_data_rows` call, never the whole dataset's.
+/// page's own row 0 anchors independently — matching the
+/// `page_visible_data`/paint data rows call, never the whole dataset's.
 pub(super) fn build_cell_data(
     rows: &[serde_json::Map<String, Value>],
     cols: &[ColMeta],
@@ -1456,7 +1443,7 @@ pub(super) fn build_cell_data(
             } else if col.is_date {
                 format_date_col(rows, col)
             } else {
-                // Text-column cells go through production's
+                // Text-column cells go through the engine's
                 // format_table_cell_value too: a None or whitespace-only
                 // string renders the em-dash, never a blank cell.
                 rows.iter()
@@ -1486,7 +1473,7 @@ pub(super) fn build_cell_data(
                             // array measures/paints as "[N items]" — never the
                             // raw JSON array text — so its column's demand (and
                             // therefore compact-pinned width) matches
-                            // production exactly.
+                            // the engine exactly.
                             // A list cell's values, one per line: the column measures
                             // its widest value (`measure` takes the widest line).
                             Some(Value::Array(items)) if is_list(col) => Cell {
@@ -1518,11 +1505,10 @@ pub(super) fn build_cell_data(
         .collect::<Result<Vec<_>, _>>()
 }
 
-/// The visible columns of the table, in paint order, with each one's resolved
-/// config — `_prepare_columns`. Returns the pivot's visible
-/// row-dimension count and its group-header levels remapped onto the visible
-/// leaves (both empty for a flat table). Shared by the render and the
-/// natural-width measure, which size the same columns.
+/// The visible columns of the table, in paint order, with each one's resolved config. Returns the
+/// pivot's visible row-dimension count and its group-header levels remapped onto the visible leaves
+/// (both empty for a flat table). Shared by the render and the natural-width measure, which size
+/// the same columns.
 pub(super) fn visible_columns<'a>(
     r: &'a Resolved,
     rows: &'a [serde_json::Map<String, Value>],
@@ -1531,7 +1517,7 @@ pub(super) fn visible_columns<'a>(
 ) -> Result<(Vec<ColMeta>, usize, Vec<Vec<PivotLevel>>), Diagnostic> {
     let row_role = r.row_role.as_deref();
     let chart_id = r.id.as_deref().unwrap_or_default();
-    // Visible-column set mirrors production's `_render_table_svg_core`
+    // Visible-column set:
     // When style.columns was authored, ITS keys are
     // the whole visible list — any query column the author didn't name
     // (a measure like `nrr`, or the row.role marker column) stays hidden,
@@ -1568,17 +1554,13 @@ pub(super) fn visible_columns<'a>(
         .as_deref()
         .ok_or("table: header requires table.header.font.case")?;
 
-    // `visible: false` is the sole mechanism that removes a column from the
-    // rendered set. Production applies this filter to the
-    // *post-pivot* column list too, then remaps every group-span descriptor
-    // onto the surviving leaves — hiding a leaf narrows
-    // the span that covers it instead of leaving a phantom column in its
-    // index math.
-    // `pivot` itself stays untouched — its col_order Strings are still
-    // borrowed by every ColMeta::name in `cols` below — so the post-filter
-    // shape is tracked in these two standalone locals instead of mutating
-    // PivotResult in place.
-    // Measure keys a pivot fanned onto its leaves (`_addressed_via_expansion`).
+    // `visible: false` is the sole mechanism that removes a column from the rendered set.
+    // The engine applies this filter to the *post-pivot* column list too, then remaps every
+    // group-span descriptor onto the surviving leaves — hiding a leaf narrows the span that covers
+    // it instead of leaving a phantom column in its index math. `pivot` itself stays untouched —
+    // its col_order Strings are still borrowed by every ColMeta::name in `cols` below — so the
+    // post-filter shape is tracked in these two standalone locals instead of mutating PivotResult
+    // in place. Measure keys a pivot fanned onto its leaves.
     let mut fanned_measures: BTreeSet<&str> = BTreeSet::new();
     if let Some(p) = &pivot {
         let values: &[String] = &p.values;
@@ -1639,7 +1621,7 @@ pub(super) fn visible_columns<'a>(
             let is_leaf = pivot.as_ref().is_some_and(|p| idx >= p.n_row_dims);
             // col_names is derived above either from r.columns' own keys (every
             // name is present by construction) or, when r.columns is empty,
-            // from the query's own columns — production's "no column-level
+            // from the query's own columns — the engine's "no column-level
             // config" fallback (ResolvedTableChart.columns docstring), so an
             // absent entry there is a plain-query column, not an error.
             //
@@ -1647,7 +1629,7 @@ pub(super) fn visible_columns<'a>(
             // (config_key == name, e.g. "Electronics") wins when present;
             // absent that, a measure-keyed entry fans out to every leaf —
             // same authoring shape as the multi-measure branch — but its
-            // `label` doesn't fan (`_fanned_leaf_config`,
+            // `label` doesn't fan (fanned leaf config,
             // `measure_identity=False`): the header still names the leaf.
             // Every single-measure pivot leaf — single-dim (config_key ==
             // name) AND multi-dim (leaf carries no measure suffix, so a
@@ -1668,7 +1650,7 @@ pub(super) fn visible_columns<'a>(
             // A pivot with `pivot.levels` non-empty is the multi-dim-or-
             // multi-measure shape: EVERY leaf carrying a config — fanned via the
             // measure fallback or matched directly under its own leaf-part
-            // key — goes through `_fanned_leaf_config`. Only the single-dim
+            // key — goes through fanned leaf config. Only the single-dim
             // single-measure shape (empty `levels`) lets a leaf-keyed direct
             // match skip it and keep its own authored width.
             let levels_nonempty = pivot.as_ref().is_some_and(|p| !p.levels.is_empty());
@@ -1685,7 +1667,7 @@ pub(super) fn visible_columns<'a>(
             if is_fanned_leaf {
                 // The sizing slot never fans: a per-column width multiplied
                 // across N leaves would inflate the table
-                // (`_fanned_leaf_config` nulls both
+                // (fanned leaf config nulls both
                 // `width` and `max_width` before `fill_table_column_defaults`
                 // runs, so a leaf's own `max_width` doesn't block the
                 // `column_defaults.width` fill below either).
@@ -1715,7 +1697,7 @@ pub(super) fn visible_columns<'a>(
             }
 
             // A pivot leaf is built at render time, so its align verdict is too:
-            // `classify_date_column_align` (right for a declared `date` column).
+            // right for a declared `date` column.
             let kind = types.get(name)?;
             // A string column's text prints as stored, so a date format over ISO-dated text
             // would change nothing: it is refused rather than ignored, whether the column
@@ -1782,7 +1764,7 @@ pub(super) fn visible_columns<'a>(
                 && filled.peek().is_some()
                 && filled.all(|v| iso_day(Some(v)).is_some());
 
-            // Production cases the AUTHORED label too: `display_name =
+            // The engine cases the AUTHORED label too: `display_name =
             // (label or slug_to_text(col))` then `apply_case(display_name,
             // header_case)` — an authored lowercase
             // label is not exempt from the header font case. An authored

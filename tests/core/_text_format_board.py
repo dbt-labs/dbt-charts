@@ -6,9 +6,7 @@ import re
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.compiler import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
 
 from .._run import Run
 
@@ -46,14 +44,8 @@ ROWS = (
 
 
 def chart_error_codes(yaml: str) -> list[str]:
-    result = compile_board(yaml)
-    board = result.board
-    assert result.success and board is not None
-    executor = Run(
-        board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-    )
-    rendered = render(board, executor.ctx, executor.ledger, format="svg")
+    run = Run(yaml, env=build_exec_env(FilesystemProject(Path.cwd())))
+    rendered = run.render(format="svg")
     return sorted({e.code for e in rendered.chart_errors})
 
 

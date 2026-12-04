@@ -1,4 +1,4 @@
-//! Annotation statistics: production's `resolve/chart/_annotation_stats.py`, least-squares fits and their
+//! Annotation statistics: the engine's least-squares fits and their
 //! intervals. A trend fits the chart's plotted rows (tens to thousands of points), so the normal equations
 //! are solved directly; an x column is centered and scaled before a linear or polynomial basis is built so
 //! epoch days stay well conditioned. Sums go through `py_float_sum` (CPython 3.12+'s compensated `sum()`)
@@ -7,7 +7,7 @@
 use board_model::chart::annotation::{FitKind, IntervalKind};
 use d3rs::py_float::{float_repr, py_float_sum, py_fsum};
 
-/// Why a fit cannot be had. `Fit` is production's `FitError` (the annotation is invalid); `TooFewRows` its
+/// Why a fit cannot be had. `Fit` is the engine's `FitError` (the annotation is invalid); `TooFewRows` its
 /// subclass: the scope cannot carry the fit, so it draws nothing there and says so.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StatsError {

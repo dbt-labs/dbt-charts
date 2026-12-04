@@ -19,11 +19,10 @@ from contextvars import copy_context
 from typing import TYPE_CHECKING, Any
 
 from dbt_charts.core.column_types import TypedRows
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     resolve_max_query_duration_seconds,
     resolve_max_workers,
 )
-from dbt_charts.core.compile.sql_guard import sqlglot_dialect
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_INTERRUPTED
 from dbt_charts.core.diagnostics.execution import QueryError
@@ -39,10 +38,11 @@ from dbt_charts.core.execute.backends.typed_fetch import fetch_typed
 from dbt_charts.core.execute.query_result import QueryDurationExceeded, RowFetchLimit
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
 from dbt_charts.core.execute.sql_translate import engine_dialect
+from dbt_charts.core.query.sql_guard import sqlglot_dialect
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.source import ResolvedSourceConfig
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 logger = logging.getLogger(__name__)
 

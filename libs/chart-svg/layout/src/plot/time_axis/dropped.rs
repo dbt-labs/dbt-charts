@@ -1,5 +1,5 @@
-//! A time axis whose calendar grain production dropped (for the scaffold budget, or an authored
-//! `time_unit: none`): the grain still settles how crowded the labels are, but the ticks are production's
+//! A time axis whose calendar grain was dropped (for the scaffold budget, or an authored
+//! `time_unit: none`): the grain still settles how crowded the labels are, but the ticks are its
 //! own. The curated ladder's labels stand at their dates when the axis keeps it
 //! (`keeps_dropped_grain_ladder`); otherwise d3's rung and multi-scale text, as a continuous axis over no
 //! grain. A scatter names the data's end points beside either (`scatter_axis.rs`, `edge_points`); a line does

@@ -60,7 +60,8 @@ impl StripKey {
         Ok(StripKey { items, family: face.family.to_string(), size, weight: face.weight.to_string(), color: face.color.to_string(), width, height: SWATCH.max(size) + STRIP_GAP })
     }
 
-    /// [`Self::new`] in a legend label's `font` as chart-renderer carries it, the face production's measurer weighs.
+    /// [`Self::new`] in a legend label's `font` as chart-renderer carries it, the face the measurer
+    /// weighs.
     pub fn in_font(fills: &[String], ends: [String; 2], title: &str, font: &Font, fonts: &measure::FontBook) -> Result<Self, String> {
         let size = font.size_or(11.0);
         let face = Face { family: font.family_or("sans-serif"), size, weight: &font.weight_str(), color: font.color.as_deref().unwrap_or("#000") };

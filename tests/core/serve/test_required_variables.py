@@ -90,36 +90,6 @@ def test_serve_missing_required_variable_renders_structured_error(
     assert 'name="account_id"' not in body
 
 
-def test_serve_missing_required_variable_error_page_tracks_theme(
-    tmp_path: Path,
-) -> None:
-    """The structured error page uses the board theme, not a hardcoded
-    palette."""
-    from fastapi.testclient import TestClient
-
-    from dbt_charts.cli.filesystem_project import FilesystemProject  # noqa: PLC0415
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-    from dbt_charts.core.serve.server import create_server
-
-    rstyle = resolve_style(get_theme_style("neon"))
-    boards = tmp_path / "charts"
-    boards.mkdir()
-    board_file = boards / "dark_required_var.yml"
-    board_file.write_text("theme: neon\n" + _BOARD_YAML)
-
-    app = create_server(FilesystemProject(tmp_path))
-    with TestClient(app, raise_server_exceptions=False) as client:
-        resp = client.get(f"/{board_file.stem}")
-
-    assert resp.status_code == 422
-    body = resp.text
-    assert f"--page-bg: {rstyle.background};" in body
-    assert f"--font-family: {rstyle.font.family};" in body
-    assert f"--card-bg: {rstyle.font.color};" in body
-    assert f"--card-text: {rstyle.background};" in body
-
-
 def test_serve_required_variable_provided_renders_ok(board_file: Path) -> None:
     """Server renders normally when the required variable is provided as a query param."""
     from fastapi.testclient import TestClient
@@ -216,3 +186,31 @@ def test_missing_variable_dict_keys_match_dataclass_fields() -> None:
     # Reconstruct with **d - TypeError here means a schema drift.
     rebuilt = MissingVariable(**err.fields["missing"][0])
     assert rebuilt == mv
+
+
+def test_serve_missing_required_variable_error_page_tracks_theme(
+    tmp_path: Path,
+) -> None:
+    """The structured error page uses the board theme, not a hardcoded palette."""
+    from fastapi.testclient import TestClient
+
+    from dbt_charts.cli.filesystem_project import FilesystemProject  # noqa: PLC0415
+    from dbt_charts.core.engine.theme_chrome import theme_chrome
+    from dbt_charts.core.serve.server import create_server
+
+    chrome = theme_chrome("neon")
+    boards = tmp_path / "charts"
+    boards.mkdir()
+    board_file = boards / "dark_required_var.yml"
+    board_file.write_text("theme: neon\n" + _BOARD_YAML)
+
+    app = create_server(FilesystemProject(tmp_path))
+    with TestClient(app, raise_server_exceptions=False) as client:
+        resp = client.get(f"/{board_file.stem}")
+
+    assert resp.status_code == 422
+    body = resp.text
+    assert f"--page-bg: {chrome['background']};" in body
+    assert f"--font-family: {chrome['font_family']};" in body
+    assert f"--card-bg: {chrome['font_color']};" in body
+    assert f"--card-text: {chrome['background']};" in body

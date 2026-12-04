@@ -1,7 +1,8 @@
 //! A markdown board read into the board's [`Node`], as `compile_file`'s markdown branch reads it.
 
 use diagnostic::{diag, Diagnostic};
-use model_core::Tri;
+use board_model::style::style::Style;
+use model_core::{Leaf, Tri};
 use project::ProjectPath;
 use yaml::Node;
 
@@ -50,27 +51,37 @@ fn parse_error(d: Diagnostic) -> Diagnostic {
 /// A markdown document's line length in characters, wider than the renderer's default measure.
 const DOCUMENT_MAX_CHARS: u32 = 90;
 
-/// `style.text.column.max_number: 1` and `max_chars: 90` for each leaf the merged board leaves unset:
-/// the lowest-priority style layer, beneath `meta.yml`, `extends:` and the board's own style (`with_document_style`).
-pub(crate) fn with_document_style(patch: &mut crate::extends::Patch) {
-    let mut style = match std::mem::take(&mut patch.body.style) {
-        Tri::Value(style) => style,
-        Tri::Unset => Box::default(),
-        other => {
-            patch.body.style = other;
-            return;
+/// `style.text.column.max_number: 1` and `max_chars: 90` for each leaf the board's style leaves unset
+/// (`with_document_style`); `style` is a style a board wrote (`Authored`) or a merged one (`Patch`).
+macro_rules! document_style {
+    ($slot:expr) => {{
+        let slot = $slot;
+        let mut style = match std::mem::take(slot) {
+            Tri::Value(style) => style,
+            Tri::Unset | Tri::Null => Box::default(),
+        };
+        if matches!(style.text.column.max_number, Tri::Unset) {
+            style.text.column.max_number = Tri::Value(1);
         }
-    };
-    if matches!(style.text.column.max_number, Tri::Unset) {
-        style.text.column.max_number = Tri::Value(1);
-    }
-    if matches!(style.text.column.max_chars, Tri::Unset) {
-        style.text.column.max_chars = Tri::Value(DOCUMENT_MAX_CHARS);
-    }
-    patch.body.style = Tri::Value(style);
+        if matches!(style.text.column.max_chars, Tri::Unset) {
+            style.text.column.max_chars = Tri::Value(DOCUMENT_MAX_CHARS);
+        }
+        *slot = Tri::Value(style);
+    }};
 }
 
-/// Warnings less the ones a markdown body has no way to act on (`_without_markdown_section_headings`):
+/// The lowest-priority style layer of a merged markdown board, beneath `meta.yml`, `extends:` and the
+/// board's own style.
+pub(crate) fn with_document_style(slot: &mut Tri<Box<<Style as Leaf>::Patch>>) {
+    document_style!(slot)
+}
+
+/// The same layer under a markdown page another board places, whose own style is all it has.
+pub(crate) fn with_placed_document_style(slot: &mut Tri<Box<<Style as Leaf>::Authored>>) {
+    document_style!(slot)
+}
+
+/// Warnings less the ones a markdown body has no way to act on:
 /// chart embeds split a body into rows, and markdown has no per-row `title:`, so a heading after an
 /// embed is document structure. Only one opening the body of an untitled board can move, to the
 /// front matter's `board.title`.

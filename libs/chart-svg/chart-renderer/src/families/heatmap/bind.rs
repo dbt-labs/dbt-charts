@@ -87,7 +87,7 @@ pub(crate) struct Prelude {
 impl Prelude {
     pub(crate) fn of(payload: &Payload) -> Result<Self, Diagnostic> {
         let mut r = HeatmapResolved::from_payload(payload)?;
-        // `_flag_quantitative_color` stamps every resolved color channel, so a
+        // flag quantitative color stamps every resolved color channel, so a
         // series color without the flag is a payload no resolver produced.
         let categorical = match r.resolved_channels.get("color") {
             Some(ch) if ch.mode == "series" => {
@@ -163,7 +163,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
         Coloring::Gradient { min, max, ticks, scale }
     };
 
-    // Production keeps the nominal band scale and borrows a date ladder's labels
+    // The engine keeps the nominal band scale and borrows a date ladder's labels
     // (`build_cartesian_x_encoding`); it paints from query order.
     let x_texts = match x_grain {
         Some(_) => Vec::new(),

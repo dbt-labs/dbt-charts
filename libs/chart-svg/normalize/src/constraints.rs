@@ -25,12 +25,19 @@
 use crate::compile::Structure;
 use board_model::style::style::Style;
 use diagnostic::diag::{err_internal, err_theme_and_extends, err_validation_field};
+use board_model::style::{
+    area::AreaChartStyle, bar::BarChartStyle, geoshape::GeoshapeChartStyle,
+    heatmap::HeatmapChartStyle, kpi::KpiChartStyle, line::LineChartStyle, pie::PieChartStyle,
+    point_map::PointMapChartStyle, scatter::ScatterChartStyle,
+    table::{TableColumnConfig, TableRowStyle},
+};
 use diagnostic::{py_repr, Diagnostic, ModelPath};
 use model_core::schema::Schema;
 use model_core::{
     bad_item, clash, satisfied, set_keys, Condition, Constraint, ConstraintKind, Doc, Unanswerable,
     Value as Scalar,
 };
+use model_core::{parse, FromNode};
 use model_core::{spell_leaves, spell_leaves_where, Leaf, Resolved};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -123,6 +130,11 @@ pub(crate) fn refuse(node: &Node) -> Vec<Diagnostic> {
     // `(path, cross_field, diagnostics)` per struct, outermost first.
     let mut found: Vec<(String, bool, Vec<Diagnostic>)> = Vec::new();
     for visit in spine.schema.structs(node) {
+        let mut misplaced = misplaced_defaults(visit.model, visit.node, &visit.path);
+        misplaced.extend(chart_local(visit.model, visit.node, &visit.path));
+        if !misplaced.is_empty() {
+            found.push((visit.path.clone(), false, misplaced));
+        }
         if visit.flat.constraints.is_empty() {
             continue;
         }
@@ -174,6 +186,88 @@ pub(crate) fn refuse(node: &Node) -> Vec<Diagnostic> {
         .filter(|(_, skip)| !skip)
         .flat_map(|((_, _, d), _)| d)
         .collect()
+}
+
+/// A `default: true` rule anywhere but last in its column's list: a positional rule over an element
+/// field, which no `constraint` kind tests, so each model with a `conditional` answers it itself.
+fn misplaced_defaults(model: &str, node: &Node, at: &str) -> Vec<Diagnostic> {
+    fn of<T: FromNode>(node: &Node, check: fn(&T::Authored) -> Vec<Diagnostic>) -> Vec<Diagnostic> {
+        check(&parse::<T>(node, None).twin)
+    }
+    let found = match model {
+        "BarChartStyle" => of::<BarChartStyle>(node, BarChartStyle::default_position),
+        "ScatterChartStyle" => of::<ScatterChartStyle>(node, ScatterChartStyle::default_position),
+        "AreaChartStyle" => of::<AreaChartStyle>(node, AreaChartStyle::default_position),
+        "LineChartStyle" => of::<LineChartStyle>(node, LineChartStyle::default_position),
+        "PieChartStyle" => of::<PieChartStyle>(node, PieChartStyle::default_position),
+        "HeatmapChartStyle" => of::<HeatmapChartStyle>(node, HeatmapChartStyle::default_position),
+        "PointMapChartStyle" => of::<PointMapChartStyle>(node, PointMapChartStyle::default_position),
+        "GeoshapeChartStyle" => of::<GeoshapeChartStyle>(node, GeoshapeChartStyle::default_position),
+        "KpiChartStyle" => of::<KpiChartStyle>(node, KpiChartStyle::default_position),
+        "TableRowStyle" => of::<TableRowStyle>(node, TableRowStyle::default_position),
+        "TableColumnConfig" => of::<TableColumnConfig>(node, TableColumnConfig::default_position),
+        _ => return Vec::new(),
+    };
+    found
+        .into_iter()
+        .map(|d| {
+            let text = |key: &str| d.params.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+            let path = join(at, &text("field_path"));
+            located(err_validation_field(path.clone(), text("pydantic_msg")), &path)
+        })
+        .collect()
+}
+
+/// A board's or nested board's `style.charts.<family>` takes no chart-local field (`ChartScopeBase`): rules and
+/// pinned series names name one chart's own columns and series, so they are authored on that chart's `style`. Any
+/// value refuses, an empty one included; only an explicit null is no value.
+fn chart_local(model: &str, node: &Node, at: &str) -> Vec<Diagnostic> {
+    use model_core::Kind;
+    if model != "ChartsStyle" {
+        return Vec::new();
+    }
+    fn child<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
+        match &node.kind {
+            Kind::Map(map) => map.get(key).map(|entry| &entry.value),
+            _ => None,
+        }
+    }
+    fn set(node: Option<&Node>) -> Option<&Node> {
+        node.filter(|n| !matches!(n.kind, Kind::Scalar(yaml::Value::Null)))
+    }
+    let Kind::Map(families) = &node.kind else { return Vec::new() };
+    let mut found = Vec::new();
+    for (family, entry) in families {
+        let family_node = &entry.value;
+        let mut fields: Vec<String> = Vec::new();
+        if set(child(family_node, "conditional")).is_some() {
+            fields.push("conditional".to_string());
+        }
+        if set(child(family_node, "row").and_then(|row| child(row, "conditional"))).is_some() {
+            fields.push("row.conditional".to_string());
+        }
+        if let Some(Kind::Map(columns)) = child(family_node, "columns").map(|c| &c.kind) {
+            for (name, column) in columns {
+                if set(child(&column.value, "conditional")).is_some() {
+                    fields.push(format!("columns.{name}.conditional"));
+                }
+            }
+        }
+        if set(child(family_node, "key").and_then(|key| child(key, "direct")).and_then(|direct| child(direct, "overlay_x"))).is_some() {
+            fields.push("key.direct.overlay_x".to_string());
+        }
+        for field in fields {
+            let path = join(&join(at, family), &field);
+            found.push(located(
+                err_validation_field(
+                    path.clone(),
+                    format!("Value error, `{field}` is chart-local: author it under a chart's `style`, not at `style.charts.{family}`"),
+                ),
+                &path,
+            ));
+        }
+    }
+    found
 }
 
 /// The keys a rule reads: the ones it names, then the ones its `when` conditions read.

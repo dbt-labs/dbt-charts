@@ -1,6 +1,6 @@
 //! The one law that decides a cartesian x axis's scale type: a port of
-//! production's `resolve_cartesian_x_type` (`type_inference.py`), pinned by
-//! `fixtures/x_type_battery.json` (`chart_svg_dev/gen_x_type_battery.py`).
+//! the engine's `resolve_cartesian_x_type`, pinned by
+//! `fixtures/x_type_battery.json`.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -162,7 +162,7 @@ pub fn resolve_filled_x(
     Ok(FilledX { resolution, filled: Some(tu), scaffold })
 }
 
-/// `_parse_date`: a real ISO date or datetime (`fromisoformat` rejects an
+/// A real ISO date or datetime (`fromisoformat` rejects an
 /// impossible calendar day or clock), or a labeled bucket's first day. A bare
 /// year is neither. A naive datetime keeps its wall clock; one carrying `Z` or an
 /// offset is an instant, read on the board zone's wall clock. The flag says that
@@ -207,7 +207,7 @@ fn iso_clock(text: &str) -> Option<bool> {
     Some(hour != 0 || minute != 0 || second != 0)
 }
 
-/// An x law's error as a diagnostic: the timeUnit detection raises a `ValueError` out of production's resolve, which is the
+/// An x law's error as a diagnostic: the timeUnit detection raises a `ValueError` out of the engine's resolve, which is the
 /// chart's own error card; any other text is a shape the engine does not model.
 pub fn x_law_error(message: String) -> Diagnostic {
     if message.starts_with("Couldn't auto-detect timeUnit") {
@@ -245,7 +245,7 @@ pub fn detect(cells: &[&Value]) -> Result<Option<TimeUnit>, String> {
     Ok(detect_time_unit(&dates))
 }
 
-/// `_bucket_index`: a bucket start's position on its grain's ladder.
+/// A bucket start's position on its grain's ladder.
 fn bucket_index(start: (i32, u8, u8), tu: TimeUnit) -> i64 {
     let (y, m, d) = start;
     let months = |step: i64| (i64::from(y) * 12 + i64::from(m) - 1).div_euclid(step);
@@ -450,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn matches_production_across_the_battery() {
+    fn matches_the_recording_across_the_battery() {
         let cases: Vec<Value> =
             serde_json::from_str(include_str!("../../fixtures/x_type_battery.json")).expect("battery");
         assert!(cases.len() > 500);
@@ -497,7 +497,7 @@ mod tests {
             );
             let label = format!("{name} {case}");
             let Some(want) = case["expect"].as_object() else {
-                assert!(got.is_err(), "{label}: production raises");
+                assert!(got.is_err(), "{label}: the engine raises");
                 continue;
             };
             let got = got.unwrap_or_else(|e| panic!("{label}: {e}"));

@@ -1,4 +1,4 @@
-"""Unit tests for dbt_charts.core.compile.sql_guard.
+"""Unit tests for dbt_charts.core.query.sql_guard.
 
 TDD-first: this file is written before the implementation. Each test group
 corresponds to one red→green cycle from the approved implementation plan.
@@ -9,11 +9,11 @@ from __future__ import annotations
 import pytest
 import sqlglot
 
-from dbt_charts.core.compile.sql_guard import (
+from dbt_charts.core.diagnostics.execution import MutatingSqlError, UnparseableSqlError
+from dbt_charts.core.query.sql_guard import (
     validate_select_only,
     validate_setup_sql,
 )
-from dbt_charts.core.diagnostics.execution import MutatingSqlError, UnparseableSqlError
 
 # All dialects the validator must handle; None means sqlglot default.
 DIALECTS: list[str | None] = [
@@ -856,7 +856,7 @@ class TestNonExpressionNodeDefaultDenies:
 def test_lakecompute_parses_as_duckdb() -> None:
     """Lake compute's SQL is rendered as DuckDB; sqlglot has no `lakecompute`
     dialect, so the engine's alias map names it."""
-    from dbt_charts.core.compile.sql_guard import sqlglot_dialect
+    from dbt_charts.core.query.sql_guard import sqlglot_dialect
 
     assert sqlglot_dialect("lakecompute") == "duckdb"
 

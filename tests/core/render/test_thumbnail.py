@@ -1,10 +1,14 @@
 """cartoonize: a finished board SVG becomes a recognizable-but-unreadable thumbnail."""
 
 import re
+from collections.abc import Callable
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
 
+from dbt_charts.cli.filesystem_project import FilesystemProject
+from dbt_charts.core.config import get_rendering_config, load_config, reset_config
 from dbt_charts.core.font_measure import (
     get_font_measurer,
     get_weighted_font_measurer,
@@ -529,3 +533,22 @@ def test_href_namespace_serializes_with_its_xlink_prefix() -> None:
     out = cartoonize(svg(body))
     assert "xlink:href" in out
     assert "ns0" not in out
+
+
+def test_thumbnail_tuning_is_rendering_config_and_a_project_value_reaches_the_placeholder(
+    tmp_path: Path, local_project: Callable[..., FilesystemProject]
+) -> None:
+    body = text_run(5, 20, "Hi")
+    reset_config()
+    assert get_rendering_config().thumbnail.placeholder_ink == 0.20
+    default_fill = re.search(r'fill="(#[0-9a-f]+)"', cartoonize(svg(body)))
+    (tmp_path / "dbt_charts.yml").write_text(
+        "rendering:\n  thumbnail:\n    placeholder_ink: 0.8\n"
+    )
+    load_config(local_project(tmp_path))
+    try:
+        tuned_fill = re.search(r'fill="(#[0-9a-f]+)"', cartoonize(svg(body)))
+    finally:
+        reset_config()
+    assert default_fill and tuned_fill
+    assert tuned_fill.group(1) != default_fill.group(1)

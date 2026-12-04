@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import re
 
-from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-
 from ._dash import is_stretched
 from ._svg_render import render_board_to_svg
 
@@ -112,11 +110,7 @@ def test_total_divider_is_independent_of_the_summary_divider() -> None:
     assert base - off == 2
 
 
-def test_column_divider_partial_write_validates_and_draws_nothing() -> None:
-    board = AuthoredBoard.model_validate(
-        {"title": "t", "style": {"text": {"column": {"divider": {"color": "red"}}}}}
-    )
-    assert board.style is not None
+def test_column_divider_partial_write_draws_nothing() -> None:
     text = (
         "title: T\n"
         "text: " + "word " * 600 + "\n"

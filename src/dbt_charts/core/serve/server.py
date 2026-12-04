@@ -60,18 +60,17 @@ from dbt_charts.core.board import (
     render_dashboard,
     window_dashboard,
 )
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     get_project_markdown_metadata_table,
     get_project_server_config,
     resolve_cache_boot,
 )
-from dbt_charts.core.compile.engine import engine_document
-from dbt_charts.core.compile.template.variables import variables_from_query_pairs
-from dbt_charts.core.compile.theme_chrome import theme_chrome
 from dbt_charts.core.constants.window import WINDOW_MAX_ROWS
 from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.registry import ERROR_GUIDE_PATH, REGISTRY
+from dbt_charts.core.engine.compile import engine_document
+from dbt_charts.core.engine.theme_chrome import theme_chrome
 from dbt_charts.core.execute.cache_backend import QueryResultCache
 from dbt_charts.core.execute.cache_composition import CompositionError
 from dbt_charts.core.execute.env import (
@@ -106,6 +105,7 @@ from dbt_charts.core.project import (
     reserves_charts_url,
     resolve_directory_url,
 )
+from dbt_charts.core.template.variables import variables_from_query_pairs
 from dbt_charts.core.utils import normalize_data_for_json
 
 if TYPE_CHECKING:

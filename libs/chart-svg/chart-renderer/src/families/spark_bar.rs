@@ -134,8 +134,8 @@ fn auto_detect_fields(
 }
 
 /// A row's magnitude cell as f64. Only real JSON numbers count —
-/// production's `normalize_scalar_for_json` returns a str unchanged, so a
-/// VARCHAR magnitude column FAILS validation there and must fail here too
+/// a string is never coerced, so a
+/// VARCHAR magnitude column FAILS validation
 /// (the harness serializes Decimal as a number, never a string). A null the wire
 /// tagged non-finite is that float.
 fn numeric_cell(v: &Value, tag: Option<&CellTag>) -> Option<f64> {
@@ -209,7 +209,7 @@ fn validate_value_field(
     Ok(())
 }
 
-/// A missing or NULL magnitude renders as production's `count_value = 0` (an int) does; a tagged
+/// A missing or NULL magnitude renders as a `count_value = 0` (an int); a tagged
 /// non-finite one is that float, `,.1f`. Any number is `bind`'s count.
 fn format_count(v: &Value, tag: Option<&CellTag>) -> Result<String, String> {
     match v {
@@ -222,10 +222,9 @@ fn format_count(v: &Value, tag: Option<&CellTag>) -> Result<String, String> {
     }
 }
 
-/// The width-tiered title font `resolve()` always bakes: production asserts it
-/// before branching on whether the chart is titled and reads its weight, size
-/// and family unconditionally (`spark_bar.py:417-423`), so an absent slot
-/// refuses even for an untitled chart. Size is the whole-pixel `int(size)`.
+/// The width-tiered title font `resolve()` always bakes: the engine asserts it before branching on
+/// whether the chart is titled and reads its weight, size and family unconditionally, so an absent
+/// slot refuses even for an untitled chart. Size is the whole-pixel `int(size)`.
 struct TitleFont {
     size: i64,
     weight: String,
@@ -281,9 +280,8 @@ struct TitleFontStyle {
     title_font: Option<Font>,
 }
 
-/// A titled spark_bar's `(ascent, tail)` in the row's title band, measured from
-/// its top edge (`title_band.py:133-139`): the first baseline, and the block's
-/// height past it.
+/// A titled spark_bar's `(ascent, tail)` in the row's title band, measured from its top edge: the
+/// first baseline, and the block's height past it.
 pub(crate) fn title_geometry(resolved: &Value, geometry: &SparkBarTitle) -> Result<(f64, f64), String> {
     let r = TitleOnly::deserialize(resolved).map_err(|e| format!("spark_bar title: {e}"))?;
     let title_font = title_font_of(r.style.title_font.as_ref())?;
@@ -346,9 +344,8 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
     let rows = &payload.rows;
     let tags = &payload.cell_text;
 
-    // `spark_bar.py:383`: the body ink is asserted with no fallback; the body
-    // size and family are the inherited `charts.font` slots every painted
-    // label uses (`:244-245`, `:271-272`).
+    // The body ink is asserted with no fallback; the body size and family are the inherited
+    // `charts.font` slots every painted label uses (`:244-245`, `:271-272`).
     let text_color = sc
         .font
         .color
@@ -451,11 +448,11 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
             // Python `str(value)` of a non-finite cell (`nan`, `NaN`, `-Infinity`).
             (Some(Value::Null), Some(tag)) => tag.text.clone(),
             (Some(Value::String(s)), _) => s.clone(),
-            // Production is `str(row.get(y_field, ""))`: a PRESENT null key
+            // The key is `str(row.get(y_field, ""))`: a PRESENT null key
             // returns None and stringifies to the literal "None"; a MISSING
             // key hits the "" default.
             (Some(Value::Null), None) => "None".to_string(),
-            // Python str(bool) capitalizes — production paints "True"/"False".
+            // Python str(bool) capitalizes — the engine paints "True"/"False".
             (Some(Value::Bool(b)), _) => {
                 if *b {
                     "True".into()
@@ -556,8 +553,7 @@ fn vertical(bound: &Bound) -> Vertical {
         bound.title_font.size,
         &bound.title_geometry,
     );
-    // `spark_bar.py:427-431`: the row's shifted title band is added to the card,
-    // so the bars keep their own room.
+    // The row's shifted title band is added to the card, so the bars keep their own room.
     let title_height = title_height + bound.shift.body_dy;
     let current_y = if bound.title.is_some() || bound.subtitle.is_some() {
         title_height
@@ -566,7 +562,7 @@ fn vertical(bound: &Bound) -> Vertical {
     };
     let bars_height = bound.rows.len() as f64 * row_height;
     let more_y = current_y + bars_height + MORE_ROWS_OFFSET_Y;
-    // "+ N more" indicator when max_bars truncates and, matching production
+    // "+ N more" indicator when max_bars truncates, and
     // exactly, the indicator's own bottom edge REPLACES any explicit height.
     let natural_height = if bound.more_count > 0 {
         more_y + MORE_ROWS_BOTTOM_PADDING
@@ -595,9 +591,9 @@ pub fn layout(bound: &Bound, cell: Rect, _measure: &Measure) -> Result<Layout, D
     let rows = &bound.rows;
     let num_bars = rows.len();
     let row_height = sc.bar.height + sc.bar.padding;
-    // The slot width is authoritative (production's `width is None ->
+    // The slot width is authoritative (the engine's `width is None ->
     // preferred_width` arm is unreachable through the harness); an explicit
-    // 0-width slot floors to min_width via the same max() as production, never
+    // 0-width slot floors to min_width via the same max(), never
     // to preferred_width.
     let chart_width = cell.width.max(sc.min_width);
     let font_size = bound.font_size;
@@ -669,7 +665,7 @@ pub fn layout(bound: &Bound, cell: Rect, _measure: &Measure) -> Result<Layout, D
 
     let mut truncated_labels = 0;
     let bar_height = (sc.bar.height as i64) as f64;
-    // Production hands the row renderer int(bar_height) — baselines derive from
+    // The engine hands the row renderer int(bar_height) — baselines derive from
     // the truncated height, not the raw theme float.
     let baseline_h = sc.bar.height.trunc();
     for (i, row) in rows.iter().enumerate() {
@@ -691,7 +687,7 @@ pub fn layout(bound: &Bound, cell: Rect, _measure: &Measure) -> Result<Layout, D
             (fraction * bar_area_width, left_padding.trunc())
         };
 
-        // Char-count truncation (production divides label.width by the
+        // Char-count truncation (the engine divides label.width by the
         // avg_char_width_px engine constant — no font measurement here).
         let max_label_chars = (sc.label.width / AVG_CHAR_WIDTH_PX) as usize;
         let display_label = if row.label.chars().count() > max_label_chars {
@@ -880,14 +876,14 @@ mod tests {
         FontBook::load_dir(&dir).expect("test fonts load")
     }
 
-    // Pinned against production's live render of styling_0/region_ranking
+    // Pinned against the recorded render of styling_0/region_ranking
     // (168×82 slot, 4 rows): row pitch 20 (bar 18 + padding 2), label
     // baseline row_y + 9 + 4, bar track at x=80 (label.width) with
     // bar_area_width 38 (168 − 80 − 50), fill scaled to the max row
     // (654000/812000 × 38 = 30.6), counts end-anchored at 164 (width −
     // side_padding 4) formatted with thousands grouping.
     #[test]
-    fn region_ranking_geometry_matches_production() {
+    fn region_ranking_geometry_matches_the_recording() {
         let svg = render(
             &base_payload(vec![
                 json!({"region": "West", "revenue": 812000}),
@@ -935,17 +931,17 @@ mod tests {
         assert!(svg.contains(">+3</text>"), "10 of 13 rows painted:\n{svg}");
         assert!(!svg.contains(">R10<"), "rows past max_bars must not paint:\n{svg}");
         // more_y = 10*20 + 12 = 212; height = 212 + 8 = 220 — the slot's 82
-        // is overwritten exactly as production does.
+        // is overwritten exactly.
         assert!(
             svg.contains("height=\"220\""),
             "indicator bottom edge rewrites the canvas height past the slot:\n{svg}"
         );
     }
 
-    // Production's count formatting keys on the Python numeric type
+    // The count formatting keys on the Python numeric type
     // — an integral FLOAT prints str(int(v)) — plain,
     // no grouping — while an int prints grouped. Verified against a live
-    // production render (812000.0 -> "812000"; 812000 -> "812,000").
+    // the engine render (812000.0 -> "812000"; 812000 -> "812,000").
     #[test]
     fn integral_float_counts_print_ungrouped() {
         let svg = render(
@@ -960,7 +956,7 @@ mod tests {
         assert!(svg.contains(">654,000</text>"), "int groups:\n{svg}");
     }
 
-    // A VARCHAR magnitude column fails closed: production's
+    // A VARCHAR magnitude column fails closed: the engine's
     // normalize_scalar_for_json returns a str unchanged, so validation
     // raises rather than silently rendering zero-width bars.
     #[test]
@@ -1149,9 +1145,8 @@ mod tests {
         assert_eq!(warnings[0].params["truncation_count"], 2);
     }
 
-    // Every theme-supplied read refuses by name when the payload omits it —
-    // production asserts or requires each (spark_bar.py:383, 387, 417-423,
-    // 481-484), so a missing one is a broken cascade, not a default to paint.
+    // Every theme-supplied read refuses by name when the payload omits it — the engine asserts or
+    // requires each, so a missing one is a broken cascade, not a default to paint.
     fn refused_by(edit: impl FnOnce(&mut Payload), expected: &str) {
         let mut p = base_payload(vec![json!({"region": "West", "revenue": 10})]);
         p.resolved["title"] = json!("Revenue");

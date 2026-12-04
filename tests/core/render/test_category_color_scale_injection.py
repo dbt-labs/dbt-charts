@@ -153,9 +153,9 @@ class TestGeoshapeValueFieldDoesNotWidenTheDomain:
 class TestGeoshapeScaleTypeIsChartLocal:
     """A choropleth's nominal-vs-quantitative shape must come from its OWN
     data, never from whether some OTHER chart happens to bind the same
-    field. `_emit_choropleth` used to select the categorical branch purely
-    on `category_scale_for(...) is not None` -- so the identical string
-    data rendered as a quantitative gradient (with a numeric legend and a
+    field. Selecting the categorical branch purely on
+    `category_scale_for(...) is not None` would render identical string
+    data as a quantitative gradient (with a numeric legend and a
     numeric tooltip format) when the geoshape chart was alone on a board,
     and as a nominal discrete scale (a swatch legend, a bare-string
     tooltip) once a sibling chart bound the same field. Only the RANGE

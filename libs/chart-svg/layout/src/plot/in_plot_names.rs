@@ -1,4 +1,4 @@
-//! A line's series named inside its plot, each beside its own line, as production's line layout does when the chart's names
+//! A line's series named inside its plot, each beside its own line, when the chart's names
 //! stand over the plot instead of on a rail (`key.direct.position`). `lines` builds the job over the runs it drew; the plot's
 //! body places it once the axes exist, so the names keep off every tick label, gridline, annotation and mark, and the value
 //! labels placed after keep off the names.
@@ -50,7 +50,7 @@ pub struct Names {
 pub enum Unfit {
     /// A series that does not run left to right cannot be named beside its line.
     Unordered,
-    /// A name finds no clear spot (`WARN-DIRECT-OVERLAY-COLLIDES` in production).
+    /// A name finds no clear spot (`WARN-DIRECT-OVERLAY-COLLIDES`).
     NoClearSpot,
     Failed(Diagnostic),
 }

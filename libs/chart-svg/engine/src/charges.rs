@@ -1,17 +1,17 @@
-//! The board's template output budget, drawn down as production's legacy render draws it.
+//! The board's template output budget, drawn down as the legacy render draws it.
 //!
-//! Production resolves a templated text once per pass that reads it (`resolve_display_text` over
+//! The engine resolves a templated text once per pass that reads it (`resolve_display_text` over
 //! `render_with_budget`), and each resolve draws the text's Jinja chunks down one render-wide ceiling. The passes run in
-//! a fixed order (`calculate_data_aware_layout`, then `_render_board_svg`), so the chunk that crosses the ceiling, and the
+//! a fixed order (the data-aware layout, then the board render), so the chunk that crosses the ceiling, and the
 //! total drawn when it does, depend on that order. [`sizing`] lists and applies the draws of the sizing passes, which
 //! decide which charts the budget fails; [`painting`] those of the render pass, which the board's header (its title band)
 //! shapes and so runs as the board is composed.
 //!
 //! A crossing aborts the text it lands in (the generator stops, the rest of its chunks are never drawn) and the resolve
 //! around it. What follows depends on the pass: a text outside a `try` fails the board; a table measured for its width is
-//! resolved where production catches the error ([`Raise::Swallowed`]), so the render goes on with the budget spent; a chart
-//! resolved for its height ([`Raise::Fails`]) becomes an error card, whose authored title is then drawn, and charged, at
-//! render, where production catches the error again.
+//! resolved where the error is caught ([`Raise::Swallowed`]), so the render goes on with the budget
+//! spent; a chart resolved for its height ([`Raise::Fails`]) becomes an error card, whose authored
+//! title is then drawn, and charged, at render, where the error is caught again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,7 +46,7 @@ impl TitlePasses {
 enum Raise {
     /// The error reaches the board.
     Board,
-    /// Production catches it where the text is resolved; the render goes on.
+    /// The error is caught where the text is resolved; the render goes on.
     Swallowed,
     /// The chart's resolve fails: the chart is an error card carrying the error, at every placement.
     Fails(ChartId),
@@ -92,7 +92,7 @@ impl<'a> Builder<'a> {
         self.board.body.charts.get(id.as_str())
     }
 
-    /// `_assign_title_shifts_in_tree`: each layout's conditions, the layouts below it first, then, for a `cols` row, its conditions
+    /// The title-shift assignment: each layout's conditions, the layouts below it first, then, for a `cols` row, its conditions
     /// again and the title of each cell measured.
     fn title_shifts(&mut self, body: &'a BoardBody, at: &ItemId) {
         self.level(body, at);
@@ -107,7 +107,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `_title_band_targets`: a nested board in a `cols` row with a title measures it twice (`get_title_height`,
+    /// The title band's targets: a nested board in a `cols` row with a title measures it twice (`get_title_height`,
     /// `title_baseline_offset`).
     fn cell_title(&mut self, board: &BoardBody) {
         if board.title.is_some() {
@@ -115,7 +115,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `_shifts_a_board`: the layout's conditions, then each nested board in turn until one is moved, the boards below it asked first.
+    /// Whether a board is shifted: the layout's conditions, then each nested board in turn until one is moved, the boards below it asked first.
     fn shifts_a_board(&mut self, body: &'a BoardBody, at: &ItemId) -> bool {
         self.level(body, at);
         for (nested_at, nested) in self.drawn_boards(body, at) {
@@ -169,7 +169,7 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    /// A walk of the whole tree that asks each drawn level's conditions (`_drawn_text`, `_record_pie_modes_in_tree`, ...).
+    /// A walk of the whole tree that asks each drawn level's conditions (the drawn text, the pie modes, ...).
     fn round(&mut self, body: &'a BoardBody, at: &ItemId) {
         self.level(body, at);
         for (nested_at, nested) in self.drawn_boards(body, at) {
@@ -177,7 +177,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The tab pane a tabs layout draws, which production sizes as a nested board holding the tab's text.
+    /// The tab pane a tabs layout draws, which is sized as a nested board holding the tab's text.
     fn open_pane(&self, body: &BoardBody) -> Option<BoardId> {
         match (&body.layout, self.drawn.active_tab(&body.id)) {
             (Layout::Tabs(_), Some(open)) => Some(body.id.pane(open)),
@@ -291,7 +291,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `calculate_data_aware_layout`, after the host's own first walk of the conditions (`chart_facts_of`, which the Python side keeps
+    /// `calculate_data_aware_layout`, after the host's own first walk of the conditions (`chart_facts_of`, which the host keeps
     /// drawing down before the engine runs): the width pass, the prose plan, each chart resolved for its height, the root title
     /// measured, the layout assigned its cells, and the walks that settle each placement.
     fn sizing(&mut self, hugs_table: &dyn Fn(&ItemId) -> bool) {
@@ -301,7 +301,7 @@ impl<'a> Builder<'a> {
         if self.board.width.is_none() {
             self.width(body, &root, hugs_table, true);
         }
-        // `plan_board_prose` walks the tree twice, then reads each board's text twice (`_run_grid`, `_goes_multi_column`).
+        // `plan_board_prose` walks the tree twice, then reads each board's text twice.
         self.round(body, &root);
         self.round(body, &root);
         let mut texts = Vec::new();
@@ -315,14 +315,14 @@ impl<'a> Builder<'a> {
         if self.shifts_a_board(body, &root) {
             self.size_layout(&mut resolved);
         }
-        // `_snapshot_authored_slot_heights`, `_ensure_resolved_variants_in_tree`.
+        // The authored slot heights are snapshotted and the resolved variants ensured.
         for _ in 0..2 {
             self.round(body, &root);
         }
         self.unsized_charts(body, &root, true);
     }
 
-    /// `_build_resolved_layout`: each chart the sizing never measured (a hidden item, a closed details, an inactive tab, whatever such a
+    /// The resolved layout: each chart the sizing never measured (a hidden item, a closed details, an inactive tab, whatever such a
     /// board holds) is resolved once more at its own placement, in layout order, each a chart of its own that can fail.
     fn unsized_charts(&mut self, body: &'a BoardBody, at: &ItemId, sized: bool) {
         let sized = sized && self.drawn.details_open(&body.id) != Some(false);
@@ -367,7 +367,8 @@ impl<'a> Builder<'a> {
                 continue;
             }
             match placement.item {
-                // A failed chart's card draws its authored title, and production catches the budget error there.
+                // A failed chart's card draws its authored title, and the budget error is caught
+                // there.
                 LayoutItem::Chart { id, .. } if failed.contains(&placement.id) => {
                     self.steps.push(step(Ledger::FailedTitle(id.clone()), Raise::Swallowed));
                     if let Some(title) = self.chart(id).and_then(bind::failed::authored_title) {
@@ -390,8 +391,9 @@ struct Scope<'a> {
     style: Option<&'a Style>,
 }
 
-/// The charts production has resolved for their height. Its cache is keyed by the chart and the value of the resolved style of the
-/// board that holds it, so nested boards with equal styles share one resolve.
+/// The charts already resolved for their height. Its cache is keyed by the chart and the value of
+/// the resolved style of the board that holds it, so nested boards with equal styles share one
+/// resolve.
 #[derive(Default)]
 struct Resolved<'a>(Vec<(Scope<'a>, ChartId)>);
 
@@ -406,8 +408,8 @@ impl<'a> Resolved<'a> {
 }
 
 /// Draws `steps` down the ceiling. The first chunk past it ends its text and the resolve around it; a [`Raise::Board`] crossing is
-/// production's `ERR-TEMPLATE-OUTPUT-TOO-LARGE` with the total drawn at that chunk, a chart's is that error as the chart's own, any
-/// other leaves the budget spent for the next draw.
+/// `ERR-TEMPLATE-OUTPUT-TOO-LARGE` with the total drawn at that chunk, a chart's is that error as
+/// the chart's own, any other leaves the budget spent for the next draw.
 fn draw_down(run: &RunResult, steps: &[Step]) -> Result<BTreeMap<ChartId, Failure>, Diagnostic> {
     let (mut aborted, mut failures) = (BTreeSet::new(), BTreeMap::new());
     for step in steps {

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::board::tree::{Cell, Item};
 
-/// Each item's cell (`grid_cells`, compile/sizing.py): an item with both a row and a column sits
+/// Each item's cell (`grid_cells`): an item with both a row and a column sits
 /// there. One with only a `col` takes that column at the first row, from the cursor's, where all its
 /// tracks are free; one with only a `row` takes that row at the first free column its span fits in,
 /// or past the last column when none does. Every other item, in order, takes the first position from

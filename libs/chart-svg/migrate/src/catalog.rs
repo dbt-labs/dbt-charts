@@ -84,6 +84,11 @@ pub fn current() -> &'static Entry {
     entries().last().unwrap_or(&EMPTY)
 }
 
+/// The newest released version: the last entry that carries a release date.
+pub fn latest_released() -> Option<&'static Entry> {
+    entries().iter().rev().find(|e| e.released_at.is_some())
+}
+
 pub fn current_grammar() -> Option<&'static Schema> {
     grammar(&current().version)
 }

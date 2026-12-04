@@ -1,0 +1,5 @@
+kind: Features
+body: A select or radio variable can pick the table a query reads with `{{ identifier(variable) }}`; the value is written as a quoted name only when it is one of the variable's own options.
+time: 2026-12-03T00:15:00.000000Z
+custom:
+    DbtChartsIssue: "185"

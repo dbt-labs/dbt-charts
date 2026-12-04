@@ -22,9 +22,9 @@ pub enum Scan {
     Error(String),
     /// The scan does not model the payload.
     Unsure,
-    /// Production raises this message, as `ValueError` or `LookupError`, for the declared encoding.
+    /// Python raises this message, as `ValueError` or `LookupError`, for the declared encoding.
     Raised(String),
-    /// Production raises an exception whose message the engine does not word.
+    /// Python raises an exception whose message the engine does not word.
     Refused(&'static str),
 }
 

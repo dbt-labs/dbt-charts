@@ -21,33 +21,18 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.compile.models.chart.normalized import (
-    AreaChart,
-    BarChart,
-    LineChart,
-)
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-
-from ._engine_render import render_chart_svg
+from ._engine_render import render_chart_result
 
 
-@pytest.mark.parametrize(
-    ("chart_class", "chart_type"),
-    [(BarChart, "bar"), (LineChart, "line"), (AreaChart, "area")],
-)
-def test_wide_form_duplicate_categories_raise(chart_class, chart_type) -> None:
-    chart = chart_class(
-        id="t",
-        query=SqlQuery(sql="SELECT 1", source="t"),
-        query_name="q",
-        type=chart_type,
-        x="month",
-        y=["revenue", "expenses"],
-    )
+@pytest.mark.parametrize("chart_type", ["bar", "line", "area"])
+def test_wide_form_duplicate_categories_raise(chart_type: str) -> None:
     duplicated = [
         {"month": "Jan", "revenue": 10, "expenses": 30},
         {"month": "Jan", "revenue": 20, "expenses": 40},
     ]
-    with pytest.raises(ChartDataError, match="duplicate"):
-        render_chart_svg(chart, duplicated, width=400, height=300)
+    result = render_chart_result(
+        {"type": chart_type, "x": "month", "y": ["revenue", "expenses"]},
+        duplicated,
+        width=400,
+    )
+    assert any("duplicate" in d.message.lower() for d in result.chart_errors)

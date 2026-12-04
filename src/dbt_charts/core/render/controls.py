@@ -3,11 +3,11 @@
 Stage: RENDER
 Purpose: Hand a host the JS and CSS that make the *drawn* controls live.
 
-No markup: the server draws every variable control into the board SVG
-(``variables_strip.py``), so a host adds behavior, never elements. That is what
-keeps every interactive surface out of the board's scaled coordinate system —
-the defect this replaced was an HTML layer measured in page pixels sitting over
-a band measured in board units.
+No markup: the engine draws every variable control into the board SVG, so a
+host adds behavior, never elements. That is what keeps every interactive
+surface out of the board's scaled coordinate system — the defect this replaced
+was an HTML layer measured in page pixels sitting over a band measured in board
+units.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from functools import cache
 from importlib.resources import files
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.compile.template.daterange import DaterangePreset
 from dbt_charts.core.render.chart_interactivity import hover_runtime_source
 from dbt_charts.core.render.comment_stripping import strip_js_comments
 from dbt_charts.core.render.template_loader import render_template
@@ -41,8 +40,7 @@ def interactive_controls(enabled: bool) -> Generator[None]:
     option list, which is data the board fetched and deliberately did not draw.
 
     A context manager rather than a parameter because the decision is the
-    host's and the reader is eight frames down; ``collect_table_overflows`` in
-    the same ``with`` block scopes render-wide state the same way.
+    host's and the reader is eight frames down.
     """
     token = _INTERACTIVE.set(enabled)
     try:
@@ -134,45 +132,6 @@ _PATTERN_PLACEHOLDERS = {
     "remove_value": ("value",),
     "selection_summary": ("first", "n"),
 }
-
-
-def preset_label(preset: DaterangePreset) -> str:
-    """The picker's text for ``preset`` in the board's language."""
-    unit = f"fiscal_{preset.unit}" if preset.fiscal else preset.unit
-    match preset.kind:
-        case "today" | "yesterday":
-            return board_word(f"controls.{preset.kind}")
-        case "this":
-            return board_word(f"controls.this_{unit}")
-        case "to_date":
-            return board_word(f"controls.{unit}_to_date")
-        case "last" | "previous" | "before_previous":
-            return board_word(
-                f"controls.preset_{preset.kind}",
-                duration=board_word(f"duration.{unit}", preset.n),
-            )
-
-
-# Ticker notation (1D 5D 3M YTD 12M) is the same in every language a board is
-# written in, so it is a table here rather than catalog words.
-_COMPACT_UNIT = {"day": "D", "week": "W", "month": "M", "quarter": "Q", "year": "Y"}
-
-
-def compact_preset_label(preset: DaterangePreset) -> str:
-    """The button row's short text for ``preset``; forms without a ticker spelling
-    (fiscal, ``previous_``, ``yesterday``) keep :func:`preset_label`."""
-    if preset.fiscal:
-        return preset_label(preset)
-    match preset.kind:
-        case "today":
-            return "1D"
-        case "last" if preset.n > 1 or preset.unit == "day":
-            return f"{preset.n}{_COMPACT_UNIT[preset.unit]}"
-        # `last_1_<unit>` is calendar-aligned, so its dates are the unit to date.
-        case "last" | "to_date":
-            return f"{_COMPACT_UNIT[preset.unit]}TD"
-        case _:
-            return preset_label(preset)
 
 
 def controls_language() -> dict[str, str]:

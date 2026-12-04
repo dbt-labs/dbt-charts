@@ -54,7 +54,7 @@ pub fn italic_families_in(painted: &str) -> HashSet<String> {
     families
 }
 
-/// Whether `style` declares italic (`font_selection.py::_STYLE_ITALIC`).
+/// Whether `style` declares italic (`_STYLE_ITALIC`).
 pub fn declares_italic(style: &str) -> bool {
     STYLE_ITALIC.is_match(style)
 }

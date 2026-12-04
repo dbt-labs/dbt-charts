@@ -109,8 +109,7 @@ pub fn interval_instants(
     every_instants(unit, step, &zone, lo, hi)
 }
 
-/// Production's `_TEMPORAL_TICK_INTERVAL` (`type_inference.py:132-138`): the
-/// d3 interval and the table step Vega-Lite's `tickCount: {interval, step}`
+/// The d3 interval and the table step Vega-Lite's `tickCount: {interval, step}`
 /// names for each bucketed grain. `yearquarter` is a monthly interval whose
 /// table step is 3.
 fn tick_interval_entry(unit: TimeUnit) -> (fn(i64) -> UtcTickInterval, i64) {
@@ -123,20 +122,18 @@ fn tick_interval_entry(unit: TimeUnit) -> (fn(i64) -> UtcTickInterval, i64) {
     }
 }
 
-/// The interval of production's default cadence: with no authored
+/// The interval of the default cadence: with no authored
 /// `ticks.time_unit` and no injected `values`, `tickCount: {interval, step}`
-/// comes from the resolved label grain through the table's own step
-/// (`type_inference.py:1049-1052`), so Vega ticks the calendar boundaries of
+/// comes from the resolved label grain through the table's own step, so Vega ticks the calendar boundaries of
 /// that grain whether or not a row sits on them.
 pub fn native_tick_interval(label_tu: TimeUnit) -> UtcTickInterval {
     let (interval, step) = tick_interval_entry(label_tu);
     interval(step)
 }
 
-/// What an axis authors to choose where its ticks fall: production's
+/// What an axis authors to choose where its ticks fall: the
 /// `axis.tickCount`, either `{interval, step}` from `ticks.time_unit` or the
-/// bare number from `ticks.count` (`type_inference.py:417-418`,
-/// `:1033-1054`). The two are exclusive (`DimensionTicksStyle`'s
+/// bare number from `ticks.count`. The two are exclusive (`DimensionTicksStyle`'s
 /// `AtMostOneOf`), and an unauthored axis has neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthoredTickCadence {
@@ -200,7 +197,7 @@ fn tick_min_step_days(grain: TimeUnit) -> f64 {
     }
 }
 
-/// The grains `_TEMPORAL_TICK_INTERVAL` maps to a tick interval.
+/// The grains `tick_interval_entry` maps to a tick interval.
 const AUTHORED_TICK_GRAINS: [&str; 5] = [
     "year",
     "yearquarter",
@@ -209,13 +206,13 @@ const AUTHORED_TICK_GRAINS: [&str; 5] = [
     "yearmonthdate",
 ];
 
-/// `ERR-TICKS-TIME-UNIT-NO-CADENCE` (`type_inference.py:1085-1099`): `time_unit` names no grain of the table.
+/// `ERR-TICKS-TIME-UNIT-NO-CADENCE`: `time_unit` names no grain of the table.
 pub fn no_cadence(time_unit: &str) -> Diagnostic {
     diag::err_ticks_time_unit_no_cadence(time_unit, AUTHORED_TICK_GRAINS.join(", "))
 }
 
 impl AuthoredTickCadence {
-    /// What an authored `ticks.time_unit` and `ticks.step` ask for (`type_inference.py:1026-1052`): only the table's
+    /// What an authored `ticks.time_unit` and `ticks.step` ask for: only the table's
     /// interval is read, so a quarter is a monthly interval whose table step of 3 belongs to the default cadence
     /// ([`native_tick_interval`]). A step below 1 is the bare interval, a negative one a null interval whose ticks
     /// are d3's default ten, a fraction floors like d3's `every`.

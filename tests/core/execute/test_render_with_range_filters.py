@@ -17,17 +17,15 @@ import yaml
 from dbt_charts._engine import CompileError
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import plan_for_board
-from dbt_charts.core.compile import compile as compile_yaml
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.template.parameterized import (
-    DateRangeFilter,
-    render_parameterized_with_queries,
-)
 from dbt_charts.core.execute.date_range_axis import proven_range
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.plan import PlanMemo, render_with_range_filters, utc_now
 from dbt_charts.core.execute.plan_reader import env_sources
 from dbt_charts.core.project import InMemoryBoard
+from dbt_charts.core.template.parameterized import (
+    DateRangeFilter,
+    render_parameterized_with_queries,
+)
 
 from ..._run import Run
 
@@ -66,13 +64,8 @@ def _executor(
     """A run over *yaml_text*, planned under the date range unless *variables* say otherwise."""
     if sources:
         (tmp_path / "dbt_charts.yml").write_text(yaml.dump({"sources": sources}))
-    result = compile_yaml(
-        yaml_text,
-        project_sources=ProjectSourcesConfig(sources=sources or {}),
-    )
-    assert result.success and result.board is not None, result.errors
     return Run(
-        result.board,
+        yaml_text,
         env=build_exec_env(FilesystemProject(tmp_path)),
         variables=_RANGE if variables is None else variables,
     )
@@ -331,3 +324,59 @@ def test_an_undeclared_source_is_refused_by_the_plan_not_deferred_to_dbt(
             all_queries=True,
             sources=env_sources(build_exec_env(project)),
         )
+
+
+_PICK_BOARD = """
+variables:
+  date_range:
+    input: daterange
+  pick:
+    input: select
+    OPTIONS
+queries:
+  names:
+    source: wh
+    sql: SELECT 'orders' AS n
+  q:
+    source: wh
+    sql: |
+      SELECT created_at AS week, 1 AS n FROM main.{{ identifier(pick) }}
+      WHERE {{ filter_date_range('created_at', date_range) }}
+charts:
+  c:
+    query: q
+    type: bar
+    x: week
+    y: n
+rows:
+  - c
+"""
+
+
+def test_identifier_over_static_options_still_reports_its_range(
+    tmp_path: Path,
+) -> None:
+    executor = _executor(
+        _PICK_BOARD.replace("OPTIONS", "options:\n      static: [orders]"),
+        tmp_path,
+        {"wh": {"type": "duckdb", "path": ":memory:"}},
+        {**_RANGE, "pick": "orders"},
+    )
+    rendered = render_with_range_filters(executor.ctx, "q")
+    assert rendered is not None
+    assert '"orders"' in rendered[0]
+    assert rendered[2] == [
+        DateRangeFilter("created_at", date(2026, 3, 1), date(2026, 3, 31))
+    ]
+
+
+def test_identifier_over_query_options_records_no_range_and_does_not_fail(
+    tmp_path: Path,
+) -> None:
+    executor = _executor(
+        _PICK_BOARD.replace("OPTIONS", "options:\n      query: names\n      column: n"),
+        tmp_path,
+        {"wh": {"type": "duckdb", "path": ":memory:"}},
+        {**_RANGE, "pick": "orders"},
+    )
+    assert render_with_range_filters(executor.ctx, "q") is None

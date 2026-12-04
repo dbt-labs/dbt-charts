@@ -1,5 +1,5 @@
 //! A chart bound over no rows ([`bound::Cartesian::NoData`]): its marks background, its title band
-//! when it has a title (laid out as a plane's is), and production's "No results" card
+//! when it has a title or a subtitle (laid out as a plane's is), and the "No results" card
 //! (`chart-renderer/src/families/no_results.rs`, spec Q10): the headline centered in the plot box, which
 //! is the cell inside the card and chart padding and under the title's band, and under it the filters
 //! that reach the chart. There are no scales, so there are no axes, grids or marks to lay out.
@@ -40,9 +40,9 @@ pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Re
 }
 
 /// The chart's root `<svg>` for a cell of `cell`, inside the board's `card_padding`: the marks
-/// background, the title band when the chart has a title and [`body`] in the plot box under it.
-/// `heading` is the chart's title resolved, present exactly when the chart has one. A subtitle is
-/// the caller's to refuse: this draws none. `band` is the title shift of a `cols` row.
+/// background, the title band when the chart has a title or a subtitle and [`body`] in the plot
+/// box under it. `heading` is the chart's title resolved, present exactly when the chart has a
+/// title or a subtitle. `band` is the title shift of a `cols` row.
 pub fn draw(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, book: &FontBook, card_padding: f64, band: TitleShift) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let (Ok(Family::Cartesian(bound::Cartesian::NoData { empty, headline })), Some(frame)) = (&chart.family, &chart.frame) else {
         return Err(diag::err_internal("an empty plot reached a chart that is not bound over no rows with a frame"));

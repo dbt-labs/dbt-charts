@@ -9,7 +9,7 @@
 //! wedge, slice label and center-total text inside its `.role-mark` group —
 //! every layer inheriting the shared `href` encoding — with
 //! `{{ color }}`/`{{ theta }}` substituted per row (`crate::href`); the total
-//! texts take row 0's. `{{ x }}`/`{{ y }}` refuse with production's own error.
+//! texts take row 0's. `{{ x }}`/`{{ y }}` refuse with the engine's own error.
 //!
 //! Unsupported → clear `Err`:
 //! - resolved_channels.color.mode == "conditional" present (pie's authored
@@ -116,9 +116,8 @@ struct Resolved {
     /// no candidate.
     hybrid_attachment: Option<Attachment>,
     full_attachment: Option<Attachment>,
-    /// Chart-root `ResolvedChart.link`: a channel-placeholder template painted
-    /// once per wedge (`click_interactivity.py`); an empty string is no link,
-    /// production's `if not chart.link`.
+    /// Chart-root `ResolvedChart.link`: a channel-placeholder template painted once per wedge; an
+    /// empty string is no link, the engine's `if not chart.link`.
     #[serde(default, deserialize_with = "crate::common::de_nonempty_string")]
     link: Option<String>,
     /// How `link` opens (`ResolvedChart.link_open`).
@@ -196,7 +195,7 @@ struct PieStyle {
     single_series_fill: String,
     slice_mark: SliceMark,
     total_style: TotalStyle,
-    /// Width-resolved title font (production's `chart_title_spec` output) —
+    /// Width-resolved title font (`chart_title_spec` output) —
     /// always preferred over the un-tiered `title_style.font`.
     #[serde(default)]
     title_font: Option<Font>,
@@ -659,12 +658,12 @@ mod tests {
 
     /// The attached table's `share` cell is the slice label's own `.0%`: d3 rounds the exact
     /// decimal expansion half away from zero, so 0.5 of 100 prints `1%`, never the even `0%`.
-    /// Every string is production's `d3_format(".0%")(share)`:
+    /// Every string is `d3_format(".0%")(share)`:
     /// 0.4 `40%`, 0.3 `30%`, 0.2 `20%`, 0.08 `8%`, 0.015 `2%`, 0.005 `1%`,
     /// 0.175 `18%`, 0.025 `3%`, 0.0049 `0%`, 0.0051 `1%`, 0.125 `13%`, 0.375 `38%`.
-    /// Each share is the slice value divided by 100 in doubles, as production computes it.
+    /// Each share is the slice value divided by 100 in doubles.
     #[test]
-    fn attached_table_share_rounds_like_production_percent() {
+    fn attached_table_share_rounds_like_d3_percent() {
         let ladder = [40.0, 30.0, 20.0, 8.0, 1.5, 0.5];
         let neighbors = [
             (17.5, "18%"),
@@ -687,7 +686,7 @@ mod tests {
     }
 
     /// The share cell prints through the board's number locale, as the slice labels do.
-    /// Production under fr-FR (`number_locale_scope` over `house_locale(
+    /// The engine under fr-FR (`number_locale_scope` over `house_locale(
     /// number_locale_definition("fr-FR"), ...)`): `d3_format(".0%")(0.005)` is `1\u{202f}%`
     /// and `(0.4)` is `40\u{202f}%`, the locale's percent sign with its narrow no-break space.
     #[test]
@@ -738,7 +737,7 @@ mod tests {
             json!({"color": {"channel": "color", "mode": "series", "data_field": "category"}});
         assert_eq!(fills(&p), ["#3164a3", "#779bc9", "#ad9c7f"], "color channel → palette by index");
 
-        // A channel whose data_field is empty is production's `color_key = ""`
+        // A channel whose data_field is empty is an empty `color_key`
         // — the same no-encoding branch, not a color scale.
         p["resolved"]["resolved_channels"]["color"]["data_field"] = json!("");
         assert_eq!(fills(&p), ["#3164a3", "#3164a3", "#3164a3"], "empty data_field is no color key");
@@ -1251,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    fn an_attached_table_placement_or_align_production_does_not_index_refuses_by_name() {
+    fn an_attached_table_placement_or_align_with_no_index_refuses_by_name() {
         for (placement, align) in [("middle", "start"), ("bottom", "stretch"), ("none", "center")] {
             let mut p = make_pie_payload_with_attached_table("bottom", "");
             p["resolved"]["full_attachment"]["placement"] = json!(placement);
@@ -1516,11 +1515,10 @@ mod tests {
         assert!(svg.contains("<g transform=\"translate(-210.12,0)\">"), "{svg}");
     }
 
-    /// vega_lite.py:605-628, untitled: the wheel's view gains the table's
-    /// height plus the gap (72 + 12) and its plot is pushed down by it
-    /// (`bump_padding_top`), so the 300 + 84 = 384 view holds a plot box
-    /// 268 square from y = 16 + 84 (center (150, 234)); the table drops in at
-    /// the top padding, `start` on the disk's left edge: 300 − 0.9 × 134 = 179.4.
+    /// Untitled: the wheel's view gains the table's height plus the gap (72 + 12) and its plot is
+    /// pushed down by it (`bump_padding_top`), so the 300 + 84 = 384 view holds a plot box 268
+    /// square from y = 16 + 84 (center (150, 234)); the table drops in at the top padding, `start`
+    /// on the disk's left edge: 300 − 0.9 × 134 = 179.4.
     #[test]
     fn attached_table_top_pushes_the_untitled_wheel_down_by_the_table() {
         let svg = render(&make_payload(attached_with("top", "start")), &test_fonts()).expect("renders");
@@ -1531,11 +1529,9 @@ mod tests {
         assert!(svg.contains("translate(150,234)"), "plot pushed below the table:\n{svg}");
     }
 
-    /// vega_lite.py:605-628 + title_band.py `vega_title_block_height`, titled:
-    /// the table lands below the title block — padding 16 + title 18 + one
-    /// subtitle line 12 + 3 + `title.offset` 10 — while the wheel's title
-    /// offset grows by `round(84)` (`shift_chart_title`, title_dy 0) so the
-    /// plot clears the table.
+    /// Titled: the table lands below the title block — padding 16 + title 18 + one subtitle line 12
+    /// + 3 + `title.offset` 10 — while the wheel's title offset grows by `round(84)`
+    /// (`shift_chart_title`, title_dy 0) so the plot clears the table.
     #[test]
     fn attached_table_top_sits_below_the_title_block() {
         let mut p = attached_with("top", "center");
@@ -1607,7 +1603,7 @@ mod tests {
 
     #[test]
     fn attached_table_small_slot_still_composes_at_view_height() {
-        // The slot height plays no part in the composition: production's
+        // The slot height plays no part in the composition: the engine's
         // compose grows the canvas past a short slot rather than shrinking
         // the wheel (the old slot-fit arm errored here).
         let mut payload_json = make_pie_payload_with_attached_table("bottom", "");
@@ -1709,7 +1705,7 @@ mod tests {
     }
 
     /// A visible slice label pushes the PLOT MARGIN on its side (asymmetric,
-    /// like production's donut_example origin (33, 44)) — the radius shrinks
+    /// like the donut_example origin (33, 44)) — the radius shrinks
     /// only through the fitted box, never through a per-label radius min().
     #[test]
     fn fit_title_overflow_truncates_and_wraps_per_mode() {
@@ -1935,7 +1931,7 @@ mod tests {
     /// A wheel whose left-hand label ink grows as the plot shrinks pushes the
     /// title left of the padded view, because Vega places the title group at
     /// the FINAL layout pass's ink `x1` while the margins came from the pass
-    /// before. Production's `fix_title_alignment` post-pass moves it back to
+    /// before. The title-alignment pass moves it back to
     /// exactly `padding.left`, and the committed references carry that as the
     /// two-decimal `translate(-17.00,…)` / `translate(-30.00,…)` signature.
     #[test]
@@ -2037,7 +2033,7 @@ mod tests {
     #[test]
     fn a_link_naming_a_column_the_rows_lack_is_refused() {
         let err = render(&make_payload(linked_pie_payload("/c/{{ ghost }}")), &test_fonts()).expect_err("refused");
-        assert!(err.to_string().contains("'{{ ghost }}'"), "{err}");
+        assert!(err.to_string().contains("ERR-LINK-PLACEHOLDER-UNKNOWN: placeholder=\"ghost\""), "{err}");
     }
 
     /// A modal link stamps every wedge anchor; page and missing stamp nothing.
@@ -2071,7 +2067,7 @@ mod tests {
     }
 
     /// `{{ color }}` reads the color channel's `data_field` off the wedge's
-    /// own row and `{{ theta }}` its measure, each through `_vega_encode_field`
+    /// own row and `{{ theta }}` its measure, each through vega encode field
     /// and JS `'' + value` (`197199.0` prints `197199`).
     #[test]
     fn color_and_theta_placeholders_substitute_per_wedge() {
@@ -2108,10 +2104,10 @@ mod tests {
         assert_eq!(modal.matches("data-dbt-link-open").count(), 8, "{modal}");
     }
 
-    /// A pie has no `x`/`y` encoding: production raises at spec build
-    /// (`_build_href_calc_expr`), so the renderer refuses with its message.
+    /// A pie has no `x`/`y` encoding: the engine raises at spec build, so the renderer refuses with
+    /// its message.
     #[test]
-    fn x_and_y_placeholders_refuse_with_productions_message() {
+    fn x_and_y_placeholders_refuse_with_the_recorded_message() {
         for channel in ["x", "y"] {
             let p = linked_pie_payload(&format!("/c/?v={{{{ {channel} }}}}"));
             let err = render(&make_payload(p), &test_fonts()).unwrap_err();
@@ -2126,7 +2122,7 @@ mod tests {
     }
 
     /// No color channel bound to a data field: `{{ color }}` has no column
-    /// to read, the same production error.
+    /// to read, the same the engine error.
     #[test]
     fn a_color_placeholder_without_a_color_field_refuses() {
         let p = linked_pie_payload("/c/?k={{ color }}");

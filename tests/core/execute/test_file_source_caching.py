@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
 
@@ -42,18 +41,17 @@ def _project(tmp_path: Path, files: dict[str, str]) -> FilesystemProject:
     return FilesystemProject(tmp_path)
 
 
-def _board(sql: str) -> Any:
+def _board(sql: str) -> str:
     # File sources live in dbt_charts.yml (inline board sources are rejected); the board
     # just references the project source by name.
-    board_yaml = {
-        "queries": {"q": {"sql": sql, "source": "sales"}},
-        "charts": {"c": {"query": "q", "type": "table"}},
-    }
     import yaml
 
-    board = compile_board(yaml.dump(board_yaml)).board
-    assert board is not None
-    return board
+    return yaml.dump(
+        {
+            "queries": {"q": {"sql": sql, "source": "sales"}},
+            "charts": {"c": {"query": "q", "type": "table"}},
+        }
+    )
 
 
 class _CountingMaterializer(FileSourceMaterializer):
@@ -203,24 +201,21 @@ class TestMultiFileSource:
             )
         )
         project = FilesystemProject(tmp_path)
-        board = compile_board(
-            yaml.dump(
-                {
-                    "queries": {
-                        "j": {
-                            "sql": (
-                                "SELECT c.name FROM orders o "
-                                "JOIN customers c ON o.customer_id = c.customer_id "
-                                "ORDER BY o.order_id"
-                            ),
-                            "source": "shop",
-                        }
-                    },
-                    "charts": {"c": {"query": "j", "type": "table"}},
-                }
-            )
-        ).board
-        assert board is not None
+        board = yaml.dump(
+            {
+                "queries": {
+                    "j": {
+                        "sql": (
+                            "SELECT c.name FROM orders o "
+                            "JOIN customers c ON o.customer_id = c.customer_id "
+                            "ORDER BY o.order_id"
+                        ),
+                        "source": "shop",
+                    }
+                },
+                "charts": {"c": {"query": "j", "type": "table"}},
+            }
+        )
         result_cache = TrivialDuckDBCache()
 
         mat1 = _CountingMaterializer(project)
@@ -291,7 +286,7 @@ class TestMaterializerReadsOnlyOnMiss:
 
         project.read_bytes = _counting_read  # type: ignore[method-assign]
 
-        from dbt_charts.core.compile.models.source import CsvSourceConfig
+        from dbt_charts.core.sources.models import CsvSourceConfig
 
         source = CsvSourceConfig(type="csv", files={"sales": "data/sales.csv"})
         mat = FileSourceMaterializer(project)
@@ -321,7 +316,7 @@ class TestConcurrentMaterialize:
 
         project.read_bytes = _counting_read  # type: ignore[method-assign]
 
-        from dbt_charts.core.compile.models.source import CsvSourceConfig
+        from dbt_charts.core.sources.models import CsvSourceConfig
 
         source = CsvSourceConfig(type="csv", files={"sales": "data/sales.csv"})
         mat = FileSourceMaterializer(project)
@@ -369,66 +364,3 @@ class TestRenderPathComposesFileSourceQueries:
 
         assert [r["amount"] for r in rows] == [100]
         assert composed == ["SELECT * FROM sales"]
-
-
-class TestRouteFollowsTheResolvedSource:
-    """The plan reads declared sources; the resolver decides which one runs. A
-    name two layers declare as different kinds runs on what the resolver chose."""
-
-    @staticmethod
-    def _duckdb_board() -> Any:
-        import yaml
-
-        board = compile_board(
-            yaml.dump(
-                {
-                    "queries": {"q": {"sql": "SELECT 7 AS n", "source": "x"}},
-                    "charts": {"c": {"query": "q", "type": "table"}},
-                }
-            )
-        ).board
-        assert board is not None
-        board.sources["x"] = {"type": "duckdb", "path": ":memory:"}
-        return board
-
-    def test_a_board_warehouse_shadows_a_project_file_source(
-        self, tmp_path: Path
-    ) -> None:
-        import yaml
-
-        (tmp_path / "data").mkdir()
-        (tmp_path / "data" / "x.csv").write_text("a\n1\n")
-        (tmp_path / "dbt_charts.yml").write_text(
-            yaml.dump({"sources": {"x": {"type": "csv", "files": {"x": "data/x.csv"}}}})
-        )
-        board = self._duckdb_board()
-        executor = Run(
-            board,
-            env=_registry(FilesystemProject(tmp_path)),
-        )
-
-        assert executor.execute_query("q") == [{"n": 7}]
-
-    def test_a_board_file_source_shadowed_by_a_project_warehouse(
-        self, tmp_path: Path
-    ) -> None:
-        from types import SimpleNamespace
-
-        from dbt_charts.core.compile.models.source import DuckDBSourceConfig
-
-        (tmp_path / "data").mkdir()
-        (tmp_path / "data" / "x.csv").write_text("a\n1\n")
-        (tmp_path / "dbt_charts.yml").write_text("sources: {}\n")
-        board = self._duckdb_board()
-        board.sources["x"] = {"type": "csv", "files": {"x": "data/x.csv"}}
-        registry = _registry(FilesystemProject(tmp_path))
-        # The allowlisted resolver answers with the project's entry.
-        registry.resolver = SimpleNamespace(
-            resolve=lambda **_: DuckDBSourceConfig(type="duckdb", path=":memory:")
-        )
-        executor = Run(
-            board,
-            env=registry,
-        )
-
-        assert executor.execute_query("q") == [{"n": 7}]

@@ -63,7 +63,7 @@ ALLOWED: dict[tuple[str, int], str] = {
         "isinstance(project, FilesystemProject)-guarded board index path; a host "
         "with no project folder keeps no index"
     ),
-    ("core/compile/config.py", 664): (
+    ("core/config.py", 600): (
         "resolve_cache_boot(project: FilesystemProject) — already FS-typed"
     ),
     ("core/execute/env.py", 157): (
@@ -77,7 +77,7 @@ ALLOWED: dict[tuple[str, int], str] = {
         "isinstance(project, FilesystemProject)-guarded linked_dbt_path computation "
         "(project.dbt_project.exists, same narrow as the line above)"
     ),
-    ("core/execute/plan.py", 488): (
+    ("core/execute/plan.py", 492): (
         "isinstance(project, FilesystemProject)-guarded database_file_stat_version: "
         "roots a relative DuckDB/SQLite path where the adapters root it"
     ),
@@ -121,16 +121,16 @@ ALLOWED: dict[tuple[str, int], str] = {
         "agent_api/pack.py",
         466,
     ): "apply_proposal(project: FilesystemProject) — already FS-typed",
-    ("agent_api/_paths.py", 428): (
+    ("agent_api/_paths.py", 430): (
         "_relpath_for_fs_location: isinstance(project, FilesystemProject)-guarded"
     ),
-    ("agent_api/_paths.py", 654): (
+    ("agent_api/_paths.py", 656): (
         "compile_editor_buffer: project = FilesystemProject(root) constructed above"
     ),
-    ("agent_api/_paths.py", 683): (
+    ("agent_api/_paths.py", 685): (
         "compile_editor_buffer: project = FilesystemProject(file.parent) constructed above"
     ),
-    ("agent_api/_paths.py", 661): (
+    ("agent_api/_paths.py", 663): (
         "compile_editor_buffer: project = FilesystemProject(file.parent) constructed above"
     ),
     ("agent_api/project_session.py", 314): (

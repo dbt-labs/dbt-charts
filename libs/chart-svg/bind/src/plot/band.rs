@@ -154,7 +154,7 @@ fn ranked(
         ranked.extend(unranked);
         return Ok(ranked);
     }
-    // The minimum's rank is Vega's `op: min` domain sort, one law with production's bar, heatmap and scatter.
+    // The minimum's rank is Vega's `op: min` domain sort, one law with the engine's bar, heatmap and scatter.
     let named: Vec<(Key, &Map<String, Value>)> = rows.iter().zip(categories).filter(|(_, key)| **key != Key::Null).map(|(row, key)| (key.clone(), row)).collect();
     let order = if sort.descending { SortDir::Desc } else { SortDir::Asc };
     min_ranked(first_seen, &named, &ChartSort { by: sort.by.to_string(), order }).map_err(diag::err_internal)
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn a_stacked_total_ranks_by_the_sum_where_the_minimum_ranks_otherwise() {
-        // Production render of this data (bar, color, style.stack: zero, sort by the measure
+        // The engine render of this data (bar, color, style.stack: zero, sort by the measure
         // `v` desc) draws a, b, c; without the stack, b, a, c.
         let r = rows(json!([
             {"c": "a", "v": 5}, {"c": "a", "v": 7}, {"c": "b", "v": 9}, {"c": "c", "v": 1}

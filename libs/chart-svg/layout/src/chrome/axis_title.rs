@@ -16,7 +16,7 @@ pub fn extra_title_lines(text: &str, font_size: f64) -> f64 {
 /// Extra margin (px) an axis title band reserves beyond the tick-label band
 /// it sits outside of — `0.0` when the title is hidden or has no text.
 ///
-/// Matches the measured production constant `title.font.size + title.padding`
+/// Matches the measured constant `title.font.size + title.padding`
 /// (golden cases `charts/bar-charts_4` `category_columns_styled`,
 /// `charts/area-charts_0` `signup_area`, `guides/getting-started_0`
 /// `documents_chart` — all three reserve exactly this band beyond their

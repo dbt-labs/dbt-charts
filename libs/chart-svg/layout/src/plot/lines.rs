@@ -1,17 +1,16 @@
-//! A line layer's marks in plot-local coordinates, as production paints the series of one line mark
+//! A line layer's marks in plot-local coordinates: the series of one line mark
 //! on a time x (`line/layout.rs`: the halo, the main line, the point companions and the hover
 //! targets): a canvas-colored halo line per series and one group of halo symbols, a line per series,
 //! a point at each defined datum, and an invisible hover target at each. The datums run series by
 //! series, each in x order.
 //!
-//! Unless a stroke width is authored, the stroke and the point size are no style leaf: production
-//! derives them from how many pixels of the chart each distinct x gets (`adaptive_stroke.py`,
-//! [`Metrics`]), so they wait for the cell here. Bind hands the series on a time x with its curve, each datum's hover text, and
+//! Unless a stroke width is authored, the stroke and the point size are no style leaf: they derive
+//! from how many pixels of the chart each distinct x gets ([`Metrics`]), so they wait for the cell here. Bind hands the series on a time x with its curve, each datum's hover text, and
 //! the halo multiplier; anything else reaching the painter is an engine bug. A null y, or a gap the
 //! data does not fill ([`split_at_large_gaps`], judged series by series), breaks a series' path into
 //! runs, and a point is drawn only for a defined datum.
 //!
-//! Production paints the value axis before the x axis, both over the marks ([`Painted::y_first`]).
+//! The value axis paints before the x axis, both over the marks ([`Painted::y_first`]).
 //!
 //! A `type: line` or `type: area` layer over a bar's band x ([`layer_lines`]) is the same marks under the layer law
 //! (`layers.rs`: `line_layer_marks`): no halo, the fixed fallback stroke, a vertex at each band's
@@ -55,12 +54,15 @@ const STROKE_MIN_WIDTH: f64 = 1.5;
 const STROKE_MAX_WIDTH: f64 = 4.0;
 const POINT_DIAMETER_RATIO: f64 = 1.7;
 const POINT_MIN_PX_PER_POINT: f64 = 22.5;
+/// The area of the dot a series of one defined datum draws (9 px across): with no line or band to sweep, the point
+/// is the whole series. An authored `marks.point.size` wins.
+const LONE_POINT_AREA: f64 = 81.0;
 /// The ring width of a halo symbol (`line.rs`: `HALO_POINT_STROKE_W`).
 pub const HALO_POINT_STROKE_W: f64 = 2.0;
 
 /// How far a point marker's ink reaches from its datum: its halo symbol plus that stroke, or the bare point
-/// where the halo is smaller. A halo is absent at a multiplier of 0 or a line stroke of 0 (production's
-/// `_line_halo_sublayers` returns `[]`), and then the reach is the bare point's. The one copy:
+/// where the halo is smaller. A halo is absent at a multiplier of 0 or a line stroke of 0 (no halo
+/// sublayer is drawn), and then the reach is the bare point's. The one copy:
 /// chart-renderer's line imports it (`line.rs`: `point_mark_reach`).
 pub fn point_mark_reach(size: f64, halo_multiplier: f64, stroke_width: f64) -> f64 {
     let bare = VegaSymbol::radius(size);
@@ -101,7 +103,8 @@ fn densest_series(plot: &bound::Plane, datums: &[Datum]) -> usize {
 }
 
 /// How many series the first layer draws: [`own_series`], and past it each series no layer holds a datum of. That is a
-/// measure of the base that holds no value, which production facets with its null rows and draws as an empty path.
+/// measure of the base that holds no value, which is faceted with its null rows and drawn as an
+/// empty path.
 fn drawn_series(plot: &bound::Plane, datums: &[Datum]) -> usize {
     // A base with no row at all draws no path, though it keeps its legend entry.
     if datums.is_empty() {
@@ -118,6 +121,20 @@ fn drawn_series(plot: &bound::Plane, datums: &[Datum]) -> usize {
         }
     }
     held.iter().rposition(|held| !held).map_or(0, |last| last + 1).max(own_series(datums))
+}
+
+/// The series that hold exactly one defined datum.
+fn lone_series(datums: &[Datum]) -> HashSet<usize> {
+    let mut defined: HashMap<usize, usize> = HashMap::new();
+    for datum in datums.iter().filter(|datum| datum.defined) {
+        *defined.entry(datum.series).or_default() += 1;
+    }
+    defined.into_iter().filter(|(_, count)| *count == 1).map(|(series, _)| series).collect()
+}
+
+/// The area of the point a datum draws: a rule's size, else the lone dot of a one-point series, else the density's point; 0 draws none.
+fn drawn_point(patch: Option<f64>, lone: bool, metrics: Metrics) -> Option<f64> {
+    patch.or_else(|| lone.then_some(LONE_POINT_AREA)).or(metrics.point).filter(|size| *size > 0.0)
 }
 
 /// What the cell's width and the data's density make of a line chart's marks.
@@ -143,7 +160,8 @@ impl Metrics {
     /// The marks of a chart `width` px wide with `distinct_x` distinct x values in its densest
     /// series: `stroke = snap_half(clamp(1 + ln(px per point)))`, points of area
     /// `(1.7 stroke)^2` from 22.5 px per point. An `authored` stroke width pins the stroke and the
-    /// points follow it (`_apply_line_width`: a pinned width wins over the adaptive one). An `authored_point` area is the
+    /// points follow it (a pinned width wins over the adaptive one). An `authored_point` area is
+    /// the
     /// point's whatever the density, and 0 draws none (`bake_point_companions` leaves a set size alone); the edge pad
     /// clears it where it is positive (`bake_edge_size`).
     pub fn of(width: f64, distinct_x: usize, authored: Option<f64>, authored_point: Option<f64>) -> Result<Self, Diagnostic> {
@@ -174,7 +192,8 @@ impl Metrics {
     }
 
     /// The metrics of the one line or area layer of `plot` in a chart `width` px wide, by its densest
-    /// series. An area draws a point only at an authored size (production's recipe bakes none), and the edge pad keeps
+    /// series. An area draws a point only at an authored size (the recipe bakes none), and the edge
+    /// pad keeps
     /// the size an automatic point would take.
     ///
     /// Under `multiples:` the width is a panel's (`facet_panel_width`, which resolve bakes the stroke from) and
@@ -199,7 +218,7 @@ impl Metrics {
         let (style, area) = edge_of(&drawn.mark)?;
         let densest = layer.panels.iter().map(|datums| densest_series(plot, datums)).max().unwrap_or(0);
         // A facet whose budget leaves no panel width has no density to measure; a lone line is sized at the view width (`Plane::sized_width`).
-        // A base with no measurable x has no density either: production sizes its marks as it does where nothing measures one.
+        // A base with no measurable x has no density either: its marks are sized undensed.
         let metrics = if densest == 0 || (plot.panels() != &bound::Panels::Single && width <= 0.0) { Self::undensed(style.width, style.point_size) } else { Self::of(width, densest, style.width, style.point_size)? };
         // Labels on anchors size the anchored points by the stroke, whatever the density (`anchored_only`).
         let metrics = match &style.labels {
@@ -211,7 +230,8 @@ impl Metrics {
         };
         // An area (or a layer over one) takes no density-derived point (its recipe bakes none); an authored size draws one.
         let metrics = if area.is_some() || matches!(layer.mark, Mark::Areas(_)) { Self { point: style.point_size.filter(|size| *size > 0.0), ..metrics } } else { metrics };
-        let metrics = Self { ceiling: [metrics.point, style.point_ceiling].into_iter().flatten().reduce(f64::max), ..metrics };
+        let lone = style.point_size.is_none() && layer.panels.iter().any(|datums| !lone_series(datums).is_empty());
+        let metrics = Self { ceiling: [metrics.point, style.point_ceiling, lone.then_some(LONE_POINT_AREA)].into_iter().flatten().reduce(f64::max), ..metrics };
         let metrics = match plot.line_palette().iter().map(|style| style.width).reduce(f64::max) {
             Some(widest) if area.is_none() => Self { reach: widest, ..metrics },
             _ => metrics,
@@ -386,8 +406,10 @@ pub fn line_slots(plot: &bound::Plane, metrics: Metrics, size: Size) -> Result<V
     // Under `multiples:` the composer chooses one slot per series across every panel, so a series draws the same style in each (`line_slots` of the facet).
     if let bound::Panels::Grid(_) = plot.panels() {
         let panel_count = plot.layers()[0].panels.len();
-        // The pool is the base's series, then, panel by panel, each line layer's series as that panel first shows them (production joins each
-        // panel's own order, first seen): a series absent from a panel has no trace there.
+        // The pool is the base's series, then, panel by panel, each line layer's series as that
+        // panel first shows them (each
+        // panel's own order, first seen, is joined): a series absent from a panel has no trace
+        // there.
         let mut pool: Vec<(usize, usize)> = (0..plot.series().len()).filter(|series| plot.layers()[0].panels.iter().flatten().any(|datum| datum.series == *series)).map(|series| (0, series)).collect();
         for panel in 0..panel_count {
             for (index, marks) in plot.layers().iter().enumerate().skip(1).filter(|(_, marks)| matches!(marks.mark, Mark::Lines(_))) {
@@ -491,7 +513,8 @@ pub fn stroke_overhang(plot: &bound::Plane, panel: usize, metrics: Metrics, size
 }
 
 /// How far the ink of a panel on a degenerate time axis reaches past each plot edge, `None` on any other axis. The datum stands
-/// at the middle, but production's cell ink seats the marks at the range's ends, which a continuous axis with no extent insets
+/// at the middle, but the cell ink seats the marks at the range's ends, which a continuous axis
+/// with no extent insets
 /// by no pad (`geom_datum_x0`, `geom_datum_x1`): the cell's bounds take the full reach on both sides, the plot's own margin none.
 pub fn lone_edge_ink(plot: &bound::Plane, panel: usize, metrics: Metrics) -> Result<Option<f64>, Diagnostic> {
     if !matches!(&plot.x().kind, ScaleKind::Time(domain) if domain.is_lone()) {
@@ -523,7 +546,8 @@ fn overhang(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, ink
         }
         return Ok((left, right));
     }
-    // Panels share one x scale: production's fit seats the ink at the shared domain's first and last instants (the
+    // Panels share one x scale: the fit seats the ink at the shared domain's first and last
+    // instants (the
     // range's ends, or its middle for one instant), read over every panel's datums, not at the panel's own.
     // A line layer on an x of its own that stands past the base's ends (a number x is placed on the base's scale, past its ends) widens the ink.
     let shared: Vec<&bound::Datum> = if matches!(plot.panels(), bound::Panels::Grid(_)) {
@@ -595,7 +619,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     let keeps_point = |index: usize| style.labels.as_ref().and_then(|labels| labels.anchored_only.as_ref()).is_none_or(|kept| kept.contains(&(panel, index)));
     // A rule's size replaces the point's own, and 0 hides it; a rule may draw points a sparse density does not.
     let patch_of = |datum: &Datum| style.patches.get(&(datum.series, datum.row.0));
-    let point_of = |datum: &Datum| patch_of(datum).and_then(|patch| patch.size).or(metrics.point).filter(|size| *size > 0.0);
+    let lone = if style.point_size.is_none() { lone_series(datums) } else { HashSet::new() };
+    let point_of = |datum: &Datum| drawn_point(patch_of(datum).and_then(|patch| patch.size), lone.contains(&datum.series), metrics);
     let has_points = metrics.ceiling.is_some_and(|ceiling| ceiling > 0.0);
     let dated = matches!(x_kind, ScaleKind::Time(_));
     // Only a continuous x draws a gap at its true width; a point scale spaces its categories evenly, and a plateau
@@ -613,7 +638,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
             held.into_iter().map(|(_, series)| series).collect()
         }
     };
-    // A held legend view leaves the rows of the series it hides out of production's data, so they draw no mark at all.
+    // A held legend view leaves the rows of the series it hides out of the data, so they draw no
+    // mark at all.
     let order: Vec<usize> = if plot.view().is_some() { order.into_iter().filter(|&series| datums.iter().any(|datum| datum.series == series && datum.defined)).collect() } else { order };
     let mut paths: Vec<PathData> = Vec::with_capacity(order.len());
     // A pile's halo traces each series' own values, broken where it holds none, not the edges its band is piled to.
@@ -651,14 +677,15 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                     None => own_open = false,
                 }
             }
-            // A stack's band runs through the zero wedge production imputes where a series holds no value, which no
+            // A stack's band runs through the zero wedge imputed where a series holds no value,
+            // which no
             // hover announces.
             if !datum.defined && !stacked {
                 open = false;
                 cells.push(Cell::Null);
                 continue;
             }
-            // A domain band no row holds is a gap-filled bucket, a null row to production.
+            // A domain band no row holds is a gap-filled bucket, a null row.
             if let (Pos::Band(slot), ScaleKind::Plateau { domain, .. }) = (&datum.x, x_kind) {
                 // A category domain holds only the rows' bands (a `sort:` seats them out of row order): only a calendar one has empty buckets.
                 if domain.grain().is_some() && last_band.is_some_and(|last| *slot != last + 1) {
@@ -699,7 +726,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
             let datums = runs.iter().map(|run| run.chunks(2).flat_map(|_| rows.next().into_iter().flat_map(|datum| [datum, datum])).collect()).collect();
             (runs, datums)
         } else {
-            // A stack's band runs through every column: a gap in x is no break (production imputes the cells it leaves).
+            // A stack's band runs through every column: a gap in x is no break (the cells it leaves
+            // are imputed).
             let index_runs = if breaks_gaps && !stacked {
                 split_at_large_gaps(defined_runs, |i| i, |i| xs[i], dated.then_some(days.as_slice()), size.width)
             } else {
@@ -732,8 +760,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     } else {
         (Vec::new(), Vec::new())
     };
-    // Several series each stamp their name on their own ink (`_stamp_series_keys`).
-    // A `color:` stamps its series' name on its marks even when it holds one (`_stamp_series_keys`).
+    // Several series each stamp their name on their own ink.
+    // A `color:` stamps its series' name on its marks even when it holds one.
     let stamped = match plot.panels() {
         bound::Panels::Single => own,
         bound::Panels::Grid(_) => drawn_series(plot, datums),
@@ -781,7 +809,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     // A rule restyles the segment between two matching points: the line or the fill of `position`'s series as paths of one style each,
     // or `None` where no segment is restyled and the series draws whole.
     let line_spans = |position: usize| {
-        // A held view's hidden series has no row left, so production draws it no group at all.
+        // A held view's hidden series has no row left, so it is drawn no group at all.
         if plot.view().is_some() && traced_runs[position].is_empty() {
             return Ok::<_, Diagnostic>(Vec::new());
         }
@@ -842,7 +870,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 .filter_map(|(_, _, datum, at)| point_of(datum).map(|point| (datum, point, at)))
                 .map(|(datum, point, (x, y))| {
                     let area_of_halo = point * style.halo_multiplier;
-                    // A negative size has no symbol path to draw: production paints Vega's `MNaN,0`, which `halo_symbol` reproduces.
+                    // A negative size has no symbol path to draw: Vega paints `MNaN,0`, which
+                    // `halo_symbol` reproduces.
                     let halo = if area_of_halo.is_nan() || VegaSymbol::radius(area_of_halo).is_nan() {
                         halo_symbol(VegaSymbol::radius(area_of_halo), ring.clone())
                     } else {
@@ -858,9 +887,20 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     if let (None, Some(maps)) = (area, &maps) {
         marks.extend(annotation::background(maps, plot.annotations(panel))?);
     }
+    // A fill between series lies over the halo and under the main lines, as an area's fill does.
+    if let Some(fill_between) = &style.fill_between {
+        // A band-step x draws `StepAfter` (checked above), so this also refuses a plateau.
+        let stepped = matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter);
+        if order.len() != 2 || stepped || !matches!(plot.panels(), bound::Panels::Single) {
+            return Err(Diagnostic::refused(refuse!("style.fill_between on other than two series over a continuous x, a step curve or small multiples is not supported")));
+        }
+        let (first, second) = crate::plot::fill_between::inks(fill_between, (&colors[order[0]], &colors[order[1]]), canvas)?;
+        let runs = crate::plot::fill_between::paired(&crate::plot::fill_between::drawn(&paths[0])?, &crate::plot::fill_between::drawn(&paths[1])?);
+        marks.push(crate::plot::fill_between::fill(&runs, (&first, &second), fill_between.opacity));
+    }
     if let (Some(area), Some(floor)) = (area, floor) {
         if stacked {
-            // Each band is one path, its fill outlined by the perimeter stroke (`_area_stacked_layer`); its dash is none.
+            // Each band is one path, its fill outlined by the perimeter stroke; its dash is none.
             let (cap, join) = (style.cap.as_str(), style.join.as_str());
             let stroke = ink_of(&style.ink, "");
             let mut nodes: Vec<Node> = Vec::with_capacity(colors.len());
@@ -998,8 +1038,9 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
             }
         }
     }
-    // An area's rule lies over its fills, or over its edge when the edge is the canvas's separator.
-    let rules_at = if area.is_some() { marks.len() } else { 0 };
+    // The rules lie over an area's fills and a line's halo, which never erases axis ink; an area's lie over its edge too
+    // when the edge is the canvas's separator.
+    let rules_at = marks.len();
     // A band's perimeter already outlines it: no edge line draws over a stack.
     for (&series, series_spans) in order.iter().zip(spans).filter(|_| !stacked) {
         for (d, href, run) in series_spans {
@@ -1020,7 +1061,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 continue;
             }
             let attrs = line(&ink, run.width.unwrap_or(metrics.stroke));
-            // A span's own dash comes after the series' key, as production sets it.
+            // A span's own dash comes after the series' key.
             let attrs = match run.dasharray {
                 Some(list) => keyed(series, attrs).set("stroke-dasharray", list),
                 None => keyed(series, dashed(series, attrs)),
@@ -1258,7 +1299,8 @@ fn late_labels(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, 
         };
         Ok((x, tear::down(LineTear::on(plot, scale).as_ref(), y, datum.y1, size.height)))
     };
-    // Beside several series of its own a label takes its series' ink, unless layers sit over the base (production keeps the neutral ink there);
+    // Beside several series of its own a label takes its series' ink, unless layers sit over the
+    // base (the neutral ink is kept there);
     // a layer's series are not the line's.
     // A held view draws only the shown series' datums, but its labels still read the whole chart's series count.
     let fills = (plot.layers().len() == 1 && own_series(datums) > 1 || (plot.view().is_some() && plot.series().len() > 1)).then(|| plot.series().iter().map(|series| {
@@ -1266,7 +1308,9 @@ fn late_labels(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, 
         dbt_charts_color::rgb01_to_hex(ink.0, ink.1, ink.2)
     }).collect());
     let (LineStyle { patches, .. }, _) = edge_of(&layer.mark)?;
-    let radius = |datum: &Datum| patches.get(&(datum.series, datum.row.0)).and_then(|patch| patch.size).or(metrics.point).filter(|size| *size > 0.0).map_or(0.0, VegaSymbol::radius);
+    let style = edge_of(&layer.mark)?.0;
+    let lone = if style.point_size.is_none() { lone_series(datums) } else { HashSet::new() };
+    let radius = |datum: &Datum| drawn_point(patches.get(&(datum.series, datum.row.0)).and_then(|patch| patch.size), lone.contains(&datum.series), metrics).map_or(0.0, VegaSymbol::radius);
     let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Line { named: plot.series().iter().map(|series| plot.series().len() > 1 || !matches!(series.key, bound::SeriesKey::Measure(_))).collect() }, drawn: metrics.ceiling.is_some_and(|ceiling| ceiling > 0.0), radius: &radius };
     // A cut datum draws no label.
     let pair = cut_pair(y, edge_of(&layer.mark)?.1.is_some_and(|area| area.stacked));
@@ -1364,7 +1408,7 @@ fn captions_on(plot: &bound::Plane, layer: usize, (rows, scale): (usize, usize),
                 Mark::Lines(LineStyle { band_step: Some(_), .. }) => Some(band_of(plot, rows, size.width)?.0),
                 _ => None,
             };
-            let mut captions = crate::plot::layer_labels::captions(labels, (rows, datums), |site| Ok((at(&datums[site.datum])?, caption_color(plot, datums[site.datum].series)?)), plateau.as_ref(), plot.orient() == bound::Orient::Horizontal, book)?;
+            let mut captions = crate::plot::layer_labels::captions(labels, (rows, datums), size.width, |site| Ok((at(&datums[site.datum])?, caption_color(plot, datums[site.datum].series)?)), plateau.as_ref(), plot.orient() == bound::Orient::Horizontal, book)?;
             // A value the layer's scale cuts is dropped with its mark, label and all (`line_layer_marks`: `is_outside`).
             if let Mark::Lines(LineStyle { cut: Some((lo, hi)), .. }) = &marks.mark {
                 captions.retain(|caption| (*lo..=*hi).contains(&datums[caption.datum].y1));
@@ -1382,7 +1426,8 @@ pub(crate) fn layer_of(plot: &bound::Plane, layer: usize, panel: usize) -> Resul
 }
 
 /// The ink series `series` paints its marks in.
-/// A caption's color in series `series`: the palette's own spelling where it has one, which production prints as written.
+/// A caption's color in series `series`: the palette's own spelling where it has one, which prints
+/// as written.
 pub(crate) fn caption_color(plot: &bound::Plane, series: usize) -> Result<String, Diagnostic> {
     let canonical = series_ink(plot, series)?;
     Ok(plot.series()[series].authored.clone().unwrap_or(canonical))
@@ -1397,13 +1442,14 @@ pub fn layer_label_inks(plot: &bound::Plane, panel: usize, metrics: Option<Metri
     layer_label_inks_on(plot, (panel, panel), metrics, size, book)
 }
 
-/// [`layer_label_inks`] of panel `rows`' datums placed on panel `scale`'s y scale: production's fit of one panel reads the layer's
-/// rows of the whole chart (`resolve_layer_rows`), each caption standing where this panel's own scale puts its value.
+/// [`layer_label_inks`] of panel `rows`' datums placed on panel `scale`'s y scale: the fit of one
+/// panel reads the layer's
+/// rows of the whole chart, each caption standing where this panel's own scale puts its value.
 pub fn layer_label_inks_on(plot: &bound::Plane, (rows, scale): (usize, usize), metrics: Option<Metrics>, size: Size, book: &FontBook) -> Result<Vec<scene::Bounds>, Diagnostic> {
     let mut inks = Vec::new();
     for (layer, marks) in plot.layers().iter().enumerate().skip(1) {
         // The captions of a layer the plot clip cuts are cut with it, so no fit reserves room for them, except over a scatter, a line or an
-        // area, whose fit production draws around them at the value's own place.
+        // area, whose fit is drawn around them at the value's own place.
         let over_points = matches!(plot.layers().first().map(|base| &base.mark), Some(Mark::Points { .. } | Mark::Lines(_) | Mark::Areas(_)));
         if let Some(labels) = marks.labels.as_ref().filter(|_| over_points || !matches!(&marks.mark, Mark::Lines(style) if style.clip)) {
             let captions = captions_on(plot, layer, (rows, scale), metrics, size, book)?;
@@ -1637,7 +1683,7 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
             }
             nodes.extend(hover_targets(hovers.into_iter().map(|(hover, color, at, href)| (hover, color, None, at, href, point.is_none())), point.is_some(), style.link_open)?);
         }
-        // Production paints each color group's marks, then its captions.
+        // Each color group's marks paint, then its captions.
         if let Some(labels) = &marks.labels {
             let mut captions = layer_label_captions(plot, (layer, panel), metrics, size, book)?;
             captions.retain(|caption| datums[caption.datum].series == series);
@@ -1658,15 +1704,15 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
 
 /// Where a line or area layer's datum stands on a plot of `size`: over bars at its band's center, on a line's own x where the
 /// scale places it (`metrics`' inset; over points a time x keeps theirs). A horizontal bar's bands run down the plot and its
-/// measure along it: the one place a datum's two coordinates swap. Only the value coordinate clamps, as production's
-/// `clamp_unless_clipped` on `y_of` (`layers.rs:1149`).
+/// measure along it: the one place a datum's two coordinates swap. Only the value coordinate clamps
+/// (`clamp_unless_clipped` on `y_of`, `layers.rs:1149`).
 fn layer_line_at<'a>(plot: &'a bound::Plane, (marks, panel): (&'a bound::MarkLayer, usize), metrics: Option<Metrics>, size: Size) -> Result<impl Fn(&Datum) -> Result<(f64, f64), Diagnostic> + 'a, Diagnostic> {
     let pad = layer_pad_of(plot, metrics)?;
     let scale = plot.y_scale(marks, panel);
     let y = &linear(&plot.y()[scale], "y")?.domain;
     let torn = LineTear::on(plot, scale);
     let horizontal = plot.orient() == Orient::Horizontal;
-    // A layer over a line or area base is unclamped, as production's line layout draws it (`layer_clip`).
+    // A layer over a line or area base is unclamped (`layer_clip`).
     let over_lines = matches!(plot.layers().first().map(|base| &base.mark), Some(Mark::Lines(_) | Mark::Areas(_)));
     let unclamped = matches!(&marks.mark, Mark::Lines(style) | Mark::Areas(bind::bound::AreaStyle { edge: style, .. }) if over_lines || style.cut.is_some() || scale >= plot.layer_scales_from());
     let clamp = move |value: f64, extent: f64| if unclamped { value } else { value.clamp(0.0, extent) };

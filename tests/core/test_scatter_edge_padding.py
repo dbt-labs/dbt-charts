@@ -9,9 +9,6 @@ import re
 from typing import Any
 
 import pytest
-from pydantic import TypeAdapter
-
-from dbt_charts.core.compile.models.chart.normalized import Chart
 
 from ._engine_render import render_chart_svg
 
@@ -21,15 +18,12 @@ _GAP = 2.0
 
 
 def _svg(xs: list[Any], style: dict[str, Any] | None = None) -> str:
-    chart = TypeAdapter(Chart).validate_python(
-        {
-            "id": "t",
-            "type": "scatter",
-            "x": "x",
-            "y": "y",
-            **({"style": style} if style else {}),
-        }
-    )
+    chart = {
+        "type": "scatter",
+        "x": "x",
+        "y": "y",
+        **({"style": style} if style else {}),
+    }
     return render_chart_svg(
         chart, [{"x": x, "y": y} for x, y in zip(xs, _Y, strict=True)]
     )
@@ -119,16 +113,13 @@ def test_authored_domain_stays_verbatim() -> None:
 
 
 def test_the_edge_pad_follows_the_size_ranges_largest_mark() -> None:
-    chart = TypeAdapter(Chart).validate_python(
-        {
-            "id": "t",
-            "type": "scatter",
-            "x": "x",
-            "y": "y",
-            "size": "n",
-            "style": {"size": {"range": [16, 784], "type": "sqrt"}},
-        }
-    )
+    chart = {
+        "type": "scatter",
+        "x": "x",
+        "y": "y",
+        "size": "n",
+        "style": {"size": {"range": [16, 784], "type": "sqrt"}},
+    }
     rows = [
         {"x": x, "y": y, "n": n}
         for x, y, n in zip(_YEARS, _Y, [5, 50, 500, 5000, 50000, 600000], strict=True)

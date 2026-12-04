@@ -1,0 +1,3 @@
+kind: Fixes
+body: A band past a chart's data stretches the axis only to its nearest edge, and one that overlaps the data no longer stretches it at all. On line, area and scatter charts, a band dated past the data now appears at the edge instead of drawing nothing.
+time: 2026-12-02T15:00:00.000000-08:00

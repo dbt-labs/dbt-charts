@@ -1,7 +1,6 @@
 //! A KPI card's data: the headline cell of its one row, cut into the lanes it draws in (glyph, prefix,
-//! number, suffix), its label and its support row. `chart-renderer/src/families/kpi.rs::bind` and
-//! `compile/resolve/chart/simple.py::_resolve_kpi` decide the same facts; what this slice does not
-//! model is refused by name.
+//! number, suffix), its label and its support row. `chart-renderer/src/families/kpi.rs::bind`
+//! decides the same facts; what this slice does not model is refused by name.
 //!
 //! The headline's format is the chart's own `style.value.format` over the placement's (`kpi_format_native`
 //! decides whether d3's raw magnitude letter stays). The support value is one string with its affix
@@ -9,7 +8,7 @@
 //! the board's secondary ink (`resolve_support_row`).
 //!
 //! The headline cell is cut into its lanes by `formats/lanes.rs` (`format_kpi_parts`)
-//! under the KPI's compaction policy. A row count, value column or cell type production fails on
+//! under the KPI's compaction policy. A row count, value column or cell type the engine fails on
 //! is the chart's error card.
 
 use crate::board::{declared_query, ChartStyles};
@@ -45,7 +44,7 @@ use crate::table_text_format;
 
 /// Binds `chart` to its query's one row, with the total `style` of the placement it is bound at and
 /// the chart's `own` style alone and the placing `scope`'s (the board tier of the headline's format,
-/// which the chart's own layer is not folded into). A row count or a column production fails on is that chart's
+/// which the chart's own layer is not folded into). A row count or a column the engine fails on is that chart's
 /// error card, a query that returned no rows included (`bind` adds the zero-rows warning beside it).
 pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<Result<Family, Failure>, Diagnostic> {
     let (style, own, scope) = (placed.style, placed.own, placed.scope());
@@ -84,6 +83,18 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             return failure(conditional::missing_column(key, first));
         }
     }
+    // `kpi_background_channel`: a `{column, scale}` background reads a column the rows hold. An ambiguous spelling is
+    // `bound_channels`' to report, at its own location.
+    if let (Some(first), Some(KpiBackground::Gradient(gradient))) = (dataset.rows.first(), &kpi.background) {
+        let mut columns: Vec<&str> = first.keys().map(String::as_str).collect();
+        if let Some(column) = gradient.column.as_deref().and_then(|column| column_refs::renamed(column, &columns, "").ok()) {
+            if !first.contains_key(&column) {
+                columns.sort_unstable();
+                let name = query.map_or_else(String::new, |query| query.name().as_str().to_string());
+                return failure(diag::err_chart_column_not_in_result(styles.public_id(id)?, "background", column, name, diagnostic::py_repr(&json!(columns))));
+            }
+        }
+    }
     // No row, or one row whose value cell is NULL: the card has nothing to draw.
     let empty = match (dataset.rows.as_slice(), &chart.value) {
         ([], _) => true,
@@ -94,11 +105,11 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         }
         _ => false,
     };
-    // Production reports a color it rejects (`InvalidColorError`) as `ERR-INTERNAL` on this chart.
+    // The engine reports a color it rejects (`InvalidColorError`) as `ERR-INTERNAL` on this chart.
     let internal_error = |error: Diagnostic| if error.code == codes::ERR_INTERNAL.id { failure(error.with_sink_param("chart_id", json!(id.as_str()))) } else { Err(error) };
-    // A scale palette production's renderer cannot interpolate is its raised error: that chart's own card, which the host draws
-    // as production does rather than hand the board to another renderer (`raised`).
-    let scale_error = |error: Diagnostic| if error.code == codes::ERR_ENGINE_REFUSED.id { failure(error.with_sink_param("chart_id", json!(id.as_str())).with_sink_param("raised", json!(true))) } else { internal_error(error) };
+    // A scale palette the engine cannot interpolate is its raised error: that chart's own card, which the host draws
+    // rather than hand the board to another renderer (`raised`).
+    let scale_error = |error: Diagnostic| if [codes::ERR_ENGINE_REFUSED.id, codes::ERR_SCALE_PALETTE_UNRESOLVED.id].contains(&error.code) { failure(error.with_sink_param("chart_id", json!(id.as_str())).with_sink_param("raised", json!(true))) } else { internal_error(error) };
     if empty {
         let (painted, patch) = match (dataset.rows.first(), query) {
             (Some(row), Some(query)) => match bound_channels(id, chart, kpi, &dataset.rows, query.name().as_str(), declared_query(board, query)) {
@@ -158,7 +169,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         Tri::Unset | Tri::Null => None,
     };
     let tiers = Tiers { own: value_own.as_ref(), board: value_authored.as_ref(), column: column_tier.as_ref(), inferred: None };
-    // `_kpi_text_link`: a headline under an `email` / `url` format is text that links, and a number under
+    // A headline under an `email` / `url` format is text that links, and a number under
     // one is an error even when the chart links.
     let value_spec = column_format(Kind::Number, tiers, formats, None, None, &[])?.spec;
     let text_format = TEXT_NAMES.contains(&value_spec.as_str()).then(|| value_spec.clone());
@@ -180,7 +191,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
  table: None,
         }))
     };
-    // `_good_rules` over the support: a NaN or infinity the wire tagged is no number, though its null reads as absent.
+    // The `good` rules over the support: a NaN or infinity the wire tagged is no number, though its null reads as absent.
     if let (Some(support), Some(column)) = (chart.support.as_ref().filter(|support| support.good.is_some()), support_column) {
         let declared = dataset.schema.get(column).map_err(Diagnostic::from)?;
         if support.value.is_some() {
@@ -193,7 +204,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
     let (prefix, number, suffix, as_text) = match headline(cell, dataset.schema.get(column).map_err(Diagnostic::from)?, crate::rows::tag_at(&dataset.cell_text, 0, column))? {
         // `kpi_value_text`: any other cell prints as plain text, whatever the format says.
         Headline::Text(text) => {
-            // Production's `good` (`_good_rules`) raises a bare `ValueError` on a cell `coerce_numeric_cell`
+            // The engine's `good` raises a bare `ValueError` on a cell `coerce_numeric_cell`
             // reads no finite number from, which its renderer reports as `ERR-INTERNAL` on this chart. A
             // numeric-text cell passes, and its sign rules match no text (chart-renderer
             // `coerce_numeric_cell`), so it draws with no glyph or tone. A null here is a NaN or infinity
@@ -304,9 +315,9 @@ pub fn cell_to_display(cell: &Value) -> String {
     }
 }
 
-/// What production's `{cell!r}` prints in `_good_rules`' error when `coerce_numeric_cell` reads no finite
+/// What the engine's `{cell!r}` prints in the `good` rules' error when `coerce_numeric_cell` reads no finite
 /// number from the cell: numeric text, a number and an untagged null (absent) pass. A cell the query hands
-/// production as a date or timestamp is a `datetime` object there, though the wire carries its ISO text.
+/// the engine as a date or timestamp is a `datetime` object there, though the wire carries its ISO text.
 fn rejected_by_good(cell: &Value, declared: &ColumnType, tag: Option<&CellTag>) -> Result<Option<String>, Diagnostic> {
     Ok(match cell {
         Value::Number(_) => None,
@@ -367,7 +378,7 @@ fn bind_support(id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, sty
     let resolved = match (&format, column_tier) {
         (None, None) => None,
         (own, column) => {
-            // The tier production reads (`resolve_support_row`): the own format, else the query's for the column,
+            // The tier the engine reads (`resolve_support_row`): the own format, else the query's for the column,
             // a time format on a number being none. A tier that sets no spec (an affix alone) prints exact digits
             // behind its affix, as no format does: the support row never takes the board's `number` default.
             let tiers = Tiers { own: own.as_ref(), column, ..Tiers::default() };
@@ -681,7 +692,7 @@ fn gradient_fill(kpi: &KpiChartStyle, column: Option<&str>, row: &serde_json::Ma
     Ok(Painted { fill, hinge_mismatch })
 }
 
-/// `_validate_palette_type`: a background gradient over numeric stops raises at resolve, whatever the query returned.
+/// A background gradient over numeric stops raises at resolve, whatever the query returned.
 fn validate_palette_type(kpi: &KpiChartStyle) -> Result<(), Diagnostic> {
     match &kpi.background {
         Some(KpiBackground::Gradient(gradient)) if matches!(gradient.scale.palette, Some(ScalePalette::Stops(_))) => Err(stops_palette_error()),
@@ -694,21 +705,21 @@ fn stops_palette_error() -> Diagnostic {
 }
 
 /// `resolve_palette_stops` over what `bake_scale_target_stops` leaves: a color list passes through, a shipped
-/// palette name resolves to its stops, and a Vega scheme name bakes none, which production's render raises on.
+/// palette name resolves to its stops, and a Vega scheme name bakes none, which the engine's render raises on.
 fn scale_stops(palette: &ScalePalette) -> Result<Vec<String>, Diagnostic> {
     match palette {
-        ScalePalette::Colors(colors) if colors.is_empty() => Err(Diagnostic::refused("table: scale palette must not be empty")),
+        ScalePalette::Colors(colors) if colors.is_empty() => Err(diag::err_scale_palette_unresolved("is empty")),
         ScalePalette::Colors(colors) => Ok(colors.iter().map(|color| color.as_str().to_string()).collect()),
         ScalePalette::Stops(_) => Err(stops_palette_error()),
-        ScalePalette::Name(name) if d3rs::vega_schemes::scheme(name.as_str()).is_some() => Err(Diagnostic::refused("table: scale palette without resolved stops not supported")),
+        ScalePalette::Name(name) if d3rs::vega_schemes::scheme(name.as_str()).is_some() => Err(diag::err_scale_palette_unresolved(format!("names the Vega scheme {name:?}, which resolves to no stops", name = name.as_str()))),
         ScalePalette::Name(name) => board_model::palette::palette_stops(name.as_str()).map_err(|raised| diag::err_internal(raised.to_string())),
     }
 }
 
 /// The chart's own background color, else the card fill `charts.background`; either counts only when it
 /// differs from the board's, since the board's own is already painted behind the card.
-/// A color is sanitized as production does: hex stands, a CSS name is its hex, `transparent` and `none` are
-/// `transparent`, and any other is production's invalid-color error.
+/// A color is sanitized: hex stands, a CSS name is its hex, `transparent` and `none` are
+/// `transparent`, and any other is the engine's invalid-color error.
 fn card_fill(kpi: &KpiChartStyle, board: &Style) -> Result<Option<String>, Diagnostic> {
     let color = match &kpi.background {
         Some(KpiBackground::Color(color)) => color.as_str(),
@@ -749,7 +760,7 @@ fn headline(cell: &Value, declared: &ColumnType, tag: Option<&CellTag>) -> Resul
         }
         (Value::Null, ColumnType::String | ColumnType::Integer | ColumnType::Float | ColumnType::Decimal | ColumnType::Boolean | ColumnType::Date | ColumnType::Datetime | ColumnType::DatetimeTz) => Ok(Headline::Text(String::new())),
         (Value::String(text), ColumnType::String) => {
-            // A string shaped like a date is a moment, which production formats as one.
+            // A string shaped like a date is a moment, which the engine formats as one.
             if !matches!(crate::table_dates::parse_temporal(text.trim(), declared), Ok(None)) {
                 return Ok(Headline::Moment(text.clone()));
             }
@@ -764,7 +775,7 @@ fn headline(cell: &Value, declared: &ColumnType, tag: Option<&CellTag>) -> Resul
 
 /// A date painted through the time format its tiers name, `date_short` by default
 /// (`resolve_support_row`, `kpi_value_text`). A number format over a date, an invalid spec or a directive the painter does not
-/// reach is not modeled. A number format over a date is production's `ERR-KPI-FORMAT-KIND-MISMATCH` on the support
+/// reach is not modeled. A number format over a date is the engine's `ERR-KPI-FORMAT-KIND-MISMATCH` on the support
 /// value; on the headline, whose format may be a board-wide default shared by every KPI, it falls back to `date_short`.
 fn paint_date(id: &ChartId, parsed: Result<Option<table_dates::Moment>, table_dates::TemporalError>, text: &str, tiers: Tiers, formats: Formats<'_>, headline: bool) -> Result<String, Diagnostic> {
     let mut dated = column_format(Kind::Time, tiers, formats, None, None, &[])?;

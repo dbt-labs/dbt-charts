@@ -53,7 +53,7 @@ pub enum Kind {
 /// variables above its layout with the gap that separates them from it, measured
 /// at the board's content width (the root's band counts like any board's);
 /// `min_height`, which its layout is never shorter than (the page frame's at the
-/// root, 0 nested); `chrome_top`, the part of `chrome_height` above the content, production's
+/// root, 0 nested); `chrome_top`, the part of `chrome_height` above the content, that is
 /// `margin.top + effective_padding.top`;
 /// `title`, what the board contributes to the title band of the `cols` row it
 /// stands in; `fill_height`, whether its layout takes all the height its
@@ -74,6 +74,8 @@ pub struct Node {
     pub min_height: f64,
     pub fill_height: bool,
     pub details: Option<Details>,
+    /// `style.layout.align_plots`: whether the plots of its `rows` or `cols` share edges.
+    pub align_plots: bool,
 }
 
 /// What a board contributes to a `cols` row's title band.
@@ -107,7 +109,7 @@ pub struct Details {
 
 /// Where a grid item asks to sit: its row and column, if written, and how many
 /// of each it spans. Heights place it at both when both are written and flow it
-/// otherwise; widths read its column alone (production's two readings). An item
+/// otherwise; widths read its column alone. An item
 /// with no place is flowed and spans one track.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
@@ -160,25 +162,25 @@ pub struct Chart {
     pub intrinsic: IntrinsicWidth,
     pub without_data: IntrinsicWidth,
     pub content_sized: bool,
-    /// Whether it is a KPI, which a `cols` row of KPIs alone leaves at its own height (`_align_cols_heights`).
+    /// Whether it is a KPI, which a `cols` row of KPIs alone leaves at its own height.
     pub kpi: bool,
     pub table: bool,
-    /// Whether production draws the card its row's title shift taller: a table or a spark_bar.
+    /// Whether its row's title shift draws the card taller: a table or a spark_bar.
     pub grows: bool,
     pub spare: Spare,
     pub floor: Option<CategoryFloor>,
-    /// Whether the layout that holds it is `cols`, which aligns it to its row (`_align_cols_heights`). The board tree
+    /// Whether the layout that holds it is `cols`, which aligns it to its row. The board tree
     /// sets it from the layout the placement sits in; facts state `false`.
     pub in_cols: bool,
     /// Whether a `grid` layout holds it, which sizes a KPI cell by the board's default KPI height alone. The board tree sets it; facts state `false`.
     pub in_grid: bool,
     /// The family's static slot height at the board's style, which sizing's box keeps for a KPI beside an authored height; `None` for a chart whose slot is not asked.
     pub estimate: Option<f64>,
-    /// Whether a plot takes its `cols` row's title shift inside its own height (production's plot draws its title lower and its
+    /// Whether a plot takes its `cols` row's title shift inside its own height (the plot's title is drawn lower and its
     /// body shorter in the same cell), where every other family's cell grows by it.
     pub absorbs: bool,
-    /// Whether a plot of facet panels holds its `cols` row's title shift inside the cell's own height: production solves its panels'
-    /// height to the cell, so the shift shrinks the panels and costs the cell nothing.
+    /// Whether a plot of facet panels holds its `cols` row's title shift inside the cell's own height:
+    /// the panels' height is solved to the cell, so the shift shrinks the panels and costs the cell nothing.
     pub pinned: bool,
     /// Whether a tab pane holds it ([`board_model::board::layout::Placement::pane`]). The board tree sets it; facts
     /// state `false`.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -47,10 +46,8 @@ def _rows(ends: list[int]) -> list[dict[str, object]]:
 
 
 def _codes(ends: list[int]) -> set[str]:
-    result = compile(_YAML)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(_rows(ends))))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(_YAML, env=scripted_env(ScriptedBackend(_rows(ends))))
+    rendered = render(run.ctx, run.ledger, format="svg")
     return {w.code for w in rendered.warnings}
 
 

@@ -31,18 +31,7 @@ _CACHE_NAME_RE = re.compile(r"^_.*(cache|registry|sources|context).*", re.IGNORE
 # interpreted FR-003 narrowly (project-state-keyed only) and the dependency
 # chain targets reflect that. Re-opening the broader scope is a separate
 # initiative-level decision.
-_ALLOW_MODULE_GLOBALS: set[tuple[str, str]] = {
-    ("compile/config.py", "_compiled_theme_cache"),  # keyed by theme name
-    (
-        "compile/models/factories.py",
-        "_PATCH_REGISTRY",
-    ),  # import-time class registry; load-bearing
-    (
-        "compile/resolve/style/board.py",
-        "_RESOLVED_STYLE_CACHE",
-    ),  # keyed by Style content hash
-    ("compile/resolve/style/palette.py", "_spine_cache"),  # keyed by palette name
-}
+_ALLOW_MODULE_GLOBALS: set[tuple[str, str]] = set()
 
 
 class _Violation(NamedTuple):

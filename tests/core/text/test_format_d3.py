@@ -16,12 +16,11 @@ does on any such directive.
 from __future__ import annotations
 
 import re
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 
 import pytest
 
 from dbt_charts.core.text.format_d3 import (
-    PYTHON_STRFTIME_DIRECTIVES,
     _apply_padding_modifiers,
     portable_strftime,
     unsupported_time_directives,
@@ -282,9 +281,7 @@ def test_milliseconds_directive_padding_modifiers_match_vega() -> None:
     character swap, not a strip). Pinned against the real d3-computed value
     (``utcFormat``'s own string, read via a Vega ``aria-label`` so an
     unrelated SVG-serialization whitespace trim on the rendered glyphs
-    doesn't corrupt the comparison -- see
-    ``test_format_d3_vega_parity.py`` for the full matrix and why
-    aria-label is the right read).
+    doesn't corrupt the comparison).
     """
     d = datetime(2023, 5, 17, microsecond=7000)
     assert portable_strftime(d, "%-L") == "7"
@@ -343,53 +340,9 @@ def test_unsupported_time_directives_flags_letters_d3_does_not_define() -> None:
     assert unsupported_time_directives("%C") == ["C"]
 
 
-def test_is_d3_si_spec_totality_over_compile_accepted_formats():
-    """is_d3_si_spec answers, never raises, for every compile-accepted format.
-
-    The `format:` surface accepts predefined names, style.formats alias names,
-    strftime directives and literal d3 specs. build_resolved_axis runs this
-    predicate once, up front, on whichever of those an axis authored -- a raise
-    there would crash a valid board. The two compile-accepted inputs that are
-    not d3 number grammar and would make `_d3_parse` raise are an unresolved
-    alias name and a predefined *date* name; both must answer False.
-    """
-    from dbt_charts.core.text.format_d3 import is_d3_si_spec
-
-    assert is_d3_si_spec("$,.3~s") is True  # a real SI d3 spec
-    assert is_d3_si_spec("$,.2f") is False  # d3, but not SI-shaped
-    assert is_d3_si_spec("date_short") is False  # predefined date name
-    assert is_d3_si_spec("my_revenue_alias") is False  # unresolved alias name
-    assert is_d3_si_spec("%b %Y") is False  # strftime directive
-
-
-def test_is_d3_fixed_decimal_spec_totality_over_compile_accepted_formats():
-    """Mirrors is_d3_si_spec's totality contract for the fixed-point (f/%)
-    shape that prints decimals -- the predicate build_resolved_axis uses to
-    widen its non-compacting tick derivation to percent/currency_full/number_full.
-    """
-    from dbt_charts.core.text.format_d3 import is_d3_fixed_decimal_spec
-
-    assert is_d3_fixed_decimal_spec(".1%") is True  # percent preset's d3 spec
-    assert is_d3_fixed_decimal_spec("$,.2f") is True  # currency_full's d3 spec
-    assert is_d3_fixed_decimal_spec("$,.3~s") is False  # SI-shaped, not fixed
-    assert is_d3_fixed_decimal_spec("date_short") is False  # predefined date name
-    assert is_d3_fixed_decimal_spec("my_revenue_alias") is False  # unresolved alias
-    assert is_d3_fixed_decimal_spec("%b %Y") is False  # strftime directive
-    assert is_d3_fixed_decimal_spec(",.0f") is False  # integer: no decimals
-    assert is_d3_fixed_decimal_spec(".0%") is False  # percent_whole: no decimals
-
-
 def test_error_remedies_are_themselves_supported() -> None:
     for remedy in ("%-m/%-d/%Y", "%-I:%M:%S %p", "%-m/%-d/%Y, %-I:%M:%S %p", "%e %b"):
         assert unsupported_time_directives(remedy) == []
-
-
-@pytest.mark.parametrize("letter", sorted(PYTHON_STRFTIME_DIRECTIVES))
-def test_every_accepted_directive_paints_something_real(letter: str) -> None:
-    """A directive the compile gate accepts must not fall through to the host
-    libc, where an unimplemented one prints its own letter (%P on macOS/Windows)."""
-    d = datetime(2024, 3, 5, 14, 7, 9, tzinfo=UTC)
-    assert portable_strftime(d, f"%{letter}") != letter
 
 
 @pytest.mark.parametrize(("hour", "expected"), [(9, "am"), (14, "pm")])

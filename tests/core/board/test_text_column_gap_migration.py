@@ -1,0 +1,68 @@
+"""Migration coverage for the retired ``style.text.column.gap``.
+
+Prose columns sit on the board's card grid, so the gutter between two columns is
+``cols.gap + 2 * card_padding`` and is no longer authored on the text. The
+declaration is a ``Deletion`` in ``core/migrations/versions/v0_9_0.py``; an
+authored value is dropped with a warning when a board loads, and `dct migrate`
+deletes it on disk.
+"""
+
+from __future__ import annotations
+
+import warnings
+
+import pytest
+
+from dbt_charts.core.migrations import (
+    SchemaMigrationWarning,
+    migrate_yaml_text,
+)
+from dbt_charts.core.schema_catalog import (
+    load_yaml_schema_catalog,
+)
+
+from ._engine_migrations import migrate_mapping
+
+BOARD = """title: T
+text: Some prose.
+style:
+  text:
+    column:
+      max_number: 2
+      gap: 24
+      divider:
+        visible: true
+        width: 1
+        color: "#ccc"
+rows:
+  - text: A nested block.
+    style:
+      text:
+        column:
+          gap: 40
+"""
+
+
+def test_the_mapping_loses_the_gap_and_keeps_its_siblings() -> None:
+    import yaml
+
+    load_yaml_schema_catalog()
+
+    with pytest.warns(SchemaMigrationWarning):
+        result = migrate_mapping(yaml.safe_load(BOARD))
+
+    column = result["style"]["text"]["column"]
+    assert column["max_number"] == 2
+    assert "gap" not in str(result)
+
+
+def test_the_text_rewrite_replay_drops_the_gap_and_keeps_its_siblings() -> None:
+    load_yaml_schema_catalog()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SchemaMigrationWarning)
+        result = migrate_yaml_text(BOARD)
+
+    assert "gap:" not in result
+    assert "max_number: 2" in result
+    assert "divider:" in result

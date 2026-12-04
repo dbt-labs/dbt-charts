@@ -487,24 +487,6 @@ class TestEmissionScan:
             f"(wide scan would flag them dead): {missing}"
         )
 
-    def test_sub_assertion_compile_codes_found_in_compile(self) -> None:
-        """Narrowing to core/compile/ must still find the codes the Python compile emits."""
-        compile_root = [DBT_CHARTS_DIR / "src" / "dbt_charts" / "core" / "compile"]
-        compile_emitted = _find_emitted_codes(compile_root)
-        compile_warn_codes = {
-            "WARN-UNREFERENCED-CHART",
-            "WARN-RESTATED-STYLE",
-            "WARN-RESTATED-INFERRED",
-            "WARN-RESTATED-FORMAT",
-            "WARN-DOUBLE-HEADER",
-            "WARN-SINGLE-CHART-REDUNDANT-TITLE",
-        }
-        missing = compile_warn_codes - compile_emitted
-        assert missing == set(), (
-            f"Compile warning codes not found in core/compile/ "
-            f"(wide scan would flag them dead): {missing}"
-        )
-
 
 def test_warning_code_redundant_flag_exists() -> None:
     """WarningCode.redundant defaults to False and is true for the seven redundancy codes."""

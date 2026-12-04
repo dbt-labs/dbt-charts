@@ -1,6 +1,6 @@
 //! The vendored families that guarantee tabular digits.
 
-/// `core/fonts.py::font_is_tabular`'s families with `tabular=True` -- a small, finite,
+/// `font_is_tabular`'s families with `tabular=True` -- a small, finite,
 /// engine-owned set (`FONT_REGISTRY`'s vendored font faces).
 const TABULAR_FAMILIES: &[&str] = &[
     "dbt Sans Tabular",
@@ -10,7 +10,7 @@ const TABULAR_FAMILIES: &[&str] = &[
     "dbt Serif Oldstyle Tabular",
 ];
 
-/// `core/fonts.py::font_is_tabular`: the PRIMARY (first-listed) family in a CSS font stack,
+/// `font_is_tabular`: the PRIMARY (first-listed) family in a CSS font stack,
 /// quote/whitespace-stripped, checked against the tabular registry -- correct regardless of what
 /// a later stack entry (an emoji fallback) happens to be.
 pub fn family_is_tabular(family_stack: &str) -> bool {

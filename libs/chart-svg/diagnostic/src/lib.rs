@@ -275,6 +275,12 @@ impl Diagnostic {
         self
     }
 
+    /// This error without the hint it was given.
+    pub fn without_hint(mut self) -> Self {
+        self.rider_mut().hint = None;
+        self
+    }
+
     /// A fix a producer words from the occurrence's data; it replaces the code's generic one.
     pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
         self.rider_mut().fix = Some(fix.into());
@@ -284,6 +290,16 @@ impl Diagnostic {
     /// The occurrence's own fix, if its producer set one.
     pub fn fix(&self) -> Option<&str> {
         self.rider.as_deref().and_then(|rider| rider.fix.as_deref())
+    }
+
+    /// The fix a warning tells its author: the occurrence's own, else the code's template filled from its params; `None` for a code
+    /// that has none.
+    pub fn fix_text(&self) -> Result<Option<String>, MessageError> {
+        if let Some(fix) = self.fix() {
+            return Ok(Some(fix.to_string()));
+        }
+        let code = self.registered().ok_or(MessageError::UnknownCode(self.code))?;
+        code.fix.map(|template| message::render(code.level, template, &self.params)).transpose()
     }
 
     /// The hint, if there is one.
@@ -413,7 +429,7 @@ impl Diagnostic {
         )
     }
 
-    /// The engine's copy of an exception production's resolve raises for one chart (a bare `ValueError`, which the render
+    /// The exception a chart's resolve raises (a bare `ValueError`, which the render
     /// turns into that chart's `ERR-INTERNAL` card): `message` is the card's text, exception name included. The flag is what
     /// tells it from an engine bug, which is an `ERR-INTERNAL` without it.
     pub fn raised_by_resolve(message: impl Into<String>) -> Self {
@@ -431,7 +447,8 @@ impl Diagnostic {
     }
 }
 
-/// The param that marks an `ERR-INTERNAL` as production's own resolve error (`Diagnostic::raised_by_resolve`).
+/// The param that marks an `ERR-INTERNAL` as a chart's own resolve error
+/// (`Diagnostic::raised_by_resolve`).
 pub const RAISED_BY_RESOLVE: &str = "raised_by_resolve";
 
 /// Declines a shape the renderer does not draw. The text names the shape and ends "... is not supported".

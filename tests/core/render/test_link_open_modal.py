@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from dbt_charts._engine import CompileError
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -18,14 +18,13 @@ from ..._run import Run
 _ANCHOR_RE = re.compile(r"<a\b[^>]*>")
 
 
+def _run(board_yaml: str) -> Run:
+    return Run(board_yaml, env=build_exec_env(FilesystemProject(Path.cwd())))
+
+
 def _render_svg(board_yaml: str) -> str:
-    result = compile_board(board_yaml)
-    assert result.success and result.board is not None, result.errors
-    executor = Run(
-        result.board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-    )
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    executor = _run(board_yaml)
+    rendered = render(executor.ctx, executor.ledger, format="svg")
     assert not rendered.chart_errors, rendered.chart_errors
     assert isinstance(rendered.output, str)
     return rendered.output
@@ -163,15 +162,13 @@ rows:
     ],
 )
 def test_invalid_link_object_is_a_compile_error(link: str, message: str) -> None:
-    result = compile_board(_BAR.replace("{link}", link))
-
-    assert not result.success
-    assert message in str(result.errors)
+    with pytest.raises(CompileError, match=message):
+        _run(_BAR.replace("{link}", link))
 
 
 def test_modal_column_link_templated_from_a_row_value_compiles() -> None:
     """A column link may be a bare row template; the object form keeps that."""
-    result = compile_board("""
+    _run("""
 title: Test
 queries:
   q:
@@ -191,8 +188,6 @@ charts:
 rows:
   - t
 """)
-
-    assert result.success, result.errors
 
 
 def test_new_tab_link_opens_without_a_script() -> None:

@@ -1,5 +1,5 @@
-//! An unstacked area whose series never trade places reads as a stacked one: production's
-//! `WARN-AREA-UNSTACKED-READS-AS-STACKED` detector (`render/warnings/area_unstacked_reads_as_stacked.py`).
+//! An unstacked area whose series never trade places reads as a stacked one: the engine's
+//! `WARN-AREA-UNSTACKED-READS-AS-STACKED` detector.
 //!
 //! Whether two bands trade the top position is a fact about their values at the x's they share, never about the
 //! order the chart paints them in, so no x is sorted or typed here. A pair CROSSES when the largest gap by which
@@ -14,11 +14,11 @@ use serde_json::{Map, Value};
 use crate::bound::{Ladder, Pin, ValueDomain, Zero};
 use crate::rows::coerce_numeric_cell;
 
-/// `_MIN_DISCERNIBLE_FRACTION`: a fraction of the y span rather than a pixel count, since area carries no
+/// A fraction of the y span rather than a pixel count, since area carries no
 /// baked plot height to convert against.
 const MIN_DISCERNIBLE_FRACTION: f64 = 0.03;
 
-/// `_COMPOSES_TOTAL_MIN_HIDDEN_FRACTION`: above it the series plausibly compose a total.
+/// Above it the series plausibly compose a total.
 const COMPOSES_TOTAL_MIN_HIDDEN_FRACTION: f64 = 0.4;
 
 /// What a judged chart says: the widest panel's judged band count and the share of the real total the outer
@@ -71,7 +71,7 @@ pub struct Fields<'a> {
     pub value: &'a str,
 }
 
-/// `_series_values`: a null x drops the row and a null measure skips that x alone; a null series key is a real
+/// A null x drops the row and a null measure skips that x alone; a null series key is a real
 /// painted band. The second is true when a (series, x) repeats, which makes the panel abstain.
 fn series_values<'a>(rows: &'a [Map<String, Value>], panel: &[usize], fields: &Fields<'_>) -> (SeriesValues<'a>, bool) {
     let mut grouped = SeriesValues::new();
@@ -88,7 +88,7 @@ fn series_values<'a>(rows: &'a [Map<String, Value>], panel: &[usize], fields: &F
     (grouped, duplicate)
 }
 
-/// `_series_value_span`: the panel's y span in data units, `0` where it is unusable. A log axis abstains, since no
+/// The panel's y span in data units, `0` where it is unusable. A log axis abstains, since no
 /// linear gap over the span is right at any magnitude. Otherwise `effective_measure_domain`: the authored domain,
 /// else the baked edges, each falling back to the zero anchor and then the panel's own extent.
 fn span(domain: &ValueDomain, values: &SeriesValues<'_>) -> f64 {
@@ -122,7 +122,7 @@ fn span(domain: &ValueDomain, values: &SeriesValues<'_>) -> f64 {
     top - bottom
 }
 
-/// `_pair_crossed`: `None` when the pair shares no coercible x, or when the compared values do not all sit on one
+/// `None` when the pair shares no coercible x, or when the compared values do not all sit on one
 /// side of zero, since neither is a real comparison. A pair crosses when both directional maxima of the shared
 /// diffs clear the threshold.
 fn pair_crossed(a: &BTreeMap<Key, &Value>, b: &BTreeMap<Key, &Value>, span: f64) -> Option<bool> {
@@ -143,7 +143,7 @@ fn pair_crossed(a: &BTreeMap<Key, &Value>, b: &BTreeMap<Key, &Value>, span: f64)
     Some(max_pos >= threshold && max_neg >= threshold)
 }
 
-/// `_any_pair_crossed`: `Some(true)` at the first crossing; `Some(false)` with the names that shared a real
+/// `Some(true)` at the first crossing; `Some(false)` with the names that shared a real
 /// comparison when at least one pair was compared and none crossed; `None` when no pair was.
 fn any_pair_crossed<'v>(values: &'v SeriesValues<'_>, span: f64) -> Option<(bool, Vec<&'v Key>)> {
     let names: Vec<&Key> = values.keys().collect();
@@ -160,7 +160,7 @@ fn any_pair_crossed<'v>(values: &'v SeriesValues<'_>, span: f64) -> Option<(bool
     (!judged.is_empty()).then(|| (false, judged.into_iter().collect()))
 }
 
-/// `_judged_band_count` and `_remedy`'s `_hidden_fraction`, over every panel at once: `None` when nothing is decided
+/// The judged band count and the hidden fraction, over every panel at once: `None` when nothing is decided
 /// anywhere or some panel crossed. The band count is the widest panel's judged names (a series with no same-side
 /// comparison paints in a region the reader never mistakes for part of this nesting); the hidden fraction is
 /// `1 - sum(max |v|) / sum(sum |v|)` per x over the judged series of every decided panel, magnitude rather than

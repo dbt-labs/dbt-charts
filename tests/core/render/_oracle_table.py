@@ -13,7 +13,6 @@ import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import TypedRows
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
 from dbt_charts.core.render import render
@@ -62,10 +61,8 @@ def _rendered(
             "width": width,
         }
     )
-    result = compile(yaml.safe_dump(board))
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    return render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(yaml.safe_dump(board), env=scripted_env(ScriptedBackend(rows)))
+    return render(run.ctx, run.ledger, format="svg")
 
 
 def _findings(
@@ -94,8 +91,6 @@ def _found_run(spec: dict[str, Any], rows: Rows, code: str) -> list[dict[str, An
     if spec.get("ceiling"):
         os.environ["DCT_MAX_ROWS_CEILING"] = str(spec["ceiling"])
     try:
-        result = compile(spec["yaml"])
-        assert result.success and result.board is not None, result.errors
         with tempfile.TemporaryDirectory() as tmp:
             cache = None
             if spec.get("duckdb"):
@@ -122,8 +117,8 @@ def _found_run(spec: dict[str, Any], rows: Rows, code: str) -> list[dict[str, An
                 env = scripted_env(ScriptedBackend(rows))
             try:
                 for _ in range(2 if spec.get("twice") else 1):
-                    run = Run(result.board, env=env, result_cache=cache)
-                    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+                    run = Run(spec["yaml"], env=env, result_cache=cache)
+                    rendered = render(run.ctx, run.ledger, format="svg")
             finally:
                 if cache is not None:
                     cache.close()

@@ -1,11 +1,11 @@
-//! A line chart's rules, bands, notes and trends baked into [`bound::Annotation`]: production's
-//! `resolve/chart/_annotations.py` (`resolve_annotations`) for the two annotation types and the
+//! A line chart's rules, bands, notes and trends baked into [`bound::Annotation`]: the engine's
+//! `resolve_annotations` for the two annotation types and the
 //! one chart shape the engine binds so far, a series on its base y scale, with or without `color:` or `layers:` (a layer's
 //! column or axis is refused by the line family), and no `multiples:`. The values a drawn annotation needs are data-derived and fixed here
 //! (anchors, aggregates over the plotted rows, the cascaded style, the ink ladder of an `auto`
 //! rule); the pixels are layout's.
 //!
-//! Production's reasons are `ERR-ANNOTATION-INVALID`'s, word for word.
+//! The engine's reasons are `ERR-ANNOTATION-INVALID`'s, word for word.
 
 use board_model::chart::annotation::{
     Anchor, AnchorScalar, AggregateFn, Annotation, AnnotationBase, ClockAnchorAuthored, ClockFn, ClockUnit, AnnotationPlane as AuthoredPlane, NoteAnchor, NoteConnector, NoteEnclose, SeriesSelection, TrendAnnotation,
@@ -33,7 +33,7 @@ use crate::derived::{secondary_ink, Placed};
 use crate::families::cartesian::ColorSeries;
 use crate::formats::{Formats, ResolvedFormat};
 use column_types::Dataset;
-use crate::bound::{Key, 
+use crate::bound::{Key,
     self, AnnotationAnchor, AnnotationBox, AnnotationBoxStroke, AnnotationFont, AnnotationKind, AnnotationPosition,
     AnnotationRect, AnnotationRule, AnnotationScalar, AnnotationSize, AnnotationStroke, AnnotationStyle, AnnotationText, AnnotationCircle, AnnotationLine, AnnotationArea,
     AnnotationTrend,
@@ -47,7 +47,7 @@ const RULE_GRAY_STEPS: std::ops::RangeInclusive<u8> = 3..=10;
 
 /// `core/constants/marks.py`'s `TREND_SAMPLES`: the points a trend over a span, or over many rows, is sampled at.
 const TREND_SAMPLES: usize = 64;
-/// `_annotations.py`'s `_AUTO_HALO`: an `auto` halo's width, px.
+/// An `auto` halo's width, px.
 const AUTO_HALO: f64 = 3.0;
 /// One plotted row of the chart: its x as the time axis reads it and its finite y.
 #[derive(Clone)]
@@ -55,7 +55,7 @@ pub struct Point {
     /// The row's x as the axis orders it: days on a time x, the number on a number x, the slot on a category x (which
     /// no anchor computes over).
     pub x: f64,
-    /// The row's own x cell as ISO text (`_iso_value`), which a note derived from this row anchors at and prints.
+    /// The row's own x cell as ISO text, which a note derived from this row anchors at and prints.
     pub cell: String,
     pub y: f64,
 }
@@ -70,7 +70,7 @@ pub fn time_cell(key: &Key, instant: &crate::time_axis::Instant) -> Result<Strin
     }
 }
 
-/// `_iso_value` over a temporal x cell's text.
+/// The ISO text of a temporal x cell.
 pub fn cell_iso(text: &str) -> Result<String, Diagnostic> {
     match literal_value(Axis::X, &AnchorScalar::Text(text.to_string()), XKind::Time) {
         Ok(AnnotationScalar::Date(iso)) => Ok(iso),
@@ -101,7 +101,7 @@ impl Axis {
     }
 }
 
-/// `_plotted_columns`' chart columns: each y column the chart plots (a list `y:` plots one per measure); a layer's is a [`LayerColumn`].
+/// The chart's columns: each y column the chart plots (a list `y:` plots one per measure); a layer's is a [`LayerColumn`].
 pub fn plotted_columns<'a>(y: Option<&'a board_model::chart::Columns>, y_field: &'a str, area: bool) -> Vec<PlottedColumn<'a>> {
     let measures: Vec<&str> = match y {
         Some(board_model::chart::Columns::Many(measures)) => measures.iter().map(|measure| measure.as_str()).collect(),
@@ -113,7 +113,7 @@ pub fn plotted_columns<'a>(y: Option<&'a board_model::chart::Columns>, y_field: 
 /// The series a chart with `color:` splits its rows into, as an annotation's scope sees one.
 pub struct SeriesPoints<'a> {
     pub name: &'a str,
-    /// The ink `theme.series` stands for in the scope of this series (`_series_ink`: the series' color).
+    /// The ink `theme.series` stands for in the scope of this series (the series' color).
     pub ink: &'a str,
     /// The series' plotted points.
     pub points: Vec<Point>,
@@ -142,8 +142,8 @@ pub struct Split<'a> {
 }
 
 impl<'a> SeriesInk<'a> {
-    /// `_series_domain` (the palette over the field's sorted values, whatever order a family paints its series in) and
-    /// `_series_ink` (`secondary_ink` for several at once) of `_annotations.py`; a chart with no `coloring` is its one ink.
+    /// The series domain (the palette over the field's sorted values, whatever order a family paints its series in) and
+    /// the series ink (`secondary_ink` for several at once); a chart with no `coloring` is its one ink.
     pub fn of(placed: &Placed, coloring: Option<Coloring<'a>>) -> Result<Self, Diagnostic> {
         let Some(Coloring { rows, field, palette, scales }) = coloring else { return Ok(Self::One(placed.single_series_ink()?)) };
         let sorted = series_domain(&rows.rows, field);
@@ -195,7 +195,7 @@ pub fn wide_columns<'a>(mut columns: Vec<PlottedColumn<'a>>, measure_points: &'a
     columns
 }
 
-/// `_series_domain`: the sorted `str()` of the field's non-null values.
+/// The sorted `str()` of the field's non-null values.
 pub(crate) fn series_domain(rows: &[serde_json::Map<String, Value>], field: &str) -> Vec<String> {
     let names: std::collections::BTreeSet<String> = rows
         .iter()
@@ -205,7 +205,7 @@ pub(crate) fn series_domain(rows: &[serde_json::Map<String, Value>], field: &str
     names.into_iter().collect()
 }
 
-/// The series a row belongs to by its `color:` cell (`_in_series`: `str(row[field])`).
+/// The series a row belongs to by its `color:` cell (`str(row[field])`).
 pub fn row_name(row: &serde_json::Map<String, Value>, field: &str) -> String {
     py_str(row.get(field).unwrap_or(&Value::Null))
 }
@@ -219,14 +219,14 @@ pub fn seat(colors: &ColorSeries, name: &str) -> Result<usize, Diagnostic> {
 pub enum Series<'a> {
     /// The chart's own color as authored (`series_fill`).
     One(&'a str),
-    /// A `color:` chart's series in the order of the field's sorted values (`_series_domain`); `shared` is the ink of
+    /// A `color:` chart's series in the order of the field's sorted values; `shared` is the ink of
     /// several of them at once (`secondary_ink`), which a literal anchor and a `series: total` scope wear.
     /// `stacked_total` is set when the chart stacks: its `series: total` computes over the per-x sums and no other series
-    /// is named (`_check_series`).
+    /// is named.
     Colored { by: &'a str, shared: &'a str, series: Vec<SeriesPoints<'a>>, stacked_total: Option<Vec<Point>> },
 }
 
-/// `_annotations.py::_points` over a stacked chart: the sum of the series' y at each x, in the order the x first appears.
+/// `_points` over a stacked chart: the sum of the series' y at each x, in the order the x first appears.
 pub fn stacked_total(points: &[Point]) -> Vec<Point> {
     let mut totals: IndexMap<u64, Point> = IndexMap::new();
     for point in points {
@@ -238,11 +238,11 @@ pub fn stacked_total(points: &[Point]) -> Vec<Point> {
 /// What the bake reads of the chart.
 pub struct Plotted<'a> {
     pub chart_id: &'a str,
-    /// Every y column the chart plots, base first (`_plotted_columns`): the law `y_column:` resolves against.
+    /// Every y column the chart plots, base first: the law `y_column:` resolves against.
     pub columns: &'a [PlottedColumn<'a>],
     /// The x of rows a layer on its own query plots: an x aggregate spans them with the chart's points.
     pub x_more: &'a [f64],
-    /// The canonical key of the facet panel these points are (`_panel_key`), which names it in a gap; `None` for a chart with no `multiples:`.
+    /// The canonical key of the facet panel these points are, which names it in a gap; `None` for a chart with no `multiples:`.
     pub panel: Option<&'a str>,
     /// The bars run sideways: x runs down the screen, y across it, which moves a band's and a note's `auto` edge.
     pub horizontal: bool,
@@ -294,7 +294,7 @@ pub fn names_a_column(annotations: &[Annotation], layers: &[&str]) -> bool {
     })
 }
 
-/// A layer's y column as an annotation naming it reads it (`_annotations.py::_target`): the layer's own rows that place on the x, each
+/// A layer's y column as an annotation naming it reads it (`_target`): the layer's own rows that place on the x, each
 /// with its facet panel, and the ink its `theme.series` stands for (`LayerY.ink`).
 pub struct LayerColumn<'a> {
     name: &'a str,
@@ -350,7 +350,7 @@ pub struct ColumnReads<'a> {
     pub series: Series<'a>,
 }
 
-/// `_annotations.py::resolve_annotations` for a line's rules, bands and notes, in authored order, over each facet panel's
+/// `resolve_annotations` for a line's rules, bands and notes, in authored order, over each facet panel's
 /// points (`panels` is one entry for a chart with no `multiples:`): the annotations each panel draws, in order. A computed
 /// anchor resolves once per panel (`_scopes`); a literal one resolves once and every panel draws it. `panels` is never empty.
 pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<Vec<bound::Annotation>>, Vec<Diagnostic>), Diagnostic> {
@@ -369,8 +369,8 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
             Annotation::Trend(trend) => Some(trend),
             _ => None,
         };
-        let production = |reason| match reason {
-            Reason::Production(reason) => diag::err_annotation_invalid(first.chart_id, index, reason),
+        let invalid = |reason| match reason {
+            Reason::Invalid(reason) => diag::err_annotation_invalid(first.chart_id, index, reason),
             Reason::Internal(error) => error,
             // `_NoFit` is an `_Invalid`: outside a scope's gap it is the annotation's error.
             Reason::NoFit(reason) => diag::err_annotation_invalid(first.chart_id, index, reason),
@@ -379,12 +379,12 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
         let mut empty = Vec::new();
         for (panel, plotted) in panels.iter().enumerate().take(if computed { panels.len() } else { 1 }) {
             let own = One { plotted, points: plotted.points, series: &plotted.series, computes_on_y: reads(annotation).computes_on_y, kind, base, x: x.as_ref(), y: y.as_ref(), trend };
-            let (points, series, area) = own.check_target().map_err(production)?;
+            let (points, series, area) = own.check_target().map_err(invalid)?;
             let whole = One { points, series, ..own };
             if kind == AnnotationKind::Trend && area {
-                return Err(production(Reason::from("a trend on an area mark; draw that column as a line or scatter to fit a trend".to_string())));
+                return Err(invalid(Reason::from("a trend on an area mark; draw that column as a line or scatter to fit a trend".to_string())));
             }
-            let (scopes, scoped_empty) = whole.scopes().map_err(production)?;
+            let (scopes, scoped_empty) = whole.scopes().map_err(invalid)?;
             empty.extend(scoped_empty);
             for scope in scopes {
                 if computed && scope.points.is_empty() {
@@ -398,7 +398,7 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
                         empty.push(format!("{why} in {}", describe(scope.name, plotted.panel)));
                         continue;
                     }
-                    placements => placements.map_err(production)?,
+                    placements => placements.map_err(invalid)?,
                 };
                 for placement in placements {
                     let anchors = (placement.x, placement.y);
@@ -468,7 +468,7 @@ fn describe(series: Option<&str>, panel: Option<&str>) -> String {
 }
 
 /// The texts of `annotations` printed again through `y_format`, the format the y axis' own ladder gives `{{ value | format }}`
-/// (`_annotations.py`: `render`, after the axes resolve). A value on x keeps its first-pass text, printed in the x axis' own format.
+/// (`render`, after the axes resolve). A value on x keeps its first-pass text, printed in the x axis' own format.
 pub fn retext(annotations: &mut [Vec<bound::Annotation>], chart_id: &str, y_format: &ResolvedFormat, formats: Formats<'_>) -> Result<(), Diagnostic> {
     for annotation in annotations.iter_mut().flatten() {
         let Some(source) = annotation.text_source.as_ref().filter(|source| source.on_y) else { continue };
@@ -492,7 +492,7 @@ pub fn one_panel(baked: Vec<bound::Annotation>) -> Vec<Vec<bound::Annotation>> {
     if baked.is_empty() { Vec::new() } else { vec![baked] }
 }
 
-/// `{{ value }}`: the one value a mark prints, y's else x's (`_single_value`).
+/// `{{ value }}`: the one value a mark prints, y's else x's.
 fn single_value(x: &Option<AnnotationAnchor>, y: &Option<AnnotationAnchor>) -> Option<AnnotationScalar> {
     fn single(anchor: &Option<AnnotationAnchor>) -> Option<AnnotationScalar> {
         match anchor {
@@ -510,19 +510,44 @@ fn text_of(plotted: &Plotted<'_>, text: &str, value: Option<&AnnotationScalar>, 
     annotation_text::render(text, value, series, &annotation_text::Reads { number_format, formats: plotted.formats, colored })
 }
 
-/// `_annotations.py::_y_values` over the baked annotations: every number a y anchor resolved to, which
-/// join the base y domain as data does (a trend's curve, which would add its own, is not baked here).
-pub fn y_values(annotations: &[bound::Annotation]) -> Vec<f64> {
-    let number = |scalar: &AnnotationScalar| match scalar {
+/// Where a range pins an axis whose data spans `data`: nowhere when it meets the data, else at its edge nearest
+/// the data. An annotation pins its axis at its own point, never to show its whole span: the axis reaches the band
+/// and clips the rest. An unset bound runs to the axis edge.
+pub fn range_pin(data: (f64, f64), from: Option<f64>, to: Option<f64>) -> Option<f64> {
+    let (lo, hi) = match (from, to) {
+        (Some(a), Some(b)) => (a.min(b), a.max(b)),
+        (from, to) => (from.unwrap_or(f64::NEG_INFINITY), to.unwrap_or(f64::INFINITY)),
+    };
+    if lo > data.1 {
+        Some(lo)
+    } else if hi < data.0 {
+        Some(hi)
+    } else {
+        None
+    }
+}
+
+/// The smallest and largest of `values`; `(inf, -inf)` for none.
+pub fn extent_of<'a>(values: impl IntoIterator<Item = &'a f64>) -> (f64, f64) {
+    values.into_iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)))
+}
+
+fn number(scalar: &AnnotationScalar) -> Option<f64> {
+    match scalar {
         AnnotationScalar::Number(n) => Some(*n),
         AnnotationScalar::Date(_) | AnnotationScalar::Text(_) => None,
-    };
+    }
+}
+
+/// The numbers the baked annotations pin the y domain at over data spanning `data`: a point, a range's
+/// [`range_pin`], and a trend's curve and interval, which join it as data does.
+pub fn y_values(annotations: &[bound::Annotation], data: (f64, f64)) -> Vec<f64> {
     annotations
         .iter()
         .flat_map(|annotation| {
             let anchored = annotation.y.iter().flat_map(|anchor| match anchor {
                 AnnotationAnchor::Value { value } => vec![number(value)],
-                AnnotationAnchor::Range { from, to } => vec![from.as_ref().and_then(number), to.as_ref().and_then(number)],
+                AnnotationAnchor::Range { from, to } => vec![range_pin(data, from.as_ref().and_then(number), to.as_ref().and_then(number))],
                 AnnotationAnchor::Category { .. } => Vec::new(),
             });
             let fitted = annotation.trend.iter().flat_map(|trend| {
@@ -535,35 +560,76 @@ pub fn y_values(annotations: &[bound::Annotation]) -> Vec<f64> {
         .collect()
 }
 
-/// The days of the dates the baked annotations place at a point on x, and a trend's samples: they join the time axis as
-/// data does. A range never does, so a band past the data is clipped at the plot edge.
-pub fn x_point_days(annotations: &[bound::Annotation]) -> Result<Vec<f64>, Diagnostic> {
-    annotations
-        .iter()
-        .flat_map(|annotation| {
-            let point = match &annotation.x {
-                Some(AnnotationAnchor::Value { value }) => Some(value),
-                _ => None,
-            };
-            point.into_iter().chain(annotation.trend.iter().flat_map(|trend| trend.line.iter().map(|(x, _)| x)))
-        })
-        .map(day)
-        .collect()
+/// The days the baked annotations pin a time axis at over data spanning `data` (days): a point, a trend's samples,
+/// and a range's [`range_pin`] over the days it covers (its `to` is exclusive).
+pub fn x_pin_days(annotations: &[bound::Annotation], data: (f64, f64)) -> Result<Vec<f64>, Diagnostic> {
+    let mut days = Vec::new();
+    for annotation in annotations {
+        match &annotation.x {
+            Some(AnnotationAnchor::Value { value }) => days.push(day(value)?),
+            Some(AnnotationAnchor::Range { from, to }) => {
+                let from = from.as_ref().map(day).transpose()?;
+                let to = to.as_ref().map(day).transpose()?.map(|to| to.ceil() - 1.0);
+                days.extend(range_pin(data, from, to));
+            }
+            Some(AnnotationAnchor::Category { .. }) | None => {}
+        }
+        for (x, _) in annotation.trend.iter().flat_map(|trend| &trend.line) {
+            days.push(day(x)?);
+        }
+    }
+    Ok(days)
 }
 
-/// The numbers the baked annotations place on a number x: a point, a range's bounds and a trend's samples
-/// (`Annotation::x_numbers`). They widen the x extent as data does.
-pub fn x_numbers(annotations: &[bound::Annotation]) -> Vec<f64> {
-    let number = |scalar: &AnnotationScalar| match scalar {
-        AnnotationScalar::Number(n) => Some(*n),
-        AnnotationScalar::Date(_) | AnnotationScalar::Text(_) => None,
+/// The days the authored annotations pin a dated band at over data spanning `data` (days), before they are baked: [`x_pin_days`]'s
+/// reading of a date or `now()` anchor, and of a range's dates and `current()` periods (its end exclusive). An anchor that reads as no
+/// date pins nothing here; the bake refuses it by name.
+pub fn authored_x_pin_days(annotations: &[Annotation], data: (f64, f64), rendered_at: jiff::Timestamp) -> Vec<f64> {
+    let day_of_text = |text: String| day(&AnnotationScalar::Date(text)).ok();
+    let day_of = |date: jiff::civil::Date| day_of_text(date_text(date));
+    let value = |scalar: &AnchorScalar| match scalar {
+        AnchorScalar::Date(text) => day_of_text(text.clone()),
+        AnchorScalar::Text(text) => iso_text(text).ok().and_then(day_of_text),
+        AnchorScalar::Clock(clock) if clock.r#fn == Some(ClockFn::Now) => day_of_text(datetime_text(rendered_at.to_zoned(jiff::tz::TimeZone::UTC).datetime())),
+        _ => None,
     };
+    let bound = |scalar: &AnchorScalar, end: End| match scalar {
+        AnchorScalar::Clock(clock) if clock.r#fn == Some(ClockFn::Current) => {
+            let (start, stop) = period(first_set([clock.unit.as_ref()]).copied()?, rendered_at).ok()?;
+            day_of(if end == End::From { start } else { stop })
+        }
+        other => value(other),
+    };
+    let mut days = Vec::new();
+    for annotation in annotations {
+        let x = match annotation {
+            Annotation::Rule(a) => a.x.clone(),
+            Annotation::Band(a) => a.x.clone(),
+            Annotation::Note(a) => a.x.as_ref().map(|anchor| Anchor::Scalar(anchor.0.clone())),
+            Annotation::Trend(_) => None,
+        };
+        match x {
+            Some(Anchor::Scalar(scalar)) => days.extend(value(&scalar)),
+            Some(Anchor::Range(range)) => {
+                let from = bound_of(&range.from).and_then(|from| bound(from, End::From));
+                let to = bound_of(&range.to).and_then(|to| bound(to, End::To)).map(|to| to.ceil() - 1.0);
+                days.extend(range_pin(data, from, to));
+            }
+            None => {}
+        }
+    }
+    days
+}
+
+/// The numbers the baked annotations pin a number x at over data spanning `data`: a point, a range's
+/// [`range_pin`] and a trend's samples.
+pub fn x_numbers(annotations: &[bound::Annotation], data: (f64, f64)) -> Vec<f64> {
     annotations
         .iter()
         .flat_map(|annotation| {
             let anchored = match &annotation.x {
                 Some(AnnotationAnchor::Value { value }) => vec![number(value)],
-                Some(AnnotationAnchor::Range { from, to }) => vec![from.as_ref().and_then(number), to.as_ref().and_then(number)],
+                Some(AnnotationAnchor::Range { from, to }) => vec![range_pin(data, from.as_ref().and_then(number), to.as_ref().and_then(number))],
                 Some(AnnotationAnchor::Category { .. }) | None => Vec::new(),
             };
             anchored.into_iter().chain(annotation.trend.iter().flat_map(|trend| trend.line.iter().map(|(x, _)| number(x))))
@@ -579,10 +645,10 @@ fn bound_of(bound: &Tri<AnchorScalar>) -> Option<&AnchorScalar> {
 
 #[derive(Clone, Copy)]
 /// What an annotation reads beyond the base's own rows, for a chart with `layers:`: its `y_column`, whether a computed
-/// anchor sits on y (`_computes_on_y`: a trend and a derived note, a note with one coordinate, count), and whether one sits on x.
+/// anchor sits on y (a trend and a derived note, a note with one coordinate, count), and whether one sits on x.
 pub(crate) struct Reads<'a> {
     pub y_column: Option<&'a str>,
-    /// `_reads_y`: a y anchor, a trend or a computed anchor; a `y_column` on one that reads none has no effect.
+    /// A y anchor, a trend or a computed anchor; a `y_column` on one that reads none has no effect.
     pub reads_y: bool,
     pub computes_on_y: bool,
 }
@@ -609,7 +675,7 @@ struct One<'a> {
     /// The plotted points of the scope the anchors resolve over.
     points: &'a [Point],
     series: &'a Series<'a>,
-    /// `_computes_on_y`: a trend, a derived note or a y aggregate reads a y column, which several plotted make ambiguous.
+    /// A trend, a derived note or a y aggregate reads a y column, which several plotted make ambiguous.
     computes_on_y: bool,
     kind: AnnotationKind,
     base: &'a AnnotationBase,
@@ -618,9 +684,9 @@ struct One<'a> {
     trend: Option<&'a TrendAnnotation>,
 }
 
-/// Why an anchor does not resolve: production's reason, or a bug of this bake.
+/// Why an anchor does not resolve: the engine's reason, or a bug of this bake.
 enum Reason {
-    Production(String),
+    Invalid(String),
     Internal(Diagnostic),
     /// The scope cannot carry the fit: it draws nothing there, which is a gap and not an error (`_NoFit`).
     NoFit(String),
@@ -628,7 +694,7 @@ enum Reason {
 
 impl From<String> for Reason {
     fn from(reason: String) -> Self {
-        Reason::Production(reason)
+        Reason::Invalid(reason)
     }
 }
 
@@ -661,7 +727,7 @@ fn is_aggregate(scalar: &AnchorScalar) -> bool {
 }
 
 impl<'a> One<'a> {
-    /// `_is_computed`: an aggregate anchor, alone or as a range bound.
+    /// An aggregate anchor, alone or as a range bound.
     fn computed(&self) -> bool {
         self.kind == AnnotationKind::Trend
             || [self.x, self.y].into_iter().flatten().any(|anchor| match anchor {
@@ -696,7 +762,7 @@ impl<'a> One<'a> {
         Ok(column.reads.as_ref().map_or((own.0, own.1, column.area), |reads| (&reads.points[..], &reads.series, column.area)))
     }
 
-    /// `_check_series` and `_scopes`: the points each scope computes over and the ink `theme.series` is in it. A literal anchor
+    /// The points each scope computes over and the ink `theme.series` is in it. A literal anchor
     /// has one scope, wearing the chart's own ink, or the shared one over several series; a computed anchor over a `color:`
     /// chart takes one scope per series it names (`each`: those with rows).
     fn scopes(&self) -> Result<(Vec<Scope<'a>>, Vec<String>), Reason> {
@@ -757,8 +823,8 @@ impl<'a> One<'a> {
         let kind = trend.fit.0.kind.ok_or_else(|| internal("the parser requires a fit's kind"))?;
         let stats = |error: StatsError| match error {
             StatsError::TooFewRows(why) => Reason::NoFit(why),
-            StatsError::Fit(why) => Reason::Production(why),
-            StatsError::Unreachable(why) => Reason::Production(format!("the {} fit cannot reach x {why}", kind.as_str())),
+            StatsError::Fit(why) => Reason::Invalid(why),
+            StatsError::Unreachable(why) => Reason::Invalid(format!("the {} fit cannot reach x {why}", kind.as_str())),
         };
         let curve = annotation_stats::fit(kind, first_set([trend.fit.0.order.as_ref()]).copied(), &xs, &ys).map_err(stats)?;
         let (from, to) = match span {
@@ -804,7 +870,7 @@ impl<'a> One<'a> {
             })
             .transpose()?;
         if predicted.iter().any(|y| !y.is_finite()) {
-            return Err(Reason::Production(format!("the {} fit overflows over this x range", kind.as_str())));
+            return Err(Reason::Invalid(format!("the {} fit overflows over this x range", kind.as_str())));
         }
         Ok(AnnotationTrend { line: at.into_iter().zip(predicted).collect(), interval })
     }
@@ -834,7 +900,7 @@ impl<'a> One<'a> {
     }
 
     /// `_placements`: each place the annotation draws in this scope. A note with `min()` or `max()` on one axis and
-    /// the other omitted sits at every row holding that extreme (`_extreme_rows`), `{{ value }}` the derived axis's.
+    /// the other omitted sits at every row holding that extreme, `{{ value }}` the derived axis's.
     fn placements(&self) -> Result<Vec<Placement>, Reason> {
         if let Some(trend) = self.trend {
             let span = trend.x.as_ref().map(|range| self.range(Axis::X, range.from.as_ref(), range.to.as_ref())).transpose()?;
@@ -875,7 +941,7 @@ impl<'a> One<'a> {
                 Some(categories) => AnnotationAnchor::Category { value: categories.slots[point.y as usize].clone() },
                 None => AnnotationAnchor::Value { value: y.clone() },
             };
-            // `_cell_anchor`: the row's own x, a category's slot, a date's ISO text or a number.
+            // The row's own x, a category's slot, a date's ISO text or a number.
             let x = match self.plotted.x {
                 XKind::Time => AnnotationAnchor::Value { value: AnnotationScalar::Date(point.cell.clone()) },
                 XKind::Number => AnnotationAnchor::Value { value: AnnotationScalar::Number(point.x) },
@@ -887,7 +953,7 @@ impl<'a> One<'a> {
         Ok(placements)
     }
 
-    /// `_is_category`: a text x or a text y.
+    /// A text x or a text y.
     fn category(&self, axis: Axis) -> bool {
         match axis {
             Axis::X => matches!(self.plotted.x, XKind::Category(_)),
@@ -928,7 +994,7 @@ impl<'a> One<'a> {
         })
     }
 
-    /// `_band_anchor`: a band takes a range on a continuous axis.
+    /// A band takes a range on a continuous axis.
     fn band_anchor(&self, axis: Axis, anchor: Option<&Anchor>) -> Result<Option<AnnotationAnchor>, Reason> {
         match anchor {
             None => Ok(None),
@@ -1026,7 +1092,7 @@ enum End {
     To,
 }
 
-/// `_clock_axis`: a clock reads the date x only. Its function and unit.
+/// A clock reads the date x only. Its function and unit.
 fn clock_axis(axis: Axis, x: XKind<'_>, clock: &ClockAnchorAuthored) -> Result<(ClockFn, Option<ClockUnit>), Reason> {
     let function = clock.r#fn.ok_or_else(|| internal("a clock anchor names its function"))?;
     if axis != Axis::X || !matches!(x, XKind::Time) {
@@ -1050,7 +1116,7 @@ fn period(unit: ClockUnit, at: jiff::Timestamp) -> Result<(jiff::civil::Date, ji
     Ok((start, stop))
 }
 
-/// A baked date anchor's day count, the one reader of anchor text (production's `annotation/model.rs`
+/// A baked date anchor's day count, the one reader of anchor text (the engine's `annotation/model.rs`
 /// `days`); a number on a time axis is the bake's bug.
 pub fn day(scalar: &AnnotationScalar) -> Result<f64, Diagnostic> {
     match scalar {
@@ -1059,7 +1125,7 @@ pub fn day(scalar: &AnnotationScalar) -> Result<f64, Diagnostic> {
     }
 }
 
-/// `_annotation_stats.py::aggregate`: `percentile` interpolates linearly between ranks.
+/// `aggregate`: `percentile` interpolates linearly between ranks.
 pub(crate) fn aggregate(function: AggregateFn, percent: Option<f64>, values: &[f64]) -> Result<f64, Diagnostic> {
     let mut ordered = values.to_vec();
     ordered.sort_by(f64::total_cmp);
@@ -1137,7 +1203,7 @@ fn datetime_text(at: jiff::civil::DateTime) -> String {
     format!("{}T{:02}:{:02}:{:02}", date_text(at.date()), at.hour(), at.minute(), at.second())
 }
 
-/// `_iso_days`: whole days are a date, anything else a timestamp to the second.
+/// Whole days are a date, anything else a timestamp to the second.
 fn iso_days(days: f64) -> Result<String, Reason> {
     let epoch = jiff::civil::date(1970, 1, 1);
     let whole = days.floor();
@@ -1149,7 +1215,7 @@ fn iso_days(days: f64) -> Result<String, Reason> {
     shifted.map_err(|e| internal(format!("the day {days} is outside the calendar: {e}")))
 }
 
-/// `_iso_value` and `_parse_date` over text: the ISO text the engine reads, a timestamp in UTC.
+/// Text as the ISO text the engine reads, a timestamp in UTC.
 fn iso_text(text: &str) -> Result<String, String> {
     if text.len() <= 10 {
         return text
@@ -1214,7 +1280,7 @@ fn style(plotted: &Plotted<'_>, annotation: &Annotation, anchors: &Anchors, seri
     let frame_note = matches!(annotation, Annotation::Note(note) if note.x.is_none() && note.y.is_none());
     match annotation {
         Annotation::Rule(rule) => {
-            // A rule scoped to a series wears its color on its line and text (`_with_series_color`).
+            // A rule scoped to a series wears its color on its line and text.
             if series.name.is_some() {
                 let marks = &mut upper.annotations.rule.marks;
                 marks.rule.stroke.color = Some(Engine::Value(series_color(series)?));
@@ -1225,7 +1291,7 @@ fn style(plotted: &Plotted<'_>, annotation: &Annotation, anchors: &Anchors, seri
             }
         }
         Annotation::Band(band) => {
-            // A band scoped to a series wears its color on its region and text (`_with_series_color`).
+            // A band scoped to a series wears its color on its region and text.
             if series.name.is_some() {
                 let marks = &mut upper.annotations.band.marks;
                 marks.rect.fill = Some(series_color(series)?);
@@ -1245,7 +1311,7 @@ fn style(plotted: &Plotted<'_>, annotation: &Annotation, anchors: &Anchors, seri
                 position.align = Some(Engine::Value(at.align));
                 position.overlay = Some(at.overlay);
             }
-            // A note scoped to a series wears its color on its connector, circle and text, but not its box (`_with_series_color`).
+            // A note scoped to a series wears its color on its connector, circle and text, but not its box.
             if series.name.is_some() {
                 let marks = &mut upper.annotations.note.note.marks;
                 marks.line.line.stroke.color = Some(series_color(series)?);
@@ -1336,7 +1402,7 @@ fn style(plotted: &Plotted<'_>, annotation: &Annotation, anchors: &Anchors, seri
             };
             let area = AnnotationArea { opacity: marks.area.opacity.get(), fill: ink(marks.area.fill.as_str(), series)? };
             let text = &marks.text.text;
-            // `_label_follows_line`: a trend's label wears its line's color unless the author set the label's.
+            // A trend's label wears its line's color unless the author set the label's.
             let font_color = match text.font.color.as_str() {
                 SERIES_COLOR_TOKEN => marks.line.stroke.color.as_str(),
                 set => set,
@@ -1365,7 +1431,7 @@ fn stroke_of(stroke: &AnnotationStrokeStyle, series: &str) -> Result<AnnotationS
     self::stroke(stroke.color.as_str(), stroke.width.get(), stroke.dasharray.as_ref(), series)
 }
 
-/// `_band_edge`: top on a stripe spanning the screen's x, else right; a band spanning both axes reads as an x band.
+/// Top on a stripe spanning the screen's x, else right; a band spanning both axes reads as an x band.
 /// A horizontal bar's y runs across the screen and its x down it.
 fn band_edge(horizontal: bool, (x, y): &Anchors) -> &'static str {
     let (across, down) = if horizontal { (y, x) } else { (x, y) };
@@ -1380,7 +1446,7 @@ fn named<T: Copy>(rule: &Engine<T, Auto>, name: impl Fn(T) -> &'static str) -> O
     }
 }
 
-/// `_auto_position` and `_position`: each `auto` key at its preferred side, remembered as free.
+/// Each `auto` key at its preferred side, remembered as free.
 fn place(edge: Option<&'static str>, align: Option<&'static str>, overlay: Option<bool>, preferred: (&'static str, &'static str)) -> AnnotationPosition {
     AnnotationPosition {
         edge: edge.unwrap_or(preferred.0),
@@ -1409,7 +1475,7 @@ fn stroke(color: &str, width: f64, dasharray: Option<&Dasharray>, series: &str) 
     Ok(AnnotationStroke { color: ink(color, series)?, width, dasharray })
 }
 
-/// `_resolved_rule`: an `auto` stroke carries the chrome ladder it picks from and the gridline
+/// An `auto` stroke carries the chrome ladder it picks from and the gridline
 /// colors it keeps clear of.
 fn rule_mark(marks: &RuleAnnotationMarksStyle, total: &Style, series: &str) -> Result<AnnotationRule, Diagnostic> {
     let line = &marks.rule.stroke;
@@ -1438,7 +1504,7 @@ fn rule_mark(marks: &RuleAnnotationMarksStyle, total: &Style, series: &str) -> R
     Ok(AnnotationRule { opacity: marks.rule.opacity.get(), stroke: stroke(color, width, dasharray, series)?, ladder, avoid })
 }
 
-/// `_resolved_text`'s font: the family list and the weight on the axis.
+/// The text's font: the family list and the weight on the axis.
 fn font(slot: &FontSlot, color: String) -> Result<AnnotationFont, Diagnostic> {
     let family = slot.family.as_str();
     let weight = match &slot.weight {
@@ -1462,7 +1528,7 @@ fn font(slot: &FontSlot, color: String) -> Result<AnnotationFont, Diagnostic> {
     })
 }
 
-/// `_resolved_text`: an `auto` halo is 3px, drawn only over marks.
+/// An `auto` halo is 3px, drawn only over marks.
 fn text_mark(look: &TextMarkLook, nudge: &TextMarkNudge, font: AnnotationFont, position: AnnotationPosition, wrap: Option<(AnnotationSize, Option<f64>)>, series: &str) -> Result<AnnotationText, Diagnostic> {
     let (halo, halo_over_marks) = match &look.halo {
         Engine::Value(width) => (width.get(), false),
@@ -1507,7 +1573,7 @@ mod tests {
         assert_eq!(names, ["True", "None", "2.5", "a"]);
     }
 
-    /// `_annotations.py` reads a year text with its trailing newline dropped (`re.fullmatch` on `\d{4}`
+    /// A year text is read with its trailing newline dropped (`re.fullmatch` on `\d{4}`
     /// lets `$` match before it) and builds the date from that year.
     #[test]
     fn a_year_text_with_a_trailing_newline_is_the_first_of_that_year() {

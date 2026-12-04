@@ -1,4 +1,4 @@
-//! `style/theme/point_map.py`: the point map chart family.
+//! The point map chart family.
 
 use crate::chart::conditional_formatting::Predicate;
 use crate::primitives::PatternStyle;

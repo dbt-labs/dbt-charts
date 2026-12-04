@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.env import make_exec_env
 from dbt_charts.core.project import Project, ProjectDirectory, ProjectPath
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 
 class _NoFilesystemProject(Project):

@@ -14,8 +14,10 @@ use crate::index::{BoardIndex, LayoutFacts};
 use crate::sql::QueryFacts;
 use board_model::chart::{ChartAuthored, ChartQuery};
 use board_model::ids::QueryId;
+use board_model::variable::{InputType, OptionsQuery, StaticOptions};
 use diagnostic::{diag, py_str_repr, Diagnostic};
-use model_core::{first_set, Tri};
+use model_core::{first_set, Engine, Tri};
+use template::IdentifierArg;
 use std::collections::{BTreeMap, BTreeSet};
 use template::Kind;
 
@@ -23,7 +25,7 @@ type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 
 const REFERENCE_URL: &str = "https://docs.dbtcharts.com/reference/yaml-reference/";
 
-/// The texts Python's `_chart_direct_deps` reads: `title` and `subtitle`, a KPI's `label`.
+/// The texts a chart reads directly: `title` and `subtitle`, a KPI's `label`.
 fn direct_texts(chart: &ChartAuthored) -> Vec<&str> {
     use board_model::facet::DisplayText;
     fn text(t: Tri<&DisplayText>) -> Option<&str> {
@@ -83,6 +85,86 @@ fn variable_slot(name: &str) -> Option<(bool, &str, &'static str)> {
     }
 }
 
+/// Why a variable cannot vouch for the names `identifier()` writes, `None` when it can: a select or
+/// radio over static text options, or over an `options.query` with no `data_type` (only that has
+/// a type probe to check the value against). A patch variable and an authored one have the same
+/// fields.
+macro_rules! cannot_vouch {
+    ($var:expr) => {{
+        let var = $var;
+        let input = match &var.input {
+            Some(Engine::Value(input)) => *input,
+            _ => InputType::Text,
+        };
+        let (statics, queried) = match &var.options {
+            Tri::Value(o) => (
+                match &o.r#static {
+                    Tri::Value(options) => Some(options),
+                    _ => None,
+                },
+                matches!(&o.query, Tri::Value(OptionsQuery::Name(_) | OptionsQuery::Sql(_))),
+            ),
+            _ => (None, false),
+        };
+        if !matches!(input, InputType::Select | InputType::Radio) {
+            Some(format!("it is a {} input", input.as_str()))
+        } else {
+            match statics {
+                Some(StaticOptions::Strings(s)) if !s.is_empty() => None,
+                Some(StaticOptions::Numbers(n)) if !n.is_empty() => Some("its static options are numbers".to_string()),
+                _ if queried && matches!(var.data_type, Tri::Value(_)) => {
+                    Some("it sets data_type, so its options.query cannot vouch for a name".to_string())
+                }
+                _ if queried => None,
+                _ => Some("it has no options".to_string()),
+            }
+        }
+    }};
+}
+
+/// Each variable of the root and of every nested board that cannot vouch, with why.
+fn unvouched(patch: &Patch) -> BTreeMap<String, Option<String>> {
+    let mut out: BTreeMap<String, Option<String>> = patch
+        .body
+        .variables
+        .iter()
+        .map(|(name, var)| (name.clone(), cannot_vouch!(var)))
+        .collect();
+    let below = patch.body.layout.as_ref().map(crate::tree::nested).unwrap_or_default();
+    for vars in below.iter().filter_map(|n| n.variables) {
+        out.extend(vars.iter().map(|(name, var)| (name.clone(), cannot_vouch!(var))));
+    }
+    out
+}
+
+/// The refusals of `identifier(...)` calls made in the query `owner`'s SQL. A board that
+/// declares `identifier` reads it as that variable, as a run does; an undeclared argument is
+/// the unknown-variable check's.
+fn identifier_findings(
+    owner: &str,
+    calls: &[IdentifierArg],
+    vouching: &BTreeMap<String, Option<String>>,
+    declared: &BTreeSet<String>,
+) -> Vec<Diagnostic> {
+    if declared.contains("identifier") {
+        return Vec::new();
+    }
+    calls
+        .iter()
+        .filter_map(|call| match call {
+            IdentifierArg::Refused(argument) => Some(diag::err_identifier_not_a_variable(
+                format!("Query {}: ", py_str_repr(owner)),
+                argument.as_str(),
+            )),
+            IdentifierArg::Variable(var) => {
+                // A layout-generated variable (tabs, details) has no authored declaration here.
+                let problem = vouching.get(var).and_then(Option::clone);
+                problem.map(|problem| diag::err_identifier_no_options(owner, var.as_str(), problem))
+            }
+        })
+        .collect()
+}
+
 /// The refusals of `patch`, none when every reference resolves. Python names a root variable's
 /// own query under the variable; below a nested board it has no registry yet, so the query is
 /// named as its synthetic `_var_options_<name>` / `_var_query_<name>` and reported as a query.
@@ -108,7 +190,9 @@ pub(crate) fn check(
             .cloned()
             .collect()
     };
+    let vouching = unvouched(patch);
     let mut out = Vec::new();
+    let mut inline_identifier = Vec::new();
     for (key, chart) in &patch.body.charts {
         let Some(chart) = chart else { continue };
         let owner = crate::compile::public_id(index, key)?;
@@ -120,6 +204,12 @@ pub(crate) fn check(
             // A values or schema query has no SQL facts: it reads no variable.
             if let Some(facts) = queries.get(&id) {
                 deps.extend(facts.variable_deps.iter().cloned());
+                inline_identifier.extend(identifier_findings(
+                    &owner,
+                    &facts.identifier_calls,
+                    &vouching,
+                    &declared,
+                ));
             }
         }
         out.extend(
@@ -141,6 +231,8 @@ pub(crate) fn check(
                 .iter()
                 .map(|v| finding(surface, &owner, v, &declared, &query_names)),
         );
+        out.extend(identifier_findings(&owner, &facts.identifier_calls, &vouching, &declared));
     }
+    out.extend(inline_identifier);
     Ok(out)
 }

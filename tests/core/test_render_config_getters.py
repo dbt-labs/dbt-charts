@@ -2,12 +2,7 @@
 
 import pytest
 
-from dbt_charts.core.compile.config import (
-    get_config,
-    get_theme_style,
-    reset_config,
-)
-from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
+from dbt_charts.core.config import get_config, reset_config
 
 
 @pytest.fixture(autouse=True)
@@ -15,17 +10,6 @@ def reset_config_before_each():
     reset_config()
     yield
     reset_config()
-
-
-class TestSparkConfig:
-    """Test spark config — now under style.charts.table.spark."""
-
-    def test_spark_default_color(self):
-        # spark.color is cascade-filled from accent; resolve produces a non-None hex value
-        ctx = resolve_chart_style_context(get_theme_style())
-        assert ctx.table.spark.color is not None and ctx.table.spark.color.startswith(
-            "#"
-        )
 
 
 class TestPerModuleDefaultsExtraction:

@@ -142,7 +142,7 @@ fn an_unserved_family_measures_in_the_next_served_face_else_in_inter() {
         &font("'Courier New', 'Source Code Pro', monospace", 12.0, 400.0),
     );
     close(courier.unwrap().advance, 50.4);
-    // No served face in the stack: Inter, as production measures it.
+    // No served face in the stack: Inter, as Python measures it.
     let bare = b.run("Revenue", &font("Courier New", 12.0, 400.0));
     close(bare.unwrap().advance, 48.99609375);
 }
@@ -223,7 +223,7 @@ fn the_served_faces_are_the_font_face_rules() {
 }
 
 #[test]
-fn a_verdict_resolves_the_face_as_the_measurer_production_sums_in() {
+fn a_verdict_resolves_the_face_as_the_python_measurer_sums_in() {
     // `FontBook::face_for` (`lib.rs`) reads only the stack's first entry and matches it against
     // the shipped stems (exact, then a prefix with "regular" or "variable", then any prefix, then
     // containment), else the body face: an unserved first entry measures in Inter whatever
@@ -254,8 +254,8 @@ fn a_verdict_resolves_the_face_as_the_measurer_production_sums_in() {
 }
 
 #[test]
-fn a_weighted_verdict_on_a_face_without_a_weight_axis_fails_as_production_does() {
-    // Production run, `axis_x.labels.font.family: Source Serif 4 Medium` on a daily line board:
+fn a_weighted_verdict_on_a_face_without_a_weight_axis_fails_as_python_does() {
+    // Python run, `axis_x.labels.font.family: Source Serif 4 Medium` on a daily line board:
     // `render error: text: "'Source Serif 4 Medium'" has no wght axis to instance at 400`. The
     // static Medium file has no `fvar`; the unweighted sum the parity pass takes reads it as is.
     let book = book();
@@ -270,7 +270,7 @@ fn a_weighted_verdict_on_a_face_without_a_weight_axis_fails_as_production_does()
 }
 
 #[test]
-fn a_weight_naming_no_axis_value_measures_at_the_default_instance_as_production_does() {
+fn a_weight_naming_no_axis_value_measures_at_the_default_instance_as_python_does() {
     let book = book();
     let inter = font("Inter", 14.0, 600.0);
     let default = book.weighted_advance("Wednesday 18", &font("Inter", 14.0, 400.0)).unwrap();
@@ -285,8 +285,8 @@ fn a_weight_naming_no_axis_value_measures_at_the_default_instance_as_production_
 fn a_shipped_face_beyond_the_painted_ones_resolves_to_the_same_bytes_each_time() {
     let book = book();
     let medium = font("'Source Serif 4 Medium'", 10.0, 400.0);
-    let first = book.production_file(medium.family).bytes();
-    let second = book.production_file(medium.family).bytes();
+    let first = book.stack_file(medium.family).bytes();
+    let second = book.stack_file(medium.family).bytes();
     assert!(std::ptr::eq(first, second));
 }
 
@@ -362,15 +362,15 @@ fn a_face_is_instanced_once_per_weight_not_once_per_run() {
 }
 
 #[test]
-fn a_production_face_is_parsed_once_per_weight_not_once_per_sum() {
+fn a_measured_face_is_parsed_once_per_weight_not_once_per_sum() {
     let book = book();
     let first = book.weighted_advance("Jan 2024", &font(INTER, 12.0, 700.0)).unwrap();
     for _ in 0..3 {
         assert_eq!(book.weighted_advance("Jan 2024", &font(INTER, 12.0, 700.0)).unwrap(), first);
     }
-    assert_eq!(book.productions.lock().unwrap().len(), 1);
+    assert_eq!(book.sum_faces.lock().unwrap().len(), 1);
     book.weighted_advance("Jan 2024", &font(INTER, 12.0, 400.0)).unwrap();
-    assert_eq!(book.productions.lock().unwrap().len(), 2);
+    assert_eq!(book.sum_faces.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -408,6 +408,42 @@ fn a_memoized_run_equals_shaping_it_afresh_for_every_field_of_font() {
                         let fresh = bits(book.shape(text, &font).unwrap());
                         assert_eq!(bits(book.run(text, &font).unwrap()), fresh, "{font:?} {text:?}");
                         assert_eq!(bits(book.run(text, &font).unwrap()), fresh, "{font:?} {text:?} (hit)");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sum_is_memoized_once_per_input_and_bounded() {
+    let book = book();
+    for _ in 0..3 {
+        book.raw_advance("Jan 2024", &font(INTER, 12.0, 400.0)).unwrap();
+    }
+    assert_eq!(book.sums.lock().unwrap().len(), 1);
+    book.weighted_advance("Jan 2024", &font(INTER, 12.0, 400.0)).unwrap();
+    book.raw_advance("Jan 2024", &font(INTER, 13.0, 400.0)).unwrap();
+    assert_eq!(book.sums.lock().unwrap().len(), 3);
+    for n in 0..=RUN_MEMO_CAP {
+        book.raw_advance(&n.to_string(), &font(INTER, 12.0, 400.0)).unwrap();
+    }
+    assert!(book.sums.lock().unwrap().len() <= RUN_MEMO_CAP);
+}
+
+#[test]
+fn a_memoized_sum_equals_summing_it_afresh_for_every_input() {
+    let book = book();
+    for family in [INTER, "'Source Serif 4', serif", "no such family"] {
+        for size in [0.0, -0.0, 11.5, 12.0] {
+            for weight in [None, Some(300.0), Some(400.0), Some(700.0)] {
+                for instanced in [false, true] {
+                    for text in ["", "Jan 2024", "fi office", "日本語 αβγ", "😀 e\u{301}"] {
+                        let bits = |sum: Result<f64, String>| sum.map(f64::to_bits);
+                        let fresh = bits(book.sum_afresh(text, family, size, instanced, weight));
+                        let at = format!("{family} {size} {weight:?} {instanced} {text:?}");
+                        assert_eq!(bits(book.raw_sum(text, family, size, instanced, weight)), fresh, "{at}");
+                        assert_eq!(bits(book.raw_sum(text, family, size, instanced, weight)), fresh, "{at} (hit)");
                     }
                 }
             }

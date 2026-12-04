@@ -1,15 +1,13 @@
-//! A custom template's `style` context: production's `_style_tree`
-//! (`compile/resolve/chart/custom.py`), the cascaded style as pydantic dumps it, with what a
+//! A custom template's `style` context: the cascaded style as pydantic dumps it, with what a
 //! template should not have to decide already decided.
 //!
-//! The steps, in production's order: the dump ([`Schema::dump`] over production's null rule) of the
-//! cascade as production's graph shapes it ([`Resolved::view`]: no link only the spine has,
-//! [`is_rust_only_link`], and no fill literal in a patch model's field production leaves `None`, `PATCH_UNSET`);
-//! the spark inks
-//! (`_seed_spark_colors`); the words a theme leaves on `auto` (`_bake_theme_words`,
-//! [`crate::theme_words`]); an `AutoUnset` field's `auto` as `null` (`unset_autos`); the support
-//! inks of `concrete_family_defaults`; `concrete_title_style`; `_concrete`; each legend's decided placement (`_decided_position`); and
-//! `palettes` as the colors each role names (`_palette_value`, pattern palettes dropped).
+//! The steps, in order: the dump ([`Schema::dump`] over the null rule) of the
+//! cascade as its graph shapes it ([`Resolved::view`]: no link only the spine has,
+//! [`is_rust_only_link`], and no fill literal in a patch model's field the engine leaves `None`, `PATCH_UNSET`);
+//! the spark inks; the words a theme leaves on `auto`
+//! ([`crate::theme_words`]); an `AutoUnset` field's `auto` as `null` (`unset_autos`); the support
+//! inks of `concrete_family_defaults`; `concrete_title_style`; the concrete pass; each legend's decided placement; and
+//! `palettes` as the colors each role names (pattern palettes dropped).
 
 use crate::legend_position::decide_placed;
 use board_model::style::legend::{LegendAlign, LegendEdge};
@@ -25,13 +23,46 @@ use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
 /// The `style` a custom template reads for a board whose cascaded style is `style`, with the card canvas its `theme.background`
-/// tokens name already in it (`compile/resolve/style/board.py::_resolve_canvas_tokens`), in the board language of the scope it is called in.
+/// tokens name already in it, in the board language of the scope it is called in.
 pub fn style_tree(style: &Resolved<Style>) -> Result<Value, Diagnostic> {
+    let mut tree = undecided(style)?;
+    concrete(&mut tree, &mut Vec::new());
+    decided_positions(&mut tree)?;
+    if let Some(Value::Object(palettes)) = tree.get_mut("palettes") {
+        *palettes = palette_values(palettes).map_err(|PaletteError(e)| diag::err_internal(e))?;
+    }
+    Ok(tree)
+}
+
+/// The dotted path of each leaf the cascade leaves on `auto` in the dump, `concrete` decides: what
+/// a host reads to tell an `auto` from the value the dump decided it as.
+pub fn autos(style: &Resolved<Style>) -> Result<Vec<String>, Diagnostic> {
+    fn walk(node: &Value, path: &mut Vec<String>, found: &mut Vec<String>) {
+        match node {
+            Value::String(word) if word == "auto" => found.push(path.join(".")),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    path.push(key.clone());
+                    walk(value, path, found);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(&undecided(style)?, &mut Vec::new(), &mut found);
+    Ok(found)
+}
+
+/// The dump up to `concrete`: every step that reads the cascade alone, before the engine-decided
+/// leaves are decided.
+fn undecided(style: &Resolved<Style>) -> Result<Value, Diagnostic> {
     static SCHEMA: OnceLock<Result<Schema, String>> = OnceLock::new();
     let schema = SCHEMA.get_or_init(|| Schema::of::<Style>().map_err(|e| format!("{e:?}"))).as_ref().map_err(|e| diag::err_internal(e.clone()))?;
     let view = style.view(|to, from| !is_rust_only_link(to, from), |at| PATCH_UNSET.binary_search(&at).is_err()).map_err(|e| diag::err_internal(e.to_string()))?;
     let mut tree = schema.dump(&model_core::Spell::spell(&view), FILLED_WHEN_UNSET);
-    // `_seed_spark_colors`: a spark the cascade leaves uncolored takes the single-series ink.
+    // A spark the cascade leaves uncolored takes the single-series ink.
     let ink = crate::single_series_ink(&style.total)?;
     for path in ["/charts/table/spark/color", "/charts/table/spark/bar/color", "/charts/spark_bar/bar/color"] {
         if let Some(color @ Value::Null) = tree.pointer_mut(path) {
@@ -56,17 +87,11 @@ pub fn style_tree(style: &Resolved<Style>) -> Result<Value, Diagnostic> {
     }
     support_inks(&mut tree);
     concrete_title(&mut tree);
-    concrete(&mut tree, &mut Vec::new());
-    decided_positions(&mut tree)?;
-    if let Some(Value::Object(palettes)) = tree.get_mut("palettes") {
-        *palettes = palette_values(palettes).map_err(|PaletteError(e)| diag::err_internal(e))?;
-    }
     Ok(tree)
 }
 
-/// `concrete_family_defaults` (`compile/resolve/style/board.py`): every support table's `auto` ink is
-/// its `neutral_color`, and its label's `auto` ink the table's (`bake_neutral_ink`,
-/// `compile/support_table.py`); a KPI's `auto` support inks are `""`, which the renderer picks
+/// `concrete_family_defaults`: every support table's `auto` ink is
+/// its `neutral_color`, and its label's `auto` ink the table's (`bake_neutral_ink`); a KPI's `auto` support inks are `""`, which the renderer picks
 /// itself (`unset_auto_support_ink`).
 fn support_inks(tree: &mut Value) {
     let Some(Value::Object(charts)) = tree.get_mut("charts") else { return };
@@ -88,7 +113,7 @@ fn support_inks(tree: &mut Value) {
     }
 }
 
-/// `_decided_position` (`compile/resolve/chart/custom.py`): the board's legend and each family's that
+/// The board's legend and each family's that
 /// sets one (`key.legend`) carry the placement a chart of the family with no style of its own gets. A family's
 /// placed leaves layer on the board's (`merge_authored_position`), and
 /// [`crate::legend_position::decide_placed`] decides them with no top strip; only the pie
@@ -132,7 +157,7 @@ fn place(legend: &mut Map<String, Value>, position: Value) {
     legend.insert("position".to_string(), position);
 }
 
-/// `concrete_title_style` (`compile/resolve/style/typography.py`): the chart title's `auto` family
+/// `concrete_title_style`: the chart title's `auto` family
 /// and weight are the board title's, and its size, which the width tier paints, is left out.
 fn concrete_title(tree: &mut Value) {
     let board = tree.pointer("/title/font").cloned();
@@ -147,7 +172,7 @@ fn concrete_title(tree: &mut Value) {
 }
 
 /// `_concrete`: each engine-decided leaf as the resolvers decide it, children first, the rules in
-/// production's order (a legend title's `visible: auto` meets the title rule before its own).
+/// the engine's order (a legend title's `visible: auto` meets the title rule before its own).
 fn concrete(node: &mut Value, path: &mut Vec<String>) {
     match node {
         Value::Array(items) => items.iter_mut().for_each(|v| concrete(v, path)),
@@ -187,7 +212,7 @@ fn whole_number(v: &Value) -> Option<i64> {
     (f.fract() == 0.0 && f.abs() < 9.0e15).then_some(f as i64)
 }
 
-/// `_palette_value` per role: a palette's colors, a tone role's alias colors, no pattern or line palette.
+/// Per role: a palette's colors, a tone role's alias colors, no pattern or line palette.
 fn palette_values(roles: &Map<String, Value>) -> Result<Map<String, Value>, PaletteError> {
     let mut out = Map::new();
     for (role, name) in roles {

@@ -86,7 +86,7 @@ def partition(
     (warning.chart is not None AND code is in per_chart_codes[warning.chart]).
 
     Args:
-        warnings: Full pre-suppression list from run_all().
+        warnings: Full pre-suppression list of the render's warnings.
         cli_codes: Caller-supplied ignore set (CLI --ignore-warning flags).
         project_codes: Project-global ignore set from dbt_charts.yml.
         per_chart_codes: Chart-id → set of codes to suppress for that chart only.

@@ -1,9 +1,9 @@
-//! The reference rules a plot draws across its marks as production paints them (`BaselineFeature`,
-//! `baseline.py`): the heavy rule at zero and the one at 100% on the value axis, and the pair on a linear
+//! The reference rules a plot draws across its marks: the heavy rule at zero and the one at 100% on
+//! the value axis, and the pair on a linear
 //! x axis, each a mark set of its own named for its layer. The cartesian frame calls it.
 //!
 //! A bar paints its rules after the layers' marks, numbered past them. A point or line paints them as
-//! underlays, before the marks (`_insert_rule` routes them to `spec.underlays`), in the order they fire:
+//! underlays, before the marks, in the order they fire:
 //! the y zero rule, the y unity rule, then the x zero and unity rules. A point layer numbers each rule
 //! from 0; a line draws every rule as its layer 0.
 
@@ -46,7 +46,7 @@ pub(crate) struct Rules {
     points: Vec<Option<String>>,
 }
 
-/// The threshold style production paints a rule in: solid and opaque.
+/// The threshold style a rule paints in: solid and opaque.
 fn stroke(style: &Option<Line>) -> Result<(String, f64), Diagnostic> {
     let Some(line) = style else {
         return Err(diag::err_internal("a baseline rule fires on an axis with no threshold style"));
@@ -57,7 +57,7 @@ fn stroke(style: &Option<Line>) -> Result<(String, f64), Diagnostic> {
     Ok((line.color.clone(), line.width))
 }
 
-/// The mark group name of a point layer: production numbers it after the rule layers painted before
+/// The mark group name of a point layer: it is numbered after the rule layers painted before
 /// it, and leaves the unlayered spec's default name when none fired.
 pub fn points_group(plot: &Plane) -> String {
     let labeled = plot.mark_style().points.as_ref().is_some_and(|style| style.labels.is_some());
@@ -67,7 +67,7 @@ pub fn points_group(plot: &Plane) -> String {
     }
 }
 
-/// The text group of a point plot's value labels, which production numbers one past the points' own.
+/// The text group of a point plot's value labels, which is numbered one past the points' own.
 pub fn labels_group(plot: &Plane) -> String {
     format!("layer_{}_marks", fired_rules(plot) + 1)
 }
@@ -95,7 +95,8 @@ pub(crate) fn layer_rule(plot: &Plane, index: usize, size: Size, at: usize, past
     let values = datums.iter().filter(|datum| datum.defined).map(|datum| datum.y1);
     let reaches = values.clone().fold(f64::INFINITY, f64::min) <= 0.0 && 0.0 <= values.fold(f64::NEG_INFINITY, f64::max);
     let fires = matches!(layer.mark, Mark::Areas(_) | Mark::BarLayer(_)) || reaches;
-    // A bar layer's rows that read as no number (dates) draw no mark and still rule zero: production's `rows` are the layer's whole query.
+    // A bar layer's rows that read as no number (dates) draw no mark and still rule zero: the
+    // `rows` are the layer's whole query.
     if !fires || (datums.is_empty() && !matches!(layer.mark, Mark::BarLayer(_))) || style.grid.is_none() || style.threshold.is_none() || style.side == plot.axis_styles().y[0].side {
         return Ok(None);
     }
@@ -104,8 +105,10 @@ pub(crate) fn layer_rule(plot: &Plane, index: usize, size: Size, at: usize, past
     Ok(Some(NestedRule { at, y: tear::down(tear::LineTear::on(plot, layer.y_scale).as_ref(), domain, 0.0, size.height), layer: past_rules + index, edge }))
 }
 
-/// An area's zero rule drawn a second time after its layers' ink: production paints a rule over the base's fills and, once a
-/// layer shares the scale, appends it again after every layer (`baseline_rules` in the line layout). `at` is where the marks end.
+/// An area's zero rule drawn a second time after its layers' ink: a rule is painted over the base's
+/// fills and, once a
+/// layer shares the scale, appended again after every layer (`baseline_rules` in the line layout).
+/// `at` is where the marks end.
 pub(crate) fn trailing_rules(plot: &Plane, size: Size, at: usize) -> Result<Vec<NestedRule>, Diagnostic> {
     let style = &plot.axis_styles().y[0];
     let edge = axis_edge(style.side, size.width, style.offset);
@@ -172,7 +175,7 @@ impl Rules {
         let bar_layers = plot.layers().iter().filter(|layer| layer.mark == Mark::Bars).count();
         let signed = plot.mark_style().bars.as_ref().is_some_and(|bars| bars.sign_layers);
         let numbered = !under || plot.layers().iter().all(|layer| !matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_) | Mark::Dots(_)));
-        // A layer on its own scale is painted after the rule, which production nests in the base's wrapper.
+        // A layer on its own scale is painted after the rule, which nests in the base's wrapper.
         let under_layers = plot.y().len() > plot.layer_scales_from();
         Ok(Self { horizontal, vertical, under: under || under_layers, first_layer: if under { 0 } else { bar_layers + usize::from(signed) }, numbered, nested: Vec::new(), points: rule_hovers(plot) })
     }

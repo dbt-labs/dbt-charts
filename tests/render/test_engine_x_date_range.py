@@ -9,9 +9,7 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
 
 from .._run import Run
 
@@ -60,16 +58,13 @@ def _labels(tmp_path: Path) -> list[str]:
     (tmp_path / "data.csv").write_text(_CSV, encoding="utf-8")
     (tmp_path / "dbt_charts.yml").write_text("", encoding="utf-8")
     project = FilesystemProject(tmp_path)
-    result = compile_board(
-        _BOARD, base_dir=project.directory(), project_sources=project.sources
-    )
-    assert result.success and result.board is not None, result.errors
     run = Run(
-        result.board,
+        _BOARD,
         build_exec_env(project),
+        base_dir=project.directory(),
         clock=lambda: datetime(2026, 11, 11, tzinfo=UTC),
     )
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    rendered = run.render(format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert isinstance(rendered.output, str)
     assert "ERR-ENGINE-REFUSED" not in rendered.output, rendered.output[:400]

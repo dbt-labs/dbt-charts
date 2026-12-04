@@ -23,7 +23,7 @@ use crate::py_order;
 /// Why a Python operation cannot produce a value.
 #[derive(Debug, PartialEq)]
 pub enum Failure {
-    /// The exception production raises, as `<type>: <message>`.
+    /// The exception the engine raises, as `<type>: <message>`.
     Raised(String),
     /// An operation this engine does not evaluate, named.
     Unmodeled(String),
@@ -904,7 +904,7 @@ const MAX_ORDERED: usize = 512;
 /// none), where `min`, `max` and `unique` key it by the one attribute (`make_attrgetter`), the item itself with none.
 type Key = Vec<Value>;
 
-/// An `attribute=` as jinja2 reads it (`_prepare_attribute_parts`): dotted, a part of digits an index. `sort`
+/// An `attribute=` as jinja2 reads it: dotted, a part of digits an index. `sort`
 /// takes several, comma-separated.
 pub struct Attribute(Vec<Vec<Value>>);
 
@@ -956,7 +956,7 @@ fn keys_of(items: &[Value], attribute: Option<&Attribute>, case_sensitive: bool)
                 .map(|path| {
                     let mut found = item.clone();
                     for part in path {
-                        // An undefined attribute is production's text undefined: it orders against nothing and is
+                        // An undefined attribute is the engine's text undefined: it orders against nothing and is
                         // unhashable, and no further part reads into it.
                         if found.is_undefined() {
                             return Err(Unordered::Unmodeled("an attribute read past one the items lack".to_string()));
@@ -1121,7 +1121,7 @@ pub fn unique(items: &[Value], attribute: Option<&Attribute>, case_sensitive: bo
     for (at, key) in keys.iter().enumerate() {
         let key = &key[0];
         if key.is_undefined() {
-            return Err(Unordered::Type("cannot use 'dbt_charts.core.compile.template.jinja._TextUndefined' as a set element (unhashable type: '_TextUndefined')".to_string()));
+            return Err(Unordered::Type("cannot use 'dbt_charts.core.template.jinja._TextUndefined' as a set element (unhashable type: '_TextUndefined')".to_string()));
         }
         if let Some(Cell::List(_) | Cell::Dict(_)) = cell(key) {
             let kind = py_type(key).unwrap_or_default();

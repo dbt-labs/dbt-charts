@@ -100,7 +100,7 @@ def slug_to_text(slug: str) -> str:
 
     Only the first letter is capitalized (``sentence_case``): this is the one
     derived-label default every surface shows. A caller's ``font.case`` is
-    applied on top of it by ``apply_font_case`` (or ``field_display_text``).
+    applied on top of it by ``apply_case`` (or ``field_display_text``).
 
     Examples:
         >>> slug_to_text("revenue_usd")

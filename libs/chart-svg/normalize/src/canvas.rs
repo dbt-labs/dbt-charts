@@ -1,17 +1,18 @@
-//! The card canvas a style's `theme.background` names (`_resolve_canvas_tokens`, `compile/resolve/style/board.py`, and a
-//! chart's `with_canvas_tokens`): one walk over the whole style tree of each scope, after its palette tokens resolved.
-//!
-//! A board's own tiers sit on the canvas its board paints over its parents' (`ground`, spelled as the card or page fill that is
-//! it); a chart's own `style:` sits on the canvas its own fill makes over that, and so does its family's `charts.<slot>` tier,
-//! inherited with its tokens, when the chart paints a fill (`merge_chart_style` substitutes `own_canvas` in each patched family it
-//! inherits from the token-bearing `canvas_token_charts`). Every scope,
-//! placement and chart style the compile holds is resolved here once, so no reader below it meets the token; a layer's own
-//! style is laid over its placement's scope on the chart's canvas (`Placed::layer_marks`).
+//! The card canvas a style's `theme.background` names: one walk over the whole style tree of each
+//! scope, after its palette tokens resolved.  A board's own tiers sit on the canvas its board
+//! paints over its parents' (`ground`, spelled as the card or page fill that is it); a chart's own
+//! `style:` sits on the canvas its own fill makes over that, and so does its family's
+//! `charts.<slot>` tier, inherited with its tokens, when the chart paints a fill
+//! (`merge_chart_style` substitutes `own_canvas` in each patched family it inherits from the
+//! token-bearing `canvas_token_charts`). Every scope, placement and chart style the compile holds
+//! is resolved here once, so no reader below it meets the token; a layer's own style is laid over
+//! its placement's scope on the chart's canvas (`Placed::layer_marks`).
 
 use crate::compile::{innermost, Structure};
 use crate::compile::CompileError;
 use board_model::palette::{canvas_over, spelled_ground};
 use board_model::style::style::Style;
+use diagnostic::diag;
 use model_core::{CascadeError, Empty, Leaf, Resolved, Tri};
 use std::collections::BTreeMap;
 
@@ -35,6 +36,16 @@ fn refused(what: &str, e: CascadeError) -> CompileError {
     CompileError::internal(format!("the card canvas names {what}: {e:?}"))
 }
 
+/// A background layer written as a hex or a color function must be one the engine's color parser reads: passing over an
+/// unreadable one would draw the board on the theme's canvas without saying so. A word (`theme.background`, `by_tone`) is a
+/// token or keyword another pass owns.
+fn readable(layer: &str, field_path: &str) -> Result<(), CompileError> {
+    if !layer.starts_with('#') && !layer.contains('(') {
+        return Ok(());
+    }
+    color::parse_css_color(layer).map(drop).map_err(|e| CompileError::Invalid(vec![diag::err_validation_field(field_path, format!("Value error, {e}"))]))
+}
+
 /// The canvas the board tiers of `scope` sit on, over the background of each body from the root to it.
 struct Ground<'a> {
     scope: &'a Resolved<Style>,
@@ -48,12 +59,18 @@ impl<'a> Ground<'a> {
         let held = |held: &str| key.is_some_and(|key| key == held || key.strip_prefix(held).is_some_and(|rest| rest.starts_with('.')));
         let mut holding: Vec<(&String, &Resolved<Style>)> = nested.iter().filter(|(held_key, _)| held(held_key)).collect();
         holding.sort_by_key(|(key, _)| key.len());
-        let chain = std::iter::once(root).chain(holding.iter().map(|(_, style)| *style)).map(|style| style.total.background.as_str()).collect();
+        let bodies: Vec<(String, &Resolved<Style>)> = std::iter::once(("style".to_string(), root)).chain(holding.iter().map(|(held_key, style)| (format!("{held_key}.style"), *style))).collect();
+        let chain: Vec<&str> = bodies.iter().map(|(_, style)| style.total.background.as_str()).collect();
         let scope = match key {
             Some(key) => nested.get(key).ok_or_else(|| CompileError::internal(format!("no scope is held at {key}")))?,
             None => root,
         };
         let card = scope.authored(|patch| &patch.charts.background).then_some(scope.total.charts.background.as_str());
+        for ((at, _), layer) in bodies.iter().zip(&chain) {
+            readable(layer, &format!("{at}.background"))?;
+        }
+        let scope_at = bodies.last().map_or("style", |(at, _)| at.as_str());
+        card.map_or(Ok(()), |layer| readable(layer, &format!("{scope_at}.charts.background")))?;
         Ok(Self { scope, chain, card })
     }
 
@@ -65,7 +82,8 @@ impl<'a> Ground<'a> {
     }
 
     /// The canvas a chart's own tokens name (`with_canvas_tokens`): the card canvas, composited, under the chart's own `fill` when it paints one.
-    fn under(&self, fill: Option<&str>, theme_background: &str) -> Result<String, CompileError> {
+    fn under(&self, fill: Option<&str>, fill_at: &str, theme_background: &str) -> Result<String, CompileError> {
+        fill.map_or(Ok(()), |layer| readable(layer, fill_at))?;
         canvas_over(fill, self.card, &self.chain, theme_background).map_err(CompileError::internal)
     }
 }
@@ -120,13 +138,14 @@ pub(crate) fn resolve(structure: &Structure, failed: impl Fn(&str) -> bool, them
         let chart = structure.patch.body.charts.get(name).and_then(|chart| chart.as_ref()).ok_or_else(|| CompileError::internal(format!("the chart {name} placed at {pos} is not defined")))?;
         let ground = Ground::of(&root, &nested, key.map(String::as_str))?;
         let fill = own_fill(chart.family(), own, &merged.total);
-        let canvas = ground.under(fill.as_deref(), theme_background)?;
+        let canvas = ground.under(fill.as_deref(), &format!("charts.{}.style.background", crate::compile::public_id(&structure.index, name)?), theme_background)?;
         let own_refused = |e| refused(&format!("the own style of the chart at {pos}"), e);
         let own_on = scope.canvas_layer(own, &canvas).map_err(own_refused)?;
         let Some(_) = fill else { return Ok((scope.apply_on(&own_on, None).map_err(own_refused)?, own_on, None)) };
-        // A chart that paints a fill: the board-wide legend fill it leaves at `theme.background` is that chart's canvas (`merge_chart_style`'s
-        // `_board_fill`), and, where it styles its family, that family's tiers, inherited with their tokens, take the chart's canvas
-        // (`merge_chart_style` re-inherits only a family the chart's own style patches).
+        // A chart that paints a fill: the board-wide legend fill it leaves at `theme.background` is
+        // that chart's canvas, and, where it styles its family, that family's tiers, inherited with
+        // their tokens, take the chart's canvas (only a family the chart's own style patches is
+        // re-inherited).
         let family = chart.family_slot().filter(|_| !own.is_empty()).map(|slot| format!("charts.{slot}."));
         let unders: Vec<&str> = std::iter::once("charts.key.legend.background").chain(family.as_deref()).collect();
         let board = ground.ground(theme_background)?;
@@ -181,7 +200,7 @@ mod tests {
     }
 
     /// `chart_style.with_canvas_tokens`: a chart's own tokens name the card canvas, or a fill the chart paints over it. The
-    /// expected canvases are production's `ink_canvas(fill, board_canvas)` over a white board.
+    /// expected canvases are `ink_canvas(fill, board_canvas)` over a white board.
     #[test]
     fn a_chart_s_own_canvas_is_its_fill_over_the_card_and_a_token_is_never_a_fill() {
         let merged = board_model::fixtures::resolved_style("clarity").expect("clarity");

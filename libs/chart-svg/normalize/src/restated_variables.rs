@@ -31,7 +31,7 @@ struct Signals<'a> {
     options: Option<&'a StaticOptions>,
 }
 
-/// The control `input` omitted settles on, `_inferred_input`: `None` when it depends on query
+/// The control `input` omitted settles on: `None` when it depends on query
 /// results.
 fn inferred(s: &Signals) -> Option<InputType> {
     let base = InputSignals {

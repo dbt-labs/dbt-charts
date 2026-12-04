@@ -46,8 +46,8 @@ pub fn part_min_step_days(part: TimePart) -> Option<f64> {
     }
 }
 
-/// The labels whose widths the crowding test measures on a time-part axis
-/// (`_generic_temporal_labels`): one text per band, a band being the distinct
+/// The labels whose widths the crowding test measures on a time-part axis:
+/// one text per band, a band being the distinct
 /// text of the label vocabulary (the axis's part, an authored part, or an
 /// authored calendar grain's single row); an authored format repaints each
 /// band's first date.
@@ -138,9 +138,9 @@ pub fn time_part_ticks(
         .collect()
 }
 
-/// The text one band paints in `_generic_temporal_labels`' single-row
+/// The text one band paints in the single-row
 /// vocabulary (`cadence_label_text` and the `yearmonthdate` form), what
-/// production measures for a tilt the author pinned.
+/// is measured for a tilt the author pinned.
 pub fn pinned_label_text(
     (y, m, d): (i32, u8, u8),
     format_tu: TimeUnit,

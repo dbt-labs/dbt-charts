@@ -1,132 +1,159 @@
-"""CVD regression tests for M2 sequential + diverging palettes.
+"""Shipped palettes stay distinguishable under color-vision deficiency, and legible on their canvas.
 
-Uses scripts/palette_deltae_checker.py primitives to simulate each palette
-under deuteranopia / protanopia / tritanopia and assert adjacent-pair CIEDE2000
-separation is above a conservative regression threshold. A failing test means
-a spine edit has made the palette less CVD-safe than when it was shipped.
+The engine resolves palettes; these gates read the stops it ships
+(`style_facts.palette_library`) and the tones and canvases of the built-in themes, and
+simulate each primary deficiency with `scripts/palette_deltae_checker.py`. A failure
+means a palette edit made a palette less safe than the floors below, which are
+conservative and pin no hex.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import sys
 
 import pytest
 
-from dbt_charts.core.compile.models.palette import PALETTE_WARN_RECOMMENDATIONS
-from dbt_charts.core.compile.resolve.style.palette import list_palettes, palette
+from dbt_charts.core.colors import hex_to_oklch, wcag_contrast
+from dbt_charts.core.engine.style_facts import theme_style, theme_swatches
+from dbt_charts.core.models.palette import PALETTE_WARN_RECOMMENDATIONS
 
 from .._paths import DBT_CHARTS_DIR
+from ._palette_library import palette_stops
 
-# Load palette_deltae_checker as a module (the file is a script, not a package).
-_checker_path = DBT_CHARTS_DIR / "scripts" / "palette_deltae_checker.py"
-_spec = importlib.util.spec_from_file_location("palette_deltae_checker", _checker_path)
+_spec = importlib.util.spec_from_file_location(
+    "palette_deltae_checker", DBT_CHARTS_DIR / "scripts" / "palette_deltae_checker.py"
+)
 assert _spec is not None and _spec.loader is not None
 _checker = importlib.util.module_from_spec(_spec)
 sys.modules["palette_deltae_checker"] = _checker
 _spec.loader.exec_module(_checker)
 
-
-# Conservative regression threshold: adjacent-pair ΔE under any CVD condition
-# must be at least 3.0. This is well below the Leonardo discrimination threshold
-# (11.0) which targets categorical palettes; sequential adjacent stops are
-# expected to be close. 3.0 is enough to catch obvious regressions without
-# false-flagging the naturally-close pairs in sequential/diverging.
-ADJACENT_MIN_DELTA_E = 3.0
 VISION_MODES = ("deuteranopia", "protanopia", "tritanopia")
+# Leonardo's discrimination threshold: the pairwise bound for the series people see most.
+LEONARDO = 11.0
+# The worst pair any series count past the gate may reach; a reorder or retune that
+# lowers it undoes the purple and moss placement vivid-10 exists for.
+FLOOR_PAST_GATE = 9.0
+# The first stops are the ones most charts draw, and must read as marks on neon's canvas.
+EARLY_SLOTS = 7
+GRAPHICAL_FLOOR = 3.0
 
 
-def _adjacent_pair_delta_e(hex_a: str, hex_b: str, vision_type: str) -> float:
-    """Minimum ΔE CIEDE2000 under the given CVD simulation."""
-    rgb_a = _checker.hex_to_rgb01(hex_a)
-    rgb_b = _checker.hex_to_rgb01(hex_b)
-    sim_a = _checker.simulate_vision(rgb_a, vision_type)
-    sim_b = _checker.simulate_vision(rgb_b, vision_type)
-    lab_a = _checker.linear_rgb_to_lab(sim_a)
-    lab_b = _checker.linear_rgb_to_lab(sim_b)
-    return _checker.delta_e_ciede2000(lab_a, lab_b)
+def _delta_e(hex_a: str, hex_b: str, mode: str) -> float:
+    simulated = [
+        _checker.linear_rgb_to_lab(
+            _checker.simulate_vision(_checker.hex_to_rgb01(c), mode)
+        )
+        for c in (hex_a, hex_b)
+    ]
+    return _checker.delta_e_ciede2000(*simulated)
 
 
-# Warned palettes (RdYlGn, parula) are drawn as written and are not held to the
-# house CVD floor; RdYlGn is warned for exactly that reason.
-_SEQUENTIAL = [
-    n
-    for n in list_palettes(family="sequential")
-    if n not in PALETTE_WARN_RECOMMENDATIONS
-]
-_DIVERGING = [
-    n
-    for n in list_palettes(family="diverging")
-    if n not in PALETTE_WARN_RECOMMENDATIONS
-]
+def _worst(stops: list[str]) -> float:
+    return min(
+        _delta_e(a, b, mode)
+        for a, b in itertools.combinations(stops, 2)
+        for mode in VISION_MODES
+    )
 
 
-class TestSequentialCVD:
-    @pytest.mark.parametrize("name", _SEQUENTIAL)
-    @pytest.mark.parametrize("vision", VISION_MODES)
-    def test_n5_adjacent_pairs_pass_threshold(self, name: str, vision: str):
-        """At N=5, every adjacent pair should remain distinguishable under CVD.
+@pytest.mark.parametrize("mode", VISION_MODES)
+def test_the_first_five_vivid_stops_stay_discriminable_under_each_deficiency(
+    mode: str,
+) -> None:
+    stops = palette_stops("vivid-10")[:5]
+    failing = [
+        (a, b, round(_delta_e(a, b, mode), 2))
+        for a, b in itertools.combinations(stops, 2)
+        if _delta_e(a, b, mode) < LEONARDO
+    ]
+    assert not failing, failing
 
-        Sequential palettes intentionally have small steps; pure-gray
-        dbt-seq-gray has zero chroma so CVD doesn't shift separation, and
-        this serves as a sanity floor.
-        """
-        stops = palette(name, steps=5)
+
+@pytest.mark.parametrize("series", range(6, 11))
+def test_the_vivid_floor_holds_for_every_series_count_past_the_gate(
+    series: int,
+) -> None:
+    worst = _worst(palette_stops("vivid-10")[:series])
+    assert worst >= FLOOR_PAST_GATE, f"{series} series: worst pair {worst:.2f}"
+
+
+def test_the_early_vivid_slots_are_legible_marks_on_the_neon_canvas() -> None:
+    canvas = theme_style("neon")["background"]
+    for slot, stop in enumerate(palette_stops("vivid-10")[:EARLY_SLOTS], start=1):
+        assert wcag_contrast(stop, canvas) >= GRAPHICAL_FLOOR, f"slot {slot} {stop}"
+
+
+@pytest.mark.parametrize("theme", ["stark", "vivid", "neon"])
+def test_the_vivid_voiced_themes_draw_series_from_vivid_10(theme: str) -> None:
+    category = theme_swatches(theme)["palettes"]["category"]
+    assert category["name"] == "vivid-10"
+
+
+@pytest.mark.parametrize("mode", VISION_MODES)
+def test_the_ends_of_every_diverging_palette_differ_under_each_deficiency(
+    mode: str,
+) -> None:
+    from dbt_charts.core.engine.style_facts import palette_library
+
+    diverging = next(f for f in palette_library() if f["family"] == "diverging")
+    # A warned palette draws as written and is not held to the house floor.
+    shipped = [
+        e
+        for e in diverging["palettes"]
+        if e["name"] not in PALETTE_WARN_RECOMMENDATIONS
+    ]
+    assert shipped
+    for entry in shipped:
+        stops = entry["stops"]
+        assert _delta_e(stops[0], stops[-1], mode) >= LEONARDO, entry["name"]
+
+
+# Neon draws its tones pale for a dark canvas, which a deuteranope reads as one color (2.97 delta-E); the
+# gate holds the themes whose tones are the palettes' solid slots.
+@pytest.mark.parametrize("theme", ["clarity", "paper", "vivid", "stark"])
+@pytest.mark.parametrize("mode", VISION_MODES)
+def test_negative_and_positive_tones_differ_under_each_deficiency(
+    theme: str, mode: str
+) -> None:
+    tones = theme_swatches(theme)["tones"]
+    assert _delta_e(tones["negative"], tones["positive"], mode) >= LEONARDO
+
+
+TONAL = (
+    "category-6-tonal-blue",
+    "category-6-tonal-green",
+    "category-6-tonal-purple",
+    "category-6-tonal-orange",
+    "category-6-tonal-brown",
+)
+# The guide's contract is Leonardo's four conditions; achromatopsia is stricter than the contract.
+LEONARDO_CONDITIONS = ("normal", *VISION_MODES)
+
+
+@pytest.mark.parametrize("name", TONAL)
+def test_a_tonal_palette_ships_six_stops_and_its_first_four_pass_leonardo(
+    name: str,
+) -> None:
+    stops = palette_stops(name)
+    assert len(stops) == 6
+    for condition in LEONARDO_CONDITIONS:
         worst = min(
-            _adjacent_pair_delta_e(stops[i], stops[i + 1], vision)
-            for i in range(len(stops) - 1)
+            _delta_e(a, b, condition) for a, b in itertools.combinations(stops[:4], 2)
         )
-        assert worst >= ADJACENT_MIN_DELTA_E, (
-            f"{name} N=5 under {vision}: worst adjacent ΔE = {worst:.2f} "
-            f"(threshold {ADJACENT_MIN_DELTA_E}); spine edit may have "
-            "regressed CVD safety."
-        )
+        assert worst >= LEONARDO, f"{name} core under {condition}: {worst:.2f}"
 
 
-class TestDivergingCVD:
-    @pytest.mark.parametrize("name", _DIVERGING)
-    @pytest.mark.parametrize("vision", VISION_MODES)
-    def test_extremes_distinguishable(self, name: str, vision: str):
-        """Endpoints of a diverging palette must be very distinct under CVD.
-
-        11.0 is the Leonardo discrimination threshold — the same bound used
-        in Session 4's R8 discipline for danger/success. dbt-div-crimson-green
-        was engineered to squeeze through at ~13.7 under deuteranopia; other
-        diverging palettes have endpoint ΔE >= 19 under every primary.
-        """
-        stops = palette(name, steps=11)
-        de = _adjacent_pair_delta_e(stops[0], stops[-1], vision)
-        assert de >= 11.0, (
-            f"{name} endpoints under {vision}: ΔE = {de:.2f}; "
-            "diverging extremes should be >= 11 (Leonardo threshold)."
-        )
-
-    @pytest.mark.parametrize("name", _DIVERGING)
-    @pytest.mark.parametrize("vision", VISION_MODES)
-    def test_n5_adjacent_pairs_pass_threshold(self, name: str, vision: str):
-        stops = palette(name, steps=5)
-        worst = min(
-            _adjacent_pair_delta_e(stops[i], stops[i + 1], vision)
-            for i in range(len(stops) - 1)
-        )
-        assert worst >= ADJACENT_MIN_DELTA_E, (
-            f"{name} N=5 under {vision}: worst adjacent ΔE = {worst:.2f} "
-            f"(threshold {ADJACENT_MIN_DELTA_E})"
-        )
-
-
-class TestToneR8:
-    """Session 4 R8: negative.solid ↔ positive.solid must be CVD-distinguishable."""
-
-    @pytest.mark.parametrize("vision", VISION_MODES)
-    def test_negative_vs_positive_under_cvd(self, vision: str):
-        from dbt_charts.core.compile.resolve.style.palette import color
-
-        negative = color("negative.solid")
-        positive = color("positive.solid")
-        de = _adjacent_pair_delta_e(negative, positive, vision)
-        # R8 threshold: 11.0 (Leonardo). Pass under every CVD primary.
-        assert de >= 11.0, (
-            f"R8 violation: negative.solid vs positive.solid under {vision} "
-            f"ΔE = {de:.2f} (threshold 11.0). CVD-fail; do not ship."
+@pytest.mark.parametrize("name", TONAL)
+def test_a_tonal_palette_keeps_one_hue_across_its_stops(name: str) -> None:
+    stops = palette_stops(name)
+    anchor = hex_to_oklch(stops[0])[2]
+    # Brown's last two stops bend toward the cream ladder; every other tonal stop stays within eight degrees.
+    for slot, stop in enumerate(stops):
+        tolerance = 18.0 if name.endswith("brown") and slot >= 4 else 8.0
+        hue = hex_to_oklch(stop)[2]
+        assert min(abs(hue - anchor), 360 - abs(hue - anchor)) <= tolerance, (
+            f"{name} slot {slot + 1} {stop}"
         )

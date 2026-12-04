@@ -8,19 +8,15 @@ from typing import Any
 
 from dbt_charts.agent_api.project_session import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.board import raise_on_dashboard_failure
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.style.context import ChartStyleContext
-from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
+from dbt_charts.core.board import plan_for_board, raise_on_dashboard_failure
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.project import Project
+from dbt_charts.core.execute.lookup import Ledger
+from dbt_charts.core.execute.plan import make_context
+from dbt_charts.core.execute.plan_reader import env_sources
+from dbt_charts.core.project import InMemoryBoard, Project
 from dbt_charts.core.render import render
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render_format import RenderFormat
-
-from .._run import Run
 
 SAMPLE_BOARD_YAML = """
 title: Test Dashboard
@@ -58,18 +54,33 @@ def render_board_svg_result(
     """``controls=True`` renders as a live host would — the board a page binds,
     rather than a static export (which alone still carries the pagination
     script for a multi-page table)."""
-    result = compile(yaml_content)
-    assert result.success
-    executor = Run(
-        result.board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-        clock=pinned_clock,
+    return render_board(yaml_content, "svg", controls=controls, variables=variables)
+
+
+def render_board(
+    yaml_content: str,
+    format: str,
+    *,
+    controls: bool = False,
+    variables: dict[str, Any] | None = None,
+) -> RenderResult:
+    """The board's text, planned by the engine and rendered in *format* under a pinned clock."""
+    env = build_exec_env(FilesystemProject(Path.cwd()))
+    planned = plan_for_board(
+        InMemoryBoard(yaml_content, path=None),
+        env.project,
+        variables,
+        None,
+        pinned_clock(),
+        False,
+        False,
+        all_queries=True,
+        sources=env_sources(env),
     )
     return render(
-        result.board,
-        executor.under(variables),
-        executor.ledger,
-        format="svg",
+        make_context(planned, env, clock=pinned_clock),
+        Ledger(),
+        format=format,
         controls=controls,
         variables=variables,
     )
@@ -77,16 +88,7 @@ def render_board_svg_result(
 
 def render_board_as(yaml_content: str, format: str) -> str:
     """The board rendered in a document `format` (`--format text`, `terminal`, ...)."""
-    result = compile(yaml_content)
-    assert result.success
-    executor = Run(
-        result.board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-        clock=pinned_clock,
-    )
-    return render(
-        result.board, executor.under(None), executor.ledger, format=format
-    ).output
+    return render_board(yaml_content, format).output
 
 
 def render_board_to_text(yaml_content: str) -> str:
@@ -108,26 +110,6 @@ def render_board_to_svg(
     return render_board_svg_result(
         yaml_content, controls=controls, variables=variables
     ).output
-
-
-def board_with_mark(
-    family: str, **mark_overrides: Any
-) -> tuple[ResolvedStyle, ChartStyleContext]:
-    """Resolve a board with the given family's mark style overridden.
-
-    family is "line" or "area"; mark_overrides go onto charts.<family>.marks.<family>.
-    halo_multiplier=0 keeps the spec to a single foreground mark for easy assertions.
-
-    Returns (ResolvedStyle, ChartStyleContext) — unpack both at each call site.
-    """
-    compiled = get_theme_style("clarity")
-    fam_style = getattr(compiled.charts, family)
-    base_mark = getattr(fam_style.marks, family)
-    new_mark = base_mark.model_copy(update={"halo_multiplier": 0.0, **mark_overrides})
-    new_marks = fam_style.marks.model_copy(update={family: new_mark})
-    new_fam = fam_style.model_copy(update={"marks": new_marks})
-    charts = compiled.charts.model_copy(update={family: new_fam})
-    return resolve_style_and_context(compiled.model_copy(update={"charts": charts}))
 
 
 def cumulative_ink_x(svg: str, authored_path: str, until: str) -> float:

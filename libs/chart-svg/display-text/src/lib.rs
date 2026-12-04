@@ -1,6 +1,6 @@
 //! Display text derived from a column name (`core/text/humanize.py::
-//! slug_to_text`, `core/text/case.py::field_title`, `_wide_fields.py::
-//! resolve_wide_measure_labels`), the language catalogs, d3's number and time
+//! slug_to_text`, `core/text/case.py::field_title`, `humanize_wide_series_name`,
+//! `resolve_wide_measure_labels`), the language catalogs, d3's number and time
 //! locales (`locale`), and the letter-case transform (`case`) both engines
 //! apply to a slot's `font.case`.
 
@@ -139,7 +139,16 @@ pub fn slug_to_text(slug: &str) -> Result<String, String> {
     })
 }
 
-/// `core/text/case.py::inline_derived_label`: a derived label read mid-sentence.
+/// The text the variable bar shows for a variable: its authored label, else its name humanized
+/// under the bar's `font.case`.
+pub fn variable_label(name: &str, label: Option<&str>, case: &str) -> Result<String, String> {
+    match label.filter(|label| !label.is_empty()) {
+        Some(label) => Ok(label.to_string()),
+        None => case::apply_case(&slug_to_text(name)?, case),
+    }
+}
+
+/// `inline_derived_label`: a derived label read mid-sentence.
 pub fn inline_derived_label(label: &str) -> Result<String, String> {
     let first = label.split(' ').next().unwrap_or("");
     let mut chars = first.chars();
@@ -250,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn slug_to_text_matches_production() {
+    fn slug_to_text_matches_the_python_recording() {
         for (slug, expected) in [
             ("revenue_usd", "Revenue ($)"),
             ("yoy_growth_pct", "YoY growth (%)"),
@@ -335,6 +344,38 @@ mod tests {
         let out = wide_measure_labels(&derived, &HashMap::new()).unwrap().labels;
         assert_eq!(out["orders_cnt"], "orders_cnt");
         assert_eq!(out["orders (Count)"], "orders (Count)");
+    }
+
+    /// A raw name is collision-free only if no other measure humanizes to it: `orders (Count)` and `Orders (Count)` both humanize
+    /// to `orders (count)` and fall back to their raw names, but `orders_cnt` humanizes to `orders (Count)`, which is now the first
+    /// one's raw name, so it falls back too and no two measures print alike. A third measure that collides with nothing keeps its label.
+    #[test]
+    fn wide_labels_keep_falling_back_until_every_label_is_unique() {
+        let measures: Vec<String> = ["orders (Count)", "Orders (Count)", "orders_cnt"].map(String::from).to_vec();
+        let out = wide_measure_labels(&measures, &HashMap::new()).unwrap().labels;
+        for measure in &measures {
+            assert_eq!(out[measure], *measure);
+        }
+        let mixed: Vec<String> = ["churn_pct", "churn_percent", "revenue_usd"].map(String::from).to_vec();
+        let out = wide_measure_labels(&mixed, &HashMap::new()).unwrap().labels;
+        assert_eq!((out["churn_pct"].as_str(), out["churn_percent"].as_str(), out["revenue_usd"].as_str()), ("churn_pct", "churn_percent", "Revenue ($)"));
+    }
+
+    #[test]
+    fn a_non_colliding_measure_keeps_its_label_while_its_colliding_neighbors_fall_back() {
+        let measures: Vec<String> = ["churn_pct", "churn_percent", "revenue_usd"].map(String::from).to_vec();
+        let out = wide_measure_labels(&measures, &labels(&[("revenue_usd", "Revenue ($)")])).unwrap().labels;
+        assert_eq!(out["churn_pct"], "churn_pct");
+        assert_eq!(out["churn_percent"], "churn_percent");
+        assert_eq!(out["revenue_usd"], "Revenue ($)");
+    }
+
+    #[test]
+    fn a_raw_name_that_collides_with_another_derived_label_falls_back_in_turn() {
+        let measures: Vec<String> = ["orders (Count)", "Orders (Count)", "orders_cnt"].map(String::from).to_vec();
+        let out = wide_measure_labels(&measures, &HashMap::new()).unwrap().labels;
+        let unique: std::collections::HashSet<_> = out.values().collect();
+        assert_eq!(unique.len(), 3, "{out:?}");
     }
 
     #[test]

@@ -8,7 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.compile.config import resolve_cache_boot
+from dbt_charts.core.config import resolve_cache_boot
 
 # Re-exported: TrivialDuckDBCache is the declared return type of open_cache,
 # so embedders annotating a held cache reach it here without a core import.

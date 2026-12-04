@@ -31,7 +31,7 @@ fn rounded(row: usize, (x, y, w, h): (f64, f64, f64, f64), rx: f64, fill: &str) 
 
 /// `render_spark_cell`'s sizing: the width and height of the mark in a cell `cell_width` wide and a nominal row
 /// `row_height` tall. They default to the cell less the padding (a `column` to the theme's width) and are capped at it;
-/// production's `int()` truncates.
+/// the size truncates.
 pub(super) fn size(width: Option<f64>, height: Option<f64>, column: bool, theme: &SparkStyle, cell_width: f64, row_height: f64) -> (f64, f64) {
     let default_width = if column { theme.column.width.trunc() } else { (cell_width - CELL_PADDING * 2.0).trunc() };
     let default_height = (row_height - CELL_PADDING).trunc();
@@ -157,7 +157,7 @@ fn empty(width: f64, height: f64, theme: &SparkStyle, row: usize) -> Result<Node
     Ok(Node::line(role(row), (inset, height / 2.0), (width - inset, height / 2.0), attrs))
 }
 
-/// `_normalize_points` for a series of two or more values: x is `padding.left + i/(n-1) * plot_width`, y maps
+/// For a series of two or more values: x is `padding.left + i/(n-1) * plot_width`, y maps
 /// `[min, max]` onto the plot height (a flat series sits on `padding.top + plot_height/2`), both snapped to a tenth.
 fn points(values: &[f64], (width, height): (f64, f64), theme: &SparkStyle) -> Vec<(f64, f64)> {
     let padding = &theme.padding;

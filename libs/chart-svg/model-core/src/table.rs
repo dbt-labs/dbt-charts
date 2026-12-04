@@ -371,7 +371,13 @@ pub struct ModelInfo {
     pub shorthand_items: Option<&'static TypeExpr>,
     /// Every key is required of an authored layer even where a slot mirrors the model.
     pub complete: bool,
+    /// A bare number also stands for the model, as a bare string does.
+    pub bare_number: bool,
     /// The tag a tagged enum reads this model under, when a rule of the model depends on it (a
     /// histogram is a bar): a constraint may name that key though it is no field.
     pub read_under: Option<&'static str>,
+    /// A tagged enum reads an absent tag off the keys present (`fill = fn`).
+    pub tag_inferred: bool,
+    /// The variants whose tag `fill` never infers.
+    pub tag_explicit: &'static [&'static str],
 }

@@ -482,55 +482,6 @@ rows:
 # ---------------------------------------------------------------------------
 
 
-class TestCompiledBoardAliases:
-    def test_aliases_present_on_compiled_board(self) -> None:
-        """Aliases authored in YAML appear on the compiled Board object."""
-        from dbt_charts.core.compile import compile
-
-        yaml_content = """\
-title: Aliased Board
-aliases:
-  - /old-path/
-  - /another-old-path/
-queries:
-  q:
-    type: values
-    rows:
-      - {n: 1}
-charts:
-  t:
-    query: q
-    type: table
-rows:
-  - t
-"""
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.board.aliases == ["/old-path/", "/another-old-path/"]
-
-    def test_board_without_aliases_has_empty_list(self) -> None:
-        """A board with no aliases: field has an empty list on the compiled Board."""
-        from dbt_charts.core.compile import compile
-
-        yaml_content = """\
-title: Plain Board
-queries:
-  q:
-    type: values
-    rows:
-      - {n: 1}
-charts:
-  t:
-    query: q
-    type: table
-rows:
-  - t
-"""
-        result = compile(yaml_content)
-        assert result.board is not None
-        assert result.board.aliases == []
-
-
 # ---------------------------------------------------------------------------
 # Tests: case sensitivity (D-19: alias matching is case-sensitive)
 # ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 //! path of the key and, for the chart-type cases, the type the board file authored for the chart.
 
 use board_model::board::Board;
-use diagnostic::Diagnostic;
+use diagnostic::{diag, Diagnostic};
 use model_core::variant_keys;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -11,6 +11,7 @@ use yaml::{Kind, Node, Value};
 
 /// How many of a chart type's keys a hint lists before it elides the rest.
 const MAX_LISTED_KEYS: usize = 40;
+const YAML_REFERENCE_URL: &str = "https://docs.dbtcharts.com/reference/yaml-reference/";
 const SIZING: [&str; 3] = ["aspect_ratio", "min_height", "max_height"];
 const AXIS_SLOTS: [&str; 5] = ["axis", "axis_x", "axis_y", "axis_quantitative", "axis_band"];
 const LAYOUT_KEYS: [&str; 4] = ["rows", "cols", "grid", "tabs"];
@@ -28,7 +29,7 @@ const NO_CARD: [&str; 8] = [
 ];
 
 /// The root keys each chart family takes, by `type:` tag: the keys of its model and the union's
-/// `type` (Python's `_authored_chart_fields_by_type`).
+/// `type`.
 pub(crate) fn families() -> &'static BTreeMap<String, Vec<String>> {
     static FAMILIES: OnceLock<BTreeMap<String, Vec<String>>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
@@ -43,6 +44,17 @@ pub(crate) fn families() -> &'static BTreeMap<String, Vec<String>> {
     })
 }
 
+/// The chart `type:` tags, in the order the union declares them.
+pub(crate) fn chart_types() -> &'static [String] {
+    static TYPES: OnceLock<Vec<String>> = OnceLock::new();
+    TYPES.get_or_init(|| {
+        variant_keys::<Board>("charts.*")
+            .into_iter()
+            .map(|(tag, _)| tag)
+            .collect()
+    })
+}
+
 fn child<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
     let Kind::Map(map) = &node.kind else {
         return None;
@@ -50,7 +62,7 @@ fn child<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
     map.get(key).map(|e| &e.value)
 }
 
-fn at_path<'a>(root: &'a Node, path: &[String]) -> Option<&'a Node> {
+pub(crate) fn at_path<'a>(root: &'a Node, path: &[String]) -> Option<&'a Node> {
     path.iter().try_fold(root, |node, step| match &node.kind {
         Kind::Seq(items) => items.get(step.parse::<usize>().ok()?),
         _ => child(node, step),
@@ -98,6 +110,8 @@ fn python_text(node: &Node) -> Option<String> {
         _ => None,
     }
 }
+
+const FIELD_LABELS_ON_TABLE: &str = "A table's header text is authored per column, as `style.columns.<col>.label:`.";
 
 fn json_string(s: &str) -> String {
     serde_json::Value::String(s.to_string()).to_string()
@@ -194,10 +208,8 @@ pub(crate) fn hint(path: &[String], allowed: &[&str], board: &Node) -> Option<St
                 .into(),
         );
     }
-    if field == "field_labels" && parent.last().is_some_and(|p| p == "table") {
-        return Some(
-            "A table's header text is authored per column, as `style.columns.<col>.label:`.".into(),
-        );
+    if field == "field_labels" && parent.ends_with(&["style".to_string(), "charts".to_string(), "table".to_string()]) {
+        return Some(FIELD_LABELS_ON_TABLE.into());
     }
     if field == "text" && is_total_label(parent) {
         return Some(
@@ -288,6 +300,11 @@ pub(crate) fn hint(path: &[String], allowed: &[&str], board: &Node) -> Option<St
                  be removed."
             ));
         }
+        if t == "kpi" && path.len() == 3 {
+            if let Some(hint) = kpi_root(field, at_path(board, path)) {
+                return Some(hint);
+            }
+        }
         let cartesian = CARTESIAN.contains(&t);
         if (field == "format" || field == "formatter") && (cartesian || t == "table") {
             if t == "table" {
@@ -318,6 +335,9 @@ pub(crate) fn hint(path: &[String], allowed: &[&str], board: &Node) -> Option<St
         if t == "table" && field == "height" {
             return Some(table_height(field, &format!("on `charts.{name}`"), name));
         }
+        if t == "table" && field == "field_labels" {
+            return Some(FIELD_LABELS_ON_TABLE.into());
+        }
         if t == "table" && field == "sort" {
             return Some(
                 "`sort:` is not supported on `type: table`. A table shows rows in query order: \
@@ -335,6 +355,32 @@ pub(crate) fn hint(path: &[String], allowed: &[&str], board: &Node) -> Option<St
         return supported_types(t, field);
     }
     None
+}
+
+/// Where a KPI's `tone`, `background` or `format` goes: they are style, not chart-root fields.
+fn kpi_root(field: &str, value: Option<&Node>) -> Option<String> {
+    let written = || match value.map(|v| &v.kind) {
+        Some(Kind::Scalar(Value::Str(s))) => diagnostic::py_str_repr(s),
+        _ => value.and_then(python_text).unwrap_or_default(),
+    };
+    Some(match field {
+        "tone" => "'tone:' is not a KPI chart root field.\nTone lives on the block it paints: the \
+                   headline value stays neutral unless `good:` colors it by sign, and the \
+                   support row takes a static tone.\nUse style.support.tone instead:\n\n  style:\n    \
+                   support:\n      tone: positive\n"
+            .to_string(),
+        "background" => format!(
+            "'background:' is not a KPI chart root field. Use style.background instead:\n\n  \
+             style:\n    background: {}\n",
+            written()
+        ),
+        "format" | "formatter" => format!(
+            "'{field}:' is not a KPI chart root field. Use style.value.format instead:\n\n  \
+             style:\n    value:\n      format: {}\n",
+            written()
+        ),
+        _ => return None,
+    })
 }
 
 /// A key the chart's own type lacks but others take: those types, and what this one takes.
@@ -377,11 +423,174 @@ fn supported_types(chart_type: &str, field: &str) -> Option<String> {
     Some(hint)
 }
 
-/// `d` with the special hint of its unknown key, when it has one.
-pub(crate) fn special(mut d: Diagnostic, board: &Node) -> Diagnostic {
-    if d.code != "ERR-EXTRA-FIELD" {
+/// The refusal of a layout key that Python names by a code of its own, in `d`'s place and at its
+/// range: a nested board's `links:` (`ERR-LINKS-NESTED`) and a tab's empty `id:`
+/// (`ERR-TAB-TITLE-EMPTY-SLUG`, the slug being the `id`).
+fn coded_layout_key(d: &Diagnostic, board: &Node) -> Option<Diagnostic> {
+    let path = &d.path.as_ref()?.0;
+    let (field, parent) = path.split_last()?;
+    let named = match (d.code, field.as_str(), parent) {
+        ("ERR-EXTRA-FIELD", "links", [first, ..]) if LAYOUT_KEYS.contains(&first.as_str()) => {
+            let nested = at_path(board, parent)?;
+            if child(nested, "type").is_some() {
+                return None;
+            }
+            let title = child(nested, "title").and_then(python_text);
+            diag::err_links_nested(title.unwrap_or_else(|| "A nested board".to_string()))
+        }
+        ("ERR-VALIDATION-FIELD", "id", [tabs, title]) if tabs == "tabs" => {
+            let empty = child(at_path(board, parent)?, "id")?;
+            if !matches!(&empty.kind, Kind::Scalar(Value::Str(s)) if s.is_empty()) {
+                return None;
+            }
+            diag::err_tab_title_empty_slug(title.as_str())
+        }
+        _ => return None,
+    };
+    let mut named = named;
+    named.range = d.range;
+    named.path = d.path.clone();
+    Some(named)
+}
+
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+/// A scalar where a mapping goes, with the keys it takes and where its text belongs.
+fn wrong_shape(d: Diagnostic, board: &Node) -> Diagnostic {
+    let Some(path) = d.path.clone() else {
         return d;
+    };
+    let Some(keys) = d.params.get("available_keys").and_then(|k| k.as_str()) else {
+        return d;
+    };
+    let field = path.0.last().map_or("", String::as_str);
+    let redirect = if is_axis_title(&path.0) {
+        " Axis title text is authored on the chart, as `x_label:` / `y_label:` — `title:` here \
+         styles the title's typography only."
+    } else if is_total_label(&path.0) {
+        " Donut center label text is authored on the chart, as `total.label:` — \
+         `style.total.label` here styles the label's typography only."
+    } else {
+        ""
+    };
+    let mut listed: Vec<&str> = keys.split(", ").collect();
+    listed.sort_unstable();
+    let mut sides = SIDES;
+    sides.sort_unstable();
+    let per_side = match at_path(board, &path.0).map(|n| &n.kind) {
+        Some(Kind::Scalar(Value::Number(n))) if listed == sides => {
+            let rows: String = SIDES.iter().map(|side| format!("\n  {side}: {n}")).collect();
+            format!(" Write it per side:\n{field}:{rows}")
+        }
+        _ => String::new(),
+    };
+    let more = if listed.len() > MAX_LISTED_KEYS { ", ..." } else { "" };
+    let shown = keys.split(", ").take(MAX_LISTED_KEYS).collect::<Vec<_>>().join(", ");
+    let hint = format!(
+        "'{field}' expects a mapping.{redirect} Available keys: {shown}{more}. See: \
+         {YAML_REFERENCE_URL}{per_side}"
+    );
+    d.with_hint(hint)
+}
+
+/// The note a refusal gets when the board declares a `_schema_version` newer than the newest
+/// released schema this build knows: it may need a newer dbt Charts.
+fn upgrade_note(board: &Node) -> Option<String> {
+    let Kind::Scalar(Value::Str(declared)) = &child(board, "_schema_version")?.kind else {
+        return None;
+    };
+    let latest = migrate::latest_released()?;
+    (dotted(declared)? > dotted(&latest.version)?).then(|| {
+        format!(
+            "This board declares _schema_version {declared}, newer than the {} schema this build \
+             of dbt Charts understands. Upgrade dbt Charts to parse it correctly.",
+            latest.version
+        )
+    })
+}
+
+/// `X.Y.Z` of ASCII digits, and nothing else.
+fn dotted(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.split('.').map(|p| {
+        p.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| p.parse().ok())
+            .flatten()
+    });
+    let out = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(out)
+}
+
+/// `d` with the special hint of its unknown key or the one-edit fix of its refused value, when it
+/// has one; `text` is the file `board` was read from and `templates` the project's template names.
+pub(crate) fn special(d: Diagnostic, board: &Node, text: &str, templates: &[String]) -> Diagnostic {
+    if let Some(named) = coded_layout_key(&d, board) {
+        return named;
     }
+    let d = match d.code {
+        "ERR-VALIDATION-FIELD" => crate::validation_hint::special(d, board, text, templates),
+        "ERR-WRONG-SHAPE" => wrong_shape(d, board),
+        "ERR-EXTRA-FIELD" => unknown_key(d, board),
+        _ => return d,
+    };
+    match (upgrade_note(board), d.hint()) {
+        (Some(note), Some(hint)) => {
+            let sep = if hint.ends_with(['.', '!', '?']) { "" } else { "." };
+            let joined = format!("{hint}{sep} {note}");
+            d.with_hint(joined)
+        }
+        (Some(note), None) => d.with_hint(note),
+        _ => d,
+    }
+}
+
+/// The path of the layout item `d` is an unknown key of, when that item holds no layout key and no
+/// `type:`: it is neither a container nor an inline chart, so its keys are not each unknown.
+fn untyped_item(d: &Diagnostic, board: &Node) -> Option<Vec<String>> {
+    if d.code != "ERR-EXTRA-FIELD" {
+        return None;
+    }
+    let (_, item) = d.path.as_ref()?.0.split_last()?;
+    item.last()?.parse::<usize>().ok()?;
+    item.iter().any(|s| LAYOUT_KEYS.contains(&s.as_str())).then_some(())?;
+    let Kind::Map(map) = &at_path(board, item)?.kind else {
+        return None;
+    };
+    let typed = map.contains_key("type") || LAYOUT_KEYS.iter().any(|k| map.contains_key(*k));
+    (!typed && !map.is_empty()).then(|| item.to_vec())
+}
+
+/// The refusals with each untyped layout item's unknown-key errors collapsed into one: its path,
+/// the keys it holds, and what its slot accepts.
+pub(crate) fn untyped_items(found: Vec<Diagnostic>, board: &Node) -> Vec<Diagnostic> {
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    let mut out = Vec::new();
+    for d in found {
+        let Some(item) = untyped_item(&d, board) else {
+            out.push(d);
+            continue;
+        };
+        if seen.contains(&item) {
+            continue;
+        }
+        let keys: Vec<&str> = match at_path(board, &item).map(|n| &n.kind) {
+            Some(Kind::Map(map)) => map.keys().map(String::as_str).collect(),
+            _ => Vec::new(),
+        };
+        let shown = item.join(".");
+        let mut one = diagnostic::diag::err_validation_field(
+            shown,
+            crate::chart_shapes::untyped_item(&keys),
+        )
+        .at_path(diagnostic::ModelPath(item.clone()));
+        one.range = d.range;
+        seen.push(item);
+        out.push(one);
+    }
+    out
+}
+
+fn unknown_key(mut d: Diagnostic, board: &Node) -> Diagnostic {
     let Some(path) = d.path.clone() else {
         return d;
     };

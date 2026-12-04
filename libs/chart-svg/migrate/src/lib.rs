@@ -19,8 +19,9 @@
 //! `Move` (a value rewrite, or a document-aware one that reads the whole
 //! document and owes notices and writes elsewhere), `Deletion`,
 //! `MapKeyDeletion` and `ConditionalMove`, with their gates. The crate is
-//! panic-free (clippy-denied). `dbt-charts/tests/core/compile/test_migrate_text_fixtures.py`
-//! pins the bytes `dct migrate` writes from its edits.
+//! panic-free (clippy-denied). `dbt-charts/tests/core/board/test_migrate_text_fixtures.py`
+//! pins the bytes `dct migrate` writes from its edits, and [`rewrite_text`]
+//! is the writer that replays them on the text (`text.rs`).
 //!
 //! Every move and deletion that applies is recorded as a span-addressed
 //! [`Edit`], for a text rewrite to replay. [`plan_text`] is that entry for
@@ -60,6 +61,7 @@ mod schema;
 mod shorthand;
 mod tables;
 mod tables_generated;
+mod text;
 mod validate;
 
 #[cfg(test)]
@@ -76,7 +78,7 @@ mod v0_6_0;
 mod v0_7_0;
 mod v0_9_0;
 
-pub use catalog::{parse_date, Date};
+pub use catalog::{latest_released, parse_date, Date};
 pub use decl::{
     path, value_map, ConditionalMove, Declarations, Deletion, DocumentRewrite, Grammars, KeyPath,
     MapKeyDeletion, Mapped, Move, Rewrite, Rewritten, Rewrote, ScalarKey, ValueMap,
@@ -86,6 +88,7 @@ pub use engine::{
     migrate, plan_text, retired_keys, Migrated, Outcome, RetiredKey, TextError, TextPlan,
 };
 pub use registry::Registry;
+pub use text::{rewrite as rewrite_text, RewriteError, TextRewrite};
 pub use shorthand::{is_ref_shaped, read_board};
 pub use v0_6_0::THEME_RENAMES;
 

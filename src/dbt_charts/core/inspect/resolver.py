@@ -39,7 +39,6 @@ from typing import TYPE_CHECKING, Any
 from dbt_charts.cli.filesystem_project import (
     FilesystemProject,  # tach-ignore(core->cli: host-type guard; needs a non-cli signal on Project — deferred)
 )
-from dbt_charts.core.compile.models.source import parse_source_config
 from dbt_charts.core.dbt_manifest import load_manifest
 from dbt_charts.core.diagnostics.base import DbtChartsError
 
@@ -59,6 +58,7 @@ from dbt_charts.core.inspect.sources.dbt import (
 from dbt_charts.core.inspect.sources.driver import DriverSchemaSource
 from dbt_charts.core.inspect.sources.sqlite import SQLiteSchemaSource
 from dbt_charts.core.project import Project, is_absolute_any_os
+from dbt_charts.core.sources.models import parse_source_config
 
 if TYPE_CHECKING:
     # SuperSchemaSource lives in the private dbt-charts-super-schema package.

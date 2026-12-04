@@ -9,12 +9,6 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.source import (
-    CsvSourceConfig,
-    DbtTargetSourceConfig,
-    DuckDBSourceConfig,
-)
-from dbt_charts.core.compile.template.daterange import BoardClock
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.plan_reader import (
@@ -23,6 +17,12 @@ from dbt_charts.core.execute.plan_reader import (
     resolve_planned_source,
 )
 from dbt_charts.core.execute.source_resolver import DbtContext, DefaultSourceResolver
+from dbt_charts.core.sources.models import (
+    CsvSourceConfig,
+    DbtTargetSourceConfig,
+    DuckDBSourceConfig,
+)
+from dbt_charts.core.template.daterange import BoardClock
 
 from ..._plans import plan_of, sql_entry
 from ..._scripted_env import ScriptedBackend, scripted_env

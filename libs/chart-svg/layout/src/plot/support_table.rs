@@ -1,6 +1,6 @@
 //! Attached `chart.support_table` strip — shared by `bar.rs`/`line.rs`.
 //!
-//! Ports the subset of `support_table_attachment.py` this renderer supports:
+//! The subset of the support table this renderer supports:
 //! `source`/`aggregate` entries (one text row each; a `by_measure: true`
 //! `per_series:` entry is one, see `SupportTableEntry`) plus a `per_series:`
 //! entry, which expands to one row per series in the caller's `series_order`
@@ -9,17 +9,17 @@
 //! (`build_rows_composed`). Every other entry becomes one text row of
 //! formatted values, one cell per x-domain position, plus a row label.
 //!
-//! Two layout models coexist, matching the two production shapes:
+//! Two layout models coexist:
 //!
 //! * **Composed** (`build_rows_composed`/`composed_rows_nodes`/`composed_ink`,
-//!   driven by bar.rs's and line.rs's composed arms): production's
+//!   driven by bar.rs's and line.rs's composed arms): the
 //!   `autosize: pad` shape — the plot keeps the payload view verbatim, the
 //!   strip floats above it, and the canvas grows around the ink, the strip's
 //!   own cells and stubs included. Carries bare numerals (`StripNumerals`,
 //!   below: digits alone, the unit in the row label) and, off a band scale
 //!   only, the centering cell dx. Cells and stubs anchor from the value axis's orient.
 //!
-//! Row-y convention: `_row_y_pixel` (`support_table_attachment.py`) measures
+//! Row-y convention: `row_y_base` measures
 //! every row/divider/inter-row-rule pixel from the plot edge (`y=0` for
 //! `position: top`) — row 0 always closest to the plot. `row_y_base`/`divider_y_base` below reproduce those
 //! same formulas with the plot edge pinned at local origin 0 (i.e.
@@ -39,7 +39,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 /// What the strip measures with: the spine's measurer, a shaped run's advance (an unweighted, default-instance
-/// face, as production's `measure_shaped` is), or chart-renderer's own book.
+/// face, as `measure_shaped` is), or chart-renderer's own book.
 pub trait StripFonts {
     /// The sum of the glyphs' advances.
     fn measure(&self, text: &str, family: &str, size: f64) -> Result<f64, String>;
@@ -69,11 +69,9 @@ impl StripFonts for measure::shaped::FontBook {
 /// row): Vega writes `undefined`, which Vega-Lite's converter resolves against its data URL base.
 pub const UNDEFINED_HREF: &str = "https://vega.github.io/vega-datasets/undefined";
 
-// Per-row base height before padding — mirrors `_ROW_HEIGHT_BASE` in
-// `compile/support_table.py`.
+// Per-row base height before padding.
 const ROW_HEIGHT_BASE: f64 = 14.0;
-// Row-label gutter cap — mirrors `_LABEL_STUB_LIMIT_PX` in
-// `support_table_attachment.py`. Vega-Lite's `labelLimit` truncates with an
+// Row-label gutter cap. Vega-Lite's `labelLimit` truncates with an
 // ellipsis at this pixel width; a long `label:` would otherwise overrun the
 // gutter the caller reserved for it.
 const LABEL_STUB_LIMIT_PX: f64 = 80.0;
@@ -133,8 +131,7 @@ pub fn sub_band_center_offsets(bandwidth: f64, n: usize, one_to_one: bool) -> Ve
     (0..n).map(|i| crate::plot::bar_labels::sub_band_start(0.0, step, i, !one_to_one) + step / 2.0 - bandwidth / 2.0).collect()
 }
 
-/// Total pixel height of the strip. Port of `_strip_height`
-/// (`support_table_attachment.py`) — `n_rows` is the caller's own
+/// Total pixel height of the strip. `n_rows` is the caller's own
 /// `visual_row_count` result, already accounting for per_series expansion.
 pub fn strip_height(style: &SupportTableStyle, n_rows: usize) -> f64 {
     let row_h = ROW_HEIGHT_BASE + style.row.padding.vertical * 2.0;
@@ -149,7 +146,7 @@ fn divider_offset(style: &SupportTableStyle) -> f64 {
     if style.divider.line.visible { style.divider.line.width + style.divider.gap } else { 0.0 }
 }
 
-/// One strip line, as the Vega-Lite `rule` mark production draws it: the
+/// One strip line, as the Vega-Lite `rule` mark: the
 /// divider's own color and width, dashed as Vega serializes `strokeDash`.
 pub(crate) fn divider_line(x1: f64, y1: f64, x2: f64, y2: f64, divider: &Divider) -> Node {
     let line = crate::contract::rule(Role::Chrome, (x1, y1), (x2, y2), &divider.color, divider.width);
@@ -163,7 +160,7 @@ pub fn row_height(style: &SupportTableStyle) -> f64 {
     ROW_HEIGHT_BASE + style.row.padding.vertical * 2.0
 }
 
-/// Port of `_row_y_pixel` with `spec_height` fixed at 0.0 — see the module
+/// The row's y with `spec_height` fixed at 0.0 — see the module
 /// doc for why this is a faithful reframing. `axis_offset_value` is only
 /// consulted for `position: bottom`.
 fn row_y_base(index: usize, style: &SupportTableStyle, axis_offset_value: f64) -> f64 {
@@ -179,7 +176,7 @@ fn row_y_base(index: usize, style: &SupportTableStyle, axis_offset_value: f64) -
     }
 }
 
-/// Port of `_divider_y_pixel` with `spec_height` fixed at 0.0.
+/// The divider's y with `spec_height` fixed at 0.0.
 fn divider_y_base(style: &SupportTableStyle, axis_offset_value: f64) -> f64 {
     if style.position == "bottom" {
         style.padding_top + axis_offset_value
@@ -188,7 +185,7 @@ fn divider_y_base(style: &SupportTableStyle, axis_offset_value: f64) -> f64 {
     }
 }
 
-/// Port of `_inter_row_rule_y_pixel` with `spec_height` fixed at 0.0 — the
+/// The inter-row rule's y with `spec_height` fixed at 0.0 — the
 /// rule between row `index` and row `index + 1`.
 fn inter_row_y_base(index: usize, style: &SupportTableStyle, axis_offset_value: f64) -> f64 {
     let half_gap = row_height(style) / 2.0 + style.row.divider.width / 2.0;
@@ -200,7 +197,7 @@ fn inter_row_y_base(index: usize, style: &SupportTableStyle, axis_offset_value: 
     }
 }
 
-/// What production's description of a strip cell is built from: the cell's x
+/// What the description of a strip cell is built from: the cell's x
 /// as the parent chart's own mark would describe it (`week: 2024-01-01`), one
 /// per domain entry, and the color field's title for a `per_series:` row's
 /// `; Category: Electronics` tail.
@@ -239,7 +236,7 @@ pub struct ComposedCell {
     /// How far right of its column's x the cell centers to align as the column's
     /// axis label does (`Column::center_dx`), 0 under a centered label.
     pub align_dx: f64,
-    /// Production's description of the cell, set by `describe`; empty until then.
+    /// The description of the cell, set by `describe`; empty until then.
     pub aria: String,
     /// The chart's link around the cell, when it has one (`link_cells`).
     pub href: Option<String>,
@@ -249,8 +246,7 @@ pub struct ComposedCell {
 /// (the strip's one cell width, `CellWidth::digits_edge`, shared by every row).
 /// The row label is a stub in the value axis's own gutter,
 /// painted in `label_color` when set — a `per_series:` row's series-ink
-/// (`_per_series_row_layers`'s `mark["fill"] = dark_fill`,
-/// support_table_attachment.py:1473-1474) — else the style's own label ink.
+/// — else the style's own label ink.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ComposedRow {
     pub label: String,
@@ -368,23 +364,20 @@ pub(crate) fn build_cells(
 }
 
 /// Build the composed strip's rows: bare numerals per entry, the strip's one
-/// cell width measured with its own font (the tabular font production's
-/// `numeric=True` measurer picks) over every value of every row, and the stub
+/// cell width measured with its own font (the tabular font
+/// the numeric measurer picks) over every value of every row, and the stub
 /// label truncated at `LABEL_STUB_LIMIT_PX`.
 ///
 /// Each cell sits in its column's label cell (`columns`, one per bucket of
 /// `domain`), band or point alike, and its digits end at one edge whichever side
-/// the value axis is on. This departs
-/// from production, which centers a lane on a bar's band only and ends a line's
-/// digits on the point.
+/// the value axis is on.
 ///
 /// `color_field`/`series_order`/`series_ink` are the caller's own resolved
 /// color domain — `series_order[i]`'s dark-companion ink is
 /// `series_ink[i]` (`common::series_ink` on the chart's color scale, the
 /// SAME lookup the endpoint rail's own label ink uses). This module never
 /// resolves a color scale itself; a `per_series:` entry with no
-/// `color_field` or an empty `series_order` refuses by name, mirroring
-/// production's own guard (`attach_support_table`, :1910-1921).
+/// `color_field` or an empty `series_order` refuses by name.
 pub fn strip_rows(
     strip: &StripBody,
     columns: &[Column],
@@ -765,8 +758,7 @@ pub fn composed_ink_extent(style: &SupportTableStyle, n_rows: usize) -> f64 {
 }
 
 /// How far a bottom strip's axis gap grows to clear x labels whose block is
-/// `block_height` tall (`_tilted_label_axis_offset`,
-/// `support_table_attachment.py:4549`): the compile-baked gap reserves
+/// `block_height` tall: the compile-baked gap reserves
 /// `label_max_lines` flat lines, and a label rotated toward vertical is as tall
 /// as it is long (`AxisLabelLayout.label_block_height`). Hidden labels reserve
 /// nothing.
@@ -790,7 +782,7 @@ pub fn label_gap_growth(style: &SupportTableStyle, font_size: f64, block_height:
     (block_height - font_size * style.label_max_lines).max(0.0)
 }
 
-/// `axis_offset` (`compile/support_table.py`): the gap from the plot's bottom edge to the bottom of the x axis a
+/// `axis_offset`: the gap from the plot's bottom edge to the bottom of the x axis a
 /// bottom strip stands under, the labels' padding and their `label_max_lines` rows of `label_size`, then the axis
 /// title's padding and size when one shows.
 pub fn axis_offset(style: &SupportTableStyle, label_padding: f64, label_size: f64, title: Option<(f64, f64)>) -> f64 {
@@ -799,8 +791,7 @@ pub fn axis_offset(style: &SupportTableStyle, label_padding: f64, label_size: f6
     labels + title
 }
 
-/// Round-half-to-even, matching Python's `round()` — production's own
-/// `_support_table_title_offset_correction` calls bare `round()`, which ties
+/// Round-half-to-even, matching Python's `round()`, which ties
 /// to even, not Rust's `f64::round` (half-away-from-zero). Kept as its own
 /// copy, same reasoning as `sizing.rs`'s and `table.rs`'s: each family module
 /// keeps a private copy rather than reaching across module boundaries for
@@ -820,18 +811,17 @@ fn python_round(x: f64) -> f64 {
 }
 
 /// Closed-form `title.offset` correction for a titled `position: top`
-/// support_table strip — ports `support_table_attachment.py::
-/// _support_table_title_offset_correction` (`:4425`); production writes
-/// `title.offset = existing_offset + correction` once, at spec-build time
-/// (`:4951-4962`), and renders once. Under
+/// support_table strip:
+/// `title.offset = existing_offset + correction` is written once, at spec-build time,
+/// and rendered once. Under
 /// `autosize: pad`, the strip's own negative-y text marks
 /// already grow the view-bounds top margin by their own ink
 /// (`composed_ink_extent`, added separately at the `plot_top` call site) —
 /// `title.offset` never reserves `strip_h` itself. It only needs
 /// to cancel Vega's own title-baseline algebra (vega-scenegraph `text.js`'s
 /// `offset()`: a "top"-baseline title's text sits `round(0.79 * font_size)`
-/// px below its group's nominal top). The `11.0` constant is production's
-/// own empirical measurement (not derived from Vega's source), verified
+/// px below its group's nominal top). The `11.0` constant is an
+/// empirical measurement (not derived from Vega's source), verified
 /// independent of strip height, series count and chart type at the three
 /// font-size tiers the board renders at (14/18/24).
 pub fn support_table_title_offset_correction(title_font_size: f64) -> f64 {
@@ -897,8 +887,8 @@ pub fn composed_left_overhang(rows: &[ComposedRow]) -> f64 {
 }
 
 /// Emit the composed strip above the plot, in absolute canvas coordinates.
-/// `origin` is the plot's top-left corner; rows sit at production's
-/// `_row_y_pixel` offsets above it (`row_y_base`), painted at Vega's
+/// `origin` is the plot's top-left corner; rows sit at the
+/// `row_y_base` offsets above it, painted at Vega's
 /// middle-baseline shift.
 ///
 /// S4: every cell ends at `x + dx` whichever side the value axis is on; the
@@ -980,8 +970,8 @@ pub(crate) fn label_font_resolved(style: &SupportTableStyle) -> (&str, f64) {
 }
 
 /// Truncate `text` with a trailing ellipsis so it fits `LABEL_STUB_LIMIT_PX`
-/// — port of Vega-Lite's `labelLimit` truncation on the row-label stub
-/// (`_LABEL_STUB_LIMIT_PX`, `support_table_attachment.py:127`). `shaped`
+/// — Vega-Lite's `labelLimit` truncation on the row-label stub
+/// (`LABEL_STUB_LIMIT_PX`). `shaped`
 /// selects the measurer: the composed arm truncates with the same
 /// GPOS-shaped widths vl-convert's own labelLimit uses; the legacy splice
 /// keeps raw advance sums (its pre-existing approximation).
@@ -1141,12 +1131,11 @@ mod tests {
         .unwrap()
     }
 
-    /// Pins production's own measured formula: weekly_bar (3 rows, no
+    /// Pins the measured formula: weekly_bar (3 rows, no
     /// divider, no inter-row rule, padding_top=8, padding_bottom=4, row
-    /// vertical padding=2) reserves exactly 66px — verified against a real
-    /// render (`support_table_attachment.support_table_strip_height`).
+    /// vertical padding=2) reserves exactly 66px, as measured on a real render.
     #[test]
-    fn strip_height_matches_production_measured_value() {
+    fn strip_height_matches_the_measured_value() {
         let s = style(8.0, 4.0, 2.0, 0.0, 0.0);
         assert_eq!(strip_height(&s, 3), 66.0);
     }
@@ -1167,7 +1156,7 @@ mod tests {
         assert_eq!(strip_height(&s, 1), 8.0 + 10.0 + 18.0 + 4.0);
     }
 
-    /// `_strip_height`/`_row_y_pixel` gate on `visible`, never on `width`: a
+    /// `strip_height`/`row_y_base` gate on `visible`, never on `width`: a
     /// hidden divider keeps its theme width and reserves nothing.
     #[test]
     fn a_hidden_divider_reserves_no_strip_space_whatever_its_width() {
@@ -1179,7 +1168,7 @@ mod tests {
         assert_eq!(row_y_base(1, &s, 0.0), -(4.0 + 18.0 + 9.0));
     }
 
-    /// `_divider_mark`: color and width from the divider, `strokeDash` as the
+    /// Color and width from the divider, `strokeDash` as the
     /// comma-joined pattern Vega serializes; a solid divider adds no dash.
     #[test]
     fn a_strip_line_carries_the_dividers_color_width_and_vega_dash() {
@@ -1223,7 +1212,7 @@ mod tests {
     /// theme offset) + this function's `correction(18)` — independent of
     /// strip height.
     #[test]
-    fn support_table_title_offset_correction_matches_production_probe() {
+    fn support_table_title_offset_correction_matches_the_recorded_probe() {
         assert_eq!(support_table_title_offset_correction(18.0), 7.0);
         assert_eq!(10.0 + support_table_title_offset_correction(18.0), 17.0);
     }
@@ -1524,8 +1513,7 @@ mod tests {
     }
 
     /// HIGH: a bare `source:` entry with no baked `format` over a text
-    /// column paints the strings verbatim, matching production's
-    /// `_vl_format_calc` with `format_spec is None` (a string is *valid* and
+    /// column paints the strings verbatim, with `format_spec` unset (a string is *valid* and
     /// painted as-is, not "-"). Mutation counterfactual: reverting
     /// `entry_values`'s source branch to `and_then(Value::as_f64)` (the old
     /// numeric-only filter) drops every string value and fails this.
@@ -1556,8 +1544,8 @@ mod tests {
     }
 
     /// HIGH: a bare `source:` entry with no baked `format` must never coerce
-    /// a numeric-*looking* string — production's `isNumber` guard
-    /// (`_vl_format_calc`) is a `typeof` test, so `"007"`/`"1.10"`/`"1e3"`
+    /// a numeric-*looking* string — the `isNumber` guard
+    /// is a `typeof` test, so `"007"`/`"1.10"`/`"1e3"`
     /// stay exactly as authored, never re-parsed and re-stringified.
     /// Mutation counterfactual: reverting `entry_values`'s bare-source match
     /// back to `coerce_numeric(raw)` (parsing any numeric-looking string)
@@ -1591,7 +1579,7 @@ mod tests {
     }
 
     /// A bare `source:` entry with a baked `format` over a non-number raises
-    /// production's code, never a silent text fallback that ignores the format;
+    /// an error code, never a silent text fallback that ignores the format;
     /// a boolean is no number either.
     #[test]
     fn source_entry_with_format_over_non_numeric_value_errors() {
@@ -1621,7 +1609,7 @@ mod tests {
     }
 
     /// HIGH: a non-numeric value under a numeric aggregate is a query
-    /// authoring error in production (`_aggregate_by_x` lets `float()`
+    /// authoring error (a `float()`
     /// raise) — this must surface as a named `Err`, not silently reduce over
     /// the numeric subset. Mutation counterfactual: reverting the reduce
     /// branch to `filter_map(... .and_then(Value::as_f64))` drops "Alpha"
@@ -1648,7 +1636,7 @@ mod tests {
     }
 
     /// HIGH: a bare `source:` entry is ambiguous when the query returns
-    /// multiple rows per x — production raises `ERR-INPUT-INVALID` naming
+    /// multiple rows per x — `ERR-INPUT-INVALID` is raised, naming
     /// `aggregate: sum` as the fix; this renderer's own resolved payload
     /// never passed through that check (it lives only in the Vega-Lite
     /// emission pass this renderer replaces), so `build_rows` must check it
@@ -1681,8 +1669,8 @@ mod tests {
     }
 
     /// HIGH: an entry referencing a column absent from the query output must
-    /// error, not silently paint every cell "-" (production's
-    /// `validate_support_table_against_data` source-column-presence check).
+    /// error, not silently paint every cell "-" (a
+    /// source-column-presence check).
     #[test]
     fn entry_source_column_absent_from_rows_errors() {
         let config = SupportTableConfig::new(vec![SupportTableEntry {
@@ -1703,7 +1691,7 @@ mod tests {
     }
 
     /// HIGH: an ordinal/nominal x past the tick cap must hard-error
-    /// (production's fail-closed cap, `chart_support_table_max_x_ticks`) rather
+    /// (a fail-closed cap, `chart_support_table_max_x_ticks`) rather
     /// than silently paint an unbounded number of cells.
     #[test]
     fn x_domain_past_the_tick_cap_errors() {
@@ -1729,8 +1717,8 @@ mod tests {
     }
 
     /// MEDIUM: the row-label stub caps at `LABEL_STUB_LIMIT_PX`, matching
-    /// Vega-Lite's `labelLimit` truncation (`_LABEL_STUB_LIMIT_PX` in
-    /// production) — a long authored `label:` must not overrun the gutter.
+    /// Vega-Lite's `labelLimit` truncation (`LABEL_STUB_LIMIT_PX`) — a long authored `label:` must
+    /// not overrun the gutter.
     #[test]
     fn build_rows_truncates_a_label_past_the_stub_limit() {
         let config = SupportTableConfig::new(vec![SupportTableEntry {
@@ -1913,8 +1901,7 @@ mod tests {
     }
 
     /// One row per series in `series_order`, each cell the SUM of
-    /// `per_series` grouped by (x, color), skipping a null (x, series) pair
-    /// — `_per_series_row_layers`, support_table_attachment.py:1387-1426.
+    /// `per_series` grouped by (x, color), skipping a null (x, series) pair.
     /// The row label is always the series name — `entry.label` (authored
     /// here as "Ignored") is never read on this path.
     #[test]
@@ -1952,10 +1939,9 @@ mod tests {
         );
     }
 
-    /// dx is shared across the WHOLE per_series block — `_compute_support_
-    /// table_entry_dx` is per ENTRY, fed by the pooled sum-per-(x,series)
-    /// width measurement (`_aggregate_by_x_and_color`,
-    /// support_table_attachment.py:2121-2145) — not recomputed per row off
+    /// dx is shared across the WHOLE per_series block — it
+    /// is per ENTRY, fed by the pooled sum-per-(x,series)
+    /// width measurement — not recomputed per row off
     /// only that row's own cells.
     #[test]
     fn build_rows_composed_per_series_dx_is_pooled_across_every_row_in_the_block() {
@@ -2293,7 +2279,7 @@ mod tests {
     /// Rules between every adjacent visual row, `n_series - 1` inside the
     /// per_series block plus one trailing rule to the next entry — the same
     /// every-adjacent-pair cadence source/aggregate rows already take
-    /// (support_table_attachment.py:1950-1975), free once per_series rows
+    /// free once per_series rows
     /// are ordinary rows in the same list.
     #[test]
     fn per_series_block_gets_a_rule_between_every_adjacent_row_plus_trailing() {
@@ -2432,7 +2418,7 @@ mod tests {
     }
 
     /// A source row's cells hang nothing and stay on their bands: the unit is in the row
-    /// label (`_hung_anchor_layers` only ever moves a `per_series:` row's anchor).
+    /// label (only a `per_series:` row's anchor ever moves).
     #[test]
     fn a_source_rows_cells_carry_no_unit_and_hang_nothing() {
         let cases: [(&str, &[f64], &[&str], &str); 4] = [

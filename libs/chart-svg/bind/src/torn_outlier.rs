@@ -1,5 +1,5 @@
-//! Where a bar chart's tear sits (`resolve/chart/_torn_outlier.py`): the break the value axis ends at, or
-//! none when no bar needs tearing, and the shapes a tear cannot represent, which production refuses as
+//! Where a bar chart's tear sits: the break the value axis ends at, or
+//! none when no bar needs tearing, and the shapes a tear cannot represent, which the engine refuses as
 //! `ERR-TORN-OUTLIER-UNSUPPORTED`. The drawing is the layout's; this decides only where and whether.
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// The first reason in production's order (`resolve_torn_break`).
+    /// The first reason in the engine's order (`resolve_torn_break`).
     fn reason(&self) -> Option<&'static str> {
         let above_zero = self.authored_domain.is_some_and(|(low, _)| low > 0.0);
         [
@@ -81,7 +81,7 @@ pub fn resolve(chart_id: &str, shape: &Shape, extents: &[f64], floor: f64, (head
     Ok(Some(Plan { break_value, domain_min }))
 }
 
-/// `_headroom_floor`.
+/// A negative floor under an authored headroom.
 pub fn apply_negative(floor: f64, headroom: Option<f64>) -> f64 {
     d3rs::measure_axis::apply_negative_headroom(floor, headroom)
 }
@@ -159,9 +159,9 @@ pub fn ticks(authored: Option<&[f64]>, count: Option<usize>, min_step: Option<f6
 mod tests {
     use super::*;
 
-    /// The cases of production's `test_torn_outlier.py` (`pick_torn_break`).
+    /// The recorded cases of `pick_torn_break`.
     #[test]
-    fn the_break_is_picked_as_production_picks_it() {
+    fn the_break_is_picked_as_recorded() {
         type Case<'a> = (&'a [f64], Option<f64>, Option<f64>, Option<f64>);
         let cases: [Case; 6] = [
             (&[108.0, 10.0, 9.0, 8.0, 6.0], Some(12.0), None, Some(10.0)),

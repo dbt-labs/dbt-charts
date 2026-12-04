@@ -1,11 +1,11 @@
-//! `style/theme/charts.py`: the per-chart-type style map and the shared chart configuration.
+//! The per-chart-type style map and the shared chart configuration.
 //!
 //! `PieChartStylePatch` and `BarChartStylePatch` are not models: the donut slot is
 //! `Patch<PieChartStyle>` and the funnel slot `Patch<BarChartStyle>`. The `title` slot
 //! is the total [`ChartTitleStyle`]: Python's sparse patch only meant "copy `Style.title`". The root
 //! redeclares `padding` and `background` and takes `key` as the total model, where a family
 //! holds a sparse override, so it lists the painted fields itself instead of flattening them.
-//! `_reject_legacy_mark_keys` dissolved into parse: `label` and `map` are unknown keys here,
+//! The legacy mark keys are refused in parse: `label` and `map` are unknown keys here,
 //! and the migration registry tells their story.
 
 use crate::facet::Color;

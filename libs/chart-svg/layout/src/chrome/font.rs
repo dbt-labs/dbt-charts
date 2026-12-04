@@ -1,4 +1,4 @@
-//! A resolved font slot and the two ways production measures text in it.
+//! A resolved font slot and the two ways text is measured in it.
 
 use measure::FontBook;
 use serde::Deserialize;
@@ -7,7 +7,7 @@ use serde_json::Value;
 /// Vega's shaped width of a line of text in the first served face of a CSS family stack at a size:
 /// what the facet composer and an axis title's reach measure with. chart-renderer measures with its
 /// own book; the engine with its one measurer, `measure::shaped`, at each face's default instance (no
-/// weight), as production's unweighted `measure_shaped` does. The engine's run neither splits lines nor
+/// weight). The engine's run neither splits lines nor
 /// stays in the first face, which matters only for a multi-line text or a glyph that face lacks.
 pub trait ShapedWidth {
     fn shaped_width(&self, text: &str, family: &str, size: f64) -> Result<f64, String>;
@@ -25,9 +25,9 @@ impl ShapedWidth for measure::shaped::FontBook {
     }
 }
 
-/// Production's raw width of a line of text: the face its first family entry names, the sum of the
-/// glyphs' advances at the default instance, no kerning (`FontBook::measure`). A width production's
-/// Python pre-pass bakes into the spec (a title's overflow wrap, its reserved ink) is this one.
+/// The raw width of a line of text: the face its first family entry names, the sum of the
+/// glyphs' advances at the default instance, no kerning (`FontBook::measure`). A width baked
+/// into the spec (a title's overflow wrap, its reserved ink) is this one.
 pub trait RawWidth {
     fn raw_width(&self, text: &str, family: &str, size: f64) -> Result<f64, String>;
 }
@@ -69,7 +69,7 @@ pub struct Font {
     pub tabular_figures: bool,
 }
 
-/// A `font-weight` as production prints it: a number truncated to its integer, a name as written, and 400
+/// A `font-weight` as printed: a number truncated to its integer, a name as written, and 400
 /// where none is set.
 pub fn weight_css(weight: Option<&Value>) -> String {
     match weight {
@@ -131,10 +131,10 @@ impl Font {
     }
 }
 
-/// Production's weighted measurer, `get_weighted_font_measurer(family,
-/// css_weight).measure(text, size)` (`font_measure.py:133-169`): the family
+/// The weighted measurer, `get_weighted_font_measurer(family,
+/// css_weight).measure(text, size)` (`core/font_measure.py`): the family
 /// resolves through the same file `measure::stand_in_family` names, instanced at
-/// the painted CSS weight. A width production bakes into its own layout is
+/// the painted CSS weight. A width baked into the layout is
 /// measured this way; a width Vega measures stays on `FontBook::measure`,
 /// which vl-convert does not re-instance.
 pub fn measure_at_css_weight(
@@ -152,8 +152,8 @@ pub fn measure_at_css_weight(
     )
 }
 
-/// How a run of text is measured (`docs/laws-shared.md` § A width production bakes
-/// into its own layout takes the painted weight). A family whose layout keeps parity
+/// How a run of text is measured (`docs/laws-shared.md`, the law that a layout of the engine's own
+/// takes the painted weight). A family whose layout keeps parity
 /// with Vega's (bar, line, area, scatter, heatmap) measures as vl-convert did, shaped at
 /// the default instance, because vl-convert never re-instanced a variable font; a family
 /// whose layout is its own (the pie) measures at the weight the text paints at, so the

@@ -1,0 +1,3 @@
+kind: Features
+body: "Charts in a board now line up their plots: charts stacked in a column share their plots' left and right edges, and charts side by side in a row share their plots' top and bottom, so wider axis labels or a legend on one chart no longer leave its neighbors' plots out of line. Only charts that read alike line up (the same orientation, labels on the same side, comparable scales); a chart that would give up too much of its plot keeps its own edges. Set style.layout.align_plots: false on a board, a nested layout or a theme to keep every chart's own plot edges."
+time: 2026-12-02T14:30:00.000000-08:00

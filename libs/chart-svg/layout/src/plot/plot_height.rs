@@ -1,4 +1,4 @@
-//! Production's plot-height estimates of a bar (`bar.py`, `_axes.py`, `plot_height_floor.py`): the legend height a wrapped top
+//! The plot-height estimates of a bar: the legend height a wrapped top
 //! legend charges the plot, the floor a plot must clear to stay readable, and the stacked legend that yields where it would
 //! squeeze its own segments away. They are calibrated estimates over the card's own sizing, never measurements of the
 //! drawn plot.
@@ -33,7 +33,8 @@ pub struct Estimate<'a> {
     card_padding: f64,
 }
 
-/// `_stack_legend_should_yield` over a compact top legend wrapped into `columns` on a card `width` wide: it needs more height than
+/// Whether a stack's legend yields over a compact top legend wrapped into `columns` on a card
+/// `width` wide: it needs more height than
 /// the plot has once the subtitle and the axis title take theirs. Only a vertical stack's legend yields.
 pub fn yields(height: &PlotHeight, width: f64, vertical: bool, columns: Option<usize>) -> Result<bool, Diagnostic> {
     if !height.stacked || height.series == 0 || !vertical {
@@ -82,5 +83,67 @@ pub struct Facts {
 impl Facts {
     pub fn below_floor(&self) -> bool {
         self.plot < self.floor
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bind::bound::Sizing;
+
+    fn height(content: f64, subtitle: Option<f64>, axis_title: f64) -> PlotHeight {
+        let sizing = Sizing { height: Some(content), aspect_ratio: 1.5, min_height: 150.0, max_height: 400.0, own_max_height: None, default_height: 300.0 };
+        PlotHeight { series: 3, floor_entries: 9, subtitle, axis_title, stacked: false, sizing }
+    }
+
+    fn facts(height: &PlotHeight, padding: f64, top: Option<TopLegend>) -> Facts {
+        Estimate::of(height, 300.0, padding).unwrap().facts(top, None)
+    }
+
+    #[test]
+    fn the_plot_is_the_card_less_its_padding_the_floor_s_reserve_the_legend_and_the_chrome() {
+        let wrapped = Some(TopLegend::Compact { columns: Some(3) });
+        let starved = facts(&height(200.0, Some(11.0), 21.0), 16.0, wrapped);
+        assert_eq!((starved.card, starved.plot, starved.floor), (232.0, 232.0 - 32.0 - 52.0 - 63.0 - 21.0 - 14.0, 232.0 * 0.3));
+        assert!(starved.below_floor());
+        let roomy = facts(&height(400.0, Some(11.0), 21.0), 16.0, Some(TopLegend::Row));
+        assert_eq!(roomy.plot, 432.0 - 32.0 - 52.0 - 31.0 - 21.0 - 14.0);
+        assert!(!roomy.below_floor());
+        let bare = facts(&height(200.0, None, 0.0), 16.0, None);
+        assert_eq!(bare.plot, 232.0 - 32.0 - 52.0);
+        assert!(!bare.below_floor());
+    }
+
+    #[test]
+    fn a_squeezed_card_s_estimate_goes_negative_instead_of_clamping() {
+        let squeezed = facts(&height(58.0, Some(11.0), 21.0), 16.0, Some(TopLegend::Compact { columns: Some(3) }));
+        assert_eq!(squeezed.plot, 90.0 - 32.0 - 52.0 - 63.0 - 21.0 - 14.0);
+        assert!(squeezed.plot < 0.0 && squeezed.below_floor());
+    }
+
+    #[test]
+    fn padding_moves_the_floor_with_the_card_but_never_the_plot() {
+        let flush = facts(&height(200.0, None, 0.0), 0.0, None);
+        let padded = facts(&height(200.0, None, 0.0), 16.0, None);
+        assert_eq!((padded.plot, padded.card), (flush.plot, flush.card + 32.0));
+        assert_eq!(padded.floor, padded.card * 0.3);
+    }
+
+    #[test]
+    fn a_subtitle_costs_its_font_size_and_vega_s_padding_and_an_axis_title_its_own_cost() {
+        let bare = facts(&height(200.0, None, 0.0), 16.0, None);
+        assert_eq!(bare.plot - facts(&height(200.0, Some(16.0), 0.0), 16.0, None).plot, 16.0 + VEGA_SUBTITLE_PADDING);
+        assert_eq!(bare.plot - facts(&height(200.0, None, 23.0), 16.0, None).plot, 23.0);
+    }
+
+    #[test]
+    fn a_legend_charges_by_its_wrapped_rows_and_stops_at_its_symbol_limit() {
+        let plain = height(200.0, None, 0.0);
+        let estimate = Estimate::of(&plain, 300.0, 16.0).unwrap();
+        let none = estimate.facts(None, None).plot;
+        assert_eq!(none - estimate.facts(Some(TopLegend::Compact { columns: Some(3) }), None).plot, 3.0 * COMPACT_LEGEND_ROW_PX);
+        assert_eq!(none - estimate.facts(Some(TopLegend::Compact { columns: Some(3) }), Some(3)).plot, COMPACT_LEGEND_ROW_PX, "three entries fit one row of three");
+        assert_eq!(none - estimate.facts(Some(TopLegend::Row), None).plot, ROW_LEGEND_TOTAL_PX);
+        assert_eq!((wrapped_rows(9, None, Some(3)), wrapped_rows(9, Some(4), Some(2)), wrapped_rows(9, None, None), wrapped_rows(0, None, None)), (3, 2, 1, 0));
     }
 }

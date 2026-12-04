@@ -14,12 +14,14 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.board import plan_for_board
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute import QueryError
 from dbt_charts.core.execute.env import build_exec_env
-
-from .._run import Run
+from dbt_charts.core.execute.lookup import Ledger
+from dbt_charts.core.execute.plan import make_context, utc_now
+from dbt_charts.core.execute.query_results import execute
+from dbt_charts.core.project import InMemoryBoard
 
 PREVIEW_BOARD_YAML = """
 title: Chart Preview
@@ -41,17 +43,22 @@ def test_unresolved_source_raises_query_error_not_duckdb_parse_error(
     local_project: Callable[..., FilesystemProject],
 ) -> None:
     # No source declared: the plan names `my_bigquery` and nothing resolves it.
-    result = compile(
-        PREVIEW_BOARD_YAML, project_sources=ProjectSourcesConfig(sources={})
+    env = build_exec_env(local_project(Path.cwd()))
+    planned = plan_for_board(
+        InMemoryBoard(PREVIEW_BOARD_YAML, path=None),
+        env.project,
+        None,
+        None,
+        utc_now(),
+        False,
+        False,
+        all_queries=True,
+        sources=ProjectSourcesConfig(sources={}),
     )
-    assert result.board is not None
-    executor = Run(
-        result.board,
-        env=build_exec_env(local_project(Path.cwd())),
-    )
+    ctx = make_context(planned, env)
 
     with pytest.raises(QueryError) as exc_info:
-        executor.execute_query("bq_query")
+        execute(ctx, ["bq_query"], {}, ledger=Ledger()).execute_query("bq_query", {})
 
     msg = str(exc_info.value)
     assert "my_bigquery" in msg

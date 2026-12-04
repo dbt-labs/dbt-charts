@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
-from contextlib import contextmanager
 from datetime import datetime
 
-from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
-from dbt_charts.core.compile.template.daterange import board_clock
 from dbt_charts.core.diagnostics import Diagnostic
 from dbt_charts.core.execute.chart_data_provider import (
     ChartDataProvider,
     ResolveDataProvider,
 )
+from dbt_charts.core.execute.plan_reader import board_clock as plan_clock
+from dbt_charts.core.render.board_facts import BoardFacts
+from dbt_charts.core.render.engine_cell import current_board
 from dbt_charts.core.render.engine_router import draw_board_svg
-from dbt_charts.core.text.format_d3 import regional_scope
+from dbt_charts.core.template.daterange import board_clock
+from dbt_charts.core.template.variables import VariableValues
 
 
 def stalest_cache_hit(results: ChartDataProvider) -> datetime | None:
@@ -25,7 +25,7 @@ def stalest_cache_hit(results: ChartDataProvider) -> datetime | None:
 
 
 def engine_board_svg(
-    compiled: Board,
+    facts: BoardFacts,
     results: ResolveDataProvider,
     variables: VariableValues,
     background: str | None,
@@ -38,9 +38,9 @@ def engine_board_svg(
     """The board as the engine draws it from the compiled model. A
     chart's data error is that chart's card in the SVG, and its diagnostic goes to
     `error_collector`."""
-    with _board_scopes(compiled, results):
+    with facts.regional(), board_clock(plan_clock(current_board().plan)):
         return draw_board_svg(
-            compiled,
+            facts,
             results,
             variables,
             background,
@@ -51,19 +51,3 @@ def engine_board_svg(
             stalest_cache_hit(results),
             error_collector,
         )
-
-
-@contextmanager
-def _board_scopes(board: Board, results: ResolveDataProvider) -> Generator[None]:
-    with (
-        regional_scope(
-            board.regional.format_locale,
-            board.regional.time_locale,
-            board.regional.week_start,
-            board.regional.zone,
-            language=board.regional.resolved_language,
-            stated_week_start=board.regional.stated_week_start,
-        ),
-        board_clock(board.clock(results.rendered_at)),
-    ):
-        yield

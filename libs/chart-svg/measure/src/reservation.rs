@@ -9,14 +9,14 @@ use d3rs::py_float::py_float_sum;
 
 use crate::fonts::FontMeasurer;
 
-/// `font_measure.py::RESERVATION_GUARD` — U+200B ZERO WIDTH SPACE, appended
+/// `RESERVATION_GUARD` — U+200B ZERO WIDTH SPACE, appended
 /// after a trailing suffix-field reservation so a serializer treats the run
 /// as interior rather than trailing whitespace to trim. Written as the
 /// escape sequence, not the raw character, for the same reason the Python
 /// source is: it stays visible in a diff.
 pub const RESERVATION_GUARD: char = '\u{200b}';
 
-/// `font_measure.py::_RESERVATION_SPACE_CANDIDATES`, in the same search
+/// `_RESERVATION_SPACE_CANDIDATES`, in the same search
 /// order: EN, EM, THREE-PER-EM, FOUR-PER-EM, SIX-PER-EM, FIGURE,
 /// PUNCTUATION, THIN, HAIR, MEDIUM MATHEMATICAL space.
 const RESERVATION_SPACE_CANDIDATES: &[char] = &[
@@ -24,10 +24,10 @@ const RESERVATION_SPACE_CANDIDATES: &[char] = &[
     '\u{200a}', '\u{205f}',
 ];
 
-/// `font_measure.py::_MAX_RESERVATION_COMPOSITION_LENGTH`.
+/// `_MAX_RESERVATION_COMPOSITION_LENGTH`.
 const MAX_RESERVATION_COMPOSITION_LENGTH: usize = 3;
 
-/// `font_measure.py::_SUBPIXEL_RESIDUAL_TOLERANCE_EM`.
+/// `_SUBPIXEL_RESIDUAL_TOLERANCE_EM`.
 const SUBPIXEL_RESIDUAL_TOLERANCE_EM: f64 = 0.05;
 
 /// `itertools.combinations_with_replacement(items, r)`: every non-decreasing
@@ -61,12 +61,12 @@ fn combinations_with_replacement(items: &[char], r: usize) -> Vec<Vec<char>> {
     }
 }
 
-/// `_search_space_combo`: the combination of up to
+/// The combination of up to
 /// `MAX_RESERVATION_COMPOSITION_LENGTH` characters from `available` whose
 /// summed advance is closest to `target`. Deterministic tie-break: fewer
 /// characters win first (the outer length loop, strict `<` on error), then
 /// `available`'s own order (the lexicographic combination order the nested
-/// loop above produces) — no separate tie-break step, same as production.
+/// loop above produces) — no separate tie-break step, same as Python.
 fn search_space_combo(
     target: f64,
     available: &[char],

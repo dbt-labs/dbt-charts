@@ -1,13 +1,8 @@
-//! Generates `names.rs` and `parity_models.rs`.
-//!
-//! `parity_models.rs` lists every `#[derive(Model)]` struct under `src` for the schema parity gate
-//! (`tests/it/schema_parity`), so a new port is compared with no edit to any shared file.
-//!
-//! `names.rs`: the closed name lists that come from package data.
+//! Generates `names.rs`: the closed name lists that come from package data.
 //!
 //! Theme and palette names, the `category[N]` slot tokens and the warning codes are read from the
 //! `dbt-charts` defaults (located as `migrate/build.rs` locates its schemas) and from
-//! `diagnostic/codes/*.yaml`, by the rules `compile/models/schema_names.py` derives them with.
+//! `diagnostic/codes/*.yaml`, by the rules `core/models/schema_names.py` derives them with.
 //! Adding a palette or theme YAML needs no Rust edit. The constants below are Python constants the
 //! rules read, not data; `tests/it/name_lists.rs` pins each against Python.
 
@@ -134,7 +129,6 @@ const VEGA_SCHEME_NAMES: &[&str] = &[
 ];
 
 fn main() {
-    parity_models();
     let manifest =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let defaults = DEFAULTS
@@ -175,6 +169,10 @@ fn main() {
                 && !n.starts_with("diagnostics-")
                 && !HIDDEN_THEMES.contains(&n.as_str())
         })
+        .collect();
+    let internal_themes: Vec<String> = stems(&defaults.join("themes"))
+        .into_iter()
+        .filter(|n| n.starts_with("diagnostics-"))
         .collect();
     let mut palette_names: BTreeSet<String> = palettes.keys().cloned().collect();
     for name in &categorical {
@@ -221,7 +219,8 @@ fn main() {
         }),
     ];
     for (name, doc, values) in lists {
-        enum_of(&mut out, name, doc, &values);
+        let internal = if name == "ThemeName" { &internal_themes[..] } else { &[] };
+        enum_of(&mut out, name, doc, &values, internal);
     }
     for (name, values) in [
         ("VARIANT_WORDS", VARIANT_WORDS),
@@ -271,10 +270,9 @@ fn main() {
     std::fs::write(out_dir.join("palette_sources.rs"), palettes).expect("write palette_sources.rs");
 }
 
-fn enum_of(out: &mut String, name: &str, doc: &str, values: &[String]) {
+fn enum_of(out: &mut String, name: &str, doc: &str, values: &[String], internal: &[String]) {
     let mut seen = BTreeSet::new();
-    let _ = writeln!(out, "string_enum!(\n    /// {doc}\n    {name} {{");
-    for v in values {
+    let mut spelled = |v: &String| {
         let ident: String = v
             .replace('+', "Plus")
             .replace("-0", "Minus0")
@@ -295,9 +293,21 @@ fn enum_of(out: &mut String, name: &str, doc: &str, values: &[String]) {
             seen.insert(ident.clone()),
             "{name}: {v:?} collides on {ident}"
         );
-        let _ = writeln!(out, "        {ident} = {v:?},");
+        format!("        {ident} = {v:?},\n")
+    };
+    let _ = writeln!(out, "string_enum!(\n    /// {doc}\n    {name} {{");
+    for v in values {
+        out.push_str(&spelled(v));
     }
-    let _ = writeln!(out, "    }}\n);");
+    out.push_str("    }");
+    if !internal.is_empty() {
+        out.push_str(" internal {\n");
+        for v in internal {
+            out.push_str(&spelled(v));
+        }
+        out.push_str("    }");
+    }
+    out.push_str("\n);\n");
 }
 
 fn load(path: &Path) -> Value {
@@ -433,114 +443,4 @@ fn warning_codes(dir: &Path) -> (Vec<String>, Vec<String>) {
     all.extend(retired.clone());
     chart.extend(retired);
     (all.into_iter().collect(), chart.into_iter().collect())
-}
-
-/// Whether `text` (the inside of one `derive(...)`) derives `Model`.
-fn derives_model(text: &str) -> bool {
-    text.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .any(|w| w == "Model")
-}
-
-/// The `#[derive(.., Model)]` structs of one source file, in order.
-fn model_structs(text: &str) -> Vec<String> {
-    const ITEMS: [&str; 10] = [
-        "pub ", "impl", "fn ", "const ", "use ", "struct ", "enum ", "mod ", "static ", "type ",
-    ];
-    let mut found = Vec::new();
-    let (mut armed, mut derive) = (false, None::<String>);
-    for line in text.lines() {
-        if let Some(open) = &mut derive {
-            open.push_str(line);
-            if line.contains(")]") {
-                armed |= derives_model(open);
-                derive = None;
-            }
-            continue;
-        }
-        if line.starts_with("#[derive(") {
-            if line.contains(")]") {
-                armed |= derives_model(line);
-            } else {
-                derive = Some(line.to_string());
-            }
-        } else if let Some(rest) = line.strip_prefix("pub struct ") {
-            if armed {
-                let name: String = rest
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                found.push(name);
-            }
-            armed = false;
-        } else if line.starts_with('}') || ITEMS.iter().any(|i| line.starts_with(i)) {
-            armed = false;
-        }
-    }
-    found
-}
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .expect("read src")
-        .map(|e| e.expect("dir entry").path())
-        .collect();
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
-            rust_files(&p, out);
-        } else if p.extension().is_some_and(|e| e == "rs") {
-            out.push(p);
-        }
-    }
-}
-
-/// Writes `parity_models.rs`: a `use` per model and `all()`, the registry the schema parity gate
-/// walks. Model names are unique across the crate.
-fn parity_models() {
-    let src =
-        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
-            .join("src");
-    println!("cargo:rerun-if-changed={}", src.display());
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
-    let mut ported: BTreeMap<String, String> = BTreeMap::new();
-    for path in files {
-        println!("cargo:rerun-if-changed={}", path.display());
-        let rel = path
-            .strip_prefix(&src)
-            .expect("under src")
-            .with_extension("");
-        let module = std::iter::once("board_model".to_string())
-            .chain(
-                rel.components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .filter(|p| p != "mod"),
-            )
-            .collect::<Vec<_>>()
-            .join("::");
-        let text = std::fs::read_to_string(&path).expect("read source");
-        for name in model_structs(&text) {
-            assert!(
-                ported.insert(name.clone(), module.clone()).is_none(),
-                "two Rust models named {name}"
-            );
-        }
-    }
-    let mut out = String::new();
-    for (name, module) in &ported {
-        let _ = writeln!(out, "use {module}::{name};");
-    }
-    out.push_str(
-        "\ntype Build = fn() -> Result<model_core::schema::Schema, model_core::schema::SchemaError>;\n\npub fn all() -> Vec<(&'static str, Build)> {\n    vec![\n",
-    );
-    for name in ported.keys() {
-        let _ = writeln!(
-            out,
-            "        (\"{name}\", model_core::schema::Schema::of::<{name}>),"
-        );
-    }
-    out.push_str("    ]\n}\n");
-    let dest = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"))
-        .join("parity_models.rs");
-    std::fs::write(dest, out).expect("write parity_models.rs");
 }

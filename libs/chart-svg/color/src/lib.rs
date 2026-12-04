@@ -1,4 +1,4 @@
-//! The slice of `core/colors.py` and `resolve/style/palette.py`
+//! The slice of `core/colors.py` and the retired Python palette resolver
 //! the compile-stage cascade needs to derive label ink live — `mark_ink`
 //! (one `dark_companion_palette` entry) and `ink_canvas` (the opaque canvas
 //! a scope's own background composites to).
@@ -125,7 +125,7 @@ fn authored_color_re() -> &'static Regex {
     })
 }
 
-/// `core/colors.py::check_authored_color`: whether `value` is shaped like
+/// `check_authored_color`: whether `value` is shaped like
 /// something a color field may hold (empty, hex, bare identifier, palette
 /// token or color function). A full match: a trailing newline is refused.
 pub fn is_authored_color(value: &str) -> bool {
@@ -584,7 +584,7 @@ pub fn opacity_for_contrast(ink: &str, canvas: &str, target: f64) -> Result<f64,
     Ok((high * 1000.0).round_ties_even() / 1000.0)
 }
 
-/// `_ink_on_fill` (`render/layouts.py`): `ink` when it reads at 4.5:1 on the
+/// `ink` when it reads at 4.5:1 on the
 /// opaque `fill_canvas`, else black or white, whichever contrasts more. An
 /// ink that does not parse or paints nothing is returned as it is.
 pub fn ink_on_fill(ink: &str, fill_canvas: &str) -> Result<String, String> {
@@ -748,7 +748,7 @@ pub fn label_ink(color: &str, canvas: &str, ink: Option<&str>) -> Result<String,
     ensure_readable_ink(&stepped, canvas, cfg.label_ink_min_contrast, None)
 }
 
-/// `_variant_cached`: a literal tier of `color`, no canvas — OKLCH lightness
+/// A literal tier of `color`, no canvas — OKLCH lightness
 /// moved a fraction of the way toward a fixed pole, hue held, chroma scaled,
 /// gamut-clipped. `dark`/`deep` never lighten the base.
 pub fn variant(color: &str, kind: &str) -> Result<String, String> {
@@ -835,7 +835,7 @@ pub fn mark_ink(color: &str, canvas: &str, ink: Option<&str>) -> Result<String, 
 #[cfg(test)]
 mod tests {
 
-    /// Recorded from production's `opacity_for_contrast` (`colors.py`).
+    /// Pinned against recorded answers of `opacity_for_contrast`.
     #[test]
     fn an_ink_lands_at_the_target_contrast_and_a_pale_one_stays_opaque() {
         for (ink, canvas, target, want) in [
@@ -888,7 +888,7 @@ mod tests {
     use super::*;
 
     // Every expected value below is the Python engine's own output for the
-    // same input (`resolve/style/palette.py`, `core/colors.py`), captured
+    // same input (the retired Python palette resolver, `core/colors.py`), captured
     // when this rung was ported.
 
     #[test]
@@ -1169,9 +1169,8 @@ mod tests {
         assert_eq!((rgb01_to_hex(r, g, b), a), ("#3366cc".to_string(), 1.0));
     }
 
-    /// `_variant_cached`'s four tiers, pinned against production output
-    /// (`variant(hex, kind)`): `dark`/`deep` never lighten, `light` clamps at
-    /// white, `pale` lands on one flat band whatever the base.
+    /// The four tiers of `variant(hex, kind)`, pinned against the recorded output: `dark`/`deep`
+    /// never lighten, `light` clamps at white, `pale` lands on one flat band whatever the base.
     #[test]
     fn variant_matches_python_on_the_four_tiers() {
         for (base, expected) in [

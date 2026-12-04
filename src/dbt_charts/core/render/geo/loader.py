@@ -19,7 +19,7 @@ from importlib.resources import files
 from pathlib import PurePosixPath
 from typing import IO, Final
 
-from dbt_charts.core.compile.config import get_config
+from dbt_charts.core.config import get_config
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.diagnostics.codes_render import ERR_GEO_SOURCE_UNAVAILABLE
 

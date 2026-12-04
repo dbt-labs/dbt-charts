@@ -1,6 +1,6 @@
 //! PNG and PDF export of a finished board SVG: usvg shapes the text, resvg paints the
 //! PNG, krilla writes the PDF. `chart-renderer png|pdf` and `dbt_charts._engine` both
-//! call these, so the CLI and production cannot disagree.
+//! call these, so the CLI and the engine cannot disagree.
 
 use std::path::Path;
 
@@ -98,7 +98,7 @@ pub fn pattern_safe_scale(svg: &str, scale: f32) -> f32 {
 }
 
 /// `width * scale` and `height * scale` floored: a `0 0 1200 571.15` viewBox at scale 1
-/// is `1200x571`, the size production has always exported.
+/// is `1200x571`, the size the engine has always exported.
 pub fn png_pixel_dimensions(width: f32, height: f32, scale: f32) -> (u32, u32) {
     let px_w = (width * scale).floor().max(1.0) as u32;
     let px_h = (height * scale).floor().max(1.0) as u32;
@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn png_dimensions_floor_a_fractional_viewbox_like_production() {
+    fn png_dimensions_floor_a_fractional_viewbox() {
         assert_eq!(png_pixel_dimensions(1200.0, 571.15, 1.0), (1200, 571));
         assert_eq!(png_pixel_dimensions(1200.0, 571.6, 1.0), (1200, 571));
         assert_eq!(png_pixel_dimensions(300.6, 100.0, 2.0), (601, 200));

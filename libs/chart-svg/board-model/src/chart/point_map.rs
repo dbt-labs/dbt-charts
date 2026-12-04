@@ -1,4 +1,4 @@
-//! `chart/authored/point_map.py`: points placed by latitude and longitude.
+//! Points placed by latitude and longitude.
 
 use super::{BasemapConfig, Channel, GeoChartFields};
 use crate::style::point_map::PointMapChartStyle;
@@ -45,6 +45,6 @@ pub struct PointMapChart {
     #[model(absent = "no basemap")]
     pub basemap: Option<BasemapConfig>,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: PointMapChartStyle,
 }

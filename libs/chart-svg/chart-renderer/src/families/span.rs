@@ -54,10 +54,8 @@ impl RangedBars {
         })
     }
 
-    /// The datum's tooltip label: its start, end and difference rows, or the
-    /// plain bar's when a numeric bar starts at zero
-    /// (`structured_tooltip.py:754-763`: `datum[y_start] == 0 ? plain : span`;
-    /// a date measure has no such wrapper). `plain` builds that label.
+    /// The datum's tooltip label: its start, end and difference rows, or the plain bar's when a
+    /// numeric bar starts at zero. `plain` builds that label.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn aria(
         &self,
@@ -129,11 +127,9 @@ pub(crate) struct BlockRow {
     pub swatch: Option<String>,
 }
 
-/// The one tooltip a ranged bar and the layers that share its rows all carry
-/// (`structured_tooltip.py::_span_values`): each layer's value under its own
-/// name, then the bar's ends and their difference; a nested ranged bar reads
-/// open, high, low, close and its own change instead. An end a layer already
-/// names is not repeated.
+/// The one tooltip a ranged bar and the layers that share its rows all carry: each layer's value
+/// under its own name, then the bar's ends and their difference; a nested ranged bar reads open,
+/// high, low, close and its own change instead. An end a layer already names is not repeated.
 pub(crate) struct SpanBlock {
     rows: Vec<BlockRow>,
     change: BlockRow,
@@ -211,7 +207,7 @@ impl SpanBlock {
     }
 
     /// The label a ranged bar LAYER's mark carries: on a date measure its duration
-    /// row reads in milliseconds, as production's layer mark does.
+    /// row reads in milliseconds, as the layer mark does.
     pub(crate) fn layer_bar_label(
         &self,
         header: &str,
@@ -275,12 +271,12 @@ pub(crate) struct DateAxis {
 /// The time scale a bar between two date columns puts on its value axis:
 /// the exact extent of both columns (Vega-Lite never nices a time scale,
 /// `vega-lite/src/compile/scale/properties.ts:270-278`) and d3's calendar
-/// ticks at the axis's authored `tickCount` (`_temporal_measure_encoding`
+/// ticks at the axis's authored `tickCount` (temporal measure encoding
 /// forwards it; Vega's `tickCount` passes a number through, `vega.js:14514`). The layers'
 /// own dates (`extra`) share the scale, so they widen it.
 ///
 /// `None` when the dates span no time: the scale has no extent and every bar draws
-/// zero-sized, which production reports as `ERR-CHART-PAINTED-NO-MARKS`.
+/// zero-sized, which the engine reports as `ERR-CHART-PAINTED-NO-MARKS`.
 pub(crate) fn date_axis(rows: &[Row], fields: [&str; 2], extra: &[f64], tick_count: usize) -> Result<Option<DateAxis>, String> {
     let days = rows.iter().flat_map(|row| fields.iter().map(|f| row.get(*f).and_then(Value::as_f64)));
     let (lo, hi) = days.flatten().chain(extra.iter().copied()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| (lo.min(d), hi.max(d)));
@@ -414,8 +410,7 @@ mod tests {
         rb.aria(true, "Region A", &::bind::time_axis::testing::axis(&["Region A"]), None, false, None, None, None, ("End", &ResolvedFormat::from(",.2~f")), (start, end), plain).unwrap().unwrap()
     }
 
-    /// `floating_bar`'s reference tooltip: every bar rises, so an unsigned
-    /// `Δ` (`_tooltip.py::span_tooltip_rows`).
+    /// `floating_bar`'s reference tooltip: every bar rises, so an unsigned `Δ`.
     #[test]
     fn a_span_that_only_rises_reads_as_a_range() {
         let rb = bars(&[(71.6, 90.8), (28.1, 55.0)], false);
@@ -442,8 +437,7 @@ mod tests {
         assert!(label(&rb, 120.0, 142.0).ends_with("Δ: +22"));
     }
 
-    /// A numeric bar starting at zero is a plain bar; a date measure has no
-    /// such wrapper (`structured_tooltip.py:754-763`).
+    /// A numeric bar starting at zero is a plain bar; a date measure has no such wrapper.
     #[test]
     fn a_numeric_span_from_zero_keeps_the_plain_label() {
         let rb = bars(&[(0.0, 5.0)], false);

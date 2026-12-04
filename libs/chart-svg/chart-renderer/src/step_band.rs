@@ -1,7 +1,6 @@
-//! A line's authored `stroke.dasharray` as production paints it, and the fit
-//! a disconnected band-step plateau applies to it. Production reads the string
-//! through `_dasharray_to_vl` (`vl_field_maps.py:132`) and, on a disconnected
-//! step band, rewrites it with `fit_dash_to_plateau` (`step_band.py:80`).
+//! A line's authored `stroke.dasharray` as the engine paints it, and the fit a disconnected
+//! band-step plateau applies to it. The engine reads the string and, on
+//! a disconnected step band, rewrites it with `fit_dash_to_plateau`.
 
 pub(crate) use ::layout::dash::{parse, svg_value};
 pub(crate) use ::layout::step_band::{band_step_edges, band_step_pair, band_step_runs, dasharray, Cell};
@@ -10,7 +9,7 @@ pub(crate) use ::layout::step_band::{band_step_edges, band_step_pair, band_step_
 mod tests {
     use super::*;
 
-    /// Production's expression `d*span/(n*period-last)`, spelled out, over the
+    /// The engine's expression `d*span/(n*period-last)`, spelled out, over the
     /// pace-overlay case: a 5-on 4-off dash on a 122.35-wide band.
     #[test]
     fn a_plateau_holds_n_dashes_and_n_less_one_gaps() {

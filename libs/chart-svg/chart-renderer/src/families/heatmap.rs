@@ -34,8 +34,7 @@ use measure::{FontBook, Measure};
 use crate::Payload;
 pub(crate) use ::layout::families::heatmap::{cell_rect, described, painted_stroke, stroke_attrs as layout_stroke_attrs, stroke_reach as layout_stroke_reach, tick_line, RectPaint};
 
-/// `utils.py::_BREATHING_ROOM_PX` — the gap production leaves between an
-/// own-side label's near edge and the plot it grows toward.
+/// The gap the engine leaves between an own-side label's near edge and the plot it grows toward.
 pub(crate) const BREATHING_ROOM_PX: f64 = 4.0;
 pub(crate) use ::layout::chrome::axis_style::AXIS_TRANSLATE;
 
@@ -44,10 +43,8 @@ pub(crate) const SYMBOL_LEGEND_TICK_COUNT: usize = 5;
 
 #[derive(Deserialize)]
 pub(crate) struct HeatmapResolved {
-    /// The chart's own id (`ResolvedChart.id`, always present on a real
-    /// payload) -- namespaces the one id this family mints, its gradient
-    /// `<linearGradient>` (`contract::safe_svg_id`, `converters/chart.py`'s
-    /// own suffix law).
+    /// The chart's own id (`ResolvedChart.id`, always present on a real payload) -- namespaces the
+    /// one id this family mints, its gradient `<linearGradient>`.
     pub(crate) id: String,
     #[serde(default, deserialize_with = "crate::common::de_nonempty_string")]
     pub(crate) title: Option<String>,
@@ -84,8 +81,7 @@ pub(crate) struct HeatmapResolved {
     #[serde(default, deserialize_with = "crate::common::de_nonempty_string")]
     pub(crate) y_label: Option<String>,
     pub(crate) field_labels: crate::common::FieldLabels,
-    /// Authored `chart.sort` — reaches BOTH dimensions identically
-    /// (`emitters/heatmap.py::_write_dimension_sort`), reordered by
+    /// Authored `chart.sort` — reaches BOTH dimensions identically, reordered by
     /// `bind::rows::dimension_sort_domain`.
     #[serde(default)]
     pub(crate) sort: Option<ChartSort>,
@@ -323,9 +319,8 @@ pub(crate) struct HeatmapStyle {
     /// `style.conditional`: per-column rules restyling a cell by its own row.
     #[serde(default)]
     pub(crate) conditional: Option<std::collections::BTreeMap<String, Vec<crate::conditional::MarkRule>>>,
-    /// The format of the tooltip's value row. The gradient legend paints its
-    /// spec alone (the color encoding takes `tooltip_format.spec`,
-    /// `emitters/heatmap.py:400`) and falls back to comma-integer.
+    /// The format of the tooltip's value row. The gradient legend paints its spec alone (the color
+    /// encoding takes `tooltip_format.spec`) and falls back to comma-integer.
     #[serde(default)]
     pub(crate) tooltip_format: Option<ResolvedFormat>,
     /// Width-resolved OBJECT title font — see `common::effective_title_style`.
@@ -376,7 +371,7 @@ pub fn render(payload: &Payload, fonts: &FontBook) -> Result<String, Diagnostic>
 }
 
 /// Whether the row labels sit on their own side of the axis (`left` on a left axis, `right` on a
-/// right one): production bakes `labelPadding` from their widest. `center`, an upper/lower
+/// right one): the engine bakes `labelPadding` from their widest. `center`, an upper/lower
 /// `font.case`, a date y and an authored `labels.expr` (all paint through a `labelExpr`) take Vega-Lite's away-side default.
 pub(crate) fn y_labels_own_side(ax_y: &crate::common::AxisStyle, y_is_date: bool) -> bool {
     let own_align = if ax_y.position.as_deref() == Some("right") { "right" } else { "left" };
@@ -593,15 +588,14 @@ impl CellMarks {
     }
 }
 
-/// The bands of a date axis that hold a date. Production reads the labels from
-/// the non-null values (`_axis_label_values`), so a null band paints none and
-/// takes no part in the cadence.
+/// The bands of a date axis that hold a date. The engine reads the labels from the non-null values,
+/// so a null band paints none and takes no part in the cadence.
 pub(crate) fn dated_bands(domain: &[String]) -> Vec<usize> {
     domain.iter().enumerate().filter(|(_, cell)| !cell.is_empty()).map(|(i, _)| i).collect()
 }
 
 /// The tooltip value title — `Some` when the chart paints a structured
-/// tooltip (front-end contract: `_heatmap_roles`, ported -- both
+/// tooltip (front-end contract: heatmap roles, ported -- both
 /// independents (x, y) header as bare `ROLE_HEADER` rows, the color measure
 /// is the sole dependent row). The title is `format_display_text(color_field,
 /// ..., font=chart.legend.title.font)` UNCONDITIONALLY -- unlike
@@ -1031,9 +1025,8 @@ mod tests {
 
     const TEST_FONT: &str = "'Inter Variable', Inter, sans-serif";
 
-    /// `wrap_axis_title` measures the title at its painted weight
-    /// (`_cartesian.py:610`; 600 at the theme default), so a title that fits its
-    /// budget at 400 can still wrap.
+    /// `wrap_axis_title` measures the title at its painted weight, so a title that fits its budget
+    /// at 400 can still wrap.
     #[test]
     fn a_title_that_fits_regular_but_wraps_at_its_painted_weight() {
         let fonts = test_fonts();
@@ -1217,7 +1210,7 @@ mod tests {
         assert!(pos.windows(2).all(|w| w[0] < w[1]), "expected {names:?}, positions {pos:?}");
     }
 
-    /// `_write_dimension_sort` reaches BOTH dimensions identically, so the
+    /// write dimension sort reaches BOTH dimensions identically, so the
     /// authored sort here is by `seq` (1:1 with `month`, x); `series` (y)
     /// ties at MIN(seq)=1 for both alpha and gamma and keeps first-
     /// occurrence order (alpha, gamma) regardless of direction — the same
@@ -1238,7 +1231,7 @@ mod tests {
         })
     }
 
-    /// No authored sort: `_write_dimension_sort` pins `sort: null` on both
+    /// No authored sort: write dimension sort pins `sort: null` on both
     /// dimensions, so each band domain is the rows' first-appearance order
     /// (Vega-Lite's `domainSort` returns `undefined` for `sort == null`;
     /// `valuesRef` then keeps Vega's aggregate encounter order), never the
@@ -1286,7 +1279,7 @@ mod tests {
     }
 
     /// A NUMERIC-LOOKING string ("9", "2", "10") is text under MIN —
-    /// production's real `min` orders a JSON string LEXICOGRAPHICALLY, never
+    /// the engine's real `min` orders a JSON string LEXICOGRAPHICALLY, never
     /// by parsing it as a number first, so "10" ranks before "2" and "9".
     #[test]
     fn heatmap_authored_sort_ranks_numeric_looking_text_lexicographically() {
@@ -1301,7 +1294,7 @@ mod tests {
     }
 
     /// An unranked category (no `sort.by` value on any row) trails
-    /// the ranked ones in BOTH directions — production's `x_domain_order`'s
+    /// the ranked ones in BOTH directions — the x-domain order's
     /// own `ranked + unranked` return, never a direction-dependent
     /// placement. Query order is (Feb, Mar[unranked], Jan).
     fn sort_heatmap_payload_with_one_unranked_category(order: &str) -> Value {
@@ -1361,8 +1354,7 @@ mod tests {
             .collect()
     }
 
-    /// The measured left gutter the own-side `labels.align: left` law bakes:
-    /// `max_label_width + 4` (`utils.py::_BREATHING_ROOM_PX`).
+    /// The measured left gutter the own-side `labels.align: left` law bakes: `max_label_width + 4`.
     fn own_side_padding() -> f64 {
         max_measure(&["Accessories", "Electronics", "Tools"], 11.0) + 4.0
     }
@@ -1471,7 +1463,7 @@ mod tests {
         assert!((attr(&tag, "y") - (plot_top + cell_h / 2.0 + 3.0)).abs() < 0.01, "{tag}");
     }
 
-    /// Without an own-side align production drops the measurement and takes
+    /// Without an own-side align the engine drops the measurement and takes
     /// Vega-Lite's away-side default: labels right-anchored at
     /// `−labelPadding`, the gutter their full width wider.
     #[test]
@@ -1579,7 +1571,7 @@ mod tests {
         }
     }
 
-    /// An upper/lower `font.case` renders through a `labelExpr` production
+    /// An upper/lower `font.case` renders through a `labelExpr` the engine
     /// cannot measure against, so the own-side align falls back to the
     /// away-side gutter even though `labels.align` still says `left`; the
     /// gutter holds the cased text that paints.
@@ -1593,9 +1585,9 @@ mod tests {
         assert!(text_tag(&svg, "ACCESSORIES").contains("text-anchor=\"end\""), "{svg}");
     }
 
-    /// The lift onto `wrap_title_block` makes production's title-overflow
+    /// The lift onto `wrap_title_block` makes the title-overflow
     /// pass reachable here: heatmap is a plain unit spec, so
-    /// `_render_vl_artifact` runs `apply_title_overflow_to_spec` over it and
+    /// render vl artifact runs `apply_title_overflow_to_spec` over it and
     /// the compiled spec carries that pass's `title.limit`. A title past the
     /// limit wraps to two lines, and the fit reserves the extra
     /// `fontSize + 2` line advance for it.
@@ -1687,7 +1679,7 @@ mod tests {
 
     /// The legend box is measured the way VEGA measures it — SHAPED, with
     /// the font's GPOS kerning — where the y-label gutter stays on the raw
-    /// advance sum, because production bakes `labelPadding` with its own raw
+    /// advance sum, because the engine bakes `labelPadding` with its own raw
     /// measurer and Vega honors that number verbatim. A comma kerns the two
     /// apart by ~0.56px at 11px, which is a whole pixel of legend box and so
     /// a whole pixel of plot.
@@ -1751,7 +1743,7 @@ mod tests {
     }
 
     /// A color field with no numeric rows has no domain to paint or label —
-    /// it raises production's code rather than inventing one.
+    /// it raises the engine's code rather than inventing one.
     #[test]
     fn a_color_field_with_no_numeric_rows_raises_its_code() {
         let err = {
@@ -1949,7 +1941,7 @@ mod tests {
     }
 
     /// Oracle: `format_d3(47368, ",.2~f", "US$", "", None, placement)` is
-    /// `'US$47,368'`. The gradient legend keeps the bare spec: production's
+    /// `'US$47,368'`. The gradient legend keeps the bare spec: the engine's
     /// color encoding takes `tooltip_format.spec` alone.
     #[test]
     fn a_tooltip_row_paints_its_affix_and_the_legend_stays_bare() {

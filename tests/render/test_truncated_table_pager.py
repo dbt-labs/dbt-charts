@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.render import render
-
 from .._run import Run
 from .._scripted_env import ScriptedBackend, scripted_env
 
@@ -36,8 +33,6 @@ def _svg(
     fmt: str = "svg",
 ) -> str:
     monkeypatch.setenv("DCT_MAX_ROWS_CEILING", str(row_ceiling))
-    compiled = compile(board)
-    assert compiled.success and compiled.board is not None, compiled.errors
     env = scripted_env(
         ScriptedBackend(
             [
@@ -46,8 +41,7 @@ def _svg(
             ]
         )
     )
-    run = Run(compiled.board, env=env)
-    return str(render(compiled.board, run.ctx, run.ledger, format=fmt).output)
+    return str(Run(board, env=env).render(format=fmt).output)
 
 
 def test_a_table_cut_by_the_row_limit_says_so_in_its_pager(

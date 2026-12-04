@@ -16,7 +16,6 @@ dev = [
     "pytest-postgresql>=9.0.0",  # tests only: throwaway Postgres cluster
     "psycopg>=3.1",  # tests only
     "pillow>=9.0.0",  # tests only
-    "vl-convert-python>=1.9.0",  # tests only: the Vega/d3 oracle the parity tests compare against
     "pyarrow>=14.0.0",  # tests only: writes CSV/Parquet fixtures
     "filelock>=3.0",  # FileLock for xdist fixture TOCTOU guard (tests/integration/conftest.py)
     "packaging>=22",  # PEP 440 parsing (tests/core/test_packaging_metadata.py)
@@ -43,7 +42,7 @@ dev = [
     "openai>=1.0.0",  # OpenAI client construction tests
     "ruff>=0.16.10",  # Static-rule tests invoke Ruff directly
     "pymdown-extensions>=10.0",  # Markdown superfence integration tests
-    "types-pyyaml>=6.0",  # Type stubs for PyYAML (core/utils.py, core/compile/parse/source_map.py)
+    "types-pyyaml>=6.0",  # Type stubs for PyYAML (core/utils.py, core/parse/source_map.py)
     "tach==0.35.3",  # Import-boundary enforcement; see tach.toml. Matches the root pin.
     "vulture>=2.16",  # Dead-code finder; see [tool.vulture] below. Matches the root pin.
     "pyright==1.1.414",  # Type checker; see oss/pyrightconfig.json. Matches the root pin.
@@ -80,8 +79,7 @@ dependencies = [
     # without libyaml, and core/utils.py requires yaml.CSafeLoader.
     "pyyaml>=6.0.3",
     "pydantic>=2.0.0",
-    "annotated-types>=0.4.0",
-    # pydantic on 3.11 only accepts typing_extensions.TypedDict (core/compile/document.py).
+    # pydantic on 3.11 only accepts typing_extensions.TypedDict (core/engine/document.py).
     "typing-extensions>=4.12",
     # Backport of stdlib importlib.resources — as_file() gains directory support
     # only in 3.12+. Used by
@@ -119,7 +117,7 @@ dependencies = [
     # Builds Arrow from Python values without pyarrow (core/execute/arrow_ingest.py).
     "nanoarrow>=0.9.0",
     "tomli-w>=1.0.0",
-    # core/compile/config.py's default_cache_path() locates the per-user cache
+    # core/config.py's default_cache_path() locates the per-user cache
     # directory for the query-result cache `dct render` and `dct serve` use by
     # default; execute/drivers/_fetch.py finds dbt's shared driver cache with it.
     "platformdirs>=4.0",
@@ -151,7 +149,8 @@ dependencies = [
     # to push browser reloads on file changes. Not pulled transitively (uvicorn is
     # declared without the [standard] extra) — load-bearing, not optional.
     "watchfiles>=1.1.1",
-    "jsonschema>=4.0",
+    "jsonschema>=4.18",
+    "referencing>=0.30",
     # mdsvg is a peer package built into the dbt_charts wheel (see
     # `_build_backend.py`) rather than declared as a separate PyPI package,
     # so its runtime dependency nh3 must be declared here explicitly.

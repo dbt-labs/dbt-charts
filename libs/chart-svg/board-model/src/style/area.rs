@@ -1,4 +1,4 @@
-//! `style/theme/area.py`: the area chart family.
+//! The area chart family.
 
 use crate::chart::conditional_formatting::Predicate;
 use crate::primitives::{PatternStyle, StrokeStyle};

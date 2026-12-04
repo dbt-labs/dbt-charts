@@ -1,4 +1,4 @@
-//! Heatmap: a grid of cells over a nominal x and y, each filled by its row's color. Production's laws composed
+//! Heatmap: a grid of cells over a nominal x and y, each filled by its row's color. The engine's laws composed
 //! (`chart-renderer/src/families/heatmap/bind.rs::bind`): both axes are bands in first-appearance order, and a
 //! cell's hover is its two headers over `color title: value` (`heatmap_aria_label`). A numeric color paints a
 //! gradient: a row whose color is no finite number leaves the grid (`drop_invalid_color_rows`: Vega-Lite filters
@@ -14,9 +14,9 @@
 //! the legend spells it, or the `labels.field` cell) as [`HeatCell::label`]; layout fits it into its cell and picks the ink. An anchor list
 //! is refused as chart-renderer's `CellMarks::of` refuses it.
 //!
-//! `multiples:` splits the rows into panels (`plot::facets`) on the shared bands and color scale, as production's
-//! facet composite does (`heatmap_facet.rs::render_facet`). Production narrows a panel's own bands when it holds a
-//! proper subset of them (`_domain_subset_narrowing_candidates`: x for a columns-only facet, y when the extra axis is
+//! `multiples:` splits the rows into panels (`plot::facets`) on the shared bands and color scale, as the engine's
+//! facet composite does (`heatmap_facet.rs::render_facet`). The engine narrows a panel's own bands when it holds a
+//! proper subset of them (x for a columns-only facet, y when the extra axis is
 //! affordable), a decision that reads the card's width, so the bind hands layout each panel's own bands (`Narrowing`) and
 //! the cells keep their indices into the chart's.
 //!
@@ -150,7 +150,7 @@ fn narrows(panels: &[facets::Panel], rows: &[Map<String, Value>], field: &str) -
 /// (the sort only permutes).
 type DateRows = (Vec<Map<String, Value>>, Option<TimeUnit>, Vec<usize>);
 
-/// A heatmap dimension's rows as production's emitter hands them to the band
+/// A heatmap dimension's rows as the engine's emitter hands them to the band
 /// scale (`canonicalize_cartesian_x_data`), and the calendar grain
 /// `resolve_cartesian_x_type` gives it. A labeled bucket ("2024-Q1") becomes
 /// its ISO date. Under a calendar grain a date-time collapses to its date and
@@ -194,7 +194,7 @@ pub fn date_dimension(
 }
 
 /// The face the cells' value labels paint in (`CellMarks::of`, `value_label_face`) and the font color the author set on them. A
-/// font the author sets is whole (the model refuses a partial one, as production's does) and paints as set; with none the labels
+/// font the author sets is whole (the model refuses a partial one, as the engine's does) and paints as set; with none the labels
 /// take the text mark's family and size, the regular weight and no slant or ink of their own. The offsets are as authored.
 fn cell_label_face(chart: &HeatmapChart, placed: &Placed<'_>) -> Result<(CellLabelFace, Option<String>), Diagnostic> {
     let labels = &chart.style.marks.rect.labels;
@@ -230,13 +230,14 @@ fn cell_label_face(chart: &HeatmapChart, placed: &Placed<'_>) -> Result<(CellLab
 }
 
 /// What a heatmap's `tints`, `strip_key` and `label_divides` cannot draw: the chart's coded error, raised alike by bind and by
-/// chart-renderer (production's own refusal there).
+/// chart-renderer (the engine's own refusal there).
 #[derive(Debug, Clone, Copy)]
 pub enum Unsupported {
     LabelDividesDateX,
     LabelDividesMultiples,
     StripKeyNonNumericColor,
     StripKeyWithoutRamp,
+    StripKeyHuedRamp,
     StripKeyMultiples,
     TintsWithoutRamp,
 }
@@ -248,6 +249,7 @@ impl Unsupported {
             Self::LabelDividesMultiples => diag::err_heatmap_label_divides_unsupported(chart_id, "on small multiples"),
             Self::StripKeyNonNumericColor => diag::err_heatmap_strip_key_unsupported(chart_id, "on a color that is not numeric", "color by a column that holds numbers"),
             Self::StripKeyWithoutRamp => diag::err_heatmap_strip_key_unsupported(chart_id, "without a sequential pattern ramp", "set `tints` over a sequential `style.pattern` ramp"),
+            Self::StripKeyHuedRamp => diag::err_heatmap_strip_key_unsupported(chart_id, "on a ramp a `color:` channel hues, which has no single ink to key", "drop `color:` from the pattern ramp"),
             Self::StripKeyMultiples => diag::err_heatmap_strip_key_unsupported(chart_id, "on small multiples", "remove `multiples:`"),
             Self::TintsWithoutRamp => diag::err_heatmap_tints_no_ramp(chart_id),
         }
@@ -283,10 +285,10 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let labels = &chart.style.marks.rect.labels;
     let drawn = labels_drawn(&labels.base.visible);
     if let Engine::Value(LabelVisible::Anchors(_)) = &labels.base.visible {
-        return Err(Diagnostic::refused("heatmap: labels.visible anchors need a line or bar chart; use true to label every mark"));
+        return Err(diag::err_labels_anchor_unsupported(placed.public_id, format!("charts.{}.style.marks.rect.labels.visible", placed.public_id), "a heatmap"));
     }
     p.reject_unfitted_open_domain()?;
-    // `_resolve_heatmap` reads both axes as nominal, a date band included, so `_bake_axis` rejects an affixed format on either at
+    // Both axes read as nominal, a date band included, so an affixed format on either is rejected at
     // resolve: before the rules, the rows and the render-time x gates.
     cartesian::check_text_axis_affix(&p.x_ladder, p.formats(), placed.public_id, "axis_x")?;
     cartesian::check_text_axis_affix(&p.y_ladder, p.formats(), placed.public_id, "axis_y")?;
@@ -313,7 +315,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         None => source_dataset,
     };
     let derived = placed.derive()?;
-    // `heatmap.py` resolves the rules over the query's rows before anything else reads them.
+    // The rules resolve over the query's rows before anything else reads them.
     let rules = match mark_conditional::resolve("heatmap", placed.public_id, &chart.style.conditional, dataset, &placed.style.fonts, &[]) {
         Ok(rules) => rules,
         Err(diagnostic) => return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()), table: None }) }),
@@ -330,7 +332,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         Ok(field_channel(&dataset.schema, &dataset.rows, field, Role::Dimension)? == ChannelType::Temporal
             || matches!(infer_vega_type(&dataset.schema, &dataset.rows, field).map_err(Diagnostic::refused)?, VegaType::Temporal | VegaType::Ordinal))
     };
-    cartesian::check_x(placed, &p, "heatmap", false, authored_color, measures.as_deref().unwrap_or(&[]), dataset)?;
+    cartesian::check_x(placed, &p, "heatmap", false, (authored_color, None), measures.as_deref().unwrap_or(&[]), dataset)?;
     let x_fiscal = p.x_ladder.fiscal_start();
     let law_axis = XAxis { time_unit: None, authored_type: None, raw_type: None, fill: None, fiscal_year_start_month: x_fiscal.map_or(1, crate::bound::Month::get), max_ordinal_buckets: MAX_ORDINAL_BUCKETS };
     let y_law_axis = XAxis { time_unit: None, authored_type: None, raw_type: None, fill: None, fiscal_year_start_month: 1, max_ordinal_buckets: MAX_ORDINAL_BUCKETS };
@@ -390,9 +392,9 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     if vega_type != VegaType::Quantitative {
         cartesian::dataset(id, &chart.cartesian, run)?;
     }
-    // `resolve_pattern`, ahead of which production refuses a date column (it has no pattern scale), then the palette every
+    // `resolve_pattern`, ahead of which the engine refuses a date column (it has no pattern scale), then the palette every
     // series paints in the pattern's one ink (`inked_palette`).
-    // `_resolve_heatmap`: a date color's labels read as the legend spells its dates, which no number format reshapes.
+    // A date color's labels read as the legend spells its dates, which no number format reshapes.
     let date_color = !flat && field_channel(&dataset.schema, &dataset.rows, color_field, Role::Dimension).is_ok_and(|channel| channel == ChannelType::Temporal);
     if drawn && date_color && labels.base.format.is_some() {
         let text = format!("ValueError: style.marks.rect.labels.format does not apply to the date color {}: its labels print as the legend spells its dates.", diagnostic::py_str_repr(color_field));
@@ -419,19 +421,19 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     if let Some(pattern) = &pattern {
         let ramp = pattern.resolved.scale != board_model::palette::PatternKind::Categorical;
         if categorical && ramp {
-            return Err(Diagnostic::refused(format!("heatmap: pattern on {:?}: a ramp scale needs a numeric color column", pattern.resolved.field)));
+            return Err(diag::err_heatmap_pattern_color_mismatch(placed.public_id, pattern.resolved.field.as_str(), "a ramp scale needs a numeric color column"));
         }
         if !categorical && !dated && !ramp {
-            return Err(Diagnostic::refused(format!("heatmap: pattern on {:?}: a category scale needs a discrete color column", pattern.resolved.field)));
+            return Err(diag::err_heatmap_pattern_color_mismatch(placed.public_id, pattern.resolved.field.as_str(), "a category scale needs a discrete color column"));
         }
     }
     let position = &derived.legend.position;
-    // `_multiples_wants_top_legend`: under `multiples:` a color that names series rides one horizontal row above the panels
+    // Under `multiples:` a color that names series rides one horizontal row above the panels
     // (`cartesian_series_naming`, ignoring an authored direction), unless the author moved the legend to another edge.
     let top_strip = multiples.is_some() && vega_type != VegaType::Quantitative && !flat && placed_edge(&position.edge).is_none_or(|edge| edge == LegendEdge::Top);
     let placement = decide(&position.edge, &position.leaves, top_strip, false);
     let Placement { align, overlay, .. } = placement;
-    // Production raises `ERR-LEGEND-ALIGN-UNSUPPORTED` here: a drawn legend slid along its edge has no single plot to slide in.
+    // The engine raises `ERR-LEGEND-ALIGN-UNSUPPORTED` here: a drawn legend slid along its edge has no single plot to slide in.
     if multiples.is_some() && !overlay && align == LegendAlign::Center && derived.key_visible {
         let diagnostic = diag::err_legend_align_unsupported(placed.public_id, "small multiples and endpoint-label rails have no single plot to align in").with_sink_param("source_path", format!("charts.{}", placed.public_id).into());
         return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic, table: None }) });
@@ -445,7 +447,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         }
         None => facets::partition(&dataset.rows, None)?,
     };
-    // The panels a facet narrows hold their own bands (`_domain_subset_narrowing_candidates`): a columns-only facet
+    // The panels a facet narrows hold their own bands: a columns-only facet
     // narrows x, and a y narrows when the extra axis fits the card, which only layout knows.
     let narrows_x = multiples.is_some_and(|multiples| multiples.rows.is_none() && narrows(&partition.panels, &dataset.rows, p.x_field));
     let narrows_y = multiples.is_some() && narrows(&partition.panels, &dataset.rows, p.y_field);
@@ -472,7 +474,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         })
         .collect();
     let rows: Vec<&Map<String, Value>> = kept.iter().map(|&(_, row)| row).collect();
-    // An authored `sort:` orders both bands by each one's least `by` value (`_write_dimension_sort`); nothing authored keeps first appearance.
+    // An authored `sort:` orders both bands by each one's least `by` value; nothing authored keeps first appearance.
     let sort = chart.cartesian.sort.as_ref().map(ChartSort::from);
     let owned: Vec<Map<String, Value>> = rows.iter().map(|&row| row.clone()).collect();
     let band_domain = |field: &str| dimension_sort_domain(&owned, field, first_appearance(rows.iter().copied(), field), sort.as_ref(), SortAggregate::Min, "heatmap").map_err(Diagnostic::refused);
@@ -484,7 +486,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&format.spec.as_str()) {
         return Ok(failed(diag::err_format_native_in_chart_slot(format.spec.clone(), "style.tooltip.format", crate::formats::non_native_names())));
     }
-    // `_label_format_fallback`: an authored `labels.format` resolves over the color values, else the labels take the tooltip's
+    // An authored `labels.format` resolves over the color values, else the labels take the tooltip's
     // format, a house percent trimming its trailing zero.
     let label_format = match (drawn, &labels.base.format) {
         (false, _) => None,
@@ -512,7 +514,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         let mut slots = Vec::new();
         let fills = if flat {
             slots = vec![0];
-            // `_unchanneled_fill`: the rect's authored paint, else the effective categorical palette's first color.
+            // The rect's authored paint, else the effective categorical palette's first color.
             let painted = match &placed.own.charts.heatmap.marks.rect.color {
                 Some(Engine::Value(color)) => Some(color.as_str().to_string()),
                 Some(Engine::Rule(_)) | None => None,
@@ -559,7 +561,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         };
         heat_slots = slots;
         // An authored `legend.values` picks and orders the entries, each keeping its palette slot (`category_legend_entries`); an
-        // entry naming none is dropped and reported (`legend_values_unresolved.py`, which reads the domain without a null cell's entry).
+        // entry naming none is dropped and reported (`legend_values_unresolved`, which reads the domain without a null cell's entry).
         let names: Vec<&str> = domain.iter().map(String::as_str).collect();
         if !flat {
             legend_order_of = legend_order(authored_values, &names, None);
@@ -600,7 +602,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
             return Err(Diagnostic::refused("heatmap: a ramp carries its step count (resolver required)"));
         }
         if ramp.color.is_none() {
-            return Err(Diagnostic::refused("heatmap: a strip key's ramp carries its ink (resolver required)"));
+            return Ok(failed(Unsupported::StripKeyHuedRamp.raised(placed.public_id)));
         }
         let cells: Vec<Option<&serde_json::Number>> = dataset.rows.iter().map(|row| row.get(color_field).and_then(Value::as_number)).collect();
         let tiers = Tiers { column: declared_color.as_ref(), inferred: crate::formats::inferred_number_format(color_field, &cells), ..Tiers::default() };
@@ -641,7 +643,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     // `tooltip_header_text`: a date band that reads as no date is chart-renderer's error, raised on the chart's own card.
     for (domain, grain) in [(&domains[0], x_grain), (&domains[1], y_grain)] {
         if !flat && grain.is_some() && domain.iter().any(String::is_empty) {
-            return Ok(failed(Diagnostic::refused("tooltip header: unparsed date \"\"")));
+            return Ok(failed(diag::err_date_axis_value_unparsed("heatmap", "")));
         }
     }
     let (x_headers, y_headers) = (headers(&domains[0], x_grain)?, headers(&domains[1], y_grain)?);
@@ -655,6 +657,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
             color: (!flat).then_some(LinkField { name: color_field, text: if dated { LinkText::Date } else { LinkText::Raw } }),
             theta: None,
         };
+        crate::links::require_encoded(template, fields.encoded(), placed.public_id)?;
         crate::links::resolve(&crate::links::row_link(template, &fields, row)?, run)
     };
     let locale = active_number_locale();
@@ -722,10 +725,10 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     // A date x axis draws its labels per tick, and a facet's shared x axis is one for every panel: neither reads a rule per band.
     if let Some(column) = rules.label_column() {
         if x_grain.is_some() {
-            return Err(Diagnostic::refused(format!("heatmap: a date x axis draws its labels per tick, so style.conditional.{column} cannot color the x-axis labels")));
+            return Err(diag::err_conditional_axis_label_rule(column, "a heatmap's date x axis draws its labels per tick"));
         }
         if multiples.is_some() {
-            return Err(Diagnostic::refused(format!("heatmap: a faceted heatmap's shared x axis does not take label rules, so style.conditional.{column} cannot color the x-axis labels")));
+            return Err(diag::err_conditional_axis_label_rule(column, "a faceted heatmap's shared x axis does not take label rules"));
         }
     }
     let fills = rules.label_fills(p.x_field, &domains[0], &source)?;

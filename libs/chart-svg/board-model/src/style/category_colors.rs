@@ -1,4 +1,4 @@
-//! `style/theme/category_colors.py`: the board-level category-to-color binding.
+//! The board-level category-to-color binding.
 //!
 //! Only `CategoryColorBinding` is authored. `CategoryColorScale` and its helpers
 //! (`color_at`, `series_colors`, `category_scale_for`) are the resolved,

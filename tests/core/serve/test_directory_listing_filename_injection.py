@@ -20,7 +20,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.compiler import compile as _real_compile
+from dbt_charts.core.board import plan_for_board as _real_plan
 from dbt_charts.core.serve.server import create_server
 
 _PAYLOAD_STEM = "{{7*7}}"
@@ -83,16 +83,16 @@ def test_directory_listing_compiles_the_pristine_packaged_template(
     )
 
     with (
-        patch("dbt_charts.core.board.compile", wraps=_real_compile) as mock_compile,
+        patch("dbt_charts.core.board.plan_for_board", wraps=_real_plan) as mock_plan,
         TestClient(create_server(project), raise_server_exceptions=False) as client,
     ):
         response = client.get("/")
 
     assert response.status_code == 200
-    mock_compile.assert_called_once()
-    compiled_source = mock_compile.call_args[0][0]
+    mock_plan.assert_called_once()
+    compiled_source = mock_plan.call_args[0][0].content
     assert compiled_source == packaged_template, (
-        "compile() must receive the pristine packaged template, with "
+        "the engine must compile the pristine packaged template, with "
         "filenames substituted only as render-time variables, not spliced "
         f"into template text beforehand. Got: {compiled_source!r}"
     )

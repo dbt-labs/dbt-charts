@@ -2,7 +2,6 @@
 
 Written before implementation (TDD). These tests drive:
 - slug_to_text: tokenization + unit/abbreviation expansion, NO casing
-- apply_font_case: delegates to apply_case via ResolvedFontStyle.case
 - field_display_text: authored field label verbatim, else slug_to_text → case
 - Cascade: child font.case overrides root none
 - Enum: 'none' is the preserve/no-op value (not 'preserve')
@@ -12,7 +11,6 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.compile.models.primitives import FontStyle, ResolvedFontStyle
 from dbt_charts.core.text.case import apply_case
 from dbt_charts.core.text.humanize import slug_to_text
 
@@ -110,140 +108,9 @@ def test_slug_to_text_folds_single_case_tokens(slug: str, expected: str) -> None
 # ---------------------------------------------------------------------------
 
 
-def test_font_style_none_case_valid() -> None:
-    """FontStyle accepts case='none'."""
-    fs = FontStyle(case="none")
-    assert fs.case == "none"
-
-
-def test_merged_font_style_none_case() -> None:
-    """ResolvedFontStyle accepts case='none'."""
-    mfs = ResolvedFontStyle(
-        family="sans-serif",
-        color="#000000",
-        size=12.0,
-        weight="400",
-        style="normal",
-        decoration="none",
-        case="none",
-        line_height=1.25,
-        tabular_figures=False,
-    )
-    assert mfs.case == "none"
-
-
-def test_font_style_rejects_preserve() -> None:
-    """'preserve' is not a valid case value — use 'none' instead."""
-    from pydantic import ValidationError
-
-    with pytest.raises(ValidationError):
-        FontStyle(case="preserve")  # type: ignore[arg-type]
-
-
-# ---------------------------------------------------------------------------
-# apply_font_case: thin wrapper over apply_case that reads ResolvedFontStyle.case
-# ---------------------------------------------------------------------------
-
-
-def test_apply_font_case_none_is_noop() -> None:
-    """case='none' passes the string through unchanged."""
-    from dbt_charts.core.text.case import apply_font_case
-
-    font = ResolvedFontStyle(
-        family="sans-serif",
-        color="#000000",
-        size=12.0,
-        weight="400",
-        style="normal",
-        decoration="none",
-        case="none",
-        line_height=1.25,
-        tabular_figures=False,
-    )
-    assert apply_font_case("quarterly revenue", font) == "quarterly revenue"
-
-
-def test_apply_font_case_title() -> None:
-    """case='title' applies Gruber title case."""
-    from dbt_charts.core.text.case import apply_font_case
-
-    font = ResolvedFontStyle(
-        family="sans-serif",
-        color="#000000",
-        size=12.0,
-        weight="400",
-        style="normal",
-        decoration="none",
-        case="title",
-        line_height=1.25,
-        tabular_figures=False,
-    )
-    assert (
-        apply_font_case("quarterly revenue by region", font)
-        == "Quarterly Revenue by Region"
-    )
-
-
-def test_apply_font_case_upper() -> None:
-    from dbt_charts.core.text.case import apply_font_case
-
-    font = ResolvedFontStyle(
-        family="sans-serif",
-        color="#000000",
-        size=12.0,
-        weight="400",
-        style="normal",
-        decoration="none",
-        case="upper",
-        line_height=1.25,
-        tabular_figures=False,
-    )
-    assert apply_font_case("revenue", font) == "REVENUE"
-
-
 # ---------------------------------------------------------------------------
 # field_title / field_display_text: authored field_labels win, verbatim
 # ---------------------------------------------------------------------------
-
-
-def _font(case: str) -> ResolvedFontStyle:
-    return ResolvedFontStyle(
-        family="sans-serif",
-        color="#000000",
-        size=12.0,
-        weight="400",
-        style="normal",
-        decoration="none",
-        case=case,
-        line_height=1.25,
-        tabular_figures=False,
-    )
-
-
-@pytest.mark.parametrize(
-    ("case", "expected"),
-    [
-        ("none", "Revenue ($)"),
-        ("lower", "revenue ($)"),
-    ],
-)
-def test_field_display_text_derived_takes_font_case(case: str, expected: str) -> None:
-    from dbt_charts.core.text.case import field_display_text
-
-    assert field_display_text("revenue_usd", {}, _font(case)) == expected
-
-
-def test_field_display_text_abbreviation_survives_title_case() -> None:
-    from dbt_charts.core.text.case import field_display_text
-
-    assert field_display_text("yoy_growth_pct", {}, _font("title")) == "YoY Growth (%)"
-
-
-def test_field_display_text_authored_label_is_verbatim() -> None:
-    from dbt_charts.core.text.case import field_display_text
-
-    labels = {"fix-linked": "fix-linked"}
-    assert field_display_text("fix-linked", labels, _font("title")) == "fix-linked"
 
 
 def test_field_title_skips_case_and_prefers_authored_label() -> None:
@@ -251,20 +118,6 @@ def test_field_title_skips_case_and_prefers_authored_label() -> None:
 
     assert field_title("order_month", {}) == "Order month"
     assert field_title("order_month", {"order_month": "Month"}) == "Month"
-
-
-def test_font_case_cascade_none_not_in_theme_resolves() -> None:
-    """Theme root case=none cascades to resolved title font."""
-    from dbt_charts.core.compile.config import (
-        get_config,
-        get_theme_style,
-    )
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-    get_config()  # ensure settings are loaded
-    resolved = resolve_style(get_theme_style())
-    # Root font has case=none; title font may override
-    assert resolved.font.case == "none"
 
 
 @pytest.mark.parametrize(
@@ -279,22 +132,6 @@ def test_title_case_leaves_unit_symbols_alone(text: str, expected: str) -> None:
     from dbt_charts.core.text.case import apply_case
 
     assert apply_case(text, "title") == expected
-
-
-@pytest.mark.parametrize(
-    ("label", "expected"),
-    [
-        ("Revenue", "revenue"),
-        ("Revenue2024 by month", "revenue2024 by month"),
-        ("Q", "Q"),
-        ("API ID", "API ID"),
-        ("YoY growth", "YoY growth"),
-    ],
-)
-def test_inline_derived_label_matches_the_rust_twin(label: str, expected: str) -> None:
-    from dbt_charts.core.text.case import inline_derived_label
-
-    assert inline_derived_label(label) == expected
 
 
 @pytest.mark.parametrize(

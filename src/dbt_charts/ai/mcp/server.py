@@ -35,8 +35,8 @@ from dbt_charts.ai.tool_schemas import (
     SINGLE_VALUE_RULE,
 )
 from dbt_charts.ai.tools import dispatch_tool_call
-from dbt_charts.core.compile.models.source import declares_metricflow
 from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.sources.models import declares_metricflow
 
 logger = logging.getLogger(__name__)
 

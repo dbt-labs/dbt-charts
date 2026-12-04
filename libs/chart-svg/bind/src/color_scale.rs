@@ -1,6 +1,6 @@
 //! The color-scale law a KPI's `{column, scale}` background reads: domain, nice widening, diverging hinge and arms,
 //! and the stop interpolation. Ported from `chart-renderer` (`families/table/bind.rs`, `families/color_scale.rs`),
-//! error wording included, since production's card prints it. `chart-renderer`'s copy goes at cutover.
+//! error wording included, since the engine's card prints it. `chart-renderer`'s copy goes at cutover.
 
 use board_model::primitives::{ScalePalette, ScaleTargetConfig, ScaleTargetRest};
 use d3rs::color::{byte, format_hex, format_rgb, interpolate_hcl_color, interpolate_rgb, piecewise, rgb_text, Color, Rgb};
@@ -58,13 +58,13 @@ pub fn expand_hex(c: &str) -> String {
     }
 }
 
-/// `_parse_hex` over `_expand_hex`: a `#rgb` or `#rrggbb` stop, which production's `int(h[0:2], 16)` raises on
+/// A `#rgb` or `#rrggbb` stop, which the engine's `int(h[0:2], 16)` raises on
 /// when it is anything else.
 fn parse_stop(c: &str) -> Result<Rgb, String> {
     d3rs::color::parse_hex(&expand_hex(c)).ok_or_else(|| format!("table: scale palette stop {c:?} is not a #rgb or #rrggbb color"))
 }
 
-/// `_lerp_color` along the whole of `stops` (the palette, or one diverging arm) at `t`: production's
+/// A lerp along the whole of `stops` (the palette, or one diverging arm) at `t`: the engine's
 /// `segment = t * n_segments; i = min(int(segment), n_segments - 1)` is d3's `piecewise(interpolateRgb)`, and its
 /// `int(a + (b - a) * t + 0.5)` is `Math.round` for the non-negative channels here.
 fn lerp_stops(stops: &[Rgb], t: f64) -> Result<String, String> {
@@ -331,8 +331,7 @@ impl GradientColors {
 }
 
 /// A heatmap's color domain and legend ticks over the numbers `field` holds in `rows`
-/// (`chart-renderer`'s `families/heatmap.rs::gradient_ladder`; `emitters/_channels.py`:
-/// `_nice_domain_ticks`, `gradient_scale_to_vl`, `apply_gradient_legend_endpoint_labels`).
+/// (`chart-renderer`'s `families/heatmap.rs::gradient_ladder`).
 ///
 /// An authored `min` AND `max` win outright. A single-sided bound is honored as that exact edge with
 /// the raw data extent for the free one: Vega compiles it to `domainMin`/`domainMax` and nices neither
@@ -353,7 +352,7 @@ pub fn gradient_ladder<'a>(
     };
     let (data_lo, data_hi) = rows.into_iter().filter_map(vega_numeric).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
     if !data_lo.is_finite() {
-        // `emitters/heatmap.py`: a quantitative color column with no number to span.
+        // A quantitative color column with no number to span.
         return Err(diagnostic::diag::err_heatmap_color_no_values(field));
     }
     if let (Some(lo), Some(hi)) = (min, max) {
@@ -441,7 +440,7 @@ pub struct ContinuousColor {
 }
 
 impl ContinuousColor {
-    /// Whether the scale gives a mark a color: Vega's interpolator over a one-color range yields none, so production
+    /// Whether the scale gives a mark a color: Vega's interpolator over a one-color range yields none, so the engine
     /// paints no marks.
     pub fn paints(&self) -> bool {
         !matches!(&self.ramp, Ramp::Stops(colors) if colors.len() == 1)
@@ -494,7 +493,7 @@ impl ContinuousColor {
                             Ramp::Diverging { domain, colors }
                         }
                         Palette::Ramp(ramp) if asymmetric => {
-                            // `_diverging_scheme_extent`: the ramp positions the domain's ends reach.
+                            // The ramp positions the domain's ends reach.
                             Ramp::Windowed { ramp, extent: (0.5 - (pivot - lo) / (2.0 * neg), 0.5 + (hi - pivot) / (2.0 * pos)) }
                         }
                         Palette::Ramp(ramp) => Ramp::Halved { ramp, pivot, hcl: false },
@@ -605,7 +604,7 @@ enum Palette {
 }
 
 /// One authored palette stop: as Vega reads its text (`vega`, undefined when d3 cannot parse it, as
-/// for a space-separated `hsl()`), and as production's own parser reads it for the HCL blends it
+/// for a space-separated `hsl()`), and as the engine's own parser reads it for the HCL blends it
 /// bakes (`python`).
 #[derive(Clone, Copy)]
 struct Stop {
@@ -658,7 +657,7 @@ fn python_color(text: &str) -> Option<Color> {
 
 impl Palette {
     /// A palette name resolves to a Vega scheme's ramp or categorical colors, else to a shipped palette's stops
-    /// (production bakes those into `resolved_stops`); a color list is its own stops.
+    /// (the engine bakes those into `resolved_stops`); a color list is its own stops.
     fn of(scale: &ScaleTarget) -> Result<Self, String> {
         let texts: Vec<String> = match &scale.palette {
             ScalePalette::Colors(colors) => colors.iter().map(|c| c.as_str().to_string()).collect(),
@@ -677,7 +676,7 @@ impl Palette {
 }
 
 /// The data extent a diverging pivot is decided from, never nice-widened: an
-/// authored bound wins per edge (`_raw_diverging_bounds`).
+/// authored bound wins per edge.
 fn raw_bounds(scale: &ScaleTarget, all: Option<(f64, f64)>) -> Option<(f64, f64)> {
     if let (Some(lo), Some(hi)) = (scale.min, scale.max) {
         return Some((lo, hi));
@@ -686,7 +685,7 @@ fn raw_bounds(scale: &ScaleTarget, all: Option<(f64, f64)>) -> Option<(f64, f64)
     Some((scale.min.unwrap_or(lo), scale.max.unwrap_or(hi)))
 }
 
-/// The bounds a diverging scale renders within (`_diverging_bounds`): both
+/// The bounds a diverging scale renders within: both
 /// authored, else the nice-widened data extent when neither is, else the raw
 /// bounds.
 fn diverging_bounds(scale: &ScaleTarget, all: Option<(f64, f64)>, nice: bool) -> Option<(f64, f64)> {
@@ -699,7 +698,7 @@ fn diverging_bounds(scale: &ScaleTarget, all: Option<(f64, f64)>, nice: bool) ->
     raw_bounds(scale, all)
 }
 
-/// An HCL blend of two stops as production hands it to Vega (`interpolate_hcl`): a hex color
+/// An HCL blend of two stops hands it to Vega (`interpolate_hcl`): a hex color
 /// when opaque, else `rgba(r, g, b, a)` with the linearly blended alpha rounded to four
 /// places; either way each channel is already a byte. An unreadable stop raises there.
 fn blended(a: Stop, b: Stop, t: f64) -> Result<Stop, String> {
@@ -717,7 +716,7 @@ fn blended(a: Stop, b: Stop, t: f64) -> Result<Stop, String> {
     Ok(Stop { vega: color, python: Some(color) })
 }
 
-/// `_diverging_breakpoints_truncated`: the palette's stops at their natural
+/// The palette's stops at their natural
 /// breakpoints about the pivot, cut to `[lo, hi]` with one HCL-blended stop
 /// at a bound a dropped breakpoint crossed. An even stop count gains a
 /// center stop blended from the two middle ones.
@@ -796,7 +795,7 @@ mod tests {
     }
 
     /// A color field with no number raises whether or not the author pinned both bounds, and a
-    /// boolean counts as the number production's `is_vega_numeric_value` reads it as.
+    /// boolean counts as the number the engine's `is_vega_numeric_value` reads it as.
     #[test]
     fn a_gradient_color_with_no_number_raises_even_with_both_bounds_authored() {
         let bounds = (Some(0.0), Some(10.0));
@@ -836,7 +835,7 @@ mod tests {
         }
     }
 
-    /// Oracle: production's compiled histogram `color: w` over `w` in 2.5..20,
+    /// Oracle: the engine's compiled histogram `color: w` over `w` in 2.5..20,
     /// `ladder/histogram/15`: the blues ramp end to end.
     #[test]
     fn a_blues_scale_runs_the_ramp_over_the_extent() {
@@ -852,7 +851,7 @@ mod tests {
         assert_eq!(ContinuousColor::blues(5.0, 5.0).fill(5.0), "rgb(91, 163, 207)");
     }
 
-    /// Oracle: a production histogram over `w` in 2.5..20 with
+    /// Oracle: an engine histogram over `w` in 2.5..20 with
     /// `style.color.gradient.palette: ['#ffffcc', '#800026']`.
     #[test]
     fn an_authored_palette_mixes_in_hcl() {
@@ -884,7 +883,7 @@ mod tests {
         ws.iter().map(|&w| scale.fill(w)).collect()
     }
 
-    /// Oracle: production's `histogram` over `w` in 2.5..20, `ladder/histogram/79`
+    /// Oracle: the engine's `histogram` over `w` in 2.5..20, `ladder/histogram/79`
     /// to `81`: a Vega scheme name, sampled by position, re-windowed about an
     /// asymmetric pivot, or halved about a symmetric one.
     #[test]
@@ -1062,7 +1061,7 @@ mod tests {
         assert!(breakpoints_truncated(vec![stop((0, 0, 0))], 0.0, (0.0, 1.0), (1.0, 1.0)).is_err());
     }
 
-    /// A blended stop keeps the alpha production's `interpolate_hcl` blends, printed to four places.
+    /// A blended stop keeps the alpha the engine's `interpolate_hcl` blends, printed to four places.
     #[test]
     fn a_blended_translucent_stop_keeps_its_alpha() {
         let stop = |text: &str| Stop { vega: d3rs::color::parse_color(text).unwrap_or(Color::UNDEFINED), python: python_color(text) };

@@ -58,7 +58,7 @@ impl LegendOrient {
     }
 }
 
-/// Where a facet's legend sits: `vl_field_maps.py::legend_orient` for the
+/// Where a facet's legend sits: `legend_orient` for the
 /// resolved position. A slid placement (`align: center`, a reserved `end`)
 /// raises before render whenever a legend is drawn, so its edge is never read.
 pub fn facet_legend_edge(position: &bind::legend_position::Placement) -> LegendOrient {

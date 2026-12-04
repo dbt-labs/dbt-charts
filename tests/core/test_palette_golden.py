@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from dbt_charts.core.compile.models.palette import PALETTE_WARN_RECOMMENDATIONS
+from dbt_charts.core.models.palette import PALETTE_WARN_RECOMMENDATIONS
 
 from .._paths import DBT_CHARTS_PKG_DIR
 
@@ -119,8 +119,7 @@ class TestSpineWcagProfile:
     fills. Dark spine stops intentionally fail WCAG AA against #222222 body
     text — that is the design. Table consumers use ``surface="table"`` to get
     a WCAG-safe sub-palette carved from the dense 120-stop OKLCH-interpolated
-    curve (see the module docstring in ``palette.py`` and ``_table_surface_seq``
-    / ``_table_surface_div``).
+    curve (see the module docstring in ``palette.py``).
 
     Sequential palettes run light (stop 0) → dark (stop 10).
     Diverging palettes run dark (stop 0) → light midpoint (stop 5) → dark (stop 10).

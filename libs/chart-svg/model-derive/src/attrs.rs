@@ -12,6 +12,10 @@ pub struct FieldAttrs {
     /// `default_empty`: a map, list or model left unset builds empty.
     pub default_empty: bool,
     pub merge: Option<String>,
+    /// `exclusive = "group"`, on `absent` fields: a layer that sets a value for any field of the
+    /// group (an explicit null does not) drops the lower layer's fields of that group before it
+    /// merges, so the group holds one source.
+    pub exclusive: Option<String>,
     pub inherit: Option<String>,
     pub inherit_slot: Option<String>,
     pub links: Vec<(String, String)>,
@@ -87,6 +91,7 @@ pub fn field(attrs: &[Attribute]) -> Result<FieldAttrs> {
                     "omit" => a.omit = Some(string(&m)?),
                     "color_keywords" => a.color_keywords = Some(string(&m)?),
                     "default_empty" => a.default_empty = true,
+                    "exclusive" => a.exclusive = Some(string(&m)?),
                     "inherit" => a.inherit = Some(string(&m)?),
                     "inherit_slot" => a.inherit_slot = Some(string(&m)?),
                     "min_items" => {
@@ -249,10 +254,17 @@ pub struct Container {
     pub shorthand_items: Option<String>,
     /// `complete`: every key is required even under an inherit slot.
     pub complete: bool,
+    /// `bare_number`: a bare number also stands for the model, beside its bare string.
+    pub bare_number: bool,
     /// `read_under = "type"`: constraints may name the tag the model is read under.
     pub read_under: Option<String>,
     /// `fill = path`: infers an absent tag from the keys present.
     pub tag_fill: Option<String>,
+    /// `refuse = path`: `fn(&MapRead, &Cx) -> Option<Diagnostic>`, asked before the tag is read; a
+    /// diagnostic refuses the whole map under its own code.
+    pub tag_refuse: Option<String>,
+    /// `explicit = "a, b"`: variants whose tag `fill` never infers, so a document states it.
+    pub tag_explicit: Option<String>,
 }
 
 enum Item {
@@ -538,6 +550,10 @@ pub fn container(attrs: &[Attribute]) -> Result<Container> {
                 out.read_under = Some(string(&m)?);
                 return Ok(());
             }
+            if m.path.is_ident("bare_number") {
+                out.bare_number = true;
+                return Ok(());
+            }
             if m.path.is_ident("complete") {
                 out.complete = true;
                 return Ok(());
@@ -566,9 +582,17 @@ pub fn container(attrs: &[Attribute]) -> Result<Container> {
                 out.tag_fill = Some(path(&m.value()?.parse::<Path>()?));
                 return Ok(());
             }
+            if m.path.is_ident("refuse") {
+                out.tag_refuse = Some(path(&m.value()?.parse::<Path>()?));
+                return Ok(());
+            }
+            if m.path.is_ident("explicit") {
+                out.tag_explicit = Some(string(&m)?);
+                return Ok(());
+            }
             if !m.path.is_ident("constraint") {
                 return Err(m.error(
-                    "a struct or enum takes only `constraint(..)`, `complete`, `read_under = \"..\"`, `shorthand = \"..\"`, `tag = \"..\"` or, with a tag, `fill = fn`",
+                    "a struct or enum takes only `constraint(..)`, `complete`, `bare_number`, `read_under = \"..\"`, `shorthand = \"..\"`, `tag = \"..\"` or, with a tag, `fill = fn`, `explicit = \"..\"` and `refuse = fn`",
                 ));
             }
             let inner;
@@ -582,10 +606,22 @@ pub fn container(attrs: &[Attribute]) -> Result<Container> {
             Ok(())
         })?;
     }
+    if out.tag_refuse.is_some() && out.tag.is_none() {
+        return Err(Error::new(
+            Span::call_site(),
+            "`refuse` on a type needs `tag`",
+        ));
+    }
     if out.tag_fill.is_some() && out.tag.is_none() {
         return Err(Error::new(
             Span::call_site(),
             "`fill` on a type needs `tag`",
+        ));
+    }
+    if out.tag_explicit.is_some() && out.tag_fill.is_none() {
+        return Err(Error::new(
+            Span::call_site(),
+            "`explicit` on a type needs `fill`: only an inferred tag has variants it never infers",
         ));
     }
     Ok(out)

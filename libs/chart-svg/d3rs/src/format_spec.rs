@@ -132,7 +132,7 @@ pub const UNPLACED_SLOT: &str = "a format";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrainNotRedefined;
 
-/// `compile/format.py::resolve_format`: a format name to its d3 spec ("" for none). `alias` is the
+/// `core/format.py::resolve_format`: a format name to its d3 spec ("" for none). `alias` is the
 /// board's `style.formats`: `None` for a name it does not define, else the spec its entry carries
 /// (`None` for a mapping with no `spec`). An entry wins: its preset's spec, else its literal
 /// target, so a board that redefines an engine name replaces the engine's spec. Then a predefined

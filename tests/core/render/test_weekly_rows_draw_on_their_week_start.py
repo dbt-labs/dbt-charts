@@ -8,7 +8,6 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -39,14 +38,12 @@ _MONTH_OPENERS = (0, 13, 26)
 
 
 def _svg(tmp_path: Path, regional: str) -> str:
-    result = compile_board(_YAML.format(regional=regional))
-    assert result.success and result.board is not None, result.errors
     run = Run(
-        result.board,
+        _YAML.format(regional=regional),
         build_exec_env(FilesystemProject(tmp_path)),
         clock=lambda: datetime(2026, 11, 6, tzinfo=UTC),
     )
-    return render(result.board, run.ctx, run.ledger, format="svg").output
+    return render(run.ctx, run.ledger, format="svg").output
 
 
 def _gaps_to_gridline(svg: str) -> list[float]:

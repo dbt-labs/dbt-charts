@@ -1,69 +1,28 @@
 """Tests for style.table.transpose — (label, value) row pivot for N-measure tables.
 
-When transpose=True, render_table_svg pivots a single wide data row into N
+When transpose=True, a table pivots a single wide data row into N
 (label, value) rows — one per column. Raises ChartDataError when data has
 more than one row.
 """
 
 from __future__ import annotations
 
-import pytest
+from ._engine_render import render_chart_result, render_chart_svg
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-
-_BOARD_STYLE = resolve_chart_style_context(get_theme_style())
-
-
-class TestTableTransposeStyle:
-    """TableChartStylePatch accepts transpose field."""
-
-    def test_transpose_defaults_false(self):
-        """transpose defaults to False on TableChartStyle."""
-        ctx = resolve_chart_style_context(get_theme_style())
-        assert ctx.table.transpose is False
-
-    def test_transpose_accepted_by_patch(self):
-        """TableChartStylePatch accepts transpose: True via model_validate."""
-        from dbt_charts.core.compile.models.style.authored import ChartStylePatch
-
-        patch = ChartStylePatch.model_validate({"table": {"transpose": True}})
-        assert patch.table is not None
-        assert patch.table.transpose is True
+_TRANSPOSED = {"type": "table", "style": {"transpose": True}}
 
 
 class TestTableTransposeRender:
-    """render_table_svg with transpose=True pivots a single row to N (label, value) rows."""
+    """A transposed table pivots a single row to N (label, value) rows."""
 
-    def _make_transposed_chart(self, make_chart, data):
-        """Create a table chart with transpose=True in resolved style."""
-        chart = make_chart("table", x=None, y=None)
-        resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        transposed_tc = resolved.style.table.model_copy(update={"transpose": True})
-        return resolved.model_copy(
-            update={"style": resolved.style.model_copy(update={"table": transposed_tc})}
-        )
-
-    def test_transpose_renders_n_data_rows(self, make_chart):
+    def test_transpose_renders_n_data_rows(self):
         """3-column single-row query renders as 3 (label, value) rows.
 
         The pivoted table always has "Metric" and "Value" column headers —
         these are only present when transpose fires, not in a normal 1-row render.
         """
-        from ._engine_render import render_table_svg
-
         data = [{"col_a": 10, "col_b": 20, "col_c": 30}]
-        chart = self._make_transposed_chart(make_chart, data)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = render_chart_svg(_TRANSPOSED, data, width=400.0)
         # Transposed output: header row shows "Metric" / "Value" (not the original
         # column keys). A normal 1-row render would show col_a/col_b/col_c headers.
         assert "Metric" in svg, (
@@ -79,77 +38,49 @@ class TestTableTransposeRender:
             f"Expected slug labels as metric-column data cells, got: {svg[:400]}"
         )
 
-    def test_transpose_renders_label_column_from_column_config(self, make_chart):
+    def test_transpose_renders_label_column_from_column_config(self):
         """Columns with style.columns.<col>.label use the label, not the column key."""
-        from dbt_charts.core.compile.models.style.resolved import (
-            ResolvedTableColumnConfig,
-        )
-
-        from ._engine_render import render_table_svg
-
         data = [{"dollars_used": 1500.0, "dollars_balance": 3000}]
-        chart = self._make_transposed_chart(make_chart, data)
-        # Patch in column configs with labels
-        column_configs = {
-            "dollars_used": ResolvedTableColumnConfig(label="Dollars Used"),
-            "dollars_balance": ResolvedTableColumnConfig(label="Dollars Balance"),
+        chart = {
+            "type": "table",
+            "style": {
+                "transpose": True,
+                "columns": {
+                    "dollars_used": {"label": "Dollars Used"},
+                    "dollars_balance": {"label": "Dollars Balance"},
+                },
+            },
         }
-        chart = chart.model_copy(update={"columns": column_configs})
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = render_chart_svg(chart, data, width=400.0)
         assert "Dollars Used" in svg, "Expected label 'Dollars Used' in SVG"
         assert "Dollars Balance" in svg, "Expected label 'Dollars Balance' in SVG"
 
     def test_transpose_with_column_defaults_styles_output_columns(self):
         """column_defaults' presentation fields (background here)
         reach the two synthetic __metric__/__value__ output columns too —
-        render applies column_defaults to them directly, since they are its
-        own render-native key space (see `_transpose_data_for_render` /
-        `fill_table_column_defaults`)."""
-        from dbt_charts.core.compile.models.chart.normalized import TableChart
-
-        from ._engine_render import render_table_svg
-
-        data = [{"a": 1, "b": 2}]
-        chart = TableChart(
-            id="t",
-            type="table",
-            style={
+        the engine applies column_defaults to them directly, since they are its
+        own render-native key space."""
+        chart = {
+            "type": "table",
+            "style": {
                 "transpose": True,
                 "column_defaults": {"background": "#ff00ff"},
             },
-        )
-        resolved = resolve(chart, data, chart_style_context=_BOARD_STYLE)
-        svg = render_table_svg(
-            resolved, data, width=400, board_style=resolve_style(get_theme_style())
-        )
+        }
+        svg = render_chart_svg(chart, [{"a": 1, "b": 2}], width=400.0)
         assert "#ff00ff" in svg
         assert "Metric" in svg and "Value" in svg
 
-    def test_transpose_multirow_raises_chart_data_error(self, make_chart):
-        """transpose=True with >1 data rows raises ChartDataError."""
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
-
-        from ._engine_render import render_table_svg
-
+    def test_transpose_multirow_raises_chart_data_error(self):
+        """transpose=True with >1 data rows is a chart error."""
         data = [
             {"col_a": 10, "col_b": 20},
             {"col_a": 11, "col_b": 21},
         ]
-        chart = self._make_transposed_chart(make_chart, data)
-        with pytest.raises(ChartDataError, match="transpose"):
-            render_table_svg(
-                chart,
-                data,
-                width=400,
-                board_style=resolve_style(get_theme_style()),
-            )
+        result = render_chart_result(_TRANSPOSED, data, width=400.0)
+        assert any("transpose" in e.message for e in result.chart_errors)
 
-    def test_transpose_column_count_matches_row_count(self, make_chart):
+    def test_transpose_column_count_matches_row_count(self):
         """10-column single-row query renders exactly 10 (label, value) rows.
 
         The pivoted SVG must emit 10 metric-label cells in the __metric__ column.
@@ -158,8 +89,6 @@ class TestTableTransposeRender:
         The "Metric"/"Value" headers are also present because transpose fired.
         """
         import re
-
-        from ._engine_render import render_table_svg
 
         data = [
             {
@@ -175,13 +104,7 @@ class TestTableTransposeRender:
                 "subscription_months": 6,
             }
         ]
-        chart = self._make_transposed_chart(make_chart, data)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=400,
-            board_style=resolve_style(get_theme_style()),
-        )
+        svg = render_chart_svg(_TRANSPOSED, data, width=400.0)
         # Transposed output: "Metric" / "Value" header labels distinguish it from a
         # normal 1-row render that would show the 10 original column keys as headers.
         assert "Metric" in svg, (

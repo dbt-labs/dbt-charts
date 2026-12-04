@@ -1,24 +1,17 @@
-//! The variables band — transliteration of `render/variables_layout.py`
-//! (`lay_out_variables`/`traits_of`/ornament sizing), `render/variables_
-//! resolve.py` (`resolve_controls`/`resolve_option_values`), `render/
-//! variable_input_refinement.py` (`refine_input_type_from_data`), and
-//! `render/variables_strip.py` (`render_variables_strip_svg` and its draw
+//! The variables band — layout (`lay_out_variables`/`traits_of`/ornament sizing), control
+//! resolution (`resolve_controls`/`resolve_option_values`), input-type refinement
+//! (`refine_input_type_from_data`), and strip drawing (`render_variables_strip_svg` and its draw
 //! helpers).
 //!
-//! SEAM: this module has no executor. A query-backed `options.query` (or
-//! bare `query:`) reads its rows from `BoardPayload.variable_datasets`
-//! (built once by `board_sweep.py::_variable_datasets`, the same way chart
-//! datasets are supplied) — a variable name absent from that map is treated
-//! exactly like Python's own `executor=None` short-circuit (`resolve_option_
-//! values` returns `[]`), which is also how the SIZING pass (no query
-//! results available yet) is expected to behave.
+//! SEAM: this module has no executor. A query-backed `options.query` (or bare `query:`) reads its
+//! rows from `BoardPayload.variable_datasets` — a variable name absent from that map is treated
+//! exactly like Python's own `executor=None` short-circuit (`resolve_option_values` returns `[]`),
+//! which is also how the SIZING pass (no query results available yet) is expected to behave.
 //!
-//! `Variable.enabled` is `crate::conditions::eval_bool_condition`, the same
-//! law a layout item's `visible` reads. An unlabeled control's
-//! inferred display name runs through `display_text::case::apply_case` — the same
-//! law production's `text/case.py::apply_case` applies to both a chart
-//! title's and a variable label's `FontStyle.case`, so this module owns no
-//! second copy of it.
+//! `Variable.enabled` is `crate::conditions::eval_bool_condition`, the same law a layout item's
+//! `visible` reads. An unlabeled control's inferred display name runs through
+//! `display_text::case::apply_case` — the same law `text/case.py::apply_case` applies to both a
+//! chart title's and a variable label's `FontStyle.case`, so this module owns no second copy of it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,8 +35,7 @@ fn pxi(v: f64) -> String {
 // Deserialized theme/authoring shapes
 // ---------------------------------------------------------------------
 
-/// `compile/models/primitives.py::FontStyle`, the slice `_draw_control`/
-/// `lay_out_variables` actually read (family/color/weight/size/case).
+/// The font-style slice the layout and strip drawing actually read (family/color/weight/size/case).
 #[derive(Deserialize, Clone, Default)]
 pub struct FontStyleDoc {
     pub family: Option<String>,
@@ -75,8 +67,8 @@ struct RangeDefaultsDoc {
     default_step: f64,
 }
 
-// `primitives.py::SpacingValues`'s `top`/`bottom` are unread here — only
-// `_input_width`/`_field_rect`'s own `.left`/`.right` reach the strip.
+// The spacing's `top`/`bottom` are unread here — only `input_width`/`field_rect`'s `.left`/`.right`
+// reach the strip.
 #[derive(Deserialize, Clone, Copy, Default)]
 struct SpacingValuesDoc {
     right: f64,
@@ -109,7 +101,7 @@ struct PanelBorderDoc {
     color: String,
 }
 
-/// `compile/models/style/theme/variables.py::VariablesStyle`.
+/// Python's `VariablesStyle`.
 #[derive(Deserialize, Clone)]
 pub struct VariablesStyleDoc {
     pub position: String,
@@ -142,14 +134,13 @@ impl VariablesStyleDoc {
         self.label.font.case.as_deref()
     }
 
-    /// `variables_style.font.color` — an inactive tab's own text fill
-    /// (`layouts.py::render_tabs_layout`).
+    /// `variables_style.font.color` — an inactive tab's own text fill.
     pub fn font_color(&self) -> Option<&str> {
         self.font.color.as_deref()
     }
 }
 
-/// `compile/models/variable/authored.py::VariableOptions`.
+/// Python's `VariableOptions`.
 #[derive(Deserialize, Clone, Default)]
 struct VariableOptionsDoc {
     #[serde(rename = "static", default)]
@@ -160,7 +151,7 @@ struct VariableOptionsDoc {
     column: Option<String>,
 }
 
-/// `compile/models/variable/authored.py::Variable`, the render-relevant
+/// Python's `Variable`, the render-relevant
 /// slice. `query`/`options.query` are always plain strings by the time this
 /// deserializes — `Variable.get_option_query`'s own docstring: inline
 /// `AuthoredQuery` instances are promoted to synthetic query names at
@@ -244,7 +235,7 @@ where
 }
 
 // ---------------------------------------------------------------------
-// variable_input_refinement.py
+// Input type refinement
 // ---------------------------------------------------------------------
 
 struct RefinedType {
@@ -254,8 +245,7 @@ struct RefinedType {
     slider_step: Option<f64>,
 }
 
-/// `variable_input_refinement.py::refine_input_type_from_data`; the data-aware law is
-/// `board_model::variable::refine_options`.
+/// The data-aware law is `board_model::variable::refine_options`.
 fn refine_input_type_from_data(
     current_input: &str,
     input_auto_detected: bool,
@@ -341,12 +331,11 @@ mod refinement_tests {
 }
 
 // ---------------------------------------------------------------------
-// variables_layout.py
+// Layout
 // ---------------------------------------------------------------------
 
 pub const WRAP_EPSILON: f64 = 0.5;
 
-/// `variables_layout.py::MIN_CONTROLS_FOR_RESET`.
 const MIN_CONTROLS_FOR_RESET: usize = 2;
 
 struct InputTraits {
@@ -453,7 +442,6 @@ pub struct ControlBox {
     pub buttons_width: f64,
 }
 
-/// `variables_layout.py::ResetBox`.
 #[derive(Clone)]
 pub struct ResetBox {
     pub x: f64,
@@ -477,7 +465,6 @@ impl VariablesLayout {
     }
 }
 
-/// `variables_layout.py::ornament_width`.
 fn ornament_width(input_type: &str, font_size: f64) -> Result<f64, String> {
     Ok(match traits_of(input_type)?.ornament {
         "arrow" => font_size,
@@ -486,7 +473,6 @@ fn ornament_width(input_type: &str, font_size: f64) -> Result<f64, String> {
     })
 }
 
-/// `variables_layout.py::ornament_gap`.
 fn ornament_gap(input_type: &str, font_size: f64) -> Result<f64, String> {
     Ok(if ornament_width(input_type, font_size)? > 0.0 {
         font_size * 0.5
@@ -495,10 +481,9 @@ fn ornament_gap(input_type: &str, font_size: f64) -> Result<f64, String> {
     })
 }
 
-/// `variables_layout.py::_text_width` — always measured against Inter
-/// Variable (`get_font_measurer()`'s own no-family default,
-/// `fonts.py::get_font_path(None)`), independent of the board's own theme
-/// family: a layout-width measurer, not a paint-time one.
+/// Always measured against Inter Variable (`get_font_measurer()`'s own no-family default,
+/// `fonts.py::get_font_path(None)`), independent of the board's own theme family: a layout-width
+/// measurer, not a paint-time one.
 fn text_width(text: &str, font_size: f64, fonts_dir: &str) -> f64 {
     if text.is_empty() {
         return 0.0;
@@ -526,13 +511,11 @@ fn measure_font_path(fonts_dir: &str, family: &str) -> String {
     }
 }
 
-/// `font_measure.py::centered_baseline_offset`.
 fn centered_baseline_offset(family: &str, font_size: f64, fonts_dir: &str) -> f64 {
     let path = measure_font_path(fonts_dir, family);
     measure::centered_baseline_offset(&measure::fonts::cached_measurer(&path, 0, None), font_size)
 }
 
-/// `variables_layout.py::_input_width`.
 fn input_width(
     spec: &ControlSpec,
     vs: &VariablesStyleDoc,
@@ -563,7 +546,6 @@ fn input_width(
     })
 }
 
-/// `variables_layout.py::_wrap_segments`.
 fn wrap_segments(widths: &[f64], room: f64) -> Vec<Vec<f64>> {
     let mut rows: Vec<Vec<f64>> = vec![Vec::new()];
     let mut used = 0.0_f64;
@@ -578,8 +560,7 @@ fn wrap_segments(widths: &[f64], room: f64) -> Vec<Vec<f64>> {
     rows
 }
 
-/// `variables_layout.py::_drawn_value` — a `summary` field's text cut to its
-/// text slot by the engine's truncation law.
+/// A `summary` field's text cut to its text slot by the engine's truncation law.
 fn drawn_value(
     spec: &ControlSpec,
     vs: &VariablesStyleDoc,
@@ -595,7 +576,6 @@ fn drawn_value(
     })
 }
 
-/// `variables_layout.py::lay_out_variables`.
 pub fn lay_out_variables(
     specs: &[ControlSpec],
     width: f64,
@@ -716,9 +696,9 @@ pub fn lay_out_variables(
     })
 }
 
-/// `variables_layout.py::_flow`: each item's `(x, row)`, rows no wider than `limit`. The first
-/// item of a row is placed wherever it lands: an overrun is visible, a dropped filter is not. An
-/// item spanning several rows (wrapped buttons) owns them: whatever follows starts below it.
+/// Each item's `(x, row)`, rows no wider than `limit`. The first item of a row is placed wherever
+/// it lands: an overrun is visible, a dropped filter is not. An item spanning several rows (wrapped
+/// buttons) owns them: whatever follows starts below it.
 fn flow(widths: &[f64], spans: &[i64], gap: f64, limit: f64) -> Vec<(f64, i64)> {
     let mut places = Vec::with_capacity(widths.len());
     let (mut x, mut row) = (0.0_f64, 0_i64);
@@ -737,8 +717,7 @@ fn flow(widths: &[f64], spans: &[i64], gap: f64, limit: f64) -> Vec<(f64, i64)> 
     places
 }
 
-/// `variables_layout.py::_balanced_limit`: the narrowest run width that packs into as few rows
-/// as `available` does.
+/// The narrowest run width that packs into as few rows as `available` does.
 fn balanced_limit(widths: &[f64], spans: &[i64], gap: f64, available: f64) -> f64 {
     let rows_at =
         |limit: f64| flow(widths, spans, gap, limit).last().map_or(0, |p| p.1) + spans[spans.len() - 1];
@@ -950,7 +929,7 @@ mod layout_tests {
         title_w
     }
 
-    // Expected widths are production's `markdown_style.title_max_content_width`
+    // Expected widths are the recorded `markdown_style.title_max_content_width`
     // on the same titles (default theme, level 1, `style.title.font.case:
     // title`) plus the band's 8px pad, from the `ladder/variables` 09 and 10
     // rungs.
@@ -968,10 +947,10 @@ mod layout_tests {
 }
 
 // ---------------------------------------------------------------------
-// variables_resolve.py
+// Control resolution
 // ---------------------------------------------------------------------
 
-/// `variables_resolve.py::Segment`: one button of a row.
+/// One button of a row.
 pub struct Segment {
     pub value: String,
     pub label: String,
@@ -1001,9 +980,9 @@ pub struct ResolvedControl {
     /// struct's `placeholder` above, which is `var_def.placeholder` raw):
     /// the authored hint, only Some on a `FREE_ENTRY_INPUTS` control whose
     /// current value is empty — the one fact that decides whether
-    /// `_draw_text_field` shows it in the muted placeholder color.
+    /// draw text field shows it in the muted placeholder color.
     pub hint: Option<String>,
-    /// `var_def.min`/`.max`/`.step`, raw — `_draw_control`'s own `number`
+    /// `var_def.min`/`.max`/`.step`, raw — draw control's own `number`
     /// input bounds, distinct from `slider_min`/`slider_max`/`slider_step`
     /// above (those are always-defaulted; these are None unless authored).
     pub authored_min: Option<f64>,
@@ -1029,7 +1008,7 @@ impl ResolvedControl {
     }
 }
 
-/// A daterange preset name parsed by `compile/template/daterange.py`'s grammar,
+/// A daterange preset name parsed by `core/template/daterange.py`'s grammar,
 /// holding what the button row's labels read.
 struct Preset {
     kind: &'static str,
@@ -1088,7 +1067,6 @@ fn parse_preset(name: &str) -> Result<Preset, String> {
     Ok(Preset { kind, unit, n: 1, fiscal })
 }
 
-/// `controls.py::preset_label`.
 fn preset_label(preset: &Preset) -> Result<String, String> {
     let unit = if preset.fiscal {
         format!("fiscal_{}", preset.unit)
@@ -1111,8 +1089,7 @@ fn preset_label(preset: &Preset) -> Result<String, String> {
     }
 }
 
-/// `controls.py::compact_preset_label`: ticker notation (1D 5D 3M YTD 12M), and
-/// the long label for a form with no such spelling.
+/// Ticker notation (1D 5D 3M YTD 12M), and the long label for a form with no such spelling.
 fn compact_preset_label(preset: &Preset) -> Result<String, String> {
     if preset.fiscal {
         return preset_label(preset);
@@ -1133,9 +1110,8 @@ fn compact_preset_label(preset: &Preset) -> Result<String, String> {
     }
 }
 
-/// `board_variables.py::variable_link`: a `?` link that sets one variable and
-/// keeps every other as it is, never host-injected `context` variables; a
-/// preset daterange links its preset id. An empty `value` unsets `name`.
+/// A `?` link that sets one variable and keeps every other as it is, never host-injected `context`
+/// variables; a preset daterange links its preset id. An empty `value` unsets `name`.
 pub fn variable_link(
     values: &serde_json::Map<String, Value>,
     presets: &serde_json::Map<String, Value>,
@@ -1167,7 +1143,6 @@ pub fn variable_link(
     Ok(format!("?{}", pairs.join("&")))
 }
 
-/// `variables_resolve.py::_segments`.
 #[allow(clippy::too_many_arguments)]
 fn build_segments(
     name: &str,
@@ -1265,8 +1240,7 @@ fn dedupe(values: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// `variables_resolve.py::resolve_option_values`. `datasets` is `None` for
-/// the SIZING pass (mirroring `executor=None`), `Some` for render.
+/// `datasets` is `None` for the SIZING pass, `Some` for render.
 fn resolve_option_values(
     var_def: &VariableDoc,
     name: &str,
@@ -1288,7 +1262,6 @@ fn resolve_option_values(
     Ok(dedupe(extract_option_values(rows, query, name, column)?))
 }
 
-/// `variables_resolve.py::_slider_bounds`.
 fn slider_bounds(
     var_def: &VariableDoc,
     refined: &RefinedType,
@@ -1323,7 +1296,7 @@ fn checked_from_current(current: &Value) -> bool {
     }
 }
 
-/// `compile/template/variables.py::coerce_multiselect`. `UNSET_MULTISELECT`
+/// `core/template/variables.py::coerce_multiselect`. `UNSET_MULTISELECT`
 /// (an empty tuple) is folded into the `Value::Null` arm — the caller
 /// substitutes it for `None` before calling in Python; here `None` maps
 /// straight to the same empty result.
@@ -1347,14 +1320,12 @@ fn value_is_unset(v: &Value) -> bool {
     matches!(v, Value::Null) || matches!(v, Value::String(s) if s.is_empty())
 }
 
-/// `variables_resolve.py::FREE_ENTRY_INPUTS`: the inputs a user types free
-/// text into — they show a placeholder while empty, and `number` carries
-/// authored bounds.
+/// The inputs a user types free text into — they show a placeholder while empty, and `number`
+/// carries authored bounds.
 fn is_free_entry_input(input: &str) -> bool {
     matches!(input, "text" | "input" | "textarea" | "number")
 }
 
-/// `compile/template/variables.py::variable_value_is_absent`.
 fn value_is_absent(v: &Value) -> bool {
     match v {
         Value::Null => true,
@@ -1431,7 +1402,6 @@ fn format_daterange_label(start_iso: &str, end_iso: &str) -> Result<String, Stri
     range(&fmt(s)?, &fmt(e)?)
 }
 
-/// `variables_resolve.py::format_variable_display_value`.
 fn format_variable_display_value(
     var_def: &VariableDoc,
     value: &Value,
@@ -1527,8 +1497,7 @@ fn format_variable_display_value(
     }
 }
 
-/// `variables_strip.py::_committed_value` (:307-323): a list is
-/// `json.dumps(list)`, anything else `str()`.
+/// A list commits as its JSON text, anything else as its string form.
 fn committed_value(current: &Value) -> Result<String, String> {
     Ok(match current {
         Value::Null => String::new(),
@@ -1602,12 +1571,10 @@ fn py_json_dumps(value: &Value, out: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-/// `variables_resolve.py::resolve_controls`. `committed_presets` is
-/// `current_daterange_presets()`: the sizing pass has none to give. `datasets` mirrors Python's
-/// `executor: Option<...>` — `None` for the sizing pass, `Some` for render.
-/// `label_font_case` is `variables_style.label.font.case`, resolved once by
-/// the caller (the same value every unlabeled control's inferred display
-/// name reads).
+/// `committed_presets` is `current_daterange_presets()`: the sizing pass has none to give.
+/// `datasets` is `None` for the sizing pass, `Some` for render. `label_font_case` is
+/// `variables_style.label.font.case`, resolved once by the caller (the same value every unlabeled
+/// control's inferred display name reads).
 pub fn resolve_controls(
     variable_defs: &[(&str, &VariableDoc)],
     current_values: &serde_json::Map<String, Value>,
@@ -1645,10 +1612,9 @@ pub fn resolve_controls(
             None => apply_case(&display_text::slug_to_text(name)?, label_font_case)?,
         };
         let display_value = format_variable_display_value(var_def, &current, &refined.input_type)?;
-        // `variables_resolve.py::resolve_controls`'s own `placeholder=`: the
-        // authored hint, only carried when the control is free-entry AND
-        // its current value is empty — the one fact `_draw_text_field`
-        // reads to decide whether to paint the shown text muted.
+        // The authored hint, only carried when the control is free-entry AND its current value is
+        // empty — the one fact `draw_text_field` reads to decide whether to paint the shown text
+        // muted.
         let hint = if is_free_entry_input(&refined.input_type) && value_is_unset(&current) {
             var_def.placeholder.clone()
         } else {
@@ -1686,8 +1652,7 @@ pub fn resolve_controls(
             checked: checked_from_current(&current),
             current,
             option_values,
-            // `_is_enabled` (variables_resolve.py:193-208): the executor-less
-            // sizing pass never reads `enabled` — it moves no box.
+            // The executor-less sizing pass never reads `enabled` — it moves no box.
             enabled,
             slider_min: low,
             slider_max: high,
@@ -1710,14 +1675,12 @@ pub fn resolve_controls(
 }
 
 // ---------------------------------------------------------------------
-// sizing.py: variable-controls height, the title-inline-band decision
+// variable-controls height, the title-inline-band decision
 // ---------------------------------------------------------------------
 
-/// `sizing.py::_variables_layout`, always the `executor=None` shape — the
-/// sizing pass has no query results, so a query-backed `options.query`
-/// widget refinement is invisible here, matching Python's own gap (values
-/// still measure the board is being drawn for; only the widget kind can't
-/// refine).
+/// Always the `executor=None` shape — the sizing pass has no query results, so a query-backed
+/// `options.query` widget refinement is invisible here, matching Python's own gap (values still
+/// measure the board is being drawn for; only the widget kind can't refine).
 fn variables_layout_for_sizing(
     variable_defs: &[(&str, &VariableDoc)],
     width: f64,
@@ -1744,7 +1707,6 @@ fn variables_layout_for_sizing(
     lay_out_variables(&specs, width, vs, fonts_dir)
 }
 
-/// `sizing.py::compute_variable_controls_height`.
 pub fn compute_variable_controls_height(
     variable_defs: &[(&str, &VariableDoc)],
     width: f64,
@@ -1759,7 +1721,6 @@ const TITLE_INLINE_VARIABLE_MAX_ROWS: i64 = 2;
 const MIN_TITLE_INLINE_TITLE_COLUMN_PX: f64 = 48.0;
 const TITLE_INLINE_TITLE_MAX_INNER_RATIO: f64 = 0.8;
 
-/// `sizing.py::resolve_title_variables_inline_widths`.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_title_variables_inline_widths(
     inner: f64,
@@ -1801,8 +1762,7 @@ pub fn resolve_title_variables_inline_widths(
     Ok((title_w, vars_w))
 }
 
-/// Width and packing edge of a variables band on its own line:
-/// `sizing.py::standalone_variables_band`.
+/// Width and packing edge of a variables band on its own line.
 pub fn standalone_variables_band(
     title: &str,
     content_width: f64,
@@ -1815,7 +1775,6 @@ pub fn standalone_variables_band(
     ((content_width - card_padding).max(0.0), "start")
 }
 
-/// `sizing.py::should_use_title_inline_band`.
 #[allow(clippy::too_many_arguments)]
 pub fn should_use_title_inline_band(
     title: &str,
@@ -1857,7 +1816,6 @@ pub fn should_use_title_inline_band(
     Ok(widest <= vars_w + WRAP_EPSILON)
 }
 
-/// `sizing.py::compute_title_variables_inline_baseline_layout`.
 pub fn compute_title_variables_inline_baseline_layout(
     title_h: f64,
     vars_h: f64,
@@ -1876,7 +1834,6 @@ pub fn compute_title_variables_inline_baseline_layout(
     (title_dy, vars_dy, band_h)
 }
 
-/// `sizing.py::compute_title_variables_inline_band_height`.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_title_variables_inline_band_height(
     title: &str,
@@ -1953,12 +1910,10 @@ pub fn compute_title_variables_inline_band_height(
     Ok(band_h)
 }
 
-/// `boards.py::_render_title_variables_inline_band`: one horizontal band,
-/// title (left column) + variable controls (right column, `align: "end"`),
-/// baseline-aligned. `title_authored_attrs` empty is the nested-board
-/// shape (its own combined header handle already covers the band; only the
-/// title sub-group's `kind` leaf is tagged); non-empty is the root's own
-/// standalone `title` handle.
+/// One horizontal band, title (left column) + variable controls (right column, `align: "end"`),
+/// baseline-aligned. `title_authored_attrs` empty is the nested-board shape (its own combined
+/// header handle already covers the band; only the title sub-group's `kind` leaf is tagged);
+/// non-empty is the root's own standalone `title` handle.
 #[allow(clippy::too_many_arguments)]
 pub fn render_title_variables_inline_band(
     title: &str,
@@ -2198,11 +2153,11 @@ mod resolve_tests {
 
     /// A variable's default label is `apply_case(slug_to_text(name).unwrap(), ...)`
     /// (the one call site above) — `apply_case` must be `case::apply_case`,
-    /// the same law production uses for chart titles, not a second,
+    /// the same law the engine uses for chart titles, not a second,
     /// restricted copy. Expected values captured live from
     /// `dbt_charts.core.text.humanize.slug_to_text` + `dbt_charts.core.text.case.apply_case`.
     #[test]
-    fn label_case_matches_production_case_law_for_inline_period_and_name_prefix_tokens() {
+    fn label_case_matches_the_case_law_for_inline_period_and_name_prefix_tokens() {
         let cases: &[(&str, &str)] = &[
             ("rev.usd", "Rev.usd"),
             ("o'brien", "O'Brien"),
@@ -2330,10 +2285,9 @@ mod resolve_tests {
 }
 
 // ---------------------------------------------------------------------
-// variables_strip.py
+// Strip drawing
 // ---------------------------------------------------------------------
 
-/// `variables_strip.py::_font_size`.
 fn font_size(vs: &VariablesStyleDoc) -> Result<f64, String> {
     vs.font
         .size
@@ -2358,7 +2312,6 @@ fn font_weight_as_css(w: &Value) -> String {
     }
 }
 
-/// `variables_strip.py::_row_offsets`.
 fn row_offsets(layout: &VariablesLayout, width: f64, align: &str) -> HashMap<u64, f64> {
     if align != "end" {
         return layout
@@ -2375,7 +2328,6 @@ fn row_offsets(layout: &VariablesLayout, width: f64, align: &str) -> HashMap<u64
         .collect()
 }
 
-/// `variables_strip.py::_field_rect`.
 fn field_rect(x: f64, y: f64, width: f64, height: f64, vs: &VariablesStyleDoc) -> String {
     let input_style = &vs.input;
     format!(
@@ -2389,7 +2341,6 @@ fn field_rect(x: f64, y: f64, width: f64, height: f64, vs: &VariablesStyleDoc) -
     )
 }
 
-/// `variables_strip.py::_draw_reset`.
 fn draw_reset(
     reset: &ResetBox,
     dx: f64,
@@ -2421,7 +2372,6 @@ fn draw_reset(
     ))
 }
 
-/// `variables_strip.py::_draw_arrow`.
 fn draw_arrow(
     right: f64,
     mid: f64,
@@ -2443,7 +2393,6 @@ fn draw_arrow(
     ))
 }
 
-/// `variables_strip.py::_draw_calendar`.
 fn draw_calendar(
     right: f64,
     mid: f64,
@@ -2468,9 +2417,8 @@ fn draw_calendar(
     ))
 }
 
-/// `variables_strip.py::_draw_text_field`. `hint` is true when the shown
-/// text is the authored placeholder standing in for an empty value — the
-/// one thing that decides whether it paints in the muted placeholder color.
+/// `hint` is true when the shown text is the authored placeholder standing in for an empty value —
+/// the one thing that decides whether it paints in the muted placeholder color.
 fn draw_text_field(
     box_: &ControlBox,
     x: f64,
@@ -2516,7 +2464,6 @@ fn draw_text_field(
     Ok(parts)
 }
 
-/// `variables_strip.py::_value_text`.
 fn value_text(
     value: &str,
     x: f64,
@@ -2539,7 +2486,6 @@ fn value_text(
     ))
 }
 
-/// `variables_strip.py::_draw_checkbox`.
 fn draw_checkbox(
     checked: bool,
     box_: &ControlBox,
@@ -2581,12 +2527,10 @@ fn draw_checkbox(
     Ok(parts)
 }
 
-/// `variables_strip.py::_number_attr`: a bound as the runtime must read it
-/// back — exact, never `:g`'s six significant digits, which turned an
-/// authored 1234567 into 1.23457e+06. Used only for `data-dbt-min`/`-max`/
-/// `-step`/`-placeholder`'s numeric-attribute siblings (`_draw_control`'s
-/// own comment: deliberately NOT through `px()`, since these are the
-/// authored bounds a runtime maps a pointer against, not a
+/// A bound as the runtime must read it back — exact, never `:g`'s six significant digits, which
+/// turned an authored 1234567 into 1.23457e+06. Used only for `data-dbt-min`/`-max`/
+/// `-step`/`-placeholder`'s numeric-attribute siblings (draw control's own comment: deliberately
+/// NOT through `px()`, since these are the authored bounds a runtime maps a pointer against, not a
 /// rasterization-crisp coordinate).
 fn number_attr(value: f64) -> String {
     if value.fract() == 0.0 {
@@ -2596,7 +2540,6 @@ fn number_attr(value: f64) -> String {
     }
 }
 
-/// `variables_strip.py::_slider_fraction`.
 fn slider_fraction(current: &Value, slider_min: f64, slider_max: f64) -> f64 {
     let value = match current {
         Value::Number(n) => n.as_f64(),
@@ -2611,7 +2554,6 @@ fn slider_fraction(current: &Value, slider_min: f64, slider_max: f64) -> f64 {
     ((value - slider_min) / span).clamp(0.0, 1.0)
 }
 
-/// `variables_strip.py::_draw_slider`.
 #[allow(clippy::too_many_arguments)]
 fn draw_slider(
     control: &ResolvedControl,
@@ -2646,7 +2588,6 @@ fn draw_slider(
     ])
 }
 
-/// `variables_strip.py::_draw_field`.
 #[allow(clippy::too_many_arguments)]
 fn draw_field(
     control: &ResolvedControl,
@@ -2680,7 +2621,6 @@ fn draw_field(
     }
 }
 
-/// `variables_strip.py::_corner`.
 fn corner(x: f64, y: f64, radius: f64) -> String {
     if radius == 0.0 {
         String::new()
@@ -2689,7 +2629,6 @@ fn corner(x: f64, y: f64, radius: f64) -> String {
     }
 }
 
-/// `variables_strip.py::_segment_path`.
 fn segment_path(x: f64, y: f64, w: f64, h: f64, radius: f64, left: bool, right: bool) -> String {
     let rl = if left { radius } else { 0.0 };
     let rr = if right { radius } else { 0.0 };
@@ -2707,8 +2646,7 @@ fn segment_path(x: f64, y: f64, w: f64, h: f64, radius: f64, left: bool, right: 
     )
 }
 
-/// `variables_strip.py::_draw_buttons`: the button row (hidden at rest) and the
-/// selected value standing in for it in the same box.
+/// The button row (hidden at rest) and the selected value standing in for it in the same box.
 fn draw_buttons(
     control: &ResolvedControl,
     box_: &ControlBox,
@@ -2816,8 +2754,7 @@ fn draw_buttons(
     ])
 }
 
-/// `variables_strip.py::_committed_value` — public re-export point for
-/// `_draw_control`'s own `data-dbt-value` attribute.
+/// Public re-export point for draw control's own `data-dbt-value` attribute.
 fn draw_control(
     control: &ResolvedControl,
     box_: &ControlBox,
@@ -2936,6 +2873,11 @@ fn draw_control(
                 xml_escape_attr(placeholder)
             ));
         }
+        // The ink the lifted input types in; an emptied field draws its hint in another.
+        bounds.push_str(&format!(
+            r#" data-dbt-ink="{}""#,
+            xml_escape_attr(vs.value.font.color.as_deref().unwrap_or_default())
+        ));
     }
     let unset_style = traits_of(&box_.input)?.unset;
     let mut unset = String::new();
@@ -2957,10 +2899,8 @@ fn draw_control(
             ));
         }
     }
-    // `controls_are_interactive()` gates a live-serve-only concern
-    // (`render/controls.py`) this composer never reaches — the board sweep
-    // always renders the static-export path, so `options` never draws here,
-    // matching the harness's own render mode rather than a static export's.
+    // `controls_are_interactive()` gates a live-serve-only concern this composer never reaches —
+    // the static-export path always renders, so `options` never draws here.
     let options = String::new();
 
     let form = if box_.segment_rows.is_empty() { "" } else { r#" data-dbt-form="buttons""# };
@@ -2976,7 +2916,7 @@ fn draw_control(
     ))
 }
 
-/// `variables_strip.py::render_variables_strip_svg`.
+/// Draws the variables strip.
 pub fn render_variables_strip_svg(
     controls: &[ResolvedControl],
     width: f64,
@@ -3060,7 +3000,7 @@ mod strip_tests {
     }
 
     /// Python's `:g` format turned an authored 1234567 into "1.23457e+06" —
-    /// the bug `_number_attr` exists to fix. An exact integer stays exact.
+    /// the bug number attr exists to fix. An exact integer stays exact.
     #[test]
     fn number_attr_never_switches_a_large_integer_to_scientific_notation() {
         assert_eq!(number_attr(1_234_567.0), "1234567");

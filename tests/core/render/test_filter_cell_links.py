@@ -22,21 +22,13 @@ links, which win the click over the row band.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
-
-_BOARD_CTX = resolve_chart_style_context(get_theme_style())
+from .._engine_render import render_chart_svg
 
 # The row-link band is one static class; its theme link color rides as
 # the --dbt-link custom property the host's hover rule reads.
 _ROW_LINK_CLASS = r"dbt-table-row-link"
-
-if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
-    from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
 
 # ---------------------------------------------------------------------------
 # resolve_filter_cell_link — pure helper
@@ -105,124 +97,73 @@ class TestResolveFilterCellLink:
 class TestTableFilterCellLinksInSVG:
     """Integration tests: filter links appear in rendered table SVG."""
 
-    def _make_resolved_chart(
-        self, make_chart: Any
-    ) -> tuple[ResolvedChart, list[dict[str, Any]], ResolvedStyle]:
-        from dbt_charts.core.compile.config import get_theme_style
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
+    _COMPANIES: list[dict[str, Any]] = [
+        {"id": 1, "property_industry": "Retail", "property_city": "New York"},
+        {
+            "id": 2,
+            "property_industry": "Professional Services",
+            "property_city": "Austin",
+        },
+    ]
 
-        chart = make_chart("table", title="Companies")
-        data = [
-            {"id": 1, "property_industry": "Retail", "property_city": "New York"},
-            {
-                "id": 2,
-                "property_industry": "Professional Services",
-                "property_city": "Austin",
-            },
-        ]
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        board_style = resolve_style(get_theme_style())
-        return resolved, data, board_style
-
-    def test_dimension_cell_has_filter_link(self, make_chart) -> None:
-        """A column declared as a board variable gets ?col=value links."""
-        from dbt_charts.core.render.chart.automatic_link import (
-            set_filter_variables_context,
+    def _render(
+        self,
+        filter_variables: set[str],
+        data: list[dict[str, Any]] | None = None,
+        **chart: Any,
+    ) -> str:
+        variables = {
+            name: {"input": "text", "default": "All"}
+            for name in sorted(filter_variables)
+        }
+        return render_chart_svg(
+            {"type": "table", "title": "Companies", **chart},
+            self._COMPANIES if data is None else data,
+            width=600,
+            board={"variables": variables} if variables else None,
         )
 
-        from .._engine_render import render_table_svg
-
-        resolved, data, board_style = self._make_resolved_chart(make_chart)
-        set_filter_variables_context(frozenset({"property_industry", "property_city"}))
-        try:
-            svg = render_table_svg(resolved, data, width=600, board_style=board_style)
-        finally:
-            set_filter_variables_context(frozenset())
+    def test_dimension_cell_has_filter_link(self) -> None:
+        """A column declared as a board variable gets ?col=value links."""
+        svg = self._render({"property_industry", "property_city"})
 
         assert "?property_industry=Retail" in svg
 
-    def test_value_with_space_is_percent_encoded_in_svg(self, make_chart) -> None:
+    def test_value_with_space_is_percent_encoded_in_svg(self) -> None:
         """Multi-word values are percent-encoded so the link is a valid query string."""
-        from dbt_charts.core.render.chart.automatic_link import (
-            set_filter_variables_context,
-        )
-
-        from .._engine_render import render_table_svg
-
-        resolved, data, board_style = self._make_resolved_chart(make_chart)
-        set_filter_variables_context(frozenset({"property_industry"}))
-        try:
-            svg = render_table_svg(resolved, data, width=600, board_style=board_style)
-        finally:
-            set_filter_variables_context(frozenset())
+        svg = self._render({"property_industry"})
 
         # "Professional Services" must be encoded, not raw
         assert "Professional+Services" in svg or "Professional%20Services" in svg
         assert "?property_industry=" in svg
 
-    def test_column_not_in_filter_vars_has_no_filter_link(self, make_chart) -> None:
+    def test_column_not_in_filter_vars_has_no_filter_link(self) -> None:
         """A column absent from filter vars gets no filter link."""
-        from dbt_charts.core.render.chart.automatic_link import (
-            set_filter_variables_context,
-        )
-
-        from .._engine_render import render_table_svg
-
-        resolved, data, board_style = self._make_resolved_chart(make_chart)
         # Only property_industry is a filter var — property_city is not
-        set_filter_variables_context(frozenset({"property_industry"}))
-        try:
-            svg = render_table_svg(resolved, data, width=600, board_style=board_style)
-        finally:
-            set_filter_variables_context(frozenset())
+        svg = self._render({"property_industry"})
 
         assert "?property_city=" not in svg
 
-    def test_no_filter_vars_context_no_filter_links(self, make_chart) -> None:
-        """When no filter vars are set (default), no filter links are emitted."""
-        from .._engine_render import render_table_svg
-
-        resolved, data, board_style = self._make_resolved_chart(make_chart)
-        # No set_filter_variables_context call — default is empty
-        svg = render_table_svg(resolved, data, width=600, board_style=board_style)
+    def test_no_filter_vars_no_filter_links(self) -> None:
+        """When no variables are declared, no filter links are emitted."""
+        svg = self._render(set())
 
         assert "?property_industry=" not in svg
         assert "?property_city=" not in svg
 
-    def test_explicit_column_link_takes_priority_over_filter_link(
-        self, make_chart
-    ) -> None:
+    def test_explicit_column_link_takes_priority_over_filter_link(self) -> None:
         """Per-column link: overrides filter link even when column is in filter vars."""
-        from dbt_charts.core.compile.config import get_theme_style
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-        from dbt_charts.core.render.chart.automatic_link import (
-            set_filter_variables_context,
-        )
-
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            title="Companies",
+        svg = self._render(
+            {"property_industry"},
+            [{"id": 1, "property_industry": "Retail"}],
             style={
-                "table": {
-                    "columns": {
-                        "property_industry": {
-                            "link": "/industry/{{ property_industry }}",
-                        }
+                "columns": {
+                    "property_industry": {
+                        "link": "/industry/{{ property_industry }}",
                     }
                 }
             },
         )
-        data = [{"id": 1, "property_industry": "Retail"}]
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        board_style = resolve_style(get_theme_style())
-
-        set_filter_variables_context(frozenset({"property_industry"}))
-        try:
-            svg = render_table_svg(resolved, data, width=600, board_style=board_style)
-        finally:
-            set_filter_variables_context(frozenset())
 
         # Explicit link fires
         assert "/industry/Retail" in svg
@@ -230,7 +171,7 @@ class TestTableFilterCellLinksInSVG:
         assert "?property_industry=Retail" not in svg
 
     def test_row_detail_link_renders_as_row_band_with_filter_cell_on_top(
-        self, make_chart
+        self,
     ) -> None:
         """Chart-root detail URL renders as a whole-row band; filter cells win.
 
@@ -238,29 +179,12 @@ class TestTableFilterCellLinksInSVG:
         columns — it is the row band. A filter-variable column keeps its own
         cell link, painted after the band so it wins the click.
         """
-        from dbt_charts.core.compile.config import get_theme_style
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-        from dbt_charts.core.render.chart.automatic_link import (
-            set_filter_variables_context,
-        )
-
-        from .._engine_render import render_table_svg
-
-        chart = make_chart(
-            "table",
-            title="Companies",
+        # Only property_industry is a filter var; id is not
+        svg = self._render(
+            {"property_industry"},
+            [{"id": 1, "property_industry": "Retail"}],
             link="/data/db/hubspot/company/detail/?id={{ id }}",
         )
-        data = [{"id": 1, "property_industry": "Retail"}]
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        board_style = resolve_style(get_theme_style())
-
-        # Only property_industry is a filter var; id is not
-        set_filter_variables_context(frozenset({"property_industry"}))
-        try:
-            svg = render_table_svg(resolved, data, width=600, board_style=board_style)
-        finally:
-            set_filter_variables_context(frozenset())
 
         # The detail URL is the row band, not a per-cell link on the id column.
         assert '<a href="/data/db/hubspot/company/detail/?id=1" aria-label' in svg

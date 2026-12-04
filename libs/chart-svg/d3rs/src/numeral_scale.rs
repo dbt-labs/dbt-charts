@@ -41,13 +41,14 @@ pub struct SharedScale {
     pub mode: SuffixMode,
 }
 
-/// `_integer_digit_count`: digits before the decimal point in `value`'s
+/// Digits before the decimal point in `value`'s
 /// plain, written-out form. Truncates rather than rounds.
 pub fn integer_digit_count(value: f64) -> u32 {
     value.abs().floor().to_string().len() as u32
 }
 
-/// `_mode_for_scaled_extreme`.
+/// [`SuffixMode::Repeat`] when the scaled extreme prints [`MODE_TRIGGER_DIGITS`] or more digits,
+/// else [`SuffixMode::Anchor`].
 pub fn mode_for_scaled_extreme(scaled_extreme: f64) -> SuffixMode {
     if integer_digit_count(scaled_extreme) >= MODE_TRIGGER_DIGITS {
         SuffixMode::Repeat
@@ -56,7 +57,7 @@ pub fn mode_for_scaled_extreme(scaled_extreme: f64) -> SuffixMode {
     }
 }
 
-/// `_largest_tier_dividing`: the largest SI tier (at or above thousands)
+/// The largest SI tier (at or above thousands)
 /// `step` divides into evenly (a whole multiple, float-noise tolerant —
 /// `nice_tick_values` rounds to 10 decimal places).
 pub fn largest_tier_dividing(step: f64) -> Option<i32> {
@@ -95,7 +96,7 @@ pub fn shared_scale_for_ladder(ticks: &[f64]) -> Option<SharedScale> {
     })
 }
 
-/// `_rolled_up_tier`: `tier`, or the next tier up when the top tick would
+/// `tier`, or the next tier up when the top tick would
 /// print 4+ digits and `step` is a whole number of tenths of that next tier
 /// (500k -> `0.5M`; 250k stays in thousands).
 fn rolled_up_tier(tier: i32, step: f64, extreme: f64) -> i32 {
@@ -111,7 +112,7 @@ fn rolled_up_tier(tier: i32, step: f64, extreme: f64) -> i32 {
     }
 }
 
-/// `_natural_tier`: the SI tier `value`'s own magnitude falls into, `None` below thousands.
+/// The SI tier `value`'s own magnitude falls into, `None` below thousands.
 fn natural_tier(value: f64) -> Option<i32> {
     TIERS.iter().rev().copied().find(|&tier| value.abs() >= 10f64.powi(tier))
 }
@@ -161,13 +162,13 @@ pub fn forced_shared_scale(values: &[f64]) -> Option<SharedScale> {
 /// significant figures (6 when it has none), never fewer than `min_precision`, the most a sibling column on
 /// the same scale needs.
 pub fn column_digit_spec(sign: char, sig_figs: Option<usize>, majority_scaled: f64, min_precision: usize) -> String {
-    // `_decimal_exponent`: the digits before the decimal point, negative below 1.
+    // The digits before the decimal point, negative below 1.
     let exponent = if majority_scaled == 0.0 { 1 } else { majority_scaled.abs().log10().floor() as i64 + 1 };
     let precision = (sig_figs.unwrap_or(6) as i64 - exponent).max(min_precision as i64).max(0);
     digit_spec_str(sign, precision as usize)
 }
 
-/// `_digit_spec`/`ruler_digit_format`'s/`non_compacting_tick_format`'s
+/// The `ruler_digit_format` and `non_compacting_tick_format`
 /// shared tail: `dataclasses.replace(parsed, type="f", precision=…,
 /// trim=True, comma=True, symbol="", width=None, zero=False)` serialized —
 /// every field but `precision`/`sign` is fixed by that replace; `sign`
@@ -182,38 +183,35 @@ pub fn digit_spec_str(sign: char, precision: usize) -> String {
     format!("{sign_str},.{precision}~f")
 }
 
-/// `text/numeral_scale.py::_precision_for_step`: decimal places `step`
-/// needs written out in full. `Err` — `_fixed_point_reaches` false — when
-/// `step` is finer than the finest grid a fixed-point spec can express;
-/// callers route that to the scientific register, not ported by this rung
-/// (no corpus ladder reaches it).
+/// `_precision_for_step`: decimal places `step`
+/// needs written out in full, `None` (`_fixed_point_reaches` false) when `step` is finer than the
+/// finest grid a fixed-point spec can express.
 pub const MAX_STEP_PRECISION: i32 = 10;
 
-pub fn precision_for_step(step: f64) -> Result<usize, String> {
+pub fn precision_for_step(step: f64) -> Option<usize> {
     if step.abs() < 10f64.powi(-MAX_STEP_PRECISION) {
-        return Err(format!(
-            "step {step}: scientific-register tick format (below fixed-point precision) not modeled"
-        ));
+        return None;
     }
     let rounded = (step * 10f64.powi(MAX_STEP_PRECISION)).round() / 10f64.powi(MAX_STEP_PRECISION);
     let text = format!("{rounded:.*}", MAX_STEP_PRECISION as usize);
     let trimmed = text.trim_end_matches('0');
-    Ok(trimmed.split_once('.').map_or(0, |(_, frac)| frac.len()))
+    Some(trimmed.split_once('.').map_or(0, |(_, frac)| frac.len()))
 }
 
-/// `text/numeral_scale.py::non_compacting_tick_format`: the spec a ladder that
+/// `non_compacting_tick_format`: the spec a ladder that
 /// does NOT compact paints with, `(currency prefix, digit-only spec,
 /// precision)`. Precision comes from the step (a non-compacting ladder writes
 /// its raw values, so a half-step must not round away); a `%` step is read in
 /// displayed percent points. An SI source is rebuilt as the trimmed,
 /// comma-grouped fixed-point digit spec; a fixed-point source keeps its own
 /// type, sign and grouping and is not trimmed, so every rung carries the
-/// decimal. A step finer than the fixed-point grid refuses (the scientific
-/// register is not modeled).
+/// decimal. A step finer than the fixed-point grid takes the scientific register
+/// at the format's own significant figures, whose precision is `None`: it has no
+/// decimal position to pad.
 pub fn non_compacting_tick_format(
     format_spec: &str,
     step: f64,
-) -> Result<(String, String, usize), String> {
+) -> Result<(String, String, Option<usize>), String> {
     let parts =
         crate::format::parse_parts(format_spec).map_err(|e| format!("{format_spec}: {e}"))?;
     let display_step = if parts.type_ == '%' {
@@ -221,25 +219,28 @@ pub fn non_compacting_tick_format(
     } else {
         step
     };
-    let precision = precision_for_step(display_step)?;
     let prefix = if parts.symbol { "$" } else { "" }.to_string();
-    if parts.type_ == 's' {
-        return Ok((
-            prefix,
-            digit_spec_str(parts.sign, precision),
-            precision,
-        ));
-    }
     let sign = if parts.sign == '-' {
         String::new()
     } else {
         parts.sign.to_string()
     };
+    let Some(precision) = precision_for_step(display_step) else {
+        let digits = parts.precision.map_or(String::new(), |p| format!(".{p}"));
+        return Ok((prefix, format!("{sign}{digits}~e"), None));
+    };
+    if parts.type_ == 's' {
+        return Ok((
+            prefix,
+            digit_spec_str(parts.sign, precision),
+            Some(precision),
+        ));
+    }
     let comma = if parts.comma { "," } else { "" };
     Ok((
         prefix,
         format!("{sign}{comma}.{precision}{}", parts.type_),
-        precision,
+        Some(precision),
     ))
 }
 
@@ -252,7 +253,7 @@ pub fn ruler_anchor_at_start(drawn: &[f64], top_baked: bool) -> bool {
     drawn.split_first().is_some_and(|(first, rest)| rest.iter().all(|v| v.abs() <= first.abs()))
 }
 
-/// `scale.py::ladder_anchor_at_start`: whether an anchored unit sits on the
+/// `ladder_anchor_at_start`: whether an anchored unit sits on the
 /// first tick rather than the last. Sign-aware: the largest positive tick, else
 /// the most negative, so a zero-crossing ladder never anchors on its negative
 /// end or the 0 cap. `tick_values` are the ticks Vega draws; with none, Vega's
@@ -340,7 +341,7 @@ impl From<String> for LabelError {
     }
 }
 
-/// `resolve/style/scale.py::_build_ruler`'s decision: the ruler `ticks` are labeled with, or `None`
+/// The decision of the ruler `ticks` are labeled with, or `None`
 /// for every one of its early-return gates (the ladder does not compact, no SI format, an authored
 /// `label.expr`, or a start-anchored column-forming axis).
 pub fn decide_ruler(inputs: &LabelInputs, ticks: &[f64]) -> Result<Option<RulerChoice>, LabelError> {
@@ -371,14 +372,15 @@ pub fn decide_ruler(inputs: &LabelInputs, ticks: &[f64]) -> Result<Option<RulerC
 pub struct TickLabelChoice {
     pub prefix: String,
     pub digit_spec: String,
-    pub precision: usize,
+    /// `None` for the scientific register, which has no decimal position.
+    pub precision: Option<usize>,
     /// The affix sits on one end's tick: the first when `Some(true)`.
     pub anchor_at_start: Option<bool>,
     /// Mixed decimals are padded to align, when the rungs carry more than one depth.
     pub pad_decimals: bool,
 }
 
-/// `tick_label`'s decision in `resolve/style/axis_cascade.py`: how a ladder that does not compact is
+/// Python's `tick_label` decision: how a ladder that does not compact is
 /// labeled, `None` when the format is not one resolve derives a precision for (a literal spec stays as
 /// written) or the ladder has fewer than two distinct rungs. `drawn_ticks` are the rungs inside the
 /// domain.
@@ -400,11 +402,12 @@ pub fn decide_tick_label(inputs: &LabelInputs, ticks: &[f64], drawn_ticks: &[f64
         digit_spec,
         precision,
         anchor_at_start,
-        pad_decimals: inputs.column_forming && !inputs.start_anchored && inputs.tabular,
+        pad_decimals: precision.is_some() && inputs.column_forming && !inputs.start_anchored && inputs.tabular,
     }))
 }
 
-/// `axis_cascade.py::_effective_align`.
+/// The effective align: a resolved `left` or `right` stays and any other becomes `center`; with
+/// none, it is the side opposite the `edge`.
 pub fn effective_align<'a>(resolved_align: Option<&'a str>, edge: Option<&str>) -> Option<&'a str> {
     if let Some(a) = resolved_align {
         return Some(if a == "left" || a == "right" {
@@ -420,7 +423,8 @@ pub fn effective_align<'a>(resolved_align: Option<&'a str>, edge: Option<&str>) 
     }
 }
 
-/// `axis_cascade.py::_label_align_fallback_fires`.
+/// Whether the label-align fallback fires: an edge label whose effective align is `center`, or
+/// equals the edge under an upper or lower case.
 pub fn label_align_fallback_fires(label_align: Option<&str>, edge: Option<&str>, case: &str) -> bool {
     if !matches!(edge, Some("left") | Some("right")) {
         return false;
@@ -429,7 +433,7 @@ pub fn label_align_fallback_fires(label_align: Option<&str>, edge: Option<&str>,
     effective == Some("center") || (effective == edge && matches!(case, "upper" | "lower"))
 }
 
-/// `axis_cascade.py::_render_align` — the align that actually reaches
+/// The align that actually reaches
 /// paint, after render's own-side/center safety net.
 pub fn render_align<'a>(
     label_align: Option<&'a str>,
@@ -531,6 +535,23 @@ mod run_tests {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_step_finer_than_the_fixed_point_grid_takes_the_scientific_register() {
+        let format = |step| non_compacting_tick_format(".3~s", step).unwrap();
+        assert_eq!(format(1e-10), (String::new(), ",.10~f".to_string(), Some(10)));
+        assert_eq!(format(5e-11), (String::new(), ".3~e".to_string(), None));
+        assert_eq!(format(1e-11), (String::new(), ".3~e".to_string(), None));
+        let (prefix, spec, precision) = non_compacting_tick_format("$,.2~s", 1e-12).unwrap();
+        assert_eq!((prefix.as_str(), spec.as_str(), precision), ("$", ".2~e", None));
+    }
+
+    #[test]
+    fn the_scientific_floor_is_the_fixed_point_boundary() {
+        let precision = |step| non_compacting_tick_format(".3~s", step).unwrap().2;
+        assert!(precision(crate::format::SUB_UNIT_SCIENTIFIC_FLOOR * 10.0).is_some());
+        assert!(precision(crate::format::SUB_UNIT_SCIENTIFIC_FLOOR / 10.0).is_none());
+    }
+
     const LADDER_1_75M: [f64; 4] = [0.0, 500_000.0, 1_000_000.0, 1_500_000.0];
 
     fn inputs(column_forming: bool) -> LabelInputs<'static> {
@@ -595,5 +616,85 @@ mod column_scale_tests {
         assert!(shared_scale_for_column(&[1234.5, -99.6, 0.5, 1_000_000.0]).is_none(), "None ties the thousands");
         assert!(shared_scale_for_column(&[2_659_000.0, 631_000.0, 800_000.0, 900_000.0, 700_000.0]).is_none(), "2,659 K has outgrown the thousands");
         assert!(shared_scale_for_column(&[0.0, 0.0]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod ladder_tests {
+    use super::*;
+
+    const THOUSAND: f64 = 1e3;
+
+    fn ladder(start: f64, step: f64, count: usize) -> Vec<f64> {
+        (0..count).map(|at| start + step * at as f64).collect()
+    }
+
+    fn scale(ticks: &[f64]) -> Option<(i32, SuffixMode)> {
+        shared_scale_for_ladder(ticks).map(|s| (s.exponent, s.mode))
+    }
+
+    /// The magnitude comes from the step: a tier must divide it evenly, and the top rung written out must reach the compaction digits.
+    #[test]
+    fn a_ladder_compacts_by_its_step_and_the_digits_of_its_top_rung() {
+        assert_eq!(scale(&ladder(0.0, 20.0, 5)), None, "0-80 carries no tier");
+        assert_eq!(scale(&ladder(0.0, THOUSAND, 6)), None, "5,000 is four written digits");
+        assert_eq!(scale(&ladder(0.0, 1e9, 6)), Some((9, SuffixMode::Anchor)));
+        assert_eq!(scale(&ladder(0.0, 1e5, 6)), Some((3, SuffixMode::Anchor)), "500k stays in thousands");
+        assert_eq!(scale(&ladder(0.0, 2e5, 6)), Some((6, SuffixMode::Anchor)), "1,000k would repeat, so it rolls up to millions");
+        assert_eq!(scale(&ladder(0.0, 5e13, 5)), Some((12, SuffixMode::Anchor)));
+        assert_eq!(scale(&ladder(0.0, 5e8, 6)), Some((9, SuffixMode::Anchor)), "2,500M would repeat, so it rolls up to billions");
+        assert_eq!(scale(&ladder(0.0, 5e11, 4)), Some((12, SuffixMode::Anchor)));
+        assert_eq!(scale(&ladder(100_000.0, THOUSAND, 6)), Some((3, SuffixMode::Anchor)));
+    }
+
+    /// A step that is a fraction of the lowest tier never compacts, whatever the rungs reach.
+    #[test]
+    fn an_off_tier_or_half_thousand_step_never_compacts() {
+        assert_eq!(scale(&ladder(999_800.0, 100.0, 5)), None);
+        assert_eq!(scale(&ladder(999_000.0, 500.0, 5)), None);
+        assert_eq!(scale(&[998_500.0, 999_000.0, 999_500.0]), None);
+    }
+
+    /// The digit gate and the mode trigger count written digits, so a fractional value truncates rather than rounds up.
+    #[test]
+    fn the_integer_digit_count_truncates_a_fractional_value() {
+        assert_eq!(integer_digit_count(99_999.6), 5);
+        assert_eq!(integer_digit_count(-1234.9), 4);
+    }
+
+    /// A column votes each value's natural tier, a value below thousands voting for none; the majority wins, the higher tier a tie of
+    /// tiers (in any order), and a tie with none, a short column or a minority of small values leaves nothing shared.
+    #[test]
+    fn a_column_shares_the_majority_tier_and_the_higher_of_a_tie() {
+        let scale = |values: &[f64]| shared_scale_for_column(values).map(|s| (s.exponent, s.mode));
+        assert_eq!(scale(&[1_200_000.0, 1_300_000.0, 900_000.0]), Some((6, SuffixMode::Anchor)), "millions outvote one thousand");
+        assert_eq!(scale(&[1_200_000.0, 1_300_000.0, 900.0]), Some((6, SuffixMode::Anchor)), "a small minority renders small under one scale");
+        assert_eq!(scale(&[1_000_000.0, 500.0, 600.0]), None, "the small majority vetoes a large outlier");
+        assert_eq!(scale(&[1_000_000.0, 500.0]), None, "a tie with no tier shares none");
+        assert_eq!(scale(&[1_504.0, 2_300.0, 900.0]), None, "four digits stay in plain digits");
+        let tied = [1e6, 2e6, 1e9, 2e9];
+        let reversed: Vec<f64> = tied.iter().rev().copied().collect();
+        assert_eq!(scale(&tied), Some((9, SuffixMode::Anchor)));
+        assert_eq!(scale(&reversed), scale(&tied));
+    }
+
+    /// A ladder that does not compact writes its rungs out in the precision its step needs; an SI source becomes the trimmed digit
+    /// spec and a percent step is read in percent points.
+    #[test]
+    fn a_ladder_that_does_not_compact_prints_the_precision_its_step_needs() {
+        assert_eq!(precision_for_step(500.0), Some(0));
+        assert_eq!(precision_for_step(20_000.0), Some(0));
+        assert_eq!(precision_for_step(0.5), Some(1));
+        assert_eq!(precision_for_step(1.5), Some(1));
+        assert_eq!(precision_for_step(1e-11), None);
+        let format = |spec: &str, step: f64| non_compacting_tick_format(spec, step).unwrap();
+        assert_eq!(format(".3~s", 20_000.0), (String::new(), ",.0~f".into(), Some(0)));
+        assert_eq!(format(".3~s", 0.001), (String::new(), ",.3~f".into(), Some(3)));
+        assert_eq!(format(".3~s", 0.5), (String::new(), ",.1~f".into(), Some(1)));
+        assert_eq!(format("$~s", 20_000.0), ("$".into(), ",.0~f".into(), Some(0)));
+        assert_eq!(format(",.3~s", 2_000.0), (String::new(), ",.0~f".into(), Some(0)));
+        assert_eq!(format(".1%", 0.1), (String::new(), ".0%".into(), Some(0)));
+        assert_eq!(format(".1%", 0.025), (String::new(), ".1%".into(), Some(1)));
+        assert_eq!(format("+.1%", 0.1), (String::new(), "+.0%".into(), Some(0)));
     }
 }

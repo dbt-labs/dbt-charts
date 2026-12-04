@@ -12,8 +12,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_QUERY_INTERRUPTED,
     ERR_WAREHOUSE_RUNTIME,
@@ -23,6 +21,8 @@ from dbt_charts.core.execute.backends.base import LIVENESS_SQL, BackendRegistry
 from dbt_charts.core.execute.backends.dbt_core import DbtBackend
 from dbt_charts.core.execute.env import make_exec_env
 from dbt_charts.core.execute.query_result import QueryResult, RowFetchLimit
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 from ..._backend_runner import DuckDBRunner
 from ..._lookup import sql_entry

@@ -69,7 +69,7 @@ pub fn signed_fraction(value: f64, max: f64, signed: bool) -> (f64, bool) {
     (if max > 0.0 { clamped.abs() / max } else { 0.0 }, clamped < 0.0)
 }
 
-/// `SparkConfig.thresholds` as `_get_threshold_color` walks it: ascending by numeric key. The keys validate as
+/// `SparkConfig.thresholds` as the threshold color walk walks it: ascending by numeric key. The keys validate as
 /// pydantic's `dict[int | float, str]` reads a string, which is Python's `float()` of it (surrounding space, an `_`
 /// between digits, `inf`); two keys that read as one number collapse to the first's place and the last's color.
 fn parse_thresholds(thresholds: &[(String, String)]) -> Result<Vec<(f64, String)>, Diagnostic> {
@@ -100,16 +100,16 @@ fn check_column_type(column: &str, spark: SparkType, declared: &ColumnType) -> R
     Err(diag::err_table_spark_column_type(spark.as_str(), column, declared.to_string()))
 }
 
-/// The marks of column `name`, one per row. A cell the mark cannot draw is production's renderer error (`render_spark_cell`),
+/// The marks of column `name`, one per row. A cell the mark cannot draw is the engine's renderer error (`render_spark_cell`),
 /// raised here with its message. `negative` is the theme's negative tone.
 ///
-/// Returns the column's marks and, by row, the error production raises as it paints that cell: `check_spark_column_type`
+/// Returns the column's marks and, by row, the error the engine raises as it paints that cell: `check_spark_column_type`
 /// on a cell with something to draw, else the mark's own. A `thresholds` key that reads as no number is the `Err`: compile rejects it.
 pub fn bind_spark(name: &str, spec: &SparkSpec, declared: &ColumnType, rows: &[Map<String, Value>], theme: &SparkStyle, (negative, seed): (&str, &str)) -> Result<(Spark, Vec<Option<Diagnostic>>), Diagnostic> {
     let config = config(spec, theme);
     let cells: Vec<Option<&Value>> = rows.iter().map(|row| row.get(name).filter(|cell| !cell.is_null())).collect();
     let type_error = check_column_type(name, config.kind, declared).err();
-    // `_seed_spark_colors`: a spark color the theme leaves unset is the first single-series ink.
+    // A spark color the theme leaves unset is the first single-series ink.
     let line_color = || -> String { config.color.clone().or_else(|| theme.color.as_ref().map(|color| color.as_str().to_string())).unwrap_or_else(|| seed.to_string()) };
     let bar_theme = || theme.bar.color.as_ref().map_or_else(|| seed.to_string(), |color| color.as_str().to_string());
     let marks = match config.kind {
@@ -150,12 +150,12 @@ pub fn bind_spark(name: &str, spec: &SparkSpec, declared: &ColumnType, rows: &[M
             .map(|cell| {
                 let Some(cell) = cell else { return Ok(None) };
                 let Value::Array(items) = cell else {
-                    return Err(Diagnostic::refused("table: spark columns cell is not an array"));
+                    return Err(diag::err_table_spark_cell_not_numbers(config.kind.as_str(), name, "a value that is not an array"));
                 };
                 if items.is_empty() {
                     return Ok(Some(SparkMark::Empty));
                 }
-                let values = items.iter().map(|item| if item.is_null() { Ok(f64::NAN) } else { item.as_f64().ok_or_else(|| Diagnostic::refused("table: spark columns array element is not a number")) }).collect::<Result<Vec<_>, _>>()?;
+                let values = items.iter().map(|item| if item.is_null() { Ok(f64::NAN) } else { item.as_f64().ok_or_else(|| diag::err_table_spark_cell_not_numbers(config.kind.as_str(), name, "an element that is not a number")) }).collect::<Result<Vec<_>, _>>()?;
                 Ok(Some(SparkMark::Columns { values, color: line_color(), negative: config.negative_color.then(|| negative.to_string()) }))
             })
             .collect::<Vec<Result<Option<SparkMark>, Diagnostic>>>(),
@@ -168,7 +168,7 @@ pub fn bind_spark(name: &str, spec: &SparkSpec, declared: &ColumnType, rows: &[M
                     Value::Array(items) => items.as_slice(),
                     single => std::slice::from_ref(*single),
                 };
-                let values = items.iter().filter(|item| !item.is_null()).map(|item| item.as_f64().ok_or_else(|| Diagnostic::refused(format!("table: spark {} column '{name}' array element is not a number", config.kind.as_str())))).collect::<Result<Vec<_>, _>>()?;
+                let values = items.iter().filter(|item| !item.is_null()).map(|item| item.as_f64().ok_or_else(|| diag::err_table_spark_cell_not_numbers(config.kind.as_str(), name, "an element that is not a number"))).collect::<Result<Vec<_>, _>>()?;
                 let color = line_color();
                 Ok(Some(match values.as_slice() {
                     [] => SparkMark::Empty,

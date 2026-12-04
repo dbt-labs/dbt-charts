@@ -1,6 +1,6 @@
-//! A scatter's rules, bands, notes and trends baked into [`bound::Annotation`] (production's
-//! `resolve/chart/_annotations.py` for a scatter): the number x is plotted as its value, the number y as its own.
-//! An ordinal date x is production's own payload error.
+//! A scatter's rules, bands, notes and trends baked into [`bound::Annotation`] (the engine's
+//! `resolve_annotations` for a scatter): the number x is plotted as its value, the number y as its own.
+//! An ordinal date x is the engine's own payload error.
 
 use board_model::chart::{Columns, ScatterChart};
 use diagnostic::{diag, Diagnostic};
@@ -91,7 +91,7 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<d
     if chart.annotations.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    // Production maps a date x's annotations through its time scale, which an ordinal date x's bands are not (`annotation_ctx`).
+    // The engine maps a date x's annotations through its time scale, which an ordinal date x's bands are not (`annotation_ctx`).
     if plotted.types.0 == ChannelType::Temporal && !plotted.x.is_some_and(|(at, _, _)| at.iter().all(|pos| matches!(pos, Pos::Time(_)))) {
         return Err(diagnostic::annotation_reason::date_x_needs_a_time_scale(plotted.placed.public_id, 0));
     }
@@ -138,7 +138,7 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<d
     } else {
         Vec::new()
     };
-    // A number `color:` is a ramp on the chart, yet its annotations split by the `str()` of each value (`_series_domain`).
+    // A number `color:` is a ramp on the chart, yet its annotations split by the `str()` of each value.
     let coloring = match chart.cartesian.color.as_ref() {
         Some(field) if !listed.is_empty() => Some(annotation::Coloring { rows: plotted.source, field: field.as_str(), palette: plotted.palette, scales: plotted.scales }),
         Some(field) if plotted.colors.is_some() || plotted.gradient => Some(annotation::Coloring { rows: plotted.dataset, field: field.as_str(), palette: plotted.palette, scales: plotted.scales }),
@@ -166,7 +166,7 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<d
         }
     }
     let panel_count = plotted.panels.len().max(1);
-    // A panel's key is its facet values as production's `_panel_key` writes them; a chart with no `multiples:` has none.
+    // A panel's key is its facet values; a chart with no `multiples:` has none.
     let key_of = |row: &serde_json::Map<String, serde_json::Value>| -> Result<Option<String>, Diagnostic> {
         let Some(multiples) = &chart.cartesian.multiples else { return Ok(None) };
         let cells: Vec<&serde_json::Value> = [&multiples.rows, &multiples.columns].into_iter().flatten().map(|field| &row[field.as_str()]).collect();
@@ -254,9 +254,10 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<d
         })
         .collect();
     let (baked, gaps) = annotation::bake(&panels, &chart.annotations)?;
-    // `resolve/chart/scatter.py`: the first annotation with a base y at or below zero on a log y.
+    // The engine: the first annotation with a base y at or below zero on a log y. Over no data a range
+    // pins at its low end, the one a log scale must read as positive.
     if plotted.prelude.y_scale.is_log() {
-        if let Some(annotation) = baked.iter().flatten().find(|annotation| annotation::y_values(std::slice::from_ref(annotation)).iter().any(|y| *y <= 0.0)) {
+        if let Some(annotation) = baked.iter().flatten().find(|annotation| annotation::y_values(std::slice::from_ref(annotation), (f64::INFINITY, f64::NEG_INFINITY)).iter().any(|y| *y <= 0.0)) {
             return Err(diag::err_annotation_invalid(plotted.placed.public_id, annotation.index, "annotation values on a log y axis must be positive"));
         }
     }

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
@@ -12,11 +11,12 @@ from sqlglot import exp
 from sqlglot.lineage import lineage
 
 from dbt_charts.core.column_refs import qualify_without_schema
-from dbt_charts.core.compile.template.parameterized import DateRangeFilter
+from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.template.parameterized import DateRangeFilter
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.board.normalized import VariableValues
     from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
+    from dbt_charts.core.template.variables import VariableValues
 
 _DATE_TYPES = (
     exp.DataType.Type.DATE,
@@ -149,23 +149,26 @@ def proven_range(
 
 
 def x_date_ranges(
-    results: ResolveDataProvider,
-    variables: VariableValues,
-    x_columns: Mapping[str, str],
-) -> dict[str, tuple[date, date]]:
-    """The range each chart's x column is proven filtered to, by public chart id.
-
-    *x_columns* is the x column each candidate chart draws, bound to its query's columns.
-    """
-    found: dict[str, tuple[date, date]] = {}
-    for chart_id, x in x_columns.items():
-        key = results.plan["chart_queries"][chart_id]["query"]
-        if key is None:
-            continue
+    results: ResolveDataProvider, variables: VariableValues
+) -> dict[str, dict[str, tuple[date, date]]]:
+    """The range each column of each query is proven filtered to, by plan key and column:
+    whichever chart draws the column as its x reads it."""
+    found: dict[str, dict[str, tuple[date, date]]] = {}
+    for key in results.plan["queries"]:
         rendered = results.render_with_range_filters(key, variables)
         if rendered is None:
             continue
+        try:
+            rows = results.execute_query(key, variables)
+        except DbtChartsError:
+            # A failed query draws its charts' error cards, which have no axis.
+            continue
         sql, dialect, filters = rendered
-        if (proven := proven_range(sql, dialect, x, filters)) is not None:
-            found[chart_id] = proven
+        columns = {
+            column: proven
+            for column in (rows[0] if rows else ())
+            if (proven := proven_range(sql, dialect, column, filters)) is not None
+        }
+        if columns:
+            found[key] = columns
     return found

@@ -337,11 +337,12 @@ class TestRule5OptionalWithoutComment:
 
 class TestCurrentTreeClean:
     def test_models_tree_passes_all_rules(self) -> None:
-        """The live compile/models/ tree must produce zero violations."""
-        from check_models import MODELS_ROOT, check_file
+        """The live models trees must produce zero violations."""
+        from check_models import MODEL_FILES, MODELS_ROOTS, check_file
 
         all_violations = []
-        for path in sorted(MODELS_ROOT.rglob("*.py")):
+        paths = [f for root in MODELS_ROOTS for f in root.rglob("*.py")]
+        for path in sorted([*paths, *MODEL_FILES]):
             all_violations.extend(check_file(path))
 
         messages = "\n".join(str(v) for v in all_violations)

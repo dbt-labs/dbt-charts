@@ -2,9 +2,7 @@
 small-multiples chart whose column-facet cardinality shrinks each panel
 below the legibility floor.
 
-Proves the full seam — compile -> render() -> RenderResult.warnings — not a
-hand-built WarningContext. A hand-built context can pass while the real
-pipeline never produces the faceted spec shape the detector reads.
+Proves the full seam — board text -> render() -> RenderResult.warnings.
 
 This is also the regression pin for `facet_panel_width()`'s floor bug: before
 the fix, `usable = max(width - chrome, min_panel_px * panel_cols)` let the
@@ -14,7 +12,6 @@ instead of shrinking below the floor and firing this warning.
 
 from __future__ import annotations
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -31,9 +28,7 @@ def _rows(n_groups: int) -> list[dict[str, object]]:
     ]
 
 
-def _make_executor(
-    board: object, query_registry: object, rows: list[dict[str, object]]
-):
+def _make_executor(board: str, rows: list[dict[str, object]]) -> Run:
     mock_registry = scripted_env(ScriptedBackend(rows))
     return Run(board, env=mock_registry)
 
@@ -62,10 +57,8 @@ rows:
 
 
 def _render(yaml_source: str, n_groups: int) -> list[object]:
-    result = compile(yaml_source)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _rows(n_groups))
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    executor = _make_executor(yaml_source, _rows(n_groups))
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     return list(render_result.warnings)
 
 
@@ -116,7 +109,7 @@ rows:
 def test_silent_when_narrowing_declines_for_affordability() -> None:
     """A chart eligible to narrow (domain-subset, columns facet) whose
     measured extra-axis reservation the affordability gate declines
-    (`emitters/_cartesian.py`'s `facet_bound_position_channels`) renders at
+    renders at
     exactly its un-narrowed baseline width — the same width it would use
     with no narrowing feature at all. That baseline comfortably clears the
     floor here, so this warning must stay silent: declining to narrow is
@@ -161,10 +154,8 @@ rows:
         for p in prods
         for w in ("2024-W01", "2024-W02")
     ]
-    result = compile(yaml_source)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, rows)
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    executor = _make_executor(yaml_source, rows)
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     warnings = list(render_result.warnings)
     codes = {w.code for w in warnings}
     assert _CODE not in codes, codes

@@ -11,9 +11,13 @@ import pytest
 from ._oracle_table import Case, found, recorded
 
 _CODE = "WARN-BAR-BAND-WIDTH-TOO-NARROW"
+
 _DAYS = [date(2026, 1, 1) + timedelta(days=i) for i in range(100)]
+
 _ISO = [d.isoformat() for d in _DAYS]
+
 _MONTHS = [date(2022 + i // 12, i % 12 + 1, 1) for i in range(48)]
+
 _QUERY = "queries:\n  q:\n    sql: SELECT * FROM t\n    source: test_source\n"
 
 
@@ -69,7 +73,9 @@ _SHAPES: dict[str, tuple[str, list[dict[str, Any]]]] = {
         _rows(_DAYS),
     ),
 }
+
 _CARDS = {"narrow": 150, "wide": 1400}
+
 _CASES: dict[str, Case] = {
     f"{shape}, {name} card": (_board(chart, card), rows)
     for shape, (chart, rows) in _SHAPES.items()

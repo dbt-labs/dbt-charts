@@ -16,10 +16,7 @@ from dbt_charts.agent_api.doctor import run_doctor
 from dbt_charts.agent_api.project_session import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import BoardRenderResult
-from dbt_charts.core.compile.config import load_project_sources
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import DbtProfileSourceConfig
+from dbt_charts.core.config import load_project_sources
 from dbt_charts.core.diagnostics import (
     ERR_DBT_PROFILE_UNRESOLVED,
     ERR_SOURCE_NOT_FOUND,
@@ -27,6 +24,7 @@ from dbt_charts.core.diagnostics import (
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_CONFIG_INVALID
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.plan_sources import (
     list_sql_sources,
@@ -35,6 +33,8 @@ from dbt_charts.core.execute.plan_sources import (
 )
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.source_resolver import DbtContext, DefaultSourceResolver
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import DbtProfileSourceConfig
 
 
 @pytest.fixture(autouse=True)

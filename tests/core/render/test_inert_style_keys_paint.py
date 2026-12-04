@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from dbt_charts import _engine
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -77,14 +77,13 @@ def svg_of(
     local_project: Callable[..., FilesystemProject],
 ) -> Callable[[str], str]:
     def _svg(extra: str = "", board: str = _BOARD) -> str:
-        result = compile_board(board + extra)
-        assert result.success and result.board is not None, result.errors
+        board_text = board + extra
         executor = Run(
-            result.board,
+            board_text,
             env=build_exec_env(local_project(Path.cwd())),
             clock=pinned_clock,
         )
-        out = render(result.board, executor.ctx, executor.ledger, format="svg")
+        out = render(executor.ctx, executor.ledger, format="svg")
         assert out.board_error is None, out.board_error
         assert isinstance(out.output, str)
         return normalize_same_run_svg(out.output)
@@ -302,8 +301,9 @@ def test_box_shadow_paints_on_chart_cards(svg_of: Callable[[str], str]) -> None:
     ["inset 0 2px 8px #000", "0 2px 8px 3px #000", "0 2px", "blur everything"],
 )
 def test_unsupported_box_shadow_is_rejected(shadow: str) -> None:
-    result = compile_board(_BOARD + _style(f"box_shadow: {shadow!r}"))
-    assert not result.success
+    board_text = _BOARD + _style(f"box_shadow: {shadow!r}")
+    with pytest.raises(_engine.CompileError):
+        Run(board_text, env=build_exec_env(FilesystemProject(Path.cwd())))
 
 
 _BLOCK_FONT = "family: \"'Source Code Pro', monospace\"\nsize: 28"

@@ -12,14 +12,6 @@
 //! when none is named) under the board's own, which `family_reaches_recipe` first lays its pie over
 //! its donut and its bar over its funnel, with its color tokens bound to the theme under the board's `palettes:` and
 //! `roles:` (`Resolved::base_in`; `CompiledBoard.style`).
-//!
-//! `tests/test_engine_compile_live.py` is the live gate: `_engine.compile` (the host's sqlglot
-//! analyzer, a filesystem reader, a project declaring a source per dialect) against `compile_file`
-//! on a fixed sample of the boards `tests/fixtures/accepted_boards.txt` lists (a static list of the
-//! boards whose full build matched Python's compile), plus synthetic SQL boards for each dialect
-//! and the parse-error and mutating paths: the same refusal codes, the same ported diagnostics in
-//! order, the same public ids. `ENGINE_GATE_FULL=1` runs the whole corpus (about a minute) and
-//! prints the open boards.
 
 use crate::cache::QueryPolicy;
 use crate::chart_checks::chart_checks;
@@ -161,6 +153,117 @@ pub enum CompileError {
         node_kind: String,
         fragment_preview: String,
     },
+}
+
+/// The project with one file's text swapped for another.
+struct Overlay<'a> {
+    inner: &'a dyn ProjectFiles,
+    path: &'a ProjectPath,
+    text: &'a str,
+}
+
+impl ProjectFiles for Overlay<'_> {
+    fn read(&self, path: &ProjectPath) -> Result<Option<String>, ReadError> {
+        match path == self.path {
+            true => Ok(Some(self.text.to_string())),
+            false => self.inner.read(path),
+        }
+    }
+    fn list(&self, dir: &str) -> Result<Vec<ProjectPath>, ReadError> {
+        self.inner.list(dir)
+    }
+    fn exists(&self, path: &ProjectPath) -> Result<bool, ReadError> {
+        self.inner.exists(path)
+    }
+    fn located(&self) -> bool {
+        self.inner.located()
+    }
+    fn anchor(&self) -> Option<&str> {
+        self.inner.anchor()
+    }
+}
+
+/// The byte offset of each line's start, a break being `\n`, `\r`, `\r\n` or a Unicode line break.
+fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let next = match c {
+            '\r' if chars.peek().is_some_and(|(_, n)| *n == '\n') => {
+                chars.next();
+                at + 2
+            }
+            '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => at + c.len_utf8(),
+            _ => continue,
+        };
+        starts.push(next);
+    }
+    starts
+}
+
+/// `offset` of the repaired copy as the offset in `original` at the same line and column: the
+/// copy differs from the original only by the quotes it adds to a colon value.
+fn in_original(offset: usize, repaired: &str, original: &str) -> usize {
+    let (copy, own) = (line_starts(repaired), line_starts(original));
+    let line = copy.partition_point(|start| *start <= offset).saturating_sub(1);
+    let column = offset - copy.get(line).copied().unwrap_or(0);
+    let end = own.get(line + 1).copied().unwrap_or(original.len());
+    let mut at = (own.get(line).copied().unwrap_or(0) + column).min(end);
+    while !original.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The syntax errors of a text with colon typos, each telling where the rest of the report comes
+/// from, and then the board's other findings, read from the text with each typo quoted.
+fn typos_and_the_rest(
+    files: &dyn ProjectFiles,
+    path: &ProjectPath,
+    host: &HostInputs,
+    text: &str,
+    typos: yaml::ColonTypos,
+) -> Vec<Diagnostic> {
+    let mut found: Vec<Diagnostic> = typos
+        .errors
+        .into_iter()
+        .map(|mut d| {
+            let line = d.params.get("line").and_then(serde_json::Value::as_u64);
+            let quoted = d.params.get("quoted_line").and_then(serde_json::Value::as_str);
+            if let (Some(line), Some(quoted)) = (line, quoted) {
+                let note = format!(
+                    "{quoted}\nThe rest of this report comes from the file with line {line} quoted."
+                );
+                d.params.insert("quoted_line", note.into());
+            }
+            d
+        })
+        .collect();
+    let overlay = Overlay {
+        inner: files,
+        path,
+        text: &typos.repaired,
+    };
+    if let Err(rest) = compile(&overlay, path, host) {
+        let mut rest = rest.diagnostics();
+        if let Ok(node) = yaml::parse_node(&typos.repaired) {
+            let node = read_board(node, host.today).node;
+            crate::locate::stamp(&mut rest, &node, &typos.repaired);
+        }
+        let place = |range: &mut Option<diagnostic::SourceRange>| {
+            *range = range.map(|r| diagnostic::SourceRange {
+                start: in_original(r.start, &typos.repaired, text),
+                end: in_original(r.end, &typos.repaired, text),
+                ..r
+            });
+        };
+        for d in &mut rest {
+            place(&mut d.range);
+            d.related.iter_mut().for_each(|r| place(&mut r.range));
+        }
+        found.extend(rest);
+    }
+    found
 }
 
 /// A syntax error names the file it is in as `source`, as Python's compile does for the text it
@@ -335,7 +438,7 @@ impl fmt::Display for CompileError {
                 };
                 write!(
                     f,
-                    "Query '{query}'{label}: dct refuses to execute SQL outside the {policy} allowlist.\n\n  Statement: {node_kind}\n  Preview:   {fragment_preview}\n\n{body}\n  See dbt_charts/core/compile/sql_guard.py for the full allowlist."
+                    "Query '{query}'{label}: dct refuses to execute SQL outside the {policy} allowlist.\n\n  Statement: {node_kind}\n  Preview:   {fragment_preview}\n\n{body}\n  See dbt_charts/core/query/sql_guard.py for the full allowlist."
                 )
             }
         }
@@ -477,6 +580,7 @@ fn fold<'a>(
         markdown_metadata_table,
         ..
     } = *host;
+    let project = files;
     let files = Recording {
         inner: files,
         read: RefCell::default(),
@@ -490,9 +594,15 @@ fn fold<'a>(
     } else {
         yaml::parse_node(&text)
     }
-    .map_err(|found| match files.located() {
-        true => CompileError::Syntax(named_source(found, path.as_str())),
-        false => CompileError::Syntax(found),
+    .map_err(|found| {
+        let found = match yaml::colon_typos(&text).filter(|_| !markdown) {
+            Some(typos) => typos_and_the_rest(project, path, host, &text, typos),
+            None => found,
+        };
+        match files.located() {
+            true => CompileError::Syntax(named_source(found, path.as_str())),
+            false => CompileError::Syntax(found),
+        }
     })?;
     let migrated = read_board(node, today);
     gathered.extend(migrated.notices.iter().map(|message| {
@@ -520,11 +630,16 @@ fn fold<'a>(
     let parsed = parse_patch::<Board>(&node, Some(&retired));
     // A model's own rules wait for its fields to parse: Python asks them after validation.
     let parse_paths: Vec<String> = parsed.errors.iter().map(|e| e.path()).collect();
-    let mut invalid: Vec<Diagnostic> = parsed
+    let templates = match parsed.errors.is_empty() {
+        true => Vec::new(),
+        false => crate::custom::available(&files)?,
+    };
+    let invalid: Vec<Diagnostic> = parsed
         .errors
         .into_iter()
-        .map(|e| crate::extra_field::special(e.into_diagnostic(), &as_written))
+        .map(|e| crate::extra_field::special(e.into_diagnostic(), &as_written, &text, &templates))
         .collect();
+    let mut invalid = crate::extra_field::untyped_items(invalid, &as_written);
     invalid.extend(broken.into_iter().filter(|d| {
         let at = d.path.as_ref().map(ToString::to_string).unwrap_or_default();
         // Python rewrites `theme:` before it validates a field, so that refusal always stands.
@@ -562,6 +677,7 @@ fn fold<'a>(
             .restated(host.default_theme)
             .map_err(|e| CompileError::Invalid(vec![diag::err_internal(e.to_string())]))?
             .into_iter()
+            .chain(merged.warnings.iter().cloned())
             .map(|w| w.diagnostic)
             .chain(defaults)
             .filter(|d| !written_by_migration(d, &migrated_paths))
@@ -571,7 +687,7 @@ fn fold<'a>(
     };
     let mut patch = merged.patch;
     if markdown {
-        crate::markdown::with_document_style(&mut patch);
+        crate::markdown::with_document_style(&mut patch.body.style);
     }
     if !crate::hoist::has_content!(patch.body) {
         return Err(CompileError::Invalid(vec![diag::err_validation_field(
@@ -579,6 +695,10 @@ fn fold<'a>(
             crate::hoist::NO_CONTENT,
         )]));
     }
+    let scope = crate::board_files::declare(
+        &Default::default(),
+        patch.body.variables.iter().map(|(n, v)| (n, v.into())),
+    );
     if let Some(layout) = &mut patch.body.layout {
         let external = External {
             files: &files,
@@ -588,6 +708,7 @@ fn fold<'a>(
             layout,
             &ItemId::root(),
             "",
+            &scope,
             &mut vec![path.clone()],
             &external,
             &mut imports,
@@ -596,7 +717,8 @@ fn fold<'a>(
     let own_queries: BTreeSet<String> = patch.body.queries.keys().cloned().collect();
     let own_charts: BTreeSet<String> = patch.body.charts.keys().cloned().collect();
     let (mut index, inline_sources) =
-        hoist_charts(&mut patch, path, &files, today, &imports, sources)?;
+        hoist_charts(&mut patch, path, &files, today, &imports, sources)
+            .map_err(|e| e.hinted(&as_written, &text, &files))?;
     index.facts = crate::search::board_facts(&patch, path, &own_queries, &own_charts);
     Ok(Folded {
         files,
@@ -700,6 +822,12 @@ fn structure_found(
     if !unknown.is_empty() {
         return Err(CompileError::Invalid(unknown));
     }
+    crate::variable_checks::check(&patch)?;
+    crate::regional_checks::check(&patch).map_err(|d| CompileError::Invalid(vec![d]))?;
+    let text_errors = crate::text_checks::check(&patch, &index)?;
+    if !text_errors.is_empty() {
+        return Err(CompileError::Invalid(text_errors));
+    }
     // A board that authors `chart_focus:` is compiled narrowed, with no text of its own to read; a
     // host's focus narrows after the warnings, which judge the whole board.
     let authored_focus = matches!(patch.chart_focus, Tri::Value(_));
@@ -727,6 +855,7 @@ fn structure_found(
     diagnostics.extend(
         crate::authoring_warnings::of_file(&as_written).map_err(|e| CompileError::internal(&e))?,
     );
+    diagnostics.extend(crate::authoring_warnings::orphan_pins(&as_written, &patch));
     if !authored_focus {
         let queries_named: BTreeSet<&str> = queries
             .keys()
@@ -926,10 +1055,22 @@ pub struct CompiledBoard {
 }
 
 impl CompiledBoard {
-    /// The host facts, with the format names the root's style resolves.
-    pub fn host_facts(&self) -> Result<crate::host_facts::HostFacts, Diagnostic> {
+    /// The host facts, with what the root's style resolves: the format names,
+    /// the regional facts and each variable's display label. `format_locale` is the
+    /// number locale as JSON text, which only the engine reads (`engine::host::Derived::host_facts`).
+    pub fn host_facts(&self, format_locale: String) -> Result<crate::host_facts::HostFacts, Diagnostic> {
         let mut facts = self.structure.host_facts()?;
+        let total = &*self.style.total;
         facts.format_names = crate::format_checks::known_names(&self.style);
+        facts.regional = crate::host_facts::regional(&self.structure.patch, format_locale)?;
+        let language = display_text::language::Language::new(&facts.regional.language).map_err(diag::err_internal)?;
+        let case = total.variables.label.font.case.as_str();
+        display_text::language::with_language(language, || {
+            facts.variables.iter_mut().try_for_each(|variable| -> Result<(), Diagnostic> {
+                variable.display_label = display_text::variable_label(&variable.name, variable.label.as_deref(), case).map_err(diag::err_internal)?;
+                Ok(())
+            })
+        })?;
         Ok(facts)
     }
 
@@ -1014,6 +1155,11 @@ fn compile_found(
     }
     let mut structure = structure_found(files, path, host, gathered)?;
     let style = root_style(&structure, default_theme)?;
+    let zone = match &structure.patch.regional {
+        Tri::Value(r) => r.time_zone.as_ref().map_or("UTC", |z| z.as_str()),
+        _ => "UTC",
+    };
+    crate::timestamp_zone::check(&style.total, zone).map_err(|d| CompileError::Invalid(vec![d]))?;
     let theme_background = theme_background(&structure, default_theme, &style)?;
     let theme = structure
         .themes
@@ -1067,6 +1213,9 @@ fn compile_found(
             .find(|(_, n)| n.as_str() == name)?;
         innermost(nested.keys(), pos.as_str()).cloned()
     };
+    crate::style_leaf_checks::style_leaf_checks(&structure.patch, &scopes.authored, &|key| {
+        public_id(&structure.index, key)
+    })?;
     let mut imprecise = format_checks(
         &structure.patch,
         &style,
@@ -1087,6 +1236,12 @@ fn compile_found(
     // A layer's color token no palette resolves fails the chart as its own style's does.
     for (name, token) in layer_color_tokens(&structure, &placed)? {
         fail_chart(&name, &structure.index, vec![token], &mut chart_failures)?;
+    }
+    for (name, chart) in &structure.patch.body.charts {
+        let Some(chart) = chart else { continue };
+        if let Some(d) = crate::chart_checks::gradient_needs_color(&public_id(&structure.index, name)?, chart) {
+            fail_chart(name, &structure.index, vec![d], &mut chart_failures)?;
+        }
     }
     // Validate reports the error as the cascade raised it, without the render's attribution param.
     structure
@@ -1129,7 +1284,7 @@ pub(crate) fn public_id(index: &BoardIndex, key: &str) -> Result<String, Compile
         })
 }
 
-/// The `charts.bar` layer a funnel's style folds into its scope as (`_funnel_patch`): the scope's funnel recipe, then
+/// The `charts.bar` layer a funnel's style folds into its scope as: the scope's funnel recipe, then
 /// the support-table rule, then the chart's own `style:`. A funnel always has the recipe; any other chart is its own
 /// `style:` alone ([`ChartAuthored::style_overlay`]).
 pub fn chart_layer(chart: &ChartAuthored, scope: &Resolved<Style>) -> Option<<Style as Leaf>::Patch> {
@@ -1152,8 +1307,8 @@ pub fn chart_layer(chart: &ChartAuthored, scope: &Resolved<Style>) -> Option<<St
 }
 
 /// A chart's own `style:` folded over `scope`: the scope itself when the chart authored none. A
-/// color token no palette resolves is `ERR-COLOR-TOKEN` (`validate/chart_color_tokens.py`; Python
-/// reports it from `dct validate` only, the engine refuses it here, before render).
+/// color token no palette resolves is `ERR-COLOR-TOKEN` (Python
+/// reported it from `dct validate` only, the engine refuses it here, before render).
 fn fold_chart(
     name: &str,
     index: &BoardIndex,
@@ -1204,12 +1359,15 @@ fn fail_chart(
     found: Vec<Diagnostic>,
     failures: &mut IndexMap<ChartId, Diagnostic>,
 ) -> Result<(), CompileError> {
-    let id = ChartId::try_from(name.to_string())
-        .map_err(|e| CompileError::internal(format!("chart {name:?}: {e}")))?;
+    // The index's own id: an inline chart's is its position, which no authored name may spell.
+    let (id, public) = index
+        .public_ids
+        .iter()
+        .find(|(id, _)| id.as_str() == name)
+        .ok_or_else(|| CompileError::internal(format!("chart {name:?} has no public id")))?;
     if let Some(first) = found.into_iter().next() {
-        let public = public_id(index, name)?;
         failures
-            .entry(id)
+            .entry(id.clone())
             .or_insert_with(|| first.with_sink_param("chart_id", serde_json::json!(public)));
     }
     Ok(())
@@ -1320,6 +1478,9 @@ pub fn theme_style(theme: &str, own: Option<&<Style as Leaf>::Patch>) -> Result<
         )));
     };
     let mut own = own.cloned().unwrap_or_default();
+    if let Some(d) = crate::palette_checks::rebind_error(&own) {
+        return Err(CompileError::Invalid(vec![d]));
+    }
     family_reaches_recipe(&mut own);
     resolve_over_theme(theme, base, own)
         .map_err(|e| CompileError::Invalid(cascade_diagnostics(StyleAt::Board("style"), &e)))

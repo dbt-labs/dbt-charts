@@ -9,8 +9,34 @@ use board_model::style::legend::LegendStyleBase;
 use diagnostic::{diag, Diagnostic};
 use model_core::Engine;
 
+use crate::bound::{LegendEntry, LegendSection};
 use crate::derived::Placed;
 use crate::legend_position::{decide, validate_cartesian_position, Placement};
+
+/// The group each series' bars stand in (`of_row` and `group_of_row` run row by row), where every series stands in one: a color
+/// under two groups leaves the legend flat.
+pub fn series_groups(of_row: &[usize], group_of_row: &[usize], series: usize) -> Option<Vec<usize>> {
+    let mut found: Vec<Option<usize>> = vec![None; series];
+    for (&at, &group) in of_row.iter().zip(group_of_row) {
+        if *found[at].get_or_insert(group) != group {
+            return None;
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// `entries` sorted under their series' group (`group_of_series`), the entries of no group (a layer's) last, and the section each
+/// group's run makes under its `headings` entry; a group left with no entry has none.
+pub fn sectioned(entries: &mut [LegendEntry], group_of_series: &[usize], headings: &[String]) -> Vec<LegendSection> {
+    let group_of = |entry: &LegendEntry| group_of_series.get(entry.series).copied();
+    entries.sort_by_key(|entry| group_of(entry).unwrap_or(usize::MAX));
+    headings
+        .iter()
+        .enumerate()
+        .map(|(group, heading)| LegendSection { heading: heading.clone(), len: entries.iter().filter(|entry| group_of(entry) == Some(group)).count() })
+        .filter(|section| section.len > 0)
+        .collect()
+}
 
 /// `decide_legend_direction`: the authored direction, else horizontal along the top and bottom and vertical beside the plot.
 pub fn runs_vertical(base: &LegendStyleBase, edge: LegendEdge) -> bool {
@@ -20,7 +46,7 @@ pub fn runs_vertical(base: &LegendStyleBase, edge: LegendEdge) -> bool {
     }
 }
 
-/// `_base_kwargs`' placement for a chart of any family that draws a legend slot (every one but a kpi, table, spark bar and
+/// The placement for a chart of any family that draws a legend slot (every one but a kpi, table, spark bar and
 /// callout, which are legendless, and a pie or donut, which is radial): the placement of the walked leaves, raising
 /// `ERR-LEGEND-POSITION-UNSUPPORTED` for one no one draws, whether the legend is hidden or the chart colors nothing. A custom
 /// chart has no style patch of its own, so only the board's leaves place it.
@@ -45,7 +71,7 @@ pub fn authored_ends(base: &LegendStyleBase) -> Option<Vec<f64>> {
     base.values.as_ref().map(|tokens| tokens.iter().map(|token| crate::rows::js_string_to_number(token).unwrap_or(f64::NAN)).collect())
 }
 
-/// `_base_kwargs`: a legend drops its title when the style hides it, and so does a top legend that runs horizontally unless
+/// A legend drops its title when the style hides it, and so does a top legend that runs horizontally unless
 /// one was authored.
 pub fn hides_title(base: &LegendStyleBase, edge: LegendEdge, vertical: bool) -> bool {
     base.title.visible == Engine::Value(false) || (edge == LegendEdge::Top && !vertical && base.title.visible == Engine::Rule(Auto::Auto))
@@ -55,9 +81,8 @@ pub fn hides_title(base: &LegendStyleBase, edge: LegendEdge, vertical: bool) -> 
 /// and runs of whitespace to a single space, then lowercase, so
 /// `net_revenue`, `Net-Revenue` and `net revenue` all fold to the same key.
 ///
-/// ASCII-equivalent to `emitters/_channels.py`'s `_fold_legend_token`, not
-/// identical: that folds with `casefold()`, this with `to_lowercase()`, so
-/// they disagree where casefold expands a character: `straße` folds to
+/// Folds with `to_lowercase()`, not Python's `casefold()`, so the two
+/// disagree where casefold expands a character: `straße` folds to
 /// `strasse` in Python and stays `straße` here.
 pub fn fold_legend_token(token: &str) -> String {
     let mut out = String::with_capacity(token.len());
@@ -98,13 +123,13 @@ fn resolve_token(token: &str, domain: &[&str], aliases: Option<&[&[&str]]>) -> O
     }
 }
 
-/// The tokens of `authored` that name no one entry of `domain`, in authored order, which production drops and warns of
+/// The tokens of `authored` that name no one entry of `domain`, in authored order, which the engine drops and warns of
 /// (`resolve_legend_entries`' `unmatched`, `WARN-LEGEND-VALUES-UNRESOLVED`). `aliases` is each entry's extra spellings.
 pub fn unresolved_values<'a>(authored: &'a [String], domain: &[&str], aliases: Option<&[&[&str]]>) -> Vec<&'a str> {
     authored.iter().map(String::as_str).filter(|token| resolve_token(token, domain, aliases).is_none()).collect()
 }
 
-/// `legend_values_unresolved.py`'s warning, the one builder every family raises it through: the authored tokens that name no one
+/// `legend_values_unresolved`'s warning, the one builder every family raises it through: the authored tokens that name no one
 /// entry of `domain` (`unresolved_values`), the domain as the legend lists it, `field` the color column (none for a wide fold).
 pub fn unresolved_warning(chart_id: &str, authored: Option<&[String]>, domain: &[&str], aliases: Option<&[&[&str]]>, field: Option<&str>) -> Option<Diagnostic> {
     let unmatched = unresolved_values(authored?, domain, aliases);
@@ -121,7 +146,7 @@ pub fn unresolved_warning(chart_id: &str, authored: Option<&[String]>, domain: &
     })
 }
 
-/// A layer's share of a layered chart's legend domain (`_layered_domain_and_aliases`).
+/// A layer's share of a layered chart's legend domain.
 pub struct LayerEntry<'a> {
     pub label: String,
     pub y: &'a str,
@@ -131,7 +156,7 @@ pub struct LayerEntry<'a> {
     pub own_values: Option<Vec<String>>,
 }
 
-/// An overlay's shared scale as `legend_values_unresolved.py` rebuilds it: the base's contribution (`base`, its label and
+/// An overlay's shared scale as `legend_values_unresolved` rebuilds it: the base's contribution (`base`, its label and
 /// y column, or the color values when the base is colored), then each opted-in layer's own values or its label, which also
 /// answers to its raw y column and that column's default title (`layer_label_and_aliases`). Returns the domain and each entry's
 /// spellings.
@@ -200,7 +225,7 @@ pub fn series_warning(chart_id: &str, authored: &[String], source: &SeriesSource
     }
 }
 
-/// What a layered chart's `legend_values_unresolved.py` warning reads of its base.
+/// What a layered chart's `legend_values_unresolved` warning reads of its base.
 pub struct LayeredBase<'a> {
     pub chart_id: &'a str,
     /// The base's `color:` column and its values, none for a colorless base.
@@ -211,7 +236,7 @@ pub struct LayeredBase<'a> {
     /// The base series' own name and y column, which name a colorless base.
     pub name: &'a str,
     pub y: &'a str,
-    /// Production builds a shared color scale only over a quantitative base y: over any other the layers add nothing to it, and a
+    /// The engine builds a shared color scale only over a quantitative base y: over any other the layers add nothing to it, and a
     /// colorless base has none.
     pub quantitative_y: bool,
 }
@@ -242,8 +267,7 @@ pub fn spelled_warning(chart_id: &str, authored: Option<&[String]>, domain: &[St
     unresolved_warning(chart_id, authored, &names, Some(&slices), field)
 }
 
-/// Production's `apply_legend_entry_order` for an authored `legend.values`
-/// (`emitters/_channels.py`: `resolve_legend_entries`, then the dedupe and the
+/// The entry order for an authored `legend.values` (after the dedupe and the
 /// nothing-matched fallback): indices into `domain` in authored order. A
 /// token takes the domain entry it spells exactly, else the one entry whose
 /// alias it spells exactly, else the one entry it folds to

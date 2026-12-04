@@ -1,27 +1,10 @@
 """End-to-end: a scalar `name.variant` categorical palette reference,
 authored as a *chart-level* style override, renders instead of crashing.
 
-`CategoricalColorStyle.palette`/`single_series_palette` accept a bare
-string as whole-list shorthand (`palette: vivid-10.dark`), resolved to
-`list[str]` by `CategoricalColorStyle._expand_palette_names`, a
-`model_validator(mode="before")` -- but a *chart-local* override goes
-through the dynamically generated `CategoricalColorStylePatch`
-(`build_patch_model_ext`), which only carries over validators declared on
-its own base class, never ones defined directly on the compiled model it
-patches. Before `CategoricalPaletteValidationMixin` existed, the patch
-had no such validator at all: the scalar string survived normalization
-unresolved, `is_color_token` matched its `name.variant` shape (the same
-shape a single-color role token has), and `_resolve_color_tokens` routed
-it through `color_from_theme` -- a role lookup -- instead of `palette()`.
-Board panel design_panel.py's own generated schema offers exactly this
-shorthand (`schema_names.py`'s `PaletteName` includes every
-`<categorical-name>.<variant>` combination), so the crash was reachable
-through the design panel's own list widget, not just hand-authored YAML.
-
-Proves the full seam -- compile() -> render() -> RenderResult.board_error
--- not a hand-built model construction, since the patch-vs-compiled
-validator gap only shows up once a *chart-level* override is parsed
-through the real cascade.
+`palette: vivid-10.dark` is whole-list shorthand for a categorical palette, and
+its `name.variant` shape matches a single-color role token's; the board's own
+design panel offers it through its list widget. Proves the full seam: board
+text -> render() -> RenderResult.board_error.
 """
 
 from __future__ import annotations
@@ -31,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import WARN_PALETTE_UNSUPPORTED
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
@@ -67,13 +49,11 @@ rows:
 
 
 def _render_yaml(board_yaml: str) -> RenderResult:
-    result = compile(board_yaml)
-    assert result.success and result.board is not None, result.errors
     executor = Run(
-        result.board,
+        board_yaml,
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    return render(result.board, executor.ctx, executor.ledger, format="svg")
+    return render(executor.ctx, executor.ledger, format="svg")
 
 
 def _render(chart_type: str, style_yaml: str) -> RenderResult:

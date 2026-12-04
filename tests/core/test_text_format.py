@@ -1,77 +1,82 @@
-from types import SimpleNamespace
-
-import pytest
-
-from dbt_charts.core.compile.models.primitives import BoardLinks
-
-from .._results import rows_result
-
 """Tests for text render output format."""
 
 import re
 from datetime import date, datetime
-from unittest.mock import MagicMock
+from typing import Any
 
-from dbt_charts.core.compile.compiler import CompileResult
-from dbt_charts.core.execute.query_results import QueryResults
+import pytest
+import yaml
 
-from .._lookup import render_via
+from dbt_charts.core.execute.env import ExecEnv
+from dbt_charts.core.render.render_result import RenderResult
+
 from .._run import Run
 from .._scripted_env import ScriptedBackend, scripted_env
-from ._document_boards import authored_chart, board_from_yaml, board_of
 from ._svg_render import PINNED_RENDER_TIME
 
 
-def _make_executor(data: list[dict]) -> MagicMock:
-    """Create a mock executor that returns the given data for any chart.
-
-    ``cache_hit_ats`` must be a real (empty) list, not the default MagicMock
-    attribute: render() now draws the board for every format (not just svg),
-    and the svg footer/timestamp code iterates this attribute directly.
-
-    ``execute_query`` must also return real data, not the default MagicMock
-    attribute: render_warnings comes from that same draw pass (it always
-    runs, even for a data-bearing format — see renderer.py), and a stubbed
-    ``execute_chart`` alone leaves the draw pass reading a MagicMock as if it
-    were a zero-row query result, firing a spurious
-    WARN-QUERY-RETURNED-ZERO-ROWS into every test's text output.
-    """
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.render_with_range_filters.return_value = None
-    executor.execute_query.return_value = data
-    executor.execute_query.return_value = data
-    executor.execute_query_result.return_value = rows_result(data)
-    executor.execute_query_result.return_value = rows_result(data)
-    executor.cache_hit_ats = []
-    executor.rendered_at = PINNED_RENDER_TIME
-    return executor
+def _authored_chart(
+    chart_type: str = "bar",
+    x: str | None = "x_field",
+    y: str | None = "y_field",
+    **fields: Any,  # type-state: explicit_any — an authored chart field
+) -> dict[str, Any]:
+    """An authored chart, with `x`/`y` (or `theta`/`color` for a pie) defaulted."""
+    chart: dict[str, Any] = {
+        "id": fields.pop("id", f"test_{chart_type}"),
+        "type": chart_type,
+    }
+    if chart_type in ("pie", "donut"):
+        chart.update(theta=y, color=x)
+    elif chart_type not in ("kpi", "callout", "table"):
+        chart.update(x=x, y=y)
+    chart.update(fields)
+    return {k: v for k, v in chart.items() if v is not None}
 
 
-def _make_compiled_executor(compile_result: CompileResult, data: list[dict]) -> Run:
-    """Build a real Executor for a ``compile()`` result, returning ``data``
-    for every query.
-
-    A real ``Executor`` (not a bare ``MagicMock``) is needed here, not
-    ``_make_executor`` above: this helper backs tests that assert on a
-    board's *authored* style (chart-local and board-level), which only
-    exists once ``compile()`` has produced a real ``Board`` to resolve
-    against -- a hand-built ``Board`` + mocked ``execute_chart`` never
-    exercises the axis cascade's board/chart-local layers.
-    """
-
-    mock_registry = scripted_env(ScriptedBackend(data))
-    return Run(
-        compile_result.board,
-        env=mock_registry,
+def _make_board(
+    charts: list[dict[str, Any]],
+    title: str = "Test Board",
+    **board: Any,  # type-state: explicit_any — an authored board field
+) -> str:
+    """The YAML of a board placing each chart in a row, every one over the same inline query."""
+    named = {}
+    for chart in charts:
+        spec = {k: v for k, v in chart.items() if k != "id"}
+        named[chart["id"]] = (
+            spec
+            if spec["type"] == "callout"
+            else {"query": {"sql": "SELECT 1"}, **spec}
+        )
+    return yaml.safe_dump(
+        {
+            "title": title,
+            "source": "test",
+            **board,
+            "charts": named,
+            "rows": list(named),
+        }
     )
 
 
-_make_board = board_of
+def _make_executor(data: list[dict]) -> ExecEnv:
+    """An env whose every query answers with `data`."""
+    return scripted_env(ScriptedBackend(data))
+
+
+def render_via(env: ExecEnv, board_yaml: str, **options: Any) -> RenderResult:
+    """The board's text rendered over `env`, under a pinned clock."""
+    return Run(board_yaml, env=env, clock=lambda: PINNED_RENDER_TIME).render(**options)
+
+
+def _make_compiled_executor(board_yaml: str, data: list[dict]) -> Run:
+    """A `Run` over the board, answering `data` for every query."""
+    return Run(board_yaml, env=scripted_env(ScriptedBackend(data)))
 
 
 @pytest.fixture
 def make_chart():
-    return authored_chart
+    return _authored_chart
 
 
 class TestTextFormat:
@@ -114,7 +119,6 @@ class TestTextFormat:
         """A wide ``y: [a, b]`` line lists the authored measures, never the
         synthetic fold column an agent cannot map back to anything.
         """
-        from dbt_charts.core.compile import compile as compile_board
 
         board_yaml = """\
 title: Probe
@@ -133,15 +137,13 @@ queries:
 rows:
   - c
 """
-        result = compile_board(board_yaml)
-        assert result.success and result.board is not None, result.errors
         data = [
             {"month": "Jan", "created": 5, "completed": 3},
             {"month": "Feb", "created": 8, "completed": 6},
         ]
-        executor = _make_compiled_executor(result, data)
+        executor = _make_compiled_executor(board_yaml, data)
 
-        output = render_via(executor, result.board, format="text").output
+        output = executor.render(format="text").output
 
         assert "y: created, completed" in output
         assert "__dbt_charts_wide_value__" not in output
@@ -232,7 +234,7 @@ rows:
 
     def test_titleless_childless_container_heading_dropped(self, make_chart):
         """An empty, titleless layout container contributes no heading at all."""
-        outer = board_from_yaml("title: Outer Dashboard\nrows:\n  - rows: []\n")
+        outer = "title: Outer Dashboard\nrows:\n  - rows: []\n"
         executor = _make_executor([{"x": 1}])
 
         result = render_via(executor, outer, format="text").output
@@ -245,7 +247,7 @@ rows:
         """A titleless row whose only children are containers (not direct
         chart/KPI/table items) drops its own heading, but its content
         children still render at their own depth."""
-        outer = board_from_yaml(
+        outer = (
             "title: Outer Dashboard\nsource: test\ncharts:\n  test_bar:\n    type: bar\n"
             "    query: {sql: SELECT 1}\n    x: month\n    y: revenue\n"
             "rows:\n  - cols:\n      - rows:\n          - test_bar\n"
@@ -258,7 +260,7 @@ rows:
 
     def test_nested_board(self, make_chart):
         """Nested boards use deeper heading levels."""
-        outer_board = board_from_yaml(
+        outer_board = (
             "title: Outer Dashboard\nsource: test\ncharts:\n  test_bar:\n    type: bar\n"
             "    query: {sql: SELECT 1}\n    x: x\n    y: y\n"
             "rows:\n  - title: Inner Section\n    rows:\n      - test_bar\n"
@@ -743,7 +745,6 @@ class TestTextFormatFormattingCorrectness:
         """A board-level style.charts.axis_quantitative.labels.format applies
         even when the chart itself authors no chart-local style at all.
         """
-        from dbt_charts.core.compile import compile as compile_board
 
         board_yaml = """\
 title: Probe
@@ -765,16 +766,14 @@ queries:
 rows:
   - c
 """
-        result = compile_board(board_yaml)
-        assert result.success and result.board is not None, result.errors
 
         data = [
             {"month": "Jan", "revenue": 80},
             {"month": "Feb", "revenue": 120},
         ]
-        executor = _make_compiled_executor(result, data)
+        executor = _make_compiled_executor(board_yaml, data)
 
-        output = render_via(executor, result.board, format="text").output
+        output = executor.render(format="text").output
 
         assert "revenue: $80–$120" in output
 
@@ -782,7 +781,6 @@ rows:
         """An affixed FormatConfig on axis_y.labels.format (not just a plain
         d3/predefined string) still reaches the text render's y-range display.
         """
-        from dbt_charts.core.compile import compile as compile_board
 
         board_yaml = """\
 title: Probe
@@ -805,16 +803,14 @@ queries:
 rows:
   - c
 """
-        result = compile_board(board_yaml)
-        assert result.success and result.board is not None, result.errors
 
         data = [
             {"month": "Jan", "revenue": -41500},
             {"month": "Feb", "revenue": 168000},
         ]
-        executor = _make_compiled_executor(result, data)
+        executor = _make_compiled_executor(board_yaml, data)
 
-        output = render_via(executor, result.board, format="text").output
+        output = executor.render(format="text").output
 
         assert "revenue: −€41,500–€168,000" in output
 
@@ -824,7 +820,6 @@ rows:
         """A ``style.formats`` alias whose value is itself a ``FormatConfig``
         (``number_format.
         """
-        from dbt_charts.core.compile import compile as compile_board
 
         board_yaml = """\
 title: Probe
@@ -850,16 +845,14 @@ queries:
 rows:
   - c
 """
-        result = compile_board(board_yaml)
-        assert result.success and result.board is not None, result.errors
 
         data = [
             {"month": "Jan", "revenue": 80},
             {"month": "Feb", "revenue": 120},
         ]
-        executor = _make_compiled_executor(result, data)
+        executor = _make_compiled_executor(board_yaml, data)
 
-        output = render_via(executor, result.board, format="text").output
+        output = executor.render(format="text").output
 
         assert "revenue: €80–€120" in output
 
@@ -876,7 +869,6 @@ rows:
         alias) were each already pinned by a test; this inline-object form
         was the one gap.
         """
-        from dbt_charts.core.compile import compile as compile_board
 
         board_yaml = """\
 title: Probe
@@ -897,16 +889,14 @@ queries:
 rows:
   - c
 """
-        result = compile_board(board_yaml)
-        assert result.success and result.board is not None, result.errors
 
         data = [
             {"month": "Jan", "revenue": 80},
             {"month": "Feb", "revenue": 120},
         ]
-        executor = _make_compiled_executor(result, data)
+        executor = _make_compiled_executor(board_yaml, data)
 
-        output = render_via(executor, result.board, format="text").output
+        output = executor.render(format="text").output
 
         assert "revenue: EUR 80–EUR 120" in output
 
@@ -1042,10 +1032,6 @@ class TestTextFormatWarnings:
     ) -> None:
         monkeypatch.setenv("DCT_MAX_ROWS_CEILING", "2")
 
-        from dbt_charts.core.compile import compile as compile_board
-
-        from .._run import Run, render_run
-
         board_yaml = """\
 title: Probe
 charts:
@@ -1061,16 +1047,11 @@ queries:
 rows:
   - c
 """
-        result = compile_board(board_yaml)
-        assert result.success and result.board is not None, result.errors
 
         mock_registry = scripted_env(ScriptedBackend([{"x": 1}, {"x": 2}, {"x": 3}]))
-        executor = Run(
-            result.board,
-            env=mock_registry,
-        )
+        executor = Run(board_yaml, env=mock_registry)
 
-        render_result = render_run(result.board, executor, format="text")
+        render_result = executor.render(format="text")
 
         assert "## Warnings" in render_result.output
         assert "WARN-QUERY-RESULT-TRUNCATED" in render_result.output
@@ -1235,12 +1216,8 @@ class TestTextDataFormat:
 def _render_yaml_text(
     board_yaml: str, data: list[dict], output_format: str = "text", **kwargs
 ) -> str:
-    from dbt_charts.core.compile import compile as compile_board
-
-    result = compile_board(board_yaml)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_compiled_executor(result, data)
-    return render_via(executor, result.board, format=output_format, **kwargs).output
+    executor = _make_compiled_executor(board_yaml, data)
+    return executor.render(format=output_format, **kwargs).output
 
 
 _ONE_QUERY = """\
@@ -1594,10 +1571,7 @@ def test_kpi_with_no_rows_reads_as_no_results(make_chart):
 
 
 def test_kpi_with_no_rows_names_the_filters_in_its_text():
-    from dbt_charts.core.compile import compile as compile_board
-
-    result = compile_board(
-        """\
+    board_yaml = """\
 variables:
   region:
     input: select
@@ -1618,13 +1592,10 @@ charts:
 rows:
   - card
 """
-    )
-    assert result.board is not None, result.errors
     from dbt_charts.core.render import render
 
-    run = _make_compiled_executor(result, [])
+    run = _make_compiled_executor(board_yaml, [])
     output = render(
-        result.board,
         run.under({"region": "APAC"}),
         run.ledger,
         format="text",
@@ -1896,22 +1867,20 @@ class TestDrawnLine:
 
     def test_an_empty_chart_states_its_placeholder_and_no_axes(self) -> None:
         from dbt_charts.core.column_types import ColumnType
-        from dbt_charts.core.compile import compile as compile_board
         from dbt_charts.core.render import render
 
         from .._scripted_env import typed_rows
 
-        result = compile_board(
+        board_yaml = (
             f"{_ONE_QUERY}charts:\n  c:\n    query: q\n    type: bar\n    title: Landings\n"
             "    x: outcome\n    y: n\n    x_label: Landing outcome\nrows:\n  - c\n"
         )
-        assert result.success and result.board is not None, result.errors
         empty = typed_rows(
             [], {"outcome": ColumnType(kind="string"), "n": ColumnType(kind="integer")}
         )
         backend = ScriptedBackend(side_effect=lambda _source, _query: empty)
-        executor = Run(result.board, env=scripted_env(backend))
-        rendered = render(result.board, executor.ctx, executor.ledger, format="text")
+        executor = Run(board_yaml, env=scripted_env(backend))
+        rendered = render(executor.ctx, executor.ledger, format="text")
         assert isinstance(rendered.output, str)
         assert (
             _drawn(rendered.output)

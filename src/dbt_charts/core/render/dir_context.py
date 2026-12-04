@@ -36,8 +36,7 @@ from importlib.resources import files
 from pathlib import PurePosixPath
 from typing import Any, TypeVar
 
-from dbt_charts.core.compile.config import get_inspector_config, get_project_nav_order
-from dbt_charts.core.compile.models.board.normalized import VariableValues
+from dbt_charts.core.config import get_inspector_config, get_project_nav_order
 from dbt_charts.core.project import (
     BOARD_CANDIDATE_SUFFIXES,
     Project,
@@ -48,6 +47,7 @@ from dbt_charts.core.project import (
     board_roots,
     package_board_roots,
 )
+from dbt_charts.core.template.variables import VariableValues
 
 # File extensions treated as renderable board files (.yml/.yaml/.md/.markdown).
 _BOARD_EXTENSIONS = frozenset(BOARD_CANDIDATE_SUFFIXES)

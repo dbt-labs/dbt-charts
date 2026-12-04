@@ -10,14 +10,14 @@ from pathlib import Path
 import duckdb
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.env import (
     LOCAL_AUTHORING_ENV_KWARGS,
     build_exec_env,
     close_env,
 )
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 from ..._backend_runner import DuckDBRunner
 

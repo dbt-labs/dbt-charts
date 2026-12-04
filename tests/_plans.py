@@ -19,18 +19,20 @@ def sql_entry(
     depends_on: list[str] | None = None,
     setup_sql: str | None = None,
     dialect: str | None = None,
+    cache: PlannedCache = CACHE,
+    incremental: str | None = None,
 ) -> PlannedSqlQuery:
     return {
         "type": "sql",
         "source": source,
-        "cache": CACHE,
+        "cache": cache,
         "formats": {},
         "depends_on": depends_on or [],
         "sql": sql,
         "setup_sql": setup_sql,
         "dialect": dialect,
         "variable_dependencies": [],
-        "incremental": None,
+        "incremental": incremental,
     }
 
 
@@ -43,7 +45,7 @@ def plan_of(
     chart_queries: dict[str, ChartQueries] | None = None,
 ) -> QueryPlan:
     return {
-        "version": 2,
+        "version": 3,
         "board_id": "b",
         "time_zone": "America/New_York",
         "today": "2026-11-10",

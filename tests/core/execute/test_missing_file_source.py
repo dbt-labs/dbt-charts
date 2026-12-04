@@ -17,7 +17,6 @@ import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import render_dashboard
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import InMemoryBoard
@@ -91,12 +90,8 @@ class TestMissingCsvSourceFile:
     def test_lookup_does_not_raise_on_missing_file(self, tmp_path: Path) -> None:
         """lookup must report a failure, not crash, when the backing file is absent."""
         project = _project_with_missing_csv(tmp_path)
-        result = compile_board(_BOARD_YAML)
-        assert result.success, result.errors
-        board = result.board
-        assert board is not None
         executor = Run(
-            board,
+            _BOARD_YAML,
             env=build_exec_env(project),
         )
 

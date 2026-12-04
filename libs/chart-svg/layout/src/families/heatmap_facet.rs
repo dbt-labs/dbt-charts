@@ -1,5 +1,5 @@
 //! A heatmap of facet panels (`multiples:`): one cell grid per panel on the chart's shared bands and color
-//! scale, composed by the facet composer ([`crate::facet::compose`]) as production composes it
+//! scale, composed by the facet composer ([`crate::facet::compose`])
 //! (`chart-renderer/src/families/heatmap_facet.rs::render_facet`). A panel's cells, its y axis and its right-hand
 //! axis are drawn by [`panel`], which chart-renderer calls too, over a [`PanelPlan`] it builds from its payload.
 //!
@@ -10,11 +10,11 @@
 //! is a symbol legend there instead. A panel's canvas starts at its plot's left edge less the cells' stroke
 //! (`pad_plot` over the plot and that stroke alone, since no axis hangs in a panel).
 //!
-//! Production narrows a panel's bands, draws a panel's own axes, mirrors the y axis or paints a category
-//! legend in other shapes of the same chart; bind refuses the ones that read the card's width or the data
+//! Other shapes of the same chart narrow a panel's bands, draw a panel's own axes, mirror the y axis
+//! or paint a category legend; bind refuses the ones that read the card's width or the data
 //! (`bind::families::heatmap`). A y axis on the right is the composer's far-edge axis of the last column (or each cell's own,
 //! beside narrowed bands), a mirror repeats the labels there and turns the color bar into a ladder of discs, and a facet
-//! paints its y labels whatever `labels.visible` says, as production does.
+//! paints its y labels whatever `labels.visible` says.
 
 use bind::legend_position::Placement;
 use bind::bound::{GradientKey, Grid, HeatColoring, Side as Edge};
@@ -180,7 +180,7 @@ pub struct RightAxis {
 /// An x axis's nodes with the plot's left edge at the `f64`.
 pub type AxisNodes<'a, X> = &'a dyn Fn(&X, f64) -> Result<Vec<Node>, Diagnostic>;
 
-/// A cell's own x axis, drawn inside it where production narrows x.
+/// A cell's own x axis, drawn inside it where x is narrowed.
 pub struct CellX<'a, X> {
     /// What the axis hangs below and beside the plot, in the plot's frame.
     pub ink: Bounds,
@@ -386,7 +386,7 @@ fn grid_of(heat: &bind::bound::Heatmap) -> Result<&Grid, Diagnostic> {
     }
 }
 
-/// A title inside its panel's budget: production wraps an axis title to two lines by raw advances at the weight it
+/// A title inside its panel's budget: an axis title wraps to two lines by raw advances at the weight it
 /// paints (`wrap_axis_title`), warning of text it cuts. The lines are one `\n`-joined text, as a horizontal bar's row title.
 pub(super) fn wrapped_title(text: &str, face: &crate::plot::cartesian::Ink, (extent, panels): (f64, f64), key: &str, env: &Env) -> Result<String, Diagnostic> {
     let font = face.font();
@@ -437,8 +437,8 @@ fn legend_base(heat: &bind::bound::Heatmap, placement: &Placement, width: f64) -
     }
 }
 
-/// Whether a color bar stands upright on the strip above the panels at this card width. Production sizes such a card's box at its
-/// natural estimate, though the chart draws shorter (`_fix_slot_heights_in_tree` clamps a box only where the sizing render
+/// Whether a color bar stands upright on the strip above the panels at this card width. Such a card's box is sized at its
+/// natural estimate, though the chart draws shorter (a box is clamped only where the sizing render
 /// overshoots it).
 pub(crate) fn stands_upright_on_top(heat: &bind::bound::Heatmap, width: f64) -> bool {
     let placement = crate::plot::legend::tiny_top(heat.placement, width);

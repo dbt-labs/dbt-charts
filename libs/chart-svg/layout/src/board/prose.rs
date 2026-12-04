@@ -1,8 +1,8 @@
 //! A board's own title and text, measured and drawn through `mdsvg` with the theme's markdown style
 //! (`markdown_style.rs`): `title_renderer`/`title_blocks`/`render_title` and `render_prose_svg` for
-//! a text flowed across its card grid (`prose.py::_prose_flow`, `_measure_offset`, `_column_divider_line`;
+//! a text flowed across its card grid (`flow`, `measure_offset`, `column_divider`;
 //! the measure and flow are [`super::prose_flow`], the board's plan [`super::prose_plan`]) with
-//! `column_packer.py`'s `choose_grid`, `grid_span` and `span_boxes`. The old composer's copies of
+//! `column_packer`'s `choose_grid`, `grid_span` and `span_boxes`. The old composer's copies of
 //! these laws are `chart-renderer/src/prose.rs` and `title.rs`; the cutover deletes them.
 //!
 //! A board's title and text arrive filled (the engine fills every drawn board's words first, and the
@@ -116,11 +116,11 @@ pub struct Pictures<'a> {
     pub uris: &'a std::collections::BTreeMap<String, String>,
     pub failures: &'a std::collections::BTreeMap<String, String>,
     /// The filled words of each title or text whose template builds a project image path, to the first
-    /// such path ([`templated_image`]): production draws that title or text as the image's error alone.
+    /// such path ([`templated_image`]): that title or text draws as the image's error alone.
     pub templated: &'a std::collections::BTreeMap<String, String>,
 }
 
-/// `file_refs._TEMPLATED_IMAGE`: why a project image a template builds is not embedded.
+/// Why a project image a template builds is not embedded.
 const TEMPLATED_IMAGE: &str = "a project image path must be written out, not built by a template; to switch images, put {% if %} around whole images";
 
 /// `image_assets._unresolved`: the error for an image that cannot be embedded; a `data:` reference is named by its header and
@@ -195,7 +195,7 @@ fn renderer(
     Ok(SVGRenderer::new(md_style, slots).map_err(mdsvg_error)?.with_dash_fit(|dashes, length| crate::dash::fit_pattern(dashes, length, false)))
 }
 
-/// The title as production draws it (`title_blocks`: `# title` parsed, `case_blocks` over every
+/// The title as drawn (`title_blocks`: `# title` parsed, `case_blocks` over every
 /// block), and its heading, the first block (`title_line_box`): a title whose text runs past one
 /// line draws its later blocks below the heading as the markdown parses them. A title whose first
 /// line parses to no heading (`# ` of an empty title is the paragraph `#`; `"\nOne"`) has none.
@@ -227,7 +227,7 @@ pub enum Reading<'a> {
     Template(&'a str),
 }
 
-/// `WidthMeasurer.board_own_width` (`compile/sizing.py`) for the root's title and text: each needs
+/// `WidthMeasurer.board_own_width` for the root's title and text: each needs
 /// its widest unbreakable word and asks for its one-line width up to the readable line length
 /// (`prose_measure`), inside the card padding on both sides. The title is measured in the title
 /// renderer (`title_min_content_width`, `title_max_content_width`) and the text in the body's
@@ -269,7 +269,7 @@ fn title_setup(style: &Style, title: &str, book: &FontBook, kind: TitleKind, pic
 }
 
 /// What sizing, planning and painting a board's text all read it through (`prose_blocks`, the body
-/// renderer and `_prose_typography`): the blocks with their small headings bolded, the body's renderer
+/// renderer and `text_setup`): the blocks with their small headings bolded, the body's renderer
 /// and the card padding, character width and column limits the flow measures with.
 pub fn text_setup(style: &Style, source: &str, book: &FontBook, pictures: Pictures<'_>, trusted_raw: bool) -> Result<Text, Diagnostic> {
     let md_style = compact_style(style, &Overrides::PROSE)?;
@@ -286,7 +286,7 @@ pub fn text_setup(style: &Style, source: &str, book: &FontBook, pictures: Pictur
     Ok(Text { blocks, renderer, pad: style.frame.card_padding, char_px, max_chars: column.max_chars, max_number: column.max_number, diagnostics })
 }
 
-/// The board's text when it has any: production tests the authored `if board.text:`, which the
+/// The board's text when it has any: the authored `if board.text:` decides, which the
 /// model settles (`drop_empty_prose` drops `text: ""`), so a text present here draws even when its
 /// template filled to nothing.
 pub fn board_text(body: &BoardBody) -> Option<&str> {
@@ -341,8 +341,7 @@ pub fn title(
     })
 }
 
-/// `_paint_title_svg_fill` (`render/boards.py`; `chart-renderer/src/title.rs` for the old composer): an
-/// inline `fill` on every `<text>` that has no `style`, and the fill of every `style` that has one,
+/// An inline `fill` on every `<text>` that has no `style`, and the fill of every `style` that has one,
 /// since a class rule beats a presentation attribute.
 fn paint_fill_svg(mut node: Node, color: &str) -> Node {
     if let scene::Shape::Svg { children, .. } = &mut node.shape {
@@ -355,7 +354,7 @@ fn paint_fill_svg(mut node: Node, color: &str) -> Node {
     node
 }
 
-/// The greedy `([^"]*\bfill\s*:\s*)[^;"]*` of production's second pass: the last `fill:` in a style,
+/// The greedy `([^"]*\bfill\s*:\s*)[^;"]*` of the second pass: the last `fill:` in a style,
 /// never `fill-opacity`.
 static LAST_FILL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)^(.*\bfill\s*:\s*)[^;"]*(.*)$"#).expect("the fill pattern compiles")
@@ -425,7 +424,7 @@ pub(crate) fn grid_span(board_width: f64, grid: usize, gap: f64) -> f64 {
 /// `ZeroDivisionError`, which `span_boxes`'s `span + gap` (a positive board width over a non-negative gap) never is.
 fn py_floor_div(a: f64, b: f64) -> f64 {
     if b == 0.0 {
-        broken("float floor division by zero: production's ZeroDivisionError, which a positive board width and a non-negative gap rule out");
+        broken("float floor division by zero (a ZeroDivisionError in Python), which a positive board width and a non-negative gap rule out");
     }
     let rem = a % b;
     let mut div = (a - rem) / b;
@@ -473,7 +472,7 @@ fn translate_group(x: f64, y: f64, nodes: Vec<Node>) -> Vec<Node> {
     vec![Node::group(Role::Chrome, Attrs::new(), nodes).translate(x, y)]
 }
 
-/// `_measure_offset`: the left offset of the measure block within its card. Alignment belongs to the
+/// The left offset of the measure block within its card. Alignment belongs to the
 /// span the reader sees, not to a width the renderer chose.
 fn measure_offset(align: TextAlign, available: f64, used: f64) -> f64 {
     let slack = (available - used).max(0.0);
@@ -484,7 +483,7 @@ fn measure_offset(align: TextAlign, available: f64, used: f64) -> f64 {
     }
 }
 
-/// `_column_divider_line`: a vertical line between prose columns, its `x` snapped to the pixel.
+/// A vertical line between prose columns, its `x` snapped to the pixel.
 fn column_divider(x: f64, height: f64, divider: &DividerStyle) -> Node {
     let attrs = Attrs::new()
         .num("x1", px(x))
@@ -497,7 +496,7 @@ fn column_divider(x: f64, height: f64, divider: &DividerStyle) -> Node {
     Node::element(Element { tag: "line".into(), attrs, children: Vec::new() })
 }
 
-/// `_ProseFlow`: how one text block is measured and flowed, with the columns it settled on.
+/// How one text block is measured and flowed, with the columns it settled on.
 struct Flow {
     boxes: Vec<(f64, f64)>,
     measure: f64,
@@ -517,7 +516,7 @@ impl Flow {
     }
 }
 
-/// `_prose_flow`: the columns `slot` earns the text, then where a lone column widens past its span.
+/// The columns `slot` earns the text, then where a lone column widens past its span.
 fn flow(text: &Text, slot: Slot) -> Result<Flow, Diagnostic> {
     let (width, pad, plan) = (slot.width, text.pad, slot.plan);
     let Columns { mut boxes, mut measure, mut table_box, mut table_measure, mut metrics, mut stretches } = columns_of(text, width, plan.grid)?;
@@ -764,11 +763,11 @@ mod tests {
         assert_eq!(span_boxes(1128.0 * 0.25, 1128.0, 3, 20.0), vec![(0.0, 1128.0 * 0.25)]);
     }
 
-    /// `column_packer.span_boxes(10.0, 0.0, 3, 0.0)` raises `ZeroDivisionError` in production, where this port used to draw
-    /// three columns of a NaN count.
+    /// `column_packer.span_boxes(10.0, 0.0, 3, 0.0)` raises `ZeroDivisionError`, where a NaN
+    /// column count would otherwise be drawn.
     #[test]
     #[should_panic(expected = "ZeroDivisionError")]
-    fn a_zero_span_over_a_zero_gap_is_production_s_zero_division() {
+    fn a_zero_span_over_a_zero_gap_is_a_zero_division() {
         span_boxes(10.0, 0.0, 3, 0.0);
     }
 }

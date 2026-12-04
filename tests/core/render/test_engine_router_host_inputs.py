@@ -8,7 +8,6 @@ from pathlib import Path
 
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import InMemoryBoard, Project
 from dbt_charts.core.render import render
@@ -31,22 +30,6 @@ rows:
     type: kpi
     value: revenue
 """
-
-
-def test_a_variable_the_board_declares_is_the_boards_though_the_host_injects_its_name(
-    tmp_path: Path,
-) -> None:
-    result = compile_board(_BOARD)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
-    rendered = render(
-        result.board,
-        run.ctx,
-        run.ledger,
-        format="svg",
-        builtin_variables={"siblings": ["a.yml"]},
-    )
-    assert rendered.board_error is None, rendered.board_error
 
 
 _TWO_CHARTS = """\
@@ -92,18 +75,6 @@ rows:
 """
 
 
-def test_a_callout_whose_project_image_is_missing_is_its_own_error_card(
-    local_project: Callable[..., Project], tmp_path: Path
-) -> None:
-    result = compile_board(_MISSING_IMAGE)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=build_exec_env(local_project(tmp_path)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    assert rendered.board_error is None, rendered.board_error
-    assert [e.code for e in rendered.chart_errors] == ["ERR-IMAGE-REF-UNRESOLVED"]
-    assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
-
-
 _PIE_UNKNOWN_CONDITIONAL_COLUMN = """\
 queries:
   q:
@@ -131,19 +102,6 @@ charts:
 rows:
   - cols: [pie, ok]
 """
-
-
-def test_a_chart_the_host_failed_with_an_unexpected_error_is_the_engines_mirrored_error_card(
-    local_project: Callable[..., Project], tmp_path: Path
-) -> None:
-    result = compile_board(_PIE_UNKNOWN_CONDITIONAL_COLUMN)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=build_exec_env(local_project(tmp_path)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    assert rendered.board_error is None, rendered.board_error
-    assert rendered.chart_errors
-    assert any("nope" in error.message for error in rendered.chart_errors)
-    assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
 
 
 def test_a_markdown_boards_metadata_table_follows_the_flag_its_host_compiled_with(
@@ -250,3 +208,40 @@ def test_a_chart_a_nested_board_declares_is_drawn_by_the_engine(
     svg = _draw_chart(tmp_path, _NESTED_CHART, "inner")
     assert "Inner chart" in svg and "Outer chart" not in svg
     assert 'data-authored-path="rows.1.charts.inner"' in svg
+
+
+def test_a_variable_the_board_declares_is_the_boards_though_the_host_injects_its_name(
+    tmp_path: Path,
+) -> None:
+    text = _BOARD
+    run = Run(text, build_exec_env(FilesystemProject(tmp_path)))
+    rendered = render(
+        run.ctx,
+        run.ledger,
+        format="svg",
+        builtin_variables={"siblings": ["a.yml"]},
+    )
+    assert rendered.board_error is None, rendered.board_error
+
+
+def test_a_callout_whose_project_image_is_missing_is_its_own_error_card(
+    local_project: Callable[..., Project], tmp_path: Path
+) -> None:
+    text = _MISSING_IMAGE
+    run = Run(text, env=build_exec_env(local_project(tmp_path)))
+    rendered = render(run.ctx, run.ledger, format="svg")
+    assert rendered.board_error is None, rendered.board_error
+    assert [e.code for e in rendered.chart_errors] == ["ERR-IMAGE-REF-UNRESOLVED"]
+    assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
+
+
+def test_a_chart_the_host_failed_with_an_unexpected_error_is_the_engines_mirrored_error_card(
+    local_project: Callable[..., Project], tmp_path: Path
+) -> None:
+    text = _PIE_UNKNOWN_CONDITIONAL_COLUMN
+    run = Run(text, env=build_exec_env(local_project(tmp_path)))
+    rendered = render(run.ctx, run.ledger, format="svg")
+    assert rendered.board_error is None, rendered.board_error
+    assert rendered.chart_errors
+    assert any("nope" in error.message for error in rendered.chart_errors)
+    assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output

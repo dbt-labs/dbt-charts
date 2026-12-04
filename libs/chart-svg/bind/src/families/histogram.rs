@@ -1,9 +1,9 @@
-//! Histogram: one bar per bin of a quantitative x, as tall as the rows that land in it. Production's
+//! Histogram: one bar per bin of a quantitative x, as tall as the rows that land in it. The engine's
 //! laws composed: d3's `bin()` at Vega-Lite's `autoMaxBins` (10) over the x (a constant column takes
 //! vega-statistics' one-step extent), the x scale ticked at every bin edge, and a count axis from zero to
 //! d3's nice of the tallest bin. A row with a null x lands in no bin yet joins the count domain as a group
 //! of its own. The count axis never bakes a headroom or a count, and a binned scale ticks every edge whatever
-//! `ticks.count` says, as production does. An empty bin draws nothing but keeps its place on the x scale.
+//! `ticks.count` says. An empty bin draws nothing but keeps its place on the x scale.
 //!
 //! A nominal `color:` stacks each bin: one series per value, ranked by the rows that carry it (highest
 //! first, the name breaking a tie) and seated in the palette in that order, the first at the stack's base. A
@@ -12,8 +12,8 @@
 //! is an ordinal scale, a number or a date a continuous one with a color bar.
 //!
 //! Binds a quantitative x to a `Family::Cartesian` with one `Mark::Bins` layer, a datum per segment of each
-//! populated bin at `Pos::Span(start, end)`, base first. `tests/it/histogram.rs` replays `histogram_production/`,
-//! production's final SVG of each YAML twin, recorded by `record_histogram_bind.py`.
+//! populated bin at `Pos::Span(start, end)`, base first. `tests/it/histogram.rs` replays `histogram_recording/`,
+//! one file per board, regenerated with `UPDATE_RECORDINGS=1`.
 
 use std::collections::BTreeMap;
 
@@ -48,7 +48,7 @@ use crate::links::{LinkField, LinkFields, LinkText};
 use crate::temporal::{date_cell_day, date_column_aware, date_label, infer_vega_type, VegaType};
 
 /// The thresholds a histogram asks d3's `bin()` for: Vega-Lite's `autoMaxBins("x")`, which a bare `bin: true`
-/// takes. The theme's `bin_maxbins` is not read, as production does not.
+/// takes. The theme's `bin_maxbins` is not read not.
 const MAXBINS: f64 = 10.0;
 
 /// A series that paints nothing.
@@ -128,7 +128,7 @@ fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &Seating, 
     let top_first: Vec<&str> = names.iter().rev().map(String::as_str).collect();
     let order = legend_order(derived.legend.base.values.as_deref(), &top_first, None);
     let entries = order.into_iter().map(|at| LegendEntry { series: base + names.len() - 1 - at, label: top_first[at].to_string() }).collect();
-    Ok(Colored { title: title.clone(), drawn: vec![true; series.len()], series, gradient: None, hinge_problem: None, legend: Some(Legend { folds: true, title: Some(title), entries, circles: Vec::new(), toggle: None, stamps_series: false }), of_row })
+    Ok(Colored { title: title.clone(), drawn: vec![true; series.len()], series, gradient: None, hinge_problem: None, legend: Some(Legend { folds: true, title: Some(title), entries, sections: Vec::new(), circles: Vec::new(), toggle: None, stamps_series: false }), of_row })
 }
 
 /// Each row's color cell as text: a nominal or date-like column reads as text, and decode keeps no other cell.
@@ -142,7 +142,7 @@ fn text_cells<'a>(keys: &'a [Key], kind: &str) -> Result<Vec<Option<&'a str>>, D
         .collect()
 }
 
-/// A date-like text `color:` as production's `ordinal_color`: its distinct values among the rows with an x,
+/// A date-like text `color:` as the engine's `ordinal_color`: its distinct values among the rows with an x,
 /// sorted with a null first, each the `blues` scheme's quantized sample at its rank. The stack runs from the
 /// highest value at the base; the legend lists them ascending, or the authored `legend.values`.
 fn ordinal_color(cells: &[Option<&str>], xs: &[Option<f64>], derived: &DerivedChart, title: String, board_ink: Option<&str>) -> Result<Colored, Diagnostic> {
@@ -168,10 +168,10 @@ fn ordinal_color(cells: &[Option<&str>], xs: &[Option<f64>], derived: &DerivedCh
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let order = legend_order(derived.legend.base.values.as_deref(), &name_refs, None);
     let entries = order.into_iter().map(|rank| LegendEntry { series: count - 1 - rank, label: names[rank].clone() }).collect();
-    Ok(Colored { title: title.clone(), drawn: vec![true; series.len()], series, gradient: None, hinge_problem: None, legend: Some(Legend { folds: true, title: Some(title), entries, circles: Vec::new(), toggle: None, stamps_series: false }), of_row })
+    Ok(Colored { title: title.clone(), drawn: vec![true; series.len()], series, gradient: None, hinge_problem: None, legend: Some(Legend { folds: true, title: Some(title), entries, sections: Vec::new(), circles: Vec::new(), toggle: None, stamps_series: false }), of_row })
 }
 
-/// A number `color:`, or any under an authored `style.color.gradient`, as production's continuous stack
+/// A number `color:`, or any under an authored `style.color.gradient`, as the engine's continuous stack
 /// (`chart-renderer/src/families/histogram/bind.rs::stack_color`): one series per distinct value among the rows
 /// with an x, the highest at the base, each painted by `scale` and printed `as_text`; a null stacks last and draws
 /// nothing. `values` is each row's finite color, `xs` its x.
@@ -221,7 +221,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     }
     crate::checks::histogram_preaggregated(placed.public_id, x_field, color_field, &dataset.schema, &dataset.rows)?;
     let decoded = decode(dataset)?;
-    // Production bins only the rows whose x is a JSON number (`row_num`); any other cell in a column that reads as numbers (a boolean, a text or a date) lands in no bin, as a null does.
+    // The engine bins only the rows whose x is a JSON number (`row_num`); any other cell in a column that reads as numbers (a boolean, a text or a date) lands in no bin, as a null does.
     let keys = decoded.keys(x_field)?;
     let non_number = |key: &Key| !matches!(key, Key::Null | Key::Int(_) | Key::Num { .. });
     let any_non_number = keys.iter().any(non_number);
@@ -237,7 +237,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
             return Err(Diagnostic::from("a histogram column holds numbers, none of them finite".to_string()));
         }
     }
-    // A column with no number bins nothing: production draws the frame with no bin and no x tick (`histogram/bind.rs`: `row_num` leaves no row to bin).
+    // A column with no number bins nothing: the engine draws the frame with no bin and no x tick (`histogram/bind.rs`: `row_num` leaves no row to bin).
     let bins = match first {
         Some(first) => {
             // d3's extent of a repeated value is zero wide; Vega widens it to one step.
@@ -258,7 +258,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     let unbinned = numbers.iter().filter(|x| x.is_nan()).count();
     let tallest = bins.iter().map(|bin| bin.members.len()).max().unwrap_or(0).max(unbinned);
 
-    // Production bakes no tick labels into a histogram's x axis: the edges are labeled from the axis slot's
+    // The engine bakes no tick labels into a histogram's x axis: the edges are labeled from the axis slot's
     // format alone, every edge at one shared tier.
     let x_labeling = cartesian::axis_labeling(&p.x_ladder, placed, "histogram", true, false, &x_format, false, None)?;
     let x_kind = match span {
@@ -345,7 +345,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                             _ => None,
                         })
                         .collect();
-                    // The query's declared format prints the color's legend and tooltip (`_color_column_format`).
+                    // The query's declared format prints the color's legend and tooltip.
                     let color_format = p.color_format(board, field, &values.iter().flatten().copied().collect::<Vec<_>>())?;
                     let painted = |v: f64, plain: Result<String, Diagnostic>| match &color_format {
                         Some(format) => format.paint(&crate::formats::locale::active_number_locale(), v),
@@ -391,9 +391,10 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     let x_spec = x_format.spec.as_str();
     let link = crate::links::chart_link(chart.cartesian.shared.base.link.as_ref(), crate::links::automatic(run, placed.public_id), board)?;
     // `DatumLink::href`: `{{ x }}` and `{{ color }}` read the row's own cells; a channel the chart does not encode
-    // refuses by name.
+    // is `ERR-LINK-CHANNEL-NOT-ENCODED`.
     let row_href = |template: &str, row: usize| -> Result<Href, Diagnostic> {
         let fields = LinkFields { x: Some(LinkField::raw(x_field)), color: color_field.map(|name| LinkField { name, text: if dated_color { LinkText::Date } else { LinkText::Raw } }), ..LinkFields::default() };
+        crate::links::require_encoded(template, fields.encoded(), placed.public_id)?;
         crate::links::resolve(&crate::links::row_link(template, &fields, &dataset.rows[row])?, run)
     };
     // Under an affixed tooltip format an SI bin end under one prints in its sub-unit spec (`histogram/bind.rs`, `fmt`).
@@ -438,7 +439,8 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                     tooltip: Tooltip { heads: Vec::new(), entries },
                     href,
                     defined: drawn(series),
-                    pile: None,
+                    group: None,
+            pile: None,
                     own: None,
                 });
                 below += rows as f64;
@@ -446,7 +448,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         }
     }
 
-    // Production raises a chart whose color draws no segment (a one-color scale, or only null colors) as one that
+    // The engine raises a chart whose color draws no segment (a one-color scale, or only null colors) as one that
     // painted no marks (`ERR-CHART-PAINTED-NO-MARKS`), whose card width is a layout fact bind does not hold.
     let paints_nothing = colored.is_some() && datums.iter().all(|datum| !datum.defined);
     let frame = Some(derived.frame.clone());
@@ -471,6 +473,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         naming: Naming { rail: None, entries: Vec::new(), asks_top_strip: false, authored_gradient: false, authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed }, top_fit: None, crowd: None, asked_endpoints: false },
         legends,
         retired_legends: Vec::new(),
+        strip_names_series: false,
         support: None,
         baselines,
         axis_styles,

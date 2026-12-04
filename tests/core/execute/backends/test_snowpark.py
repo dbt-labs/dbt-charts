@@ -22,11 +22,6 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.source import (
-    DuckDBSourceConfig,
-    SnowflakeSourceConfig,
-)
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_RESULT_COLUMN_TYPE,
     ERR_RESULT_DUPLICATE_COLUMN,
@@ -38,6 +33,11 @@ from dbt_charts.core.execute.backends.snowpark import SnowparkBackend
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import (
+    DuckDBSourceConfig,
+    SnowflakeSourceConfig,
+)
 
 
 class _FakeRow:

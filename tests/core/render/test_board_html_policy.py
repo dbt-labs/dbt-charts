@@ -12,7 +12,6 @@ Covers:
 - html_policy="safe-subset": HTML in text is NOT rendered via foreignObject
   (fail-closed).
 - html_policy="trusted-raw": HTML in text IS rendered via foreignObject.
-- Model round-trip: authored YAML html_policy -> normalized Board.
 - Reflected-XSS regression: a viewer-controlled variable interpolated on its
   own line does not produce event handlers in rendered output.
 - Ceiling render: DCT_HTML_POLICY_CEILING=safe-subset prevents foreignObject
@@ -26,33 +25,26 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 
-from ..._run import Run, render_run
+from ..._run import Run
 
 
-def _compile_and_render(
+def _render_svg(
     board_yaml: str,
     tmp_path: object,
     local_project: Callable[..., Project],
     variables: dict[str, str] | None = None,
 ) -> str:
-    """Compile board_yaml, render to SVG, and return the SVG string."""
+    """Plan board_yaml, render to SVG, and return the SVG string."""
     assert isinstance(tmp_path, Path)
-    result = compile(board_yaml)
-    assert result.board is not None
-    rendered = render_run(
-        result.board,
-        Run(
-            result.board,
-            env=build_exec_env(local_project(tmp_path)),
-        ),
-        format="svg",
+    run = Run(
+        board_yaml,
+        env=build_exec_env(local_project(tmp_path)),
         variables=variables,
     )
-    output = rendered.output
+    output = run.render(format="svg", variables=variables).output
     assert isinstance(output, str)
     return output
 
@@ -106,46 +98,24 @@ text: |
 """
 
 
-class TestHtmlPolicyModel:
-    def test_default_is_none(self) -> None:
-        result = compile(_BOARD_DEFAULT)
-        assert result.board is not None
-        assert result.board.html_policy == "none"
-
-    def test_authored_none_propagates(self) -> None:
-        result = compile(_BOARD_NONE)
-        assert result.board is not None
-        assert result.board.html_policy == "none"
-
-    def test_authored_safe_subset_propagates(self) -> None:
-        result = compile(_BOARD_SAFE_SUBSET)
-        assert result.board is not None
-        assert result.board.html_policy == "safe-subset"
-
-    def test_authored_trusted_raw_propagates(self) -> None:
-        result = compile(_BOARD_TRUSTED_RAW)
-        assert result.board is not None
-        assert result.board.html_policy == "trusted-raw"
-
-
 class TestHtmlPolicyRender:
     def test_policy_none_does_not_produce_foreignobject(
         self, tmp_path: object, local_project: Callable[..., Project]
     ) -> None:
-        output = _compile_and_render(_BOARD_DEFAULT, tmp_path, local_project)
+        output = _render_svg(_BOARD_DEFAULT, tmp_path, local_project)
         assert "<foreignObject" not in output
 
     def test_policy_safe_subset_does_not_produce_foreignobject(
         self, tmp_path: object, local_project: Callable[..., Project]
     ) -> None:
         """safe-subset fails closed — no foreignObject."""
-        output = _compile_and_render(_BOARD_SAFE_SUBSET, tmp_path, local_project)
+        output = _render_svg(_BOARD_SAFE_SUBSET, tmp_path, local_project)
         assert "<foreignObject" not in output
 
     def test_policy_trusted_raw_produces_foreignobject(
         self, tmp_path: object, local_project: Callable[..., Project]
     ) -> None:
-        output = _compile_and_render(_BOARD_TRUSTED_RAW, tmp_path, local_project)
+        output = _render_svg(_BOARD_TRUSTED_RAW, tmp_path, local_project)
         assert "<foreignObject" in output
         assert "<div" in output
 
@@ -199,14 +169,14 @@ class TestHtmlPolicyInheritedByNestedBoards:
         tmp_path: object,
         local_project: Callable[..., Project],
     ) -> None:
-        output = _compile_and_render(yaml_, tmp_path, local_project)
+        output = _render_svg(yaml_, tmp_path, local_project)
         assert "<foreignObject" in output
         assert "&lt;div" not in output
 
     def test_nested_authored_policy_wins_over_parent(
         self, tmp_path: object, local_project: Callable[..., Project]
     ) -> None:
-        output = _compile_and_render(_BOARD_ROW_TEXT_OVERRIDE, tmp_path, local_project)
+        output = _render_svg(_BOARD_ROW_TEXT_OVERRIDE, tmp_path, local_project)
         assert "<foreignObject" not in output
         assert "&lt;div" in output
 
@@ -217,7 +187,7 @@ class TestHtmlPolicyInheritedByNestedBoards:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setenv("DCT_HTML_POLICY_CEILING", "safe-subset")
-        output = _compile_and_render(_BOARD_ROW_TEXT, tmp_path, local_project)
+        output = _render_svg(_BOARD_ROW_TEXT, tmp_path, local_project)
         assert "<foreignObject" not in output
 
 
@@ -240,7 +210,7 @@ class TestReflectedXssViaBoardVariable:
         self, tmp_path: object, local_project: Callable[..., Project]
     ) -> None:
         """trusted-raw: nh3 sanitizer strips onerror from a viewer-controlled variable."""
-        output = _compile_and_render(
+        output = _render_svg(
             _BOARD_VAR_TRUSTED_RAW, tmp_path, local_project, {"xss_var": _XSS_PAYLOAD}
         )
         # The payload started a line with "<" — mdsvg parsed it as a RawHtmlBlock
@@ -258,7 +228,7 @@ class TestReflectedXssViaBoardVariable:
         HTML.  "onerror" may appear as visible text content in the SVG; what
         matters is that no unescaped <img element and no foreignObject exist.
         """
-        output = _compile_and_render(
+        output = _render_svg(
             _BOARD_VAR_SAFE_SUBSET, tmp_path, local_project, {"xss_var": _XSS_PAYLOAD}
         )
         assert "<foreignObject" not in output
@@ -269,10 +239,8 @@ class TestReflectedXssViaBoardVariable:
 class TestHtmlPolicyCeilingRender:
     """Regression: ceiling-capped trusted-raw boards produce safe SVG output.
 
-    compile/ tests (test_html_policy_ceiling.py) confirm the normalized model's
-    .html_policy is downgraded by the ceiling; these confirm the rendered SVG
-    also has no <foreignObject> — the ceiling applies end-to-end, not just at
-    the model level.
+    These confirm the rendered SVG has no <foreignObject> — the ceiling applies
+    end-to-end.
 
     A deployment that pins DCT_HTML_POLICY_CEILING=safe-subset must render
     a board that explicitly requests trusted-raw without any foreignObject.
@@ -291,5 +259,5 @@ class TestHtmlPolicyCeilingRender:
         authored html_policy.
         """
         monkeypatch.setenv("DCT_HTML_POLICY_CEILING", "safe-subset")
-        output = _compile_and_render(_BOARD_TRUSTED_RAW, tmp_path, local_project)
+        output = _render_svg(_BOARD_TRUSTED_RAW, tmp_path, local_project)
         assert "<foreignObject" not in output

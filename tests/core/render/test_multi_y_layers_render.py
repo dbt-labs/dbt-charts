@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import render
@@ -39,10 +38,8 @@ rows:
 
 
 def _svg(tmp_path: Path, local_project: Callable[..., Project], board: str) -> str:
-    result = compile(board)
-    assert result.board is not None, result.errors
-    run = Run(result.board, env=build_exec_env(local_project(tmp_path)))
-    output = render(result.board, run.ctx, run.ledger, format="svg").output
+    run = Run(board, env=build_exec_env(local_project(tmp_path)))
+    output = render(run.ctx, run.ledger, format="svg").output
     assert isinstance(output, str)
     return output
 

@@ -38,6 +38,7 @@ Other query types: {{ query_types() }}.
 Jinja helpers in query SQL:
 {{ helper('filter') }}
 {{ helper('filter_date_range') }}
+{{ helper('identifier') }}
 
 ## Charts
 
@@ -111,6 +112,9 @@ Built-in names, on 1234567.891 and 0.2534: {{ formats() }}. Date names: {{ forma
 `text:` and titles take these names through `format`:
 
 ```yaml
+queries:
+  totals:
+    sql: SELECT SUM(revenue) AS revenue FROM orders
 title: "{{ '{{' }} queries.totals.one.revenue | format('currency_whole') {{ '}}' }}"
 ```
 

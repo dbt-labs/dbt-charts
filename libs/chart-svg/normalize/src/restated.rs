@@ -366,7 +366,7 @@ impl Walk<'_> {
             }
         }
         // A grain name the board did not redefine has no spec to judge; the format checks report it.
-        let alias = |name: &str| scope.total.formats.get(name).map(|c| c.spec.as_deref());
+        let alias = |name: &str| scope.total.formats.as_ref().and_then(|f| f.get(name)).map(|c| c.spec.as_deref());
         let entry = |column: &str| {
             declared?
                 .get(column)?

@@ -1,12 +1,11 @@
-"""Tests for renderer.py's _collect_render_warnings width handling.
+"""Tests for the width a render gives its warnings, and for render() end to end.
 
 Regression coverage for the CONFIRMED case in
-ai_notes/charts/chart-chrome-vs-plot-dimensions-2026-07-20.md (#5): the warning-
-detection pass rendered a throwaway spec with ``width=None``, which resolves
-to the theme-family default width — never the chart's real, laid-out slot
-width. A chart squeezed into a narrow column can render with visibly
-unreadable bar bands while BAR_BAND_WIDTH_TOO_NARROW stays silent, because
-the detector was checking against the wrong (too-wide) number.
+ai_notes/charts/chart-chrome-vs-plot-dimensions-2026-07-20.md (#5): the warning
+pass measured a chart against the theme-family default width — never the
+chart's real, laid-out slot width. A chart squeezed into a narrow column can
+render with visibly unreadable bar bands while BAR_BAND_WIDTH_TOO_NARROW stays
+silent, because the check used the wrong (too-wide) number.
 """
 
 from __future__ import annotations
@@ -19,22 +18,21 @@ from typing import Any
 
 import duckdb
 import pytest
+import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.template.daterange import (
-    BoardClock,
-    resolve_daterange_preset_iso,
-)
 from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_FORMAT_COLUMN_MISSING
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.lookup import Ledger
 from dbt_charts.core.execute.plan import make_context, utc_now
 from dbt_charts.core.render import render
+from dbt_charts.core.template.daterange import (
+    BoardClock,
+    resolve_daterange_preset_iso,
+)
 
-from ..._compile import plan_of
-from ..._run import Run
+from ..._run import Run, plan_of
 from ..._scripted_env import ScriptedBackend, rows_by_sql, scripted_env
 
 
@@ -46,9 +44,8 @@ def _category_rows(n: int) -> list[dict[str, object]]:
     return [{"cat": f"c{i}", "val": i} for i in range(n)]
 
 
-def _make_executor(board, query_registry, rows):
-    mock_registry = scripted_env(ScriptedBackend(rows))
-    return Run(board, env=mock_registry)
+def _make_executor(board: str, rows: list[dict[str, object]]) -> Run:
+    return Run(board, env=scripted_env(ScriptedBackend(rows)))
 
 
 _BOARD_YAML = """
@@ -82,11 +79,9 @@ def test_bar_band_width_warning_uses_real_layout_width_not_theme_default() -> No
     at the chart's real 150px column width (fires). The detector must see the
     real width — a chart this narrow ships genuinely unreadable ghost bands.
     """
-    result = compile(_BOARD_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _daily_rows(100))
+    executor = _make_executor(_BOARD_YAML, _daily_rows(100))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = {w.code for w in render_result.warnings}
     assert "WARN-BAR-BAND-WIDTH-TOO-NARROW" in codes, (
@@ -141,13 +136,9 @@ def test_pie_total_exceeds_inner_radius_uses_layout_height() -> None:
     The detector must fire using the layout item height from
     ctx.layout_chart_heights (ResolvedLayoutItem.height), not from vega_specs.
     """
-    result = compile(_DONUT_NARROW_SLOT_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(
-        result.board, result.query_registry, [{"amount": 1_000_000}]
-    )
+    executor = _make_executor(_DONUT_NARROW_SLOT_YAML, [{"amount": 1_000_000}])
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = {w.code for w in render_result.warnings}
     assert "WARN-PIE-TOTAL-EXCEEDS-INNER-RADIUS" in codes, (
@@ -200,11 +191,9 @@ def test_bar_band_width_warning_uses_narrowest_placement_no_tabs() -> None:
     detector by picking the widest of two placements), reproduced on a board
     that never uses ``tabs`` at all.
     """
-    result = compile(_SHARED_CHART_TWO_WIDTHS_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _category_rows(200))
+    executor = _make_executor(_SHARED_CHART_TWO_WIDTHS_YAML, _category_rows(200))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     codes = {(w.chart, w.code) for w in render_result.warnings}
     assert ("s", "WARN-BAR-BAND-WIDTH-TOO-NARROW") in codes, (
@@ -225,11 +214,9 @@ def test_truncated_titles_warn_once_for_a_chart_placed_twice() -> None:
         f"    x: cat\n    y: val\n    title: {long_text}\n    y_label: {long_text}\n",
         1,
     )
-    result = compile(yaml)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _category_rows(3))
+    executor = _make_executor(yaml, _category_rows(3))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     paths = sorted(
         str(w.path)
@@ -276,11 +263,14 @@ _PER_LAYER_ROWS: dict[str, list[dict[str, object]]] = {
 }
 
 
-def _make_per_query_executor(board, query_registry, rows_by_query):
+def _make_per_query_executor(
+    board: str, rows_by_query: dict[str, list[dict[str, object]]]
+) -> Run:
     """Executor whose backend returns a different result set per query."""
+    queries = yaml.safe_load(board)["queries"]
     backend = ScriptedBackend(
         side_effect=rows_by_sql(
-            {query_registry[name].sql: rows for name, rows in rows_by_query.items()}
+            {queries[name]["sql"]: rows for name, rows in rows_by_query.items()}
         )
     )
     return Run(board, env=scripted_env(backend))
@@ -294,13 +284,9 @@ def test_y_scale_mismatch_fires_when_a_layer_has_its_own_query() -> None:
     layer's own result set from ctx.layer_results — chart_results, keyed by
     chart id, only ever holds the base query's rows.
     """
-    result = compile(_PER_LAYER_QUERY_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_per_query_executor(
-        result.board, result.query_registry, _PER_LAYER_ROWS
-    )
+    executor = _make_per_query_executor(_PER_LAYER_QUERY_YAML, _PER_LAYER_ROWS)
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
 
     mismatches = [
         w
@@ -349,13 +335,9 @@ def test_bar_band_width_warning_fires_on_grouped_horizontal_bar() -> None:
     though the whole render path (including the auto-grown height) ran for
     real.
     """
-    result = compile(_GROUPED_HORIZONTAL_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(
-        result.board, result.query_registry, _grouped_series_rows(20, 12)
-    )
+    executor = _make_executor(_GROUPED_HORIZONTAL_YAML, _grouped_series_rows(20, 12))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     assert not render_result.chart_errors, render_result.chart_errors
 
     narrow = [
@@ -373,13 +355,9 @@ def test_bar_band_width_warning_fires_on_grouped_horizontal_bar() -> None:
 
 def test_no_fire_on_comfortable_grouped_horizontal_bar() -> None:
     """Same shape, only 2 series: comfortably above the floor, must stay silent."""
-    result = compile(_GROUPED_HORIZONTAL_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(
-        result.board, result.query_registry, _grouped_series_rows(20, 2)
-    )
+    executor = _make_executor(_GROUPED_HORIZONTAL_YAML, _grouped_series_rows(20, 2))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     assert not render_result.chart_errors, render_result.chart_errors
 
     codes = {w.code for w in render_result.warnings}
@@ -413,11 +391,9 @@ def test_no_fire_on_dense_single_series_horizontal_bar() -> None:
     too-small authored height is WARN-PLOT-HEIGHT-BELOW-MINIMUM's concern,
     not this detector's).
     """
-    result = compile(_DENSE_SINGLE_SERIES_HORIZONTAL_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _daily_rows(500))
+    executor = _make_executor(_DENSE_SINGLE_SERIES_HORIZONTAL_YAML, _daily_rows(500))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     assert not render_result.chart_errors, render_result.chart_errors
 
     codes = {w.code for w in render_result.warnings}
@@ -457,11 +433,9 @@ def test_no_fire_on_layout_wrapper_clamped_single_series_horizontal_bar() -> Non
     a detector that dropped the floor re-application would report a
     fabricated ~1.5px band width on bars that actually paint ~39px wide.
     """
-    result = compile(_LAYOUT_WRAPPER_CLAMPED_HORIZONTAL_YAML)
-    assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, _daily_rows(200))
+    executor = _make_executor(_LAYOUT_WRAPPER_CLAMPED_HORIZONTAL_YAML, _daily_rows(200))
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     assert not render_result.chart_errors, render_result.chart_errors
 
     codes = {w.code for w in render_result.warnings}
@@ -484,13 +458,11 @@ def test_no_fire_when_authored_height_clears_the_floor() -> None:
     fires at the default height. Proves ctx.layout_chart_heights (not a
     fixed authored-shape assumption) is what the verdict actually tracks.
     """
-    result = compile(_GENEROUS_HEIGHT_GROUPED_HORIZONTAL_YAML)
-    assert result.success and result.board is not None, result.errors
     executor = _make_executor(
-        result.board, result.query_registry, _grouped_series_rows(20, 12)
+        _GENEROUS_HEIGHT_GROUPED_HORIZONTAL_YAML, _grouped_series_rows(20, 12)
     )
 
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+    render_result = render(executor.ctx, executor.ledger, format="svg")
     assert not render_result.chart_errors, render_result.chart_errors
 
     codes = {w.code for w in render_result.warnings}
@@ -549,17 +521,15 @@ def _render_with_duckdb(
         'sources:\n  db:\n    type: duckdb\n    path: ":memory:"\n'
     )
     project = local_project(tmp_path)
-    result = compile(yaml_text, base_dir=project.directory())
-    assert result.success, [d.message for d in result.errors]
-    assert result.board is not None
     executor = Run(
-        result.board,
+        yaml_text,
         env=build_exec_env(project),
+        base_dir=project.directory(),
         clock=clock,
         variables=variables,
     )
     svg = render(
-        result.board, executor.ctx, executor.ledger, format="svg", variables=variables
+        executor.ctx, executor.ledger, format="svg", variables=variables
     ).output
     assert isinstance(svg, str)
     return svg
@@ -724,11 +694,10 @@ def test_a_preset_name_literal_resolves_when_the_executor_runs_outside_a_render(
         'sources:\n  db:\n    type: duckdb\n    path: ":memory:"\n'
     )
     project = local_project(tmp_path)
-    result = compile(_LITERAL, base_dir=project.directory())
-    assert result.success and result.board is not None, result.errors
     executor = Run(
-        result.board,
+        _LITERAL,
         env=build_exec_env(project),
+        base_dir=project.directory(),
         clock=lambda: datetime(2026, 10, 20, 12, 0, tzinfo=UTC),
     )
 
@@ -765,11 +734,10 @@ def _collected_executor(tmp_path: Path) -> Run:
     )
     duckdb.connect(str(tmp_path / "local.duckdb")).close()
     project = FilesystemProject(tmp_path)
-    result = compile(_COLLECTED_YAML, base_dir=project.directory())
-    assert result.success and result.board is not None, result.errors
     return Run(
-        result.board,
+        _COLLECTED_YAML,
         env=build_exec_env(project),
+        base_dir=project.directory(),
     )
 
 
@@ -785,10 +753,8 @@ def test_render_never_calls_the_executor_after_collect(
         raise AssertionError("render executed a query after collect")
 
     monkeypatch.setattr(Run, "execute_query", forbidden)
-    monkeypatch.setattr(Run, "execute_query_result", forbidden)
-    monkeypatch.setattr(Run, "execute_chart", forbidden)
 
-    result = render(executor.board, executor.ctx, executor.ledger, format=format)
+    result = render(executor.ctx, executor.ledger, format=format)
 
     assert result.board_error is None
     assert [e.code for e in result.chart_errors], "q_bad's failure is per-chart"
@@ -821,16 +787,12 @@ tabs:
 def test_strict_override_of_a_hidden_tab_variable_checks_its_options(
     tmp_path: Path,
 ) -> None:
-    result = compile(_HIDDEN_TAB_YAML)
-    assert result.success and result.board is not None, result.errors
     executor = Run(
-        result.board,
+        _HIDDEN_TAB_YAML,
         env=build_exec_env(FilesystemProject(tmp_path)),
     )
 
-    rendered = render(
-        result.board, executor.ctx, executor.ledger, variables={"country": "US"}
-    )
+    rendered = render(executor.ctx, executor.ledger, variables={"country": "US"})
 
     assert rendered.board_error is None, rendered.board_error
 
@@ -862,16 +824,15 @@ def test_a_memo_hit_missing_a_formats_column_fails_only_its_chart(
     )
     duckdb.connect(str(tmp_path / "local.duckdb")).close()
     project = FilesystemProject(tmp_path)
-    result = compile(_FORMAT_HIT_YAML, base_dir=project.directory())
-    assert result.success and result.board is not None, result.errors
     executor = Run(
-        result.board,
+        _FORMAT_HIT_YAML,
         env=build_exec_env(project),
+        base_dir=project.directory(),
     )
     with pytest.raises(QueryError):
         executor.execute_query("q", {})  # leaves the rows in the memo
 
-    rendered = render(result.board, executor.ctx, executor.ledger)
+    rendered = render(executor.ctx, executor.ledger)
 
     assert rendered.board_error is None
     assert [d.code for d in rendered.chart_errors] == [
@@ -899,14 +860,12 @@ rows:
 
 
 def test_render_runs_an_embedded_upstream_only_inside_its_reader() -> None:
-    result = compile(_EMBEDDED_UPSTREAM_YAML)
-    assert result.success and result.board is not None, result.errors
     backend = ScriptedBackend([{"cat": "a", "val": 1}])
     env = scripted_env(backend)
-    planned = plan_of(result.board, env, utc_now())
+    planned = plan_of(_EMBEDDED_UPSTREAM_YAML, env, utc_now())
     ledger = Ledger()
 
-    rendered = render(result.board, make_context(planned, env), ledger)
+    rendered = render(make_context(planned, env), ledger)
 
     assert rendered.board_error is None
     executed = [call.args[1].sql for call in backend.execute.call_args_list]

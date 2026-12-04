@@ -9,7 +9,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from dbt_charts.core.compile.models.palette import Palette
+from dbt_charts.core.models.palette import Palette
 
 from .._paths import DBT_CHARTS_PKG_DIR
 

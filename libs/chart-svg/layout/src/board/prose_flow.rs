@@ -1,6 +1,6 @@
-//! How one text block is measured and flowed across its card grid: `render/prose.py`'s `_measure`,
-//! `_group_spans`, `_fit_tables`, `_Stretch`, `_spanning`, `_a_later_column_opens_with_a_heading`,
-//! `_pack_units`, `_measured` and `_columns_of`, over `column_packer`'s packer. The board's plan
+//! How one text block is measured and flowed across its card grid: [`Text::measure`],
+//! `group_spans`, `fit_tables`, [`Stretch`], [`spanning`], `a_later_column_opens_with_a_heading`,
+//! `pack_units`, [`measured`] and [`columns_of`], over `column_packer`'s packer. The board's plan
 //! ([`super::prose_plan`]) and the paint ([`super::prose::text`]) both read a block through
 //! [`columns_of`], so the width a grid is chosen at is the width the text is wrapped at.
 
@@ -37,7 +37,7 @@ pub struct Text {
 }
 
 impl Text {
-    /// `_measure`: the width the text wraps at inside a span. The cap trims the measure, not the span,
+    /// The width the text wraps at inside a span. The cap trims the measure, not the span,
     /// so every left edge stays on a card content edge.
     pub fn measure(&self, span_text: f64) -> f64 {
         span_text.min(readable_measure(self.char_px, self.max_chars))
@@ -65,7 +65,7 @@ impl Stretch {
     }
 }
 
-/// `_columns_of`'s answer: the boxes, prose measure, table box and measure, metrics and stretches of
+/// What [`columns_of`] answers: the boxes, prose measure, table box and measure, metrics and stretches of
 /// one block.
 pub struct Columns {
     pub boxes: Vec<(f64, f64)>,
@@ -76,7 +76,7 @@ pub struct Columns {
     pub stretches: Vec<Stretch>,
 }
 
-/// `_group_spans`: `boxes` merged into equal groups of `size` consecutive spans.
+/// `boxes` merged into equal groups of `size` consecutive spans.
 fn group_spans(boxes: &[(f64, f64)], size: usize) -> Vec<(f64, f64)> {
     (0..=boxes.len() - size)
         .step_by(size)
@@ -87,7 +87,7 @@ fn group_spans(boxes: &[(f64, f64)], size: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// `_fit_tables`: the fewest spans per column, and the table measure, that hold every table unwrapped.
+/// The fewest spans per column, and the table measure, that hold every table unwrapped.
 /// A candidate narrower than the tables' min-content width is never taken, since height is not
 /// monotone below it; candidates are the whole-span groups of the run's grid, at the capped prose
 /// measure first and at the group's full width only if no capped measure holds the tables.
@@ -126,7 +126,7 @@ fn fit_tables(text: &Text, tables: &[AnyBlock], boxes: &[(f64, f64)], slot: f64)
     Ok((group, width))
 }
 
-/// `_spanning`: which blocks sit across the columns rather than flow through them. A table only when it
+/// Which blocks sit across the columns rather than flow through them. A table only when it
 /// is wider than a column; one that fits is one more unsplittable block of the flow. A heading goes with
 /// what is under it, wherever the flow would have left it: the table it titles, or at the end of the
 /// text, the next row.
@@ -176,7 +176,7 @@ fn pack_units(metrics: &[BlockMetrics], first: usize, stop: usize) -> Vec<PackUn
         .collect()
 }
 
-/// `_measured`: metrics at `measure`, tables at their own, and the stretches they flow into.
+/// Metrics at `measure`, tables at their own, and the stretches they flow into.
 pub fn measured(text: &Text, measure: f64, table_measure: Option<f64>, ceiling: usize) -> Result<(Vec<BlockMetrics>, Vec<Stretch>), Diagnostic> {
     let blocks = &text.blocks;
     // Every column is equal width, so a block wraps identically wherever it lands: the line list is
@@ -222,7 +222,7 @@ pub fn measured(text: &Text, measure: f64, table_measure: Option<f64>, ceiling: 
     Ok((metrics, stretches))
 }
 
-/// `_columns_of`: how many columns a block earns at its real slot `width`. Tables alone take the width
+/// How many columns a block earns at its real slot `width`. Tables alone take the width
 /// that holds them unwrapped; every other block keeps the span's reading measure, so a wide table never
 /// stretches its paragraphs.
 pub fn columns_of(text: &Text, width: f64, grid: Grid) -> Result<Columns, Diagnostic> {

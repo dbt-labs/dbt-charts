@@ -1,4 +1,4 @@
-//! What the production painters add to the tear law in `layout::plot::tear`: the rung a tear
+//! What the the engine painters add to the tear law in `layout::plot::tear`: the rung a tear
 //! unlabels and a value axis's tear node.
 
 use ::layout::chrome::axis_style::TornBaselineStyle;

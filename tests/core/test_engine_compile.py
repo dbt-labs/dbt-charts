@@ -5,7 +5,7 @@ import json
 import pytest
 
 from dbt_charts import _engine
-from dbt_charts.core.compile import sql_analysis
+from dbt_charts.core.query import sql_analysis
 
 HOST = {
     "boards_root": ".",
@@ -74,8 +74,13 @@ def test_the_handle_exposes_documents_and_no_board_model() -> None:
         "document_json",
         "host_facts_json",
         "index_json",
+        "inherited_font",
         "locate",
+        "registry_fonts_json",
+        "style_autos",
+        "style_json",
         "suppressed_diagnostics",
+        "swatches_json",
         "validate_findings",
     ]
 
@@ -161,3 +166,74 @@ rows:
     found = {d["code"]: d for d in compiled.diagnostics()}
     assert set(found) == {"WARN-MISSING-JOIN-PREDICATE", "WARN-DATE-AS-TEXT"}
     assert found["WARN-MISSING-JOIN-PREDICATE"]["params"]["severity"] == "error"
+
+
+_SOURCES = {
+    "wh": {"type": "duckdb", "path": "wh.duckdb"},
+    "bq": {"type": "bigquery", "project": "p", "dataset": "d"},
+    "sf": {
+        "type": "snowflake",
+        "account": "acct",
+        "database": "db",
+        "schema": "public",
+        "user": "u",
+        "password": "x",
+    },
+    "pg": {
+        "type": "postgres",
+        "host": "localhost",
+        "dbname": "db",
+        "schema": "public",
+        "user": "u",
+        "password": "x",
+    },
+}
+
+
+def _compile_with_sources(
+    source: str, sql: str, registry: dict
+) -> _engine.CompiledBoard:
+    board = sql_board(sql).files["a.yml"].replace("source: db", f"source: {source}")
+
+    class Analyzer:
+        def analyze_all(self, requests: list[dict[str, str | None]]) -> list[dict]:
+            return sql_analysis.analyze_all(requests, registry)
+
+    sources = {name: json.dumps(spec) for name, spec in _SOURCES.items()}
+    return _engine.compile(
+        Files({"a.yml": board}), "a.yml", **{**HOST, "sources": sources}, sql=Analyzer()
+    )
+
+
+@pytest.mark.parametrize("source", list(_SOURCES))
+def test_a_query_that_does_not_parse_in_its_sources_dialect_is_a_parse_warning(
+    source: str,
+) -> None:
+    compiled = _compile_with_sources(source, "select a from t where (", _SOURCES)
+    assert [d["code"] for d in compiled.diagnostics()] == ["WARN-PARSE-ERROR"]
+    # No source registry, no dialect, so no position to place a parse error at.
+    unplaced = _compile_with_sources(source, "select a from t where (", {})
+    assert unplaced.diagnostics() == []
+
+
+@pytest.mark.parametrize(
+    ("source", "sql"),
+    [
+        ("bq", "select a from `p.d.t`"),
+        ("sf", "select a from t qualify row_number() over () = 1"),
+        ("pg", "select a::int as a from t"),
+    ],
+)
+def test_a_query_in_its_sources_dialect_compiles_clean(source: str, sql: str) -> None:
+    assert _compile_with_sources(source, sql, _SOURCES).diagnostics() == []
+
+
+def test_a_query_of_an_unknown_source_is_refused() -> None:
+    board = (
+        sql_board("select a from t")
+        .files["a.yml"]
+        .replace("source: db", "source: nope")
+    )
+    with pytest.raises(_engine.CompileError) as raised:
+        _engine.compile(Files({"a.yml": board}), "a.yml", **HOST, sql=Sqlglot())
+    assert [d["code"] for d in raised.value.diagnostics] == ["ERR-SOURCE-NOT-FOUND"]

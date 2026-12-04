@@ -1,118 +1,62 @@
 """Tests for style.table.row — nested row presentation model."""
 
-import dataclasses
+import re
+from typing import Any
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style,
-)
-
-_BOARD_STYLE = resolve_style(get_theme_style())
-
-# ---------------------------------------------------------------------------
-# Schema tests
-# ---------------------------------------------------------------------------
-
-
-def test_table_style_accepts_row():
-    """TableChartStylePatch.row accepts row style overrides."""
-    from dbt_charts.core.compile.models.style.authored import TableChartStylePatch
-
-    ts = TableChartStylePatch.model_validate({"row": {"height": 20}})
-    assert ts.row is not None
-    assert ts.row.height == 20
-
+from ._engine_render import render_chart_result, render_chart_svg
 
 # ---------------------------------------------------------------------------
 # Renderer integration tests
 # ---------------------------------------------------------------------------
 
 
+def _data_with_roles() -> list[dict[str, Any]]:  # type-state: explicit_any — test rows
+    return [
+        {"company": "Apex", "revenue": 1000, "kind": "value"},
+        {"company": "Bright", "revenue": 2000, "kind": "value"},
+        {"company": "Subtotal", "revenue": 3000, "kind": "summary"},
+        {"company": "Total", "revenue": 3000, "kind": "total"},
+    ]
+
+
+def _row_table(
+    rule: dict[str, Any]
+    | None = None,  # type-state: explicit_any — authored divider YAML
+    roles: dict[str, Any]
+    | None = None,  # type-state: explicit_any — authored roles YAML
+    **row: Any,  # type-state: explicit_any — authored row style YAML
+) -> dict[str, Any]:  # type-state: explicit_any — authored chart YAML
+    """A table with `row_role: kind` and the given row style; the header divider is
+    off and the summary role carries a visible divider, to isolate each test."""
+    row_style: dict[str, Any] = dict(
+        row
+    )  # type-state: explicit_any — authored row style YAML
+    if rule is not None:
+        row_style["divider"] = {"visible": True, **rule}
+    roles = roles or {}
+    row_style["roles"] = {
+        **roles,
+        "summary": {
+            "divider": {"visible": True, "width": 0.5},
+            **roles.get("summary", {}),
+        },
+    }
+    return {
+        "type": "table",
+        "row_role": "kind",
+        "style": {
+            "row": row_style,
+            "header": {"divider": {"visible": False, "width": 1}},
+        },
+    }
+
+
 class TestTableRowStyleRendering:
     """Integration tests: nested row style fields affect SVG output."""
 
-    def _data_with_roles(self):
-        return [
-            {"company": "Apex", "revenue": 1000, "kind": "value"},
-            {"company": "Bright", "revenue": 2000, "kind": "value"},
-            {"company": "Subtotal", "revenue": 3000, "kind": "summary"},
-            {"company": "Total", "revenue": 3000, "kind": "total"},
-        ]
-
-    def _style_with_row(self, **row_kwargs):
-
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        base_row = tc.row
-        rule_data = row_kwargs.pop("rule", None)
-        roles_data = row_kwargs.pop("roles", None)
-
-        row_updates: dict = dict(row_kwargs)
-        if rule_data is not None:
-            row_updates["divider"] = base_row.divider.model_copy(
-                update={"visible": True, **rule_data}
-            )
-        if roles_data is not None:
-            summary_data = roles_data.get("summary", {})
-            total_data = roles_data.get("total", {})
-            summary_base = base_row.roles.summary.model_dump()
-            summary_base.update(summary_data)
-            total_base = base_row.roles.total.model_dump()
-            total_base.update(total_data)
-            from dbt_charts.core.compile.models.style.theme import (
-                TableRowRolesStyle,
-                TableRowRoleStyle,
-            )
-
-            row_updates["roles"] = TableRowRolesStyle(
-                summary=TableRowRoleStyle.model_validate(summary_base),
-                total=TableRowRoleStyle.model_validate(total_base),
-            )
-
-        # Zero out variant defaults to isolate test
-        new_row = base_row.model_copy(update=row_updates)
-        new_header = tc.header.model_copy(
-            update={
-                "divider": tc.header.divider.model_copy(
-                    update={"visible": False, "width": 1}
-                )
-            }
-        )
-        # summary divider override: build fresh row with that field set
-        summary_with_rule = new_row.roles.summary.model_copy(
-            update={
-                "divider": new_row.roles.summary.divider.model_copy(
-                    update={"visible": True, "width": 0.5}
-                )
-            }
-        )
-        new_row = new_row.model_copy(
-            update={
-                "roles": new_row.roles.model_copy(update={"summary": summary_with_rule})
-            }
-        )
-        new_table = tc.model_copy(update={"row": new_row, "header": new_header})
-        return dataclasses.replace(es, table=new_table)
-
-    def test_nested_role_resolves_in_renderer(self, make_chart):
+    def test_nested_role_resolves_in_renderer(self):
         """row.role column is used for role resolution — summary/total rows get medium weight."""
-        import re
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None, row_role="kind")
-        es = self._style_with_row()
-        chart = resolve(chart, self._data_with_roles(), chart_style_context=es)
-        svg = render_table_svg(
-            chart,
-            self._data_with_roles(),
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(_row_table(), _data_with_roles(), width=600)
         # Summary and total rows should get font-weight="500" (default medium).
         # Find text elements with font-weight="500" that contain "Subtotal" or "Total".
         summary_texts = re.findall(
@@ -120,144 +64,67 @@ class TestTableRowStyleRendering:
         )
         assert len(summary_texts) >= 1, f"Expected summary/total weight, got {svg}"
 
-    def test_roles_total_font_weight(self, make_chart):
+    def test_roles_total_font_weight(self):
         """roles.total.font.weight overrides default summary weight for total rows."""
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None, row_role="kind")
-        es = self._style_with_row(
+        chart = _row_table(
             roles={
                 "summary": {"font": {"weight": "500"}},
                 "total": {"font": {"weight": "700"}},
             },
         )
-        chart = resolve(chart, self._data_with_roles(), chart_style_context=es)
-        svg = render_table_svg(
-            chart,
-            self._data_with_roles(),
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, _data_with_roles(), width=600)
         # Total row cells should have font-weight="700"
         assert 'font-weight="700"' in svg
         # Summary row cells should have font-weight="500"
         assert 'font-weight="500"' in svg
 
-    def test_roles_total_background(self, make_chart):
+    def test_roles_total_background(self):
         """roles.total.background renders a fill rect behind the total row."""
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None, row_role="kind")
-        es = self._style_with_row(
-            roles={
-                "total": {"background": "#F0F0F0"},
-            },
-        )
-        chart = resolve(chart, self._data_with_roles(), chart_style_context=es)
-        svg = render_table_svg(
-            chart,
-            self._data_with_roles(),
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        chart = _row_table(roles={"total": {"background": "#F0F0F0"}})
+        svg = render_chart_svg(chart, _data_with_roles(), width=600)
         assert "#F0F0F0" in svg
 
-    def test_roles_summary_background(self, make_chart):
+    def test_roles_summary_background(self):
         """roles.summary.background renders a fill rect behind summary rows."""
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None, row_role="kind")
-        es = self._style_with_row(
-            roles={
-                "summary": {"background": "#E0E0FF"},
-            },
-        )
-        chart = resolve(chart, self._data_with_roles(), chart_style_context=es)
-        svg = render_table_svg(
-            chart,
-            self._data_with_roles(),
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        chart = _row_table(roles={"summary": {"background": "#E0E0FF"}})
+        svg = render_chart_svg(chart, _data_with_roles(), width=600)
         assert "#E0E0FF" in svg
 
-    def test_no_row_style_no_change(self, make_chart):
+    def test_no_row_style_no_change(self):
         """When row is omitted, rendering behaves identically to before."""
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
-        es = resolve_chart_style_context(get_theme_style())
         data = [
             {"company": "Apex", "revenue": 1000},
             {"company": "Bright", "revenue": 2000},
         ]
         # Should not crash; no role-based styling applied
-        chart = resolve(chart, data, chart_style_context=es)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg({"type": "table"}, data, width=600)
         assert "<svg" in svg
 
-    def test_row_rule_from_nested_style(self, make_chart):
+    def test_row_rule_from_nested_style(self):
         """row.divider.width and row.divider.color are used for body row dividers."""
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
-        es = self._style_with_row(rule={"width": 1, "color": "#FF0000"})
+        chart = _row_table(rule={"width": 1, "color": "#FF0000"})
         data = [
-            {"company": "Apex", "revenue": 1000},
-            {"company": "Bright", "revenue": 2000},
-            {"company": "Cedar", "revenue": 3000},
+            {"company": "Apex", "revenue": 1000, "kind": "value"},
+            {"company": "Bright", "revenue": 2000, "kind": "value"},
+            {"company": "Cedar", "revenue": 3000, "kind": "value"},
         ]
-        chart = resolve(chart, data, chart_style_context=es)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, data, width=600)
         # Row rules should use the specified color
         assert "#FF0000" in svg
 
-    def test_invalid_role_background_raises(self, make_chart):
-        """Invalid (non-hex) role background raises ERR-CSS-COLOR-INVALID-AT-RENDER, not silently dropped."""
-        import pytest
+    def test_invalid_role_background_is_a_chart_error(self) -> None:
+        """Invalid (non-hex) role background fails the chart with ERR-COLOR-TOKEN, not silently dropped."""
+        chart = _row_table(roles={"total": {"background": "not-a-color"}})
+        result = render_chart_result(chart, _data_with_roles(), width=600)
 
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
+        [error] = result.chart_errors
+        assert error.code == "ERR-COLOR-TOKEN"
+        assert "'not-a-color' is not a CSS color name" in error.message
 
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None, row_role="kind")
-        es = self._style_with_row(
-            roles={"total": {"background": "not-a-color"}},
-        )
-        chart = resolve(chart, self._data_with_roles(), chart_style_context=es)
-        with pytest.raises(ChartDataError, match="not a valid CSS color"):
-            render_table_svg(
-                chart,
-                self._data_with_roles(),
-                width=600,
-                board_style=_BOARD_STYLE,
-            )
-
-    def test_invalid_role_font_weight_falls_back(self, make_chart):
+    def test_invalid_role_font_weight_falls_back(self):
         """Invalid font.weight in roles falls back to default 500."""
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None, row_role="kind")
-        es = self._style_with_row(
-            roles={"total": {"font": {"weight": "bold-invalid"}}},
-        )
-        chart = resolve(chart, self._data_with_roles(), chart_style_context=es)
-        svg = render_table_svg(
-            chart,
-            self._data_with_roles(),
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        chart = _row_table(roles={"total": {"font": {"weight": "bold-invalid"}}})
+        svg = render_chart_svg(chart, _data_with_roles(), width=600)
         # Should fall through to default "500", not interpolate "bold-invalid"
         assert "bold-invalid" not in svg
         assert 'font-weight="500"' in svg
@@ -271,89 +138,39 @@ class TestTableRowStyleRendering:
 class TestMergePrecedence:
     """When both flat and nested fields are set, nested wins in SVG output."""
 
-    def test_row_role_drives_role_resolution(self, make_chart):
+    def test_row_role_drives_role_resolution(self):
         """The chart-root row_role is the sole role selector."""
-        import re
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None, row_role="kind")
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        new_row = tc.row.model_copy(
-            update={
-                "roles": tc.row.roles.model_copy(
-                    update={
-                        "summary": tc.row.roles.summary.model_copy(
-                            update={
-                                "divider": tc.row.roles.summary.divider.model_copy(
-                                    update={"visible": True, "width": 0.5}
-                                )
-                            }
-                        )
-                    }
-                ),
-            }
-        )
-        new_header = tc.header.model_copy(
-            update={
-                "divider": tc.header.divider.model_copy(
-                    update={"visible": False, "width": 1}
-                )
-            }
-        )
-        es = dataclasses.replace(
-            es, table=tc.model_copy(update={"row": new_row, "header": new_header})
-        )
-
         data = [
             {"company": "Apex", "revenue": 1000, "kind": "value"},
             {"company": "Total", "revenue": 1000, "kind": "total"},
         ]
-        chart = resolve(chart, data, chart_style_context=es)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(_row_table(), data, width=600)
         # Total row should get font-weight="500"
         total_weighted = re.findall(r'<text[^>]*font-weight="500"[^>]*>[^<]*Total', svg)
         assert len(total_weighted) >= 1, "row_role should drive role resolution"
 
-    def test_nested_height_wins_over_flat_row_height(self, make_chart):
+    def test_nested_height_wins_over_flat_row_height(self):
         """row.height is the sole height source in TableChartStyle."""
-        import re
-
-        from dbt_charts.core.compile.models.style.theme import TableRowStripeStyle
-
-        from ._engine_render import render_table_svg
-
-        chart = make_chart("table", x=None, y=None)
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
         # nested: height=20, opt into stripes so row_height visible as rect height
-        new_row = tc.row.model_copy(
-            update={"height": 20, "stripe": TableRowStripeStyle(color="#eeeeee")}
-        )
-        es = dataclasses.replace(es, table=tc.model_copy(update={"row": new_row}))
-
+        chart = {
+            "type": "table",
+            "style": {"row": {"height": 20, "stripe": {"color": "#eeeeee"}}},
+        }
         data = [
             {"company": "Apex", "revenue": 1000},
             {"company": "Bright", "revenue": 2000},
         ]
-        chart = resolve(chart, data, chart_style_context=es)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=_BOARD_STYLE,
-        )
+        svg = render_chart_svg(chart, data, width=600)
         # Stripe rects use row_height. With nested=20, stripe height should be 20.
-        stripe_heights = re.findall(r'height="(\d+)"', svg)
-        assert "20" in stripe_heights, (
-            f"Expected row height 20 from nested style, got heights: {stripe_heights}"
-        )
-        assert "40" not in stripe_heights, (
-            f"Flat row_height 40 should not appear when nested height=20 wins: {stripe_heights}"
+        stripe_heights = [
+            float(h)
+            for h in re.findall(
+                r'<rect x="[\d.]+" y="[\d.]+" width="[\d.]+" height="([\d.]+)"'
+                r'[^/]*?fill="#eeeeee"',
+                svg,
+            )
+        ]
+        assert stripe_heights, "Expected at least one stripe rect"
+        assert set(stripe_heights) == {20.0}, (
+            f"Expected stripe height 20 from nested style, got: {stripe_heights}"
         )

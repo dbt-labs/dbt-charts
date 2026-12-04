@@ -121,7 +121,7 @@ pub struct OrderedList {
 
 /// The first number of an ordered list. Python counts in unbounded ints, so
 /// the number is canonical decimal digits; only Python's own 4300-digit
-/// `int()` limit (a `ValueError` in production) is `TooLarge`, which the
+/// `int()` limit (a `ValueError` in Python) is `TooLarge`, which the
 /// renderer refuses by name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Start {

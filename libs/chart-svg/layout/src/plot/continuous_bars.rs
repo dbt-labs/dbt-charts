@@ -14,7 +14,7 @@ pub struct BarSizing {
     pub max_size: Option<f64>,
 }
 
-/// [`ContinuousWidth`] of `sizing`. Production asserts `gap`/`min_size` only when `size` is unset, so a
+/// [`ContinuousWidth`] of `sizing`. `gap`/`min_size` are required only when `size` is unset, so a
 /// payload missing one is a contract violation, never a default.
 pub fn continuous_width(sizing: &BarSizing) -> Result<ContinuousWidth, String> {
     match sizing.size {
@@ -65,7 +65,7 @@ pub fn place_bars(xs: impl IntoIterator<Item = f64>, (x_lo, x_hi): (f64, f64), b
 /// `WARN-BAR-BAND-WIDTH-TOO-NARROW` over a numeric x: the bar is wider than
 /// the closest two x values are apart, so neighbors overlap. `min_band_width`
 /// carries that step, and the `continuous` sink param tells the Python sink to
-/// word it as production's continuous branch does.
+/// word it for a continuous axis.
 pub fn warn_continuous_bars_overlap(chart_id: &str, sizing: &BarSizing, xs: Vec<f64>, render_width: f64) -> Result<(), String> {
     continuous_overlap(chart_id, &continuous_width(sizing)?, xs, render_width).into_iter().for_each(diagnostic::warn);
     Ok(())
@@ -101,7 +101,7 @@ pub fn continuous_overlap(chart_id: &str, width: &ContinuousWidth, mut xs: Vec<f
     })
 }
 
-/// `bar_band_width_too_narrow._MIN_BAND_WIDTH_PX`: below it a bar's fill is swallowed by the border strokes bracketing it.
+/// Below it a bar's fill is swallowed by the border strokes bracketing it.
 const MIN_BAND_WIDTH_PX: f64 = 4.0;
 
 /// `WARN-BAR-BAND-WIDTH-TOO-NARROW` over a band scale: `extent` px split into `distinct` bands, each split again across

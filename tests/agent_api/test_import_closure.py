@@ -9,8 +9,8 @@ import pytest
 
 from dbt_charts.agent_api.import_closure import board_import_closure
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.import_refs import ImportRefs
+from dbt_charts.core.errors import CompilationError
+from dbt_charts.core.import_refs import ImportRefs
 
 
 @pytest.fixture

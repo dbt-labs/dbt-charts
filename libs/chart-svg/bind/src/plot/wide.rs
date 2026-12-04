@@ -1,6 +1,6 @@
 //! The wide y fold's series: `y: [a, b]` draws one series per measure, or per (dimension value,
 //! measure) with a `color:` dimension. The rows themselves are `crate::wide::fold_wide`'s, the one fold
-//! chart-renderer's bar and scatter import too; this names the series they fall into and raises production's
+//! chart-renderer's bar and scatter import too; this names the series they fall into and raises the engine's
 //! errors over the authored list.
 
 use std::collections::HashMap;
@@ -35,7 +35,7 @@ pub struct WideFold {
 }
 
 impl WideY<'_> {
-    /// What production raises of the authored list alone, whatever the rows (`validate_wide_measure_labels` then the
+    /// What the engine raises of the authored list alone, whatever the rows (`validate_wide_measure_labels` then the
     /// separator check of `resolve_wide_measure_channels`): the labels, or the first of the two errors.
     pub fn check(&self) -> Result<display_text::WideLabels, Diagnostic> {
         let labels = display_text::wide_measure_labels(self.measures, self.field_labels).map_err(Diagnostic::refused)?;

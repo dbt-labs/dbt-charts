@@ -2,62 +2,27 @@
 
 from __future__ import annotations
 
-import datetime
-
 import pytest
 
-from dbt_charts.core.compile.config import get_default_theme_name, get_theme_style
-from dbt_charts.core.compile.models.chart.normalized import Chart
-from dbt_charts.core.compile.models.query.normalized import ValuesQuery
-from dbt_charts.core.compile.normalize.charts import normalize_chart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.engine import render_native
-
-from ...._results import rows_result
+from ..._engine_render import render_chart_svg
 
 _ROWS = [{"month": f"2024-{m:02d}-01", "revenue": float(m)} for m in range(1, 7)]
 _POINTS = [{"month": float(m), "revenue": float(m)} for m in range(1, 7)]
 _NOTE = "Quarterly goal"
 
 
-_RENDERED_AT = datetime.datetime(2024, 6, 14, tzinfo=datetime.UTC)
-
-
-def _chart(family: str) -> Chart:
-    spec = {
-        "type": family,
-        "query": "q",
-        "x": "month",
-        "y": "revenue",
-        "annotations": [{"type": "rule", "y": 3, "text": _NOTE}],
-    }
-    rows = _POINTS if family == "scatter" else _ROWS
-    return normalize_chart("c1", spec, {"q": ValuesQuery(rows=rows)}, sources={})
-
-
-def _render(family: str) -> str:
-    rows = _POINTS if family == "scatter" else _ROWS
-    style, ctx = resolve_style_and_context(get_theme_style(get_default_theme_name()))
-    resolved = resolve(
-        _chart(family),
-        rows,
-        chart_style_context=ctx,
-        rendered_at=_RENDERED_AT,
-    )
-    return render_native(
-        resolved,
-        rows_result(rows),
-        width=600.0,
-        height=300.0,
-        padding=None,
-        board_style=style,
-    )[0]
-
-
 @pytest.mark.parametrize("family", ["line", "area", "bar", "scatter"])
 def test_the_engine_draws_annotations(family: str) -> None:
-    svg = _render(family)
+    svg = render_chart_svg(
+        {
+            "type": family,
+            "x": "month",
+            "y": "revenue",
+            "annotations": [{"type": "rule", "y": 3, "text": _NOTE}],
+        },
+        _POINTS if family == "scatter" else _ROWS,
+        width=600,
+    )
     assert _NOTE in svg
 
 
@@ -80,60 +45,36 @@ def test_trend_text_on_a_colored_line_renders_by_default_and_overlaid(
     }
     if overlay:
         trend["style"] = {"marks": {"text": {"position": {"overlay": True}}}}
-    spec = {
-        "type": "line",
-        "query": "q",
-        "x": "month",
-        "y": "revenue",
-        "color": "segment",
-        "annotations": [trend],
-    }
-    style, ctx = resolve_style_and_context(get_theme_style(get_default_theme_name()))
-    resolved = resolve(
-        normalize_chart("c1", spec, {"q": ValuesQuery(rows=_SEGMENT_ROWS)}, sources={}),
+    svg = render_chart_svg(
+        {
+            "type": "line",
+            "x": "month",
+            "y": "revenue",
+            "color": "segment",
+            "annotations": [trend],
+        },
         _SEGMENT_ROWS,
-        chart_style_context=ctx,
-        rendered_at=datetime.datetime(2024, 6, 14, tzinfo=datetime.UTC),
+        width=600,
     )
-    svg = render_native(
-        resolved,
-        rows_result(_SEGMENT_ROWS),
-        width=600.0,
-        height=300.0,
-        padding=None,
-        board_style=style,
-    )[0]
     assert "SMB trend" in svg and "Enterprise trend" in svg
 
 
 def test_a_trend_x_range_draws_the_trend_over_that_span() -> None:
-    spec = {
-        "type": "line",
-        "query": "q",
-        "x": "month",
-        "y": "revenue",
-        "annotations": [
-            {
-                "type": "trend",
-                "fit": "linear()",
-                "x": {"from": "2024-03-01", "to": "2024-06-01"},
-                "text": "spanned",
-            }
-        ],
-    }
-    style, ctx = resolve_style_and_context(get_theme_style(get_default_theme_name()))
-    resolved = resolve(
-        normalize_chart("c1", spec, {"q": ValuesQuery(rows=_ROWS)}, sources={}),
+    svg = render_chart_svg(
+        {
+            "type": "line",
+            "x": "month",
+            "y": "revenue",
+            "annotations": [
+                {
+                    "type": "trend",
+                    "fit": "linear()",
+                    "x": {"from": "2024-03-01", "to": "2024-06-01"},
+                    "text": "spanned",
+                }
+            ],
+        },
         _ROWS,
-        chart_style_context=ctx,
-        rendered_at=datetime.datetime(2024, 6, 14, tzinfo=datetime.UTC),
+        width=600,
     )
-    svg = render_native(
-        resolved,
-        rows_result(_ROWS),
-        width=600.0,
-        height=300.0,
-        padding=None,
-        board_style=style,
-    )[0]
     assert "spanned" in svg

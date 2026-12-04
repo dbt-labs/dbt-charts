@@ -1,4 +1,4 @@
-//! `chart/authored/callout.py`: a static message, no chrome and no query.
+//! A static message, no chrome and no query.
 
 use crate::facet::DisplayText;
 use crate::names::ChartWarningCode;
@@ -16,7 +16,7 @@ pub struct CalloutChart {
     #[model(absent = "no title")]
     pub title: Option<DisplayText>,
     /// Appearance overrides for this chart alone (tone).
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: CalloutChartStyle,
     /// Codes of render warnings to suppress for this chart.
     #[model(fill = fill_empty, nullable)]

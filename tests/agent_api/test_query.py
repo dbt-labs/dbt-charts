@@ -11,12 +11,12 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType, TypedRows
-from dbt_charts.core.compile.models.source import (
+from dbt_charts.core.execute.env import ExecEnv, build_exec_env
+from dbt_charts.core.project import Project
+from dbt_charts.core.sources.models import (
     DuckDBSourceConfig,
     ResolvedSourceConfig,
 )
-from dbt_charts.core.execute.env import ExecEnv, build_exec_env
-from dbt_charts.core.project import Project
 
 from .._scripted_env import ScriptedBackend, scripted_env
 
@@ -77,7 +77,7 @@ rows:
 
 
 def test_sql_query_lenient_variables_field() -> None:
-    from dbt_charts.core.compile.models.query.normalized import SqlQuery
+    from dbt_charts.core.query.normalized import SqlQuery
 
     assert (
         SqlQuery(

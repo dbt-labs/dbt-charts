@@ -84,8 +84,8 @@ pub(super) fn render_vertical_continuous_x(
 /// The sub-shapes the continuous-x arm draws, whatever the x scale: a single unstacked
 /// series of numeric values with no value labels, on a baked right value axis.
 pub(super) fn continuous_x_shape_ok(rows: &[serde_json::Map<String, Value>], r: &BarResolved) -> bool {
-    // Production's routing predicate is `is_vega_numeric_value`
-    // (type_inference.py), which deliberately does NOT accept numeric
+    // The routing predicate is `is_vega_numeric_value`,
+    // which deliberately does NOT accept numeric
     // strings — a string-typed numeric column compiles a NOMINAL band
     // scale. Only genuine JSON numbers (finite by construction) pass.
     let field_number_typed = |field: &str| {
@@ -140,17 +140,14 @@ pub(super) fn continuous_x_gate(
     Ok(x_is_linear(r, chart_rows)? && r.style.axis_x.labels.format.is_some() && continuous_x_shape_ok(rows, r))
 }
 
-/// Closed-form arm for the QUANTITATIVE-x vertical bar: an all-numeric x
-/// field compiles to a LINEAR x scale (`type_inference.py`), padded by the
-/// half-bar reservation (`emitters/bar.py`: `padding = max(resolved,
-/// effective_bar_size/2)`) and niced (d3 count 10, after the pixel padding
-/// expands the domain by `span·p/(pw − 2p)` — Vega's `padLinear`); bar width
-/// is `continuous_bar_size_prop`'s clamp — `clamp(min_adjacent_step_px −
-/// gap, min_size, max_size)` — or the literal authored `size`. Layout goes
-/// through `vega_fit` like the band fit arm. Returns Ok(None) for any
-/// sub-shape this arm doesn't model (non-numeric x, multi-series, stacking,
-/// value labels, an authored x-scale transform) — the caller falls through
-/// to the band legacy, the pre-port status quo.
+/// Closed-form arm for the QUANTITATIVE-x vertical bar: an all-numeric x field compiles to a LINEAR
+/// x scale, padded by the half-bar reservation (`padding = max(resolved, effective_bar_size/2)`)
+/// and niced (d3 count 10, after the pixel padding expands the domain by `span·p/(pw − 2p)` —
+/// Vega's `padLinear`); bar width is `continuous_bar_size_prop`'s clamp —
+/// `clamp(min_adjacent_step_px − gap, min_size, max_size)` — or the literal authored `size`. Layout
+/// goes through `vega_fit` like the band fit arm. Returns Ok(None) for any sub-shape this arm
+/// doesn't model (non-numeric x, multi-series, stacking, value labels, an authored x-scale
+/// transform) — the caller falls through to the band legacy, the pre-port status quo.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_vertical_continuous_x_panel(
     rows: &[serde_json::Map<String, Value>],
@@ -217,11 +214,11 @@ pub(super) fn render_vertical_continuous_x_panel(
     let mut bar_extra: Vec<Vec<String>> = Vec::new();
     let mut y_dmin = f64::INFINITY;
     let mut y_dmax = f64::NEG_INFINITY;
-    // The step ladder reads the x COLUMN alone (production sorts the
+    // The step ladder reads the x COLUMN alone (the engine sorts the
     // distinct x values regardless of each row's y), but the SCALE extent
     // excludes rows Vega's invalid-filter drops (a null-y row contributes
     // no mark and no domain — scenegraph-verified byte-identical with the
-    // row deleted) — the two are genuinely asymmetric in production.
+    // row deleted) — the two are genuinely asymmetric in the engine.
     let mut xs: Vec<f64> = Vec::new();
     for row in rows {
         let Some(xv) = row_num(row, &r.x) else { continue };
@@ -531,7 +528,7 @@ pub(super) fn render_vertical_continuous_x_panel(
             })
             .collect::<Result<_, String>>()?;
 
-    // The same title block the band arms compile: production runs
+    // The same title block the band arms compile: the engine runs
     // `apply_title_overflow_to_spec` on this unit spec too, so a title or
     // subtitle wider than the padded card wraps to two measured lines and
     // the group grows by `fontSize + 2` per extra line.

@@ -7,18 +7,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.query.normalized import SqlQuery
 from dbt_charts.core.render import render
+from dbt_charts.core.sources.models import DuckDBSourceConfig
 
 from .._backend_runner import DuckDBRunner
 from .._run import Run
-
-_MEMORY_DUCKDB_SOURCES = ProjectSourcesConfig(
-    sources={"test_profile": {"type": "duckdb", "path": ":memory:"}}
-)
 
 
 class TestSqlDashboard:
@@ -42,13 +37,8 @@ charts:
 rows:
   - chart1
 """
-        result = compile(yaml_content, project_sources=_MEMORY_DUCKDB_SOURCES)
-        assert result.success
-        assert result.board is not None
-
-        # Create executor with SQL adapter
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(tmp_path)),
         )
 
@@ -81,12 +71,8 @@ charts:
 rows:
   - chart1
 """
-        result = compile(yaml_content, project_sources=_MEMORY_DUCKDB_SOURCES)
-        assert result.success
-        assert result.board is not None
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
@@ -127,24 +113,16 @@ charts:
 rows:
   - revenue_chart
 """
-        result = compile(yaml_content, project_sources=_MEMORY_DUCKDB_SOURCES)
-        assert result.success
-        assert result.board is not None
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 
-        svg_output = render(
-            result.board, executor.ctx, executor.ledger, format="svg"
-        ).output
+        svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
         assert "<svg" in svg_output
 
-        html_output = render(
-            result.board, executor.ctx, executor.ledger, format="html"
-        ).output
+        html_output = render(executor.ctx, executor.ledger, format="html").output
         assert isinstance(html_output, str)
         assert "<!DOCTYPE html>" in html_output
 
@@ -154,24 +132,7 @@ rows:
             source_config=DuckDBSourceConfig(type="duckdb"),
         )
 
-        compile_result = compile(
-            """
-queries:
-  test:
-    type: sql
-    sql: SELECT 1 as value
-    source: test_profile
-charts:
-  chart1:
-    query: test
-    type: table
-rows:
-  - chart1
-"""
-        )
-        assert compile_result.success, f"Compile failed: {compile_result.errors}"
-        assert compile_result.board is not None
-        query = compile_result.board.queries["test"]
+        query = SqlQuery(sql="SELECT 1 as value", source="test_profile")
 
         result = adapter.execute(query)
         assert len(result.data) == 1
@@ -195,12 +156,8 @@ charts:
 rows:
   - chart1
 """
-        result = compile(yaml_content, project_sources=_MEMORY_DUCKDB_SOURCES)
-        assert result.success
-        assert result.board is not None
-
         executor = Run(
-            result.board,
+            yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
 

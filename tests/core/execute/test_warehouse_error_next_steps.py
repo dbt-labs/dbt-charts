@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 import pytest
 
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.connections import classify_connection_error
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BINDER_UNKNOWN_COLUMN,
@@ -27,6 +26,7 @@ from dbt_charts.core.execute.query_result import (
     resolve_effective_row_limit,
 )
 from dbt_charts.core.project import Project
+from dbt_charts.core.query.normalized import SqlQuery
 from dbt_charts.core.text.time_zones import UTC
 
 from ..conftest import DbtHarness

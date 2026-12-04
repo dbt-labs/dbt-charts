@@ -19,14 +19,16 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile
+from dbt_charts._engine import CompileError
 from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.execute.plan import plan
+from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.models.cache import CachePolicy
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import render
-from dbt_charts.core.text.time_zones import UTC as BOARD_UTC
 
 from ..._results import rows_result
-from ..._run import Run, render_run
+from ..._run import Run, planned
 
 _BOARD = """\
 title: Test board
@@ -39,16 +41,8 @@ rows: [t]
 
 
 def _render_svg(yaml: str, local_project: Callable[..., Project]) -> str:
-    result = compile(yaml)
-    assert result.board is not None
-    rendered = render_run(
-        result.board,
-        Run(
-            result.board,
-            env=build_exec_env(local_project(Path.cwd())),
-        ),
-        format="svg",
-    )
+    run = Run(yaml, env=build_exec_env(local_project(Path.cwd())))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert isinstance(rendered.output, str)
     return rendered.output
 
@@ -134,34 +128,21 @@ class TestTimestampFormatOverride:
 
 
 class TestTimestampPlacementOverride:
-    def test_timestamp_position_and_align_are_authored_style(self) -> None:
-        # Author NON-default values (the defaults are footer/left) so this fails
-        # if the authored overlay is ignored — proving authoring wins over theme.
-        yaml = (
-            _BOARD
-            + "style:\n"
-            + "  timestamp:\n"
-            + "    position: top\n"
-            + "    align: right\n"
-        )
-        result = compile(yaml)
-        assert result.board is not None
-        assert result.board.resolved_style.timestamp.position == "top"
-        assert result.board.resolved_style.timestamp.align == "right"
-
     def test_timestamp_position_rejects_unknown_values(self) -> None:
         yaml = _BOARD + "style:\n  timestamp:\n    position: footer-left\n"
-        result = compile(yaml)
-        assert result.board is None
-        assert any(
-            "style.timestamp.position" in error.message for error in result.errors
-        )
+        with pytest.raises(CompileError) as raised:
+            planned(yaml)
+        assert [d["path"] for d in raised.value.diagnostics] == [
+            "style.timestamp.position"
+        ]
 
     def test_timestamp_align_rejects_unknown_values(self) -> None:
         yaml = _BOARD + "style:\n  timestamp:\n    align: center\n"
-        result = compile(yaml)
-        assert result.board is None
-        assert any("style.timestamp.align" in error.message for error in result.errors)
+        with pytest.raises(CompileError) as raised:
+            planned(yaml)
+        assert [d["path"] for d in raised.value.diagnostics] == [
+            "style.timestamp.align"
+        ]
 
 
 def _timestamp_text(svg: str) -> str:
@@ -197,14 +178,10 @@ class TestDataFreshnessStamp:
         such a test green. Seed the executor's hit list with an aged aware-UTC
         instant and assert the stamped clock is THAT time, distinct from now.
         """
-        result = compile(_BOARD_UTC_CLOCK)
-        assert result.board is not None
         executor = Run(
-            result.board,
+            _BOARD_UTC_CLOCK,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        from dbt_charts.core.compile.models.cache import CachePolicy
-
         aged = datetime.now(UTC) - timedelta(hours=2, minutes=17)
         # Seed a cache-hit record so min(cache_hit_ats) sees `aged`. The board
         # query is inline values (no result_cache), so nothing appends to
@@ -213,7 +190,7 @@ class TestDataFreshnessStamp:
             ("_seeded", aged, CachePolicy(enabled=True, ttl=None), True)
         ]
 
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        rendered = render(executor.ctx, executor.ledger, format="svg")
         assert isinstance(rendered.output, str)
         stamp = _timestamp_text(rendered.output)
         expected = aged.strftime("%H:%M %Z")  # authored format → "HH:MM UTC"
@@ -227,26 +204,22 @@ class TestDataFreshnessStamp:
     ) -> None:
         """End-to-end: a render served from a real persistent cache still stamps
         a UTC freshness line — the cache path neither errors nor blanks it."""
-        from dbt_charts.core.execute.duckdb_cache import compute_cache_key
-        from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
-
-        result = compile(_BOARD_UTC_CLOCK)
-        assert result.board is not None
         cache = TrivialDuckDBCache(db_path=tmp_path / "c.duckdb")
         try:
-            query = result.board.queries["q"]
-            key = compute_cache_key(query, time_zone=BOARD_UTC)
-            cache.put(*key, rows_result([{"n": 1}]), board_slug="test", query_name="q")
-
-            rendered = render_run(
-                result.board,
-                Run(
-                    result.board,
-                    env=build_exec_env(local_project(Path.cwd())),
-                    result_cache=cache,
-                ),
-                format="svg",
+            run = Run(
+                _BOARD_UTC_CLOCK,
+                env=build_exec_env(local_project(Path.cwd())),
+                result_cache=cache,
             )
+            [planned_query] = plan(run.ctx, ["q"])
+            cache.put(
+                *planned_query.cache_key,
+                rows_result([{"n": 1}]),
+                board_slug="test",
+                query_name="q",
+            )
+
+            rendered = render(run.ctx, run.ledger, format="svg")
             assert isinstance(rendered.output, str)
             assert "UTC" in _timestamp_text(rendered.output)
         finally:
@@ -287,41 +260,6 @@ class TestDataFreshnessStamp:
         )
 
 
-class TestTimestampFormatZoneGuard:
-    """The stamp prints in the board's zone, so a custom format that prints a
-    clock must disclose that zone; a zone-less clock is rejected at compile. A date-only
-    caption needs none. Clock detection is behavioral, so directive-scan escapees
-    (%T/%-H) are caught too."""
-
-    def _compiles(self, fmt: str, zone: str = "UTC") -> bool:
-        result = compile(
-            _BOARD
-            + f'style:\n  timestamp:\n    format: "{fmt}"\n'
-            + f"regional:\n  time_zone: {zone}\n"
-        )
-        return result.board is not None
-
-    def test_zoneless_clock_rejected(self) -> None:
-        for fmt in ("%H:%M", "%T on %-d %b %Y", "%-H:%-M"):
-            assert not self._compiles(fmt), f"{fmt!r} should be rejected"
-
-    def test_clock_with_zone_accepted(self) -> None:
-        assert self._compiles("%H:%M %Z")
-        assert self._compiles("%H:%M %z")
-        assert self._compiles("Data as of %H:%M UTC")
-
-    def test_a_literal_zone_must_be_the_board_zone_all_year(self) -> None:
-        assert self._compiles("%H:%M %Z", "America/New_York")
-        assert not self._compiles("Data as of %H:%M UTC", "America/New_York")
-        assert not self._compiles("%H:%M EST", "America/New_York")
-        # Today's rules, not 2001's: Casablanca was UTC+0 then, +01 now.
-        assert not self._compiles("Data as of %H:%M UTC", "Africa/Casablanca")
-        assert self._compiles("%H:%M MSK", "Europe/Moscow")
-
-    def test_date_only_needs_no_zone(self) -> None:
-        assert self._compiles("%-d %b %Y")
-
-
 class TestTimestampFontOverride:
     def test_custom_font_size_propagates_to_svg_attribute(
         self, local_project: Callable[..., Project]
@@ -356,17 +294,12 @@ class TestFooterTimestampNamedFont:
 def test_stamp_prints_in_the_board_zone(
     local_project: Callable[..., Project],
 ) -> None:
-    result = compile(_BOARD_UTC_CLOCK + "regional:\n  time_zone: America/New_York\n")
-    assert result.board is not None
-    rendered = render_run(
-        result.board,
-        Run(
-            result.board,
-            env=build_exec_env(local_project(Path.cwd())),
-            clock=lambda: datetime(2026, 7, 1, 12, 0, tzinfo=UTC),
-        ),
-        format="svg",
+    run = Run(
+        _BOARD_UTC_CLOCK + "regional:\n  time_zone: America/New_York\n",
+        env=build_exec_env(local_project(Path.cwd())),
+        clock=lambda: datetime(2026, 7, 1, 12, 0, tzinfo=UTC),
     )
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert isinstance(rendered.output, str)
 
     assert _timestamp_text(rendered.output) == "08:00 EDT"

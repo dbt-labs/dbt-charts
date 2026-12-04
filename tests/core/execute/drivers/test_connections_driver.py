@@ -15,7 +15,6 @@ import nanoarrow as na
 import pyarrow as pa
 import pytest
 
-from dbt_charts.core.compile.models.source import LakeComputeTokenSource
 from dbt_charts.core.connections import (
     WarehouseProbeError,
     bulk_schema_for_config,
@@ -27,6 +26,7 @@ from dbt_charts.core.execute.backends.dbt_adapter_factory import (
 )
 from dbt_charts.core.execute.query_result import RowFetchLimit
 from dbt_charts.core.inspect.relations import Relation
+from dbt_charts.core.sources.models import LakeComputeTokenSource
 
 from ...._fake_driver import FakeDriverConnection, fake_lakecompute_driver
 

@@ -1,12 +1,9 @@
-//! Board body text — transliteration of `render/prose.py` (card-grid
-//! flow), `render/column_packer.py` (span geometry and the penalty-driven
-//! column packer), and `boards.py`'s fence-masked Jinja resolution.
+//! Board body text — card-grid flow, span geometry and the penalty-driven column packer, and
+//! fence-masked Jinja resolution.
 //!
-//! The text's own mdsvg `Style`/`FontSlots` are seamed from production the
-//! same way the title's are (see `title.rs`'s module doc) — `body_text_
-//! font_family`/`get_compact_style` are called for real in Python and
-//! forwarded, never re-derived here. So is the run's grid: `plan_board_prose`
-//! is a resolve-time decision, read off `ResolvedBoard.prose_plan`.
+//! The text's own mdsvg `Style`/`FontSlots` arrive resolved on the payload, the same way the
+//! title's do (see `title.rs`'s module doc), and are never re-derived here. So does the run's grid:
+//! `plan_board_prose` is a resolve-time decision, read off `ResolvedBoard.prose_plan`.
 
 use mdsvg::style::Style;
 use measure::fonts::{FontSlot, FontSlots};
@@ -18,12 +15,11 @@ use ::layout::chrome::divider::Divider;
 use crate::embed_fonts::{record_painted_italics, PaintedItalics};
 use crate::svg::num_full;
 
-// Readable cap on the measure inside a span, in characters per line
-// (`markdown_style.py::MAX_CHARS`).
+// Readable cap on the measure inside a span, in characters per line.
 const MAX_CHARS: i64 = 75;
 
-// column_packer.py's own hard-coded engine internals (Dave, 2026-08-10) —
-// not exposed to dbt_charts.yml.
+// The column packer's own hard-coded engine internals (Dave, 2026-08-10) — not exposed to
+// dbt_charts.yml.
 const MIN_LINES_PER_COLUMN: i64 = 5;
 const FORBIDDEN: f64 = f64::INFINITY;
 const ORPHAN_PENALTY: f64 = 3000.0;
@@ -33,11 +29,11 @@ const BLOCK_BREAK_PENALTY: f64 = 0.0;
 const BALANCE_SCALE: f64 = 100.0;
 const BALANCE_UNDERSHOOT: f64 = 0.35;
 
-// One sentence of ordinary English prose, used to calibrate character width
-// (`markdown_style.py::_PROSE_SAMPLE`) — OS/2 xAvgCharWidth runs too wide.
+// One sentence of ordinary English prose, used to calibrate character width — OS/2 xAvgCharWidth
+// runs too wide.
 const PROSE_SAMPLE: &str = "North America's primary issue is insufficient MQL supply, not a regional Stage 0 target miss or a broad loss of selling capacity.";
 
-/// `compile/models/style/theme/board.py::TextStyle`'s column knobs.
+/// The text style's column knobs.
 pub struct TextDoc {
     pub max_number: Option<i64>,
     pub max_chars: Option<i64>,
@@ -47,13 +43,11 @@ pub struct TextDoc {
     pub case: Option<String>,
 }
 
-/// `compile/models/board/normalized.py::ProsePlan` — the card grid one run of
-/// stacked prose sits on. Production chooses it once per run at resolve time
-/// (`prose.py::plan_board_prose`) and serializes it on `ResolvedBoard`, so
-/// both the sizing and the render pass read it here rather than re-plan.
-/// `snap` (`normalized.py:323`) is board-scoped: some drawn prose block lays
-/// out in two or more columns at its real slot width, so a lone column keeps
-/// to its span instead of widening.
+/// `ProsePlan` — the card grid one run of stacked prose sits on. Resolve chooses it
+/// once per run at resolve time and serializes it on `ResolvedBoard`, so both the sizing and the
+/// render pass read it here rather than re-plan. `snap` is board-scoped: some drawn prose block
+/// lays out in two or more columns at its real slot width, so a lone column keeps to its span
+/// instead of widening.
 #[derive(Deserialize, Clone, Copy)]
 pub struct ProsePlan {
     pub grid: i64,
@@ -62,15 +56,14 @@ pub struct ProsePlan {
     pub snap: bool,
 }
 
-/// `markdown_style.py::_prose_char_ratio`: mean character width of real
-/// prose, as a fraction of font size, measured against the SAME font slot
-/// the renderer paints with (mdsvg's own HVAR-exact measurer, not chart-
-/// renderer's simpler `measure::FontBook`).
+/// Mean character width of real prose, as a fraction of font size, measured against the SAME font
+/// slot the renderer paints with (mdsvg's own HVAR-exact measurer, not chart- renderer's simpler
+/// `measure::FontBook`).
 fn prose_char_ratio(regular: &FontSlot) -> f64 {
     regular.measurer().measure(PROSE_SAMPLE, 1.0) / PROSE_SAMPLE.chars().count() as f64
 }
 
-/// `markdown_style.py::max_chars_to_px`.
+/// Width in px of `max_chars` average characters.
 fn max_chars_to_px(regular: &FontSlot, font_size: f64, max_chars: i64) -> f64 {
     prose_char_ratio(regular) * font_size * max_chars as f64
 }
@@ -91,14 +84,13 @@ fn py_floor_div(a: f64, b: f64) -> f64 {
     }
 }
 
-/// `column_packer.py::grid_span`: width of one span of the `grid`-up card
-/// row across `board_width`.
+/// Width of one span of the `grid`-up card row across `board_width`.
 fn grid_span(board_width: f64, grid: i64, gap: f64) -> f64 {
     (board_width - (grid - 1) as f64 * gap) / grid as f64
 }
 
-/// `column_packer.py::span_boxes`: the `(x, width)` boxes a container
-/// `container` wide offers prose, on the board grid's own offsets.
+/// The `(x, width)` boxes a container `container` wide offers prose, on the board grid's own
+/// offsets.
 fn span_boxes(container: f64, plan: &ProsePlan) -> Vec<(f64, f64)> {
     let span = grid_span(plan.board_width, plan.grid, plan.gap);
     let slack = (plan.gap / 2.0).max(1.0);
@@ -115,22 +107,19 @@ fn span_boxes(container: f64, plan: &ProsePlan) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// `column_packer.py::columns_earned`: most columns, up to `spans`, that
-/// each earn `MIN_LINES_PER_COLUMN`.
+/// Most columns, up to `spans`, that each earn `MIN_LINES_PER_COLUMN`.
 fn columns_earned(total_lines: i64, spans: i64) -> i64 {
     spans
         .min(total_lines.div_euclid(MIN_LINES_PER_COLUMN))
         .max(1)
 }
 
-/// `render/prose.py::_measure` over `markdown_style.py::readable_measure`:
-/// width the text wraps at inside a span.
+/// Width the text wraps at inside a span, capped at `max_chars` characters.
 fn capped_measure(span_text: f64, max_chars: Option<i64>, char_px: f64) -> f64 {
     span_text.min(max_chars.unwrap_or(MAX_CHARS) as f64 * char_px)
 }
 
-/// `render/prose.py::_group_spans`: merge `boxes` into equal groups of
-/// `size` consecutive spans.
+/// Merge `boxes` into equal groups of `size` consecutive spans.
 fn group_spans(boxes: &[(f64, f64)], size: usize) -> Vec<(f64, f64)> {
     (0..=boxes.len() - size)
         .step_by(size)
@@ -141,8 +130,7 @@ fn group_spans(boxes: &[(f64, f64)], size: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// `render/prose.py::_fit_tables`: fewest spans per column, and the measure,
-/// that hold every table unwrapped.
+/// Fewest spans per column, and the measure, that hold every table unwrapped.
 fn fit_tables(
     renderer: &mdsvg::renderer::SVGRenderer,
     tables: &[mdsvg::types::AnyBlock],
@@ -190,8 +178,7 @@ fn fit_tables(
     Ok((group, width))
 }
 
-/// `render/prose.py::_measure_offset`: left offset of the measure block
-/// within its card.
+/// Left offset of the measure block within its card.
 fn measure_offset(align: mdsvg::style::TextAlign, available: f64, used: f64) -> f64 {
     let slack = (available - used).max(0.0);
     match align {
@@ -201,9 +188,8 @@ fn measure_offset(align: mdsvg::style::TextAlign, available: f64, used: f64) -> 
     }
 }
 
-/// `column_packer.py::PackUnit`: one placeable line, or one whole
-/// unsplittable block. A list item is one whole unit too, but the units of a
-/// list may part.
+/// One placeable line, or one whole unsplittable block. A list item is one whole unit too, but the
+/// units of a list may part.
 #[derive(Clone, Copy)]
 struct PackUnit {
     advance: f64,
@@ -228,8 +214,7 @@ impl PackUnit {
     }
 }
 
-/// `column_packer.py::_break_penalty`: cost of breaking the column
-/// immediately after `units[i]`.
+/// Cost of breaking the column immediately after `units[i]`.
 fn break_penalty(units: &[PackUnit], i: usize) -> f64 {
     if i >= units.len() - 1 {
         return FORBIDDEN; // nothing follows; not a real break point
@@ -268,10 +253,8 @@ fn break_penalty(units: &[PackUnit], i: usize) -> f64 {
     INTERIOR_BREAK_PENALTY
 }
 
-/// `column_packer.py::pack_columns`: assign each unit to a column index,
-/// minimizing total cost. Returns a vec parallel to `units`, or `None` when
-/// every arrangement breaks somewhere forbidden; assignments are
-/// non-decreasing.
+/// Assign each unit to a column index, minimizing total cost. Returns a vec parallel to `units`, or
+/// `None` when every arrangement breaks somewhere forbidden; assignments are non-decreasing.
 fn pack_columns(units: &[PackUnit], columns: i64) -> Option<Vec<usize>> {
     let n = units.len();
     if n == 0 {
@@ -348,8 +331,7 @@ fn pack_columns(units: &[PackUnit], columns: i64) -> Option<Vec<usize>> {
     Some(assignment)
 }
 
-/// `column_packer.py::_painted_heights`: height drawn in each column of
-/// `assignment`.
+/// Height drawn in each column of `assignment`.
 fn painted_heights(units: &[PackUnit], assignment: &[usize], columns: usize) -> Vec<f64> {
     let mut heights = vec![0.0_f64; columns];
     for (i, (unit, &column)) in units.iter().zip(assignment).enumerate() {
@@ -359,11 +341,9 @@ fn painted_heights(units: &[PackUnit], assignment: &[usize], columns: usize) -> 
     heights
 }
 
-/// `column_packer.py::pack_earned`: pack into the most columns, up to
-/// `spans`, that each earn the line floor. The total only bounds the count:
-/// a list parts between items and a code block not at all, so a column can
-/// land short of what an even division promises. One column is always
-/// available.
+/// Pack into the most columns, up to `spans`, that each earn the line floor. The total only bounds
+/// the count: a list parts between items and a code block not at all, so a column can land short of
+/// what an even division promises. One column is always available.
 fn pack_earned(units: &[PackUnit], spans: i64, line_height: f64) -> Vec<usize> {
     let heights: Vec<f64> = units.iter().map(PackUnit::height).collect();
     let total = d3rs::py_float::py_fsum(&heights) - units[0].collapse();
@@ -381,8 +361,7 @@ fn pack_earned(units: &[PackUnit], spans: i64, line_height: f64) -> Vec<usize> {
     vec![0; units.len()]
 }
 
-/// `render/prose.py::_column_divider_line`: a vertical SVG line between
-/// prose columns.
+/// A vertical SVG line between prose columns.
 fn column_divider_line(x: f64, height: f64, divider: &Divider) -> String {
     // Snap x to integer: a 1px structural mark at fractional x blurs
     // horizontally.
@@ -396,9 +375,8 @@ fn column_divider_line(x: f64, height: f64, divider: &Divider) -> String {
     )
 }
 
-/// `prose.py::_Stretch`: blocks `first` up to `stop` of a block's text, which
-/// lay out alike. Flowing, `assignment` gives each of `units` its column;
-/// spanning, the blocks sit across the columns and both are empty.
+/// Blocks `first` up to `stop` of a block's text, which lay out alike. Flowing, `assignment` gives
+/// each of `units` its column; spanning, the blocks sit across the columns and both are empty.
 struct Stretch {
     first: usize,
     stop: usize,
@@ -413,11 +391,10 @@ impl Stretch {
     }
 }
 
-/// `prose.py::_spanning`: which blocks sit across the columns rather than flow
-/// through them. A table only when it is wider than a column; one that fits is
-/// one more unsplittable block of the flow. A heading goes with what is under
-/// it, wherever the flow would have left it: the table it titles, or at the end
-/// of the text, the next row.
+/// Which blocks sit across the columns rather than flow through them. A table only when it is wider
+/// than a column; one that fits is one more unsplittable block of the flow. A heading goes with
+/// what is under it, wherever the flow would have left it: the table it titles, or at the end of
+/// the text, the next row.
 fn spanning(blocks: &[mdsvg::types::AnyBlock], wide_tables: bool) -> Vec<bool> {
     use mdsvg::types::AnyBlock::{Heading, Table};
     let mut opens = true;
@@ -437,7 +414,7 @@ fn spanning(blocks: &[mdsvg::types::AnyBlock], wide_tables: bool) -> Vec<bool> {
     marks
 }
 
-/// `prose.py::_a_later_column_opens_with_a_heading`.
+/// Whether a later column opens with a heading.
 fn a_later_column_opens_with_a_heading(stretch: &Stretch, blocks: &[mdsvg::types::AnyBlock]) -> bool {
     let mut seen = std::collections::HashSet::new();
     stretch.units.iter().zip(&stretch.assignment).any(|(unit, &column)| {
@@ -464,8 +441,7 @@ fn pack_units(metrics: &[mdsvg::renderer::BlockMetrics], first: usize, stop: usi
         .collect()
 }
 
-/// `prose.py::_measured`: metrics at `measure`, tables at their own, and the
-/// stretches they flow into.
+/// Metrics at `measure`, tables at their own, and the stretches they flow into.
 fn measured(
     blocks: &[mdsvg::types::AnyBlock],
     renderer: &mdsvg::renderer::SVGRenderer,
@@ -516,8 +492,8 @@ fn measured(
     Ok((metrics, stretches))
 }
 
-/// How one text block is measured and flowed: what both its paint and its first
-/// baseline are asked of (`prose.py::_ProseFlow`).
+/// How one text block is measured and flowed: what both its paint and its first baseline are asked
+/// of.
 struct ProseFlow {
     renderer: mdsvg::renderer::SVGRenderer,
     blocks: mdsvg::types::Document,
@@ -588,19 +564,17 @@ fn prose_flow(
 
     let mut wanted = measure;
     if !blocks.is_empty() && blocks.iter().all(|b| matches!(b, mdsvg::types::AnyBlock::HorizontalRule(_))) {
-        // `prose.py:_prose_flow`: a rule has no text to keep readable, so it
-        // crosses the whole card, whose edges are span edges too; only an
-        // authored max_chars caps it.
+        // A rule has no text to keep readable, so it crosses the whole card, whose edges are span
+        // edges too; only an authored max_chars caps it.
         wanted = match col.max_chars {
             Some(_) => capped_measure(width, col.max_chars, char_px),
             None => width,
         };
     } else if !plan.snap && stretches.iter().all(|s| s.n_cols() == 1) {
-        // `prose.py:_prose_flow`: with no multi-column prose on the board, a
-        // lone column wraps at least as wide as sizing asked for, so a line
-        // that fits stays one line; once it outgrows its span it sits in the
-        // whole card. Where some block does go multi-column (`snap`), lone ones
-        // keep to their span so every edge on the board is a span edge.
+        // With no multi-column prose on the board, a lone column wraps at least as wide as sizing
+        // asked for, so a line that fits stays one line; once it outgrows its span it sits in the
+        // whole card. Where some block does go multi-column (`snap`), lone ones keep to their span
+        // so every edge on the board is a span edge.
         wanted = renderer
             .max_content_width(&blocks)?
             .min(capped_measure(width, col.max_chars, char_px));
@@ -654,11 +628,10 @@ fn prose_flow(
     })
 }
 
-/// `render/prose.py::render_prose_svg`. `width` is the slot the text may
-/// occupy, already inset by `card_padding`; the container whose spans it
-/// takes is `width + 2 * card_padding`. `sink` is the paint site's own
-/// (`embed_fonts::record_painted_italics`); the prose is recorded against the
-/// family it was laid out in, `style.font_family`.
+/// `width` is the slot the text may occupy, already inset by `card_padding`; the container whose
+/// spans it takes is `width + 2 * card_padding`. `sink` is the paint site's own
+/// (`embed_fonts::record_painted_italics`); the prose is recorded against the family it was laid
+/// out in, `style.font_family`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_prose_svg(
     markdown: &str,
@@ -818,12 +791,12 @@ pub fn render_prose_svg(
     Ok((svg, y))
 }
 
-/// `render/sizing.py::get_markdown_text_height`: renders (discarding the
-/// SVG) to get the flowed height — production genuinely renders body text
+/// `get_markdown_text_height`: renders (discarding the
+/// SVG) to get the flowed height — the engine genuinely renders body text
 /// twice, once during sizing and once at final composition, same as a
 /// board title. Jinja resolution here is NOT fence-masked
-/// (`resolve_jinja_template` directly, unlike `_render_text_svg`'s own
-/// `_resolve_markdown_jinja`) — a real production asymmetry, not a port gap.
+/// (`resolve_jinja_template` directly, unlike render text svg's own
+/// resolve markdown jinja) — a real asymmetry, not a gap.
 #[allow(clippy::too_many_arguments)]
 pub fn get_markdown_text_height(
     text: &str,
@@ -856,11 +829,10 @@ pub fn get_markdown_text_height(
     .1)
 }
 
-/// `prose.py::prose_first_baseline`: how far below a text block's top edge its
-/// first baseline sits, when the text opens with a heading (`None` when it opens
-/// with anything else). A heading that opens a text card is that card's title: a
-/// cols row puts it on the baseline its neighbors' titles share. Asked of the
-/// flow that draws it, at the measure the prose is drawn at.
+/// How far below a text block's top edge its first baseline sits, when the text opens with a
+/// heading (`None` when it opens with anything else). A heading that opens a text card is that
+/// card's title: a cols row puts it on the baseline its neighbors' titles share. Asked of the flow
+/// that draws it, at the measure the prose is drawn at.
 #[allow(clippy::too_many_arguments)]
 pub fn prose_first_baseline(
     markdown: &str,
@@ -885,9 +857,8 @@ pub fn prose_first_baseline(
     Ok(Some(baseline - (m.column_lift - m.leading_margin)))
 }
 
-/// `markdown_fence.py::resolve_outside_fences`: fence-masked Jinja resolution — the
-/// path `_render_text_svg` actually draws with (see `get_markdown_text_height`
-/// for the un-masked sizing-pass sibling).
+/// Fence-masked Jinja resolution — the path render text svg actually draws with (see
+/// `get_markdown_text_height` for the un-masked sizing-pass sibling).
 pub fn resolve_markdown_jinja(
     text: &str,
     variables: &serde_json::Map<String, Value>,

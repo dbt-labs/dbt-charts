@@ -148,11 +148,11 @@ The script writes directly to `tests/fixtures/d3_reference.json` — do not use 
 
 The regeneration script is `scripts/regenerate_fixture.mjs`. Do not run it in CI — the fixture is stable until the spec matrix is intentionally updated.
 
-The locale fixture (`tests/fixtures/locale_parity.json`) comes from the d3-format Vega bundles, through `vl_convert` (a dbt-charts dependency, not this library's): `uv run python libs/d3-format/scripts/regenerate_locale_fixture.py` from the repo root.
+The locale fixture (`tests/fixtures/locale_parity.json`) is frozen: expected strings recorded from the d3-format Vega bundles. Nothing regenerates it.
 
 ## dbt charts-specific extensions
 
-dbt charts wraps this library in `dbt-charts/src/dbt_charts/core/compile/format_value.py` to add:
+dbt charts wraps this library in `dbt-charts/src/dbt_charts/core/format_value.py` to add:
 
 - **`analytic` notation**: d3's SI `k/M/G/T` suffixes are remapped to `K/M/B/T` with no separator (e.g. `"1.5G"` → `"1.5B"`). The `B`-for-billion convention is dbt charts-specific; this library emits `G` per the SI standard.
 - **`narrative` notation**: SI suffixes remapped to `k/m/bn/trn` (journalistic abbreviations, no space).

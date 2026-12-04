@@ -113,6 +113,8 @@ struct Slot {
     patched: bool,
     /// A map field marked `merge = deep`: entries merge field by field.
     deep_map: bool,
+    /// The `exclusive` group the field belongs to.
+    exclusive: Option<String>,
     authored: TokenStream,
     patch: TokenStream,
     field: TokenStream,
@@ -349,6 +351,7 @@ fn slot_of(
         nullable,
         patched,
         deep_map,
+        exclusive: a.exclusive.clone(),
         authored,
         patch,
         field,
@@ -435,10 +438,17 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
         ));
     }
     let complete = container.complete;
+    let bare_number = container.bare_number;
     let read_under = match &container.read_under {
         Some(k) => quote!(Some(#k)),
         None => quote!(None),
     };
+    let tag_inferred = container.tag_fill.is_some();
+    let tag_explicit: Vec<&str> = container
+        .tag_explicit
+        .as_deref()
+        .map(|list| list.split(',').map(str::trim).collect())
+        .unwrap_or_default();
     let info = |fields: &[Slot]| {
         let f = fields.iter().map(|s| &s.field);
         let asserts = fields.iter().flat_map(|s| &s.asserts);
@@ -446,7 +456,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
             fn info() -> &'static ::model_core::ModelInfo {
                 #(#asserts)*
                 const INFO: ::model_core::ModelInfo = ::model_core::ModelInfo {
-                    name: #name_s, doc: #doc, kind: #kind, fields: &[#(#f),*], constraints: &[#(#cons),*], shorthand: #shorthand, string_pattern: #string_pattern, shorthand_items: #shorthand_items, complete: #complete, read_under: #read_under,
+                    name: #name_s, doc: #doc, kind: #kind, fields: &[#(#f),*], constraints: &[#(#cons),*], shorthand: #shorthand, string_pattern: #string_pattern, shorthand_items: #shorthand_items, complete: #complete, bare_number: #bare_number, read_under: #read_under, tag_inferred: #tag_inferred, tag_explicit: &[#(#tag_explicit),*],
                 };
                 &INFO
             }
@@ -498,8 +508,9 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 };
                 quote!(if !::model_core::Empty::is_empty(&upper.#n) { #merge })
             });
-            // A font slot that names a registry font is that font plus its own overrides (production's `merge_reset` on `extends`):
-            // an upper layer that sets `extends` drops the lower layer's font fields, and the fields only this slot declares stay.
+            // A font slot that names a registry font is that font plus its own overrides
+            // (`merge_reset` on `extends`): an upper layer that sets `extends` drops the lower
+            // layer's font fields, and the fields only this slot declares stay.
             let font_fields = |names: &[&str]| slots.iter().map(|s| &s.name).filter(|n| names.contains(&n.unraw().to_string().as_str())).collect::<Vec<_>>();
             let reset = match container.font_slot.as_deref() {
                 // The `extends` sits in the flattened slot, which resets its own fields when it merges; this struct's own font fields follow it.
@@ -514,6 +525,17 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 }
                 None => quote!(),
             };
+            let mut groups: Vec<(&str, Vec<&Ident>)> = Vec::new();
+            for s in &slots {
+                let Some(group) = s.exclusive.as_deref() else { continue };
+                match groups.iter_mut().find(|(g, _)| *g == group) {
+                    Some((_, names)) => names.push(&s.name),
+                    None => groups.push((group, vec![&s.name])),
+                }
+            }
+            let exclusive = groups.iter().map(|(_, names)| {
+                quote!(if #(matches!(upper.#names, ::model_core::Tri::Value(_)))||* { #(self.#names = Default::default();)* })
+            });
             let empties = slots.iter().map(|s| {
                 let n = &s.name;
                 quote!(::model_core::Empty::is_empty(&self.#n))
@@ -605,6 +627,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     /// absent state, a value applies the field's strategy.
                     pub fn merge(&mut self, upper: Self) {
                         #reset
+                        #(#exclusive)*
                         #(#merges)*
                     }
                 }
@@ -852,8 +875,13 @@ fn leaf_values_stmt(r: &Read) -> TokenStream {
         }
         (Some((n, a)), Some(_)) if n == "Option" => {
             let t = a.first();
+            // A map's entries are leaves of their own: the map twin walks them.
+            let entries = t
+                .is_some_and(|t| args(t).is_some_and(|(n, _)| n == "IndexMap"))
+                .then(|| quote!(::model_core::LeafValues::leaf_values(v, #path, f);));
             quote!(if let ::model_core::Tri::Value(v) = &self.#id {
                 f(#path, v);
+                #entries
                 <<#t as ::model_core::Leaf>::Patch as ::model_core::Lift>::values(v, #path, f)
             })
         }
@@ -1298,10 +1326,25 @@ fn enum_from_node(
                     quote!(#i => Some(#authored::#id(<#t as ::model_core::FromMap>::authored_in(m, cx))))
                 }
             });
+            let refuse = match &ta.tag_refuse {
+                Some(f) => {
+                    let f = parsed(f);
+                    quote! {
+                        if let Some(refusal) = #f(m, cx) {
+                            cx.coded(refusal, m.span());
+                            m.claim_all();
+                            return None;
+                        }
+                    }
+                }
+                None => quote!(),
+            };
             quote! {
+                    #refuse
                     let Some(tag) = ::model_core::read_tag(m, cx, #tag, &[#(#keys),*], #infer) else {
-                        // A bad tag leaves the payload unread: its keys are not unknown.
-                        for k in <Self as ::model_core::FromNode>::keys() {
+                        // A bad or missing tag leaves the payload unread: no key beside it is unknown.
+                        let rest: Vec<String> = m.unclaimed().map(String::from).collect();
+                        for k in rest {
                             m.ask(&k);
                         }
                         return None;

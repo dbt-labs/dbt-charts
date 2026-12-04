@@ -17,7 +17,6 @@ from dbt_charts.agent_api.search import (
     brief as _brief,
     search_boards_hits,
 )
-from dbt_charts.core.compile.document import DocumentQuery
 from dbt_charts.core.constants.find_queries import (
     CACHED_WINDOW_DAYS,
     INLINE_ROW_BUDGET,
@@ -25,6 +24,7 @@ from dbt_charts.core.constants.find_queries import (
     MAX_CACHED_VARIANTS,
 )
 from dbt_charts.core.diagnostics.execution import ExecutionError
+from dbt_charts.core.engine.document import DocumentQuery
 from dbt_charts.core.execute.cache_backend import (
     BrowsableResultCache,
     CacheEntry,

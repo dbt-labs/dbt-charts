@@ -1,5 +1,5 @@
 //! The x a layer shares with its base: the shared domain every layer's own x column widens
-//! (`x_domain.py::rendered_x_domain`) and the paint-order warning when that widening has no order to follow.
+//! (`rendered_x_domain`) and the paint-order warning when that widening has no order to follow.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -146,7 +146,7 @@ impl Slots {
     }
 
     /// A dated band: each x text stands in the slot of the bucket holding it.
-    /// A text that is no bucket's start (`off_start`) has no place: production places a point by its raw date.
+    /// A text that is no bucket's start (`off_start`) has no place: the engine places a point by its raw date.
     pub fn bucketed(domain: &BandDomain, bucket_of: &HashMap<String, String>, off_start: &HashSet<String>, header: HashMap<String, String>) -> Self {
         let slot_of: HashMap<&String, usize> = domain.text().iter().enumerate().map(|(slot, text)| (text, slot)).collect();
         let at = bucket_of.iter().filter(|(text, _)| !off_start.contains(*text)).filter_map(|(text, bucket)| slot_of.get(bucket).map(|slot| (text.clone(), (*slot, Pos::Band(*slot))))).collect();
@@ -165,7 +165,7 @@ impl Slots {
 
     /// A time scale: each x text at its instant on the scale's grain, in the slot of its bucket among the scale's. A date the
     /// scale does not hold joins an ungrained one as data (`TimeDomain::widen`) and only moves a grained one's end
-    /// (`TimeDomain::reach`; `bars` names the texts a bar layer holds), as every layer's x joins production's scale.
+    /// (`TimeDomain::reach`; `bars` names the texts a bar layer holds), as every layer's x joins the engine's scale.
     pub fn time(domain: &mut TimeDomain, texts: &[String], bars: &HashSet<String>, (chart_id, x_field): (&str, &str), hours24: bool) -> Result<Self, Diagnostic> {
         let mut instants = Vec::with_capacity(texts.len());
         for text in texts {
@@ -177,7 +177,7 @@ impl Slots {
         let outside: Vec<f64> = outer.iter().map(|(_, instant)| instant.at).collect();
         // A grained scale ends at the floored start of a layer's last date, one bucket past that for a bar layer's (`vertical.rs`'s
         // `spans_buckets`), and starts at the floored start of the first: it gains no bucket of its own, only its ends. A fiscal
-        // axis floors on its own calendar, which production's layer ends do not follow.
+        // axis floors on its own calendar, which the engine's layer ends do not follow.
         if let (Some(unit), false) = (domain.grain(), outside.is_empty()) {
             if domain.fiscal_start.is_some_and(|month| month.get() != 1) && unit.is_fiscal_sensitive() {
                 return Err(diag::err_internal("a fiscal-year axis reached the continuous time scale a bar layer joins: its bars stand on date bands"));

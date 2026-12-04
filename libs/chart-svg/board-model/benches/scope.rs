@@ -1,8 +1,8 @@
-//! A scope's style as production resolves it (`normalize`'s `theme_style` and nested-scope step): a theme's style with a board's
-//! own style layer over it. Over a built-in theme the layer is applied over the theme resolved once; a theme that is not built
-//! in has no resolved base to apply over, so its layer resolves the folded whole from scratch.
-//!
-//! `cascade.rs` keeps the from-scratch fold of a fixture theme as an internal micro-benchmark.
+//! A scope's style as `normalize` resolves it (`theme_style` and the nested-scope step): a theme's
+//! style with a board's own style layer over it. Over a built-in theme the layer is applied over
+//! the theme resolved once; a theme that is not built in has no resolved base to apply over, so its
+//! layer resolves the folded whole from scratch.  `cascade.rs` keeps the from-scratch fold of a
+//! fixture theme as an internal micro-benchmark.
 
 use board_model::board::theme::{built_in_theme, resolve_over_theme};
 use board_model::board::BoardBody;

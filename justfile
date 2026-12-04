@@ -44,7 +44,7 @@ default:
     @echo "  just serve DIR [PORT]   Serve an existing project directory"
     @echo ""
     @echo "━━━ GENERATED ARTIFACTS ━━━"
-    @echo "  just gen                Regenerate every introspection-derived artifact"
+    @echo "  just gen                Regenerate every grammar-derived artifact"
     @echo ""
     @echo "Run 'just --list' for every recipe."
 
@@ -165,7 +165,7 @@ serve dir port="":
 # Generated artifacts
 # ============================================
 
-# Regenerate every introspection-derived artifact.
+# Regenerate every grammar-derived artifact.
 gen: gen-highlight-artifacts gen-dev-grammar
 
 # Regenerate the DEV grammar the Rust migrate crate embeds (data/schemas/yaml/dev.json).

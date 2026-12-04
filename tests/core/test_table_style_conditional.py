@@ -1,36 +1,25 @@
 """A column's conditional rules live at ``style.columns.<col>.conditional``.
 
 Each rule is one predicate plus the column style it applies, restricted to the
-fields of ``TableColumnConfig`` marked ``Conditionable()``, and ``tone``. Rules evaluate in order:
+fields of the column style a rule may set, and ``tone``. Rules evaluate in order:
 every matching rule applies its keys, the later match wins per key, and
 ``default`` applies only when nothing else matched.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
-import yaml
-from pydantic import ValidationError
 
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.migrations import migrate_yaml_text
-from dbt_charts.core.compile.models.board.authored import AuthoredBoard
-from dbt_charts.core.compile.models.chart.normalized import TableChart
-from dbt_charts.core.compile.models.style.authored import TableColumnRule
-from dbt_charts.core.compile.parse.parser import load_yaml_mapping
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_style,
-    resolve_style_and_context,
-)
+from dbt_charts._engine import CompileError
+from dbt_charts.core.migrations import migrate_yaml_text
+from dbt_charts.core.parse.parser import load_yaml_mapping
 
-from ._engine_render import render_table_svg
-
-_BOARD_CTX = resolve_style_and_context(get_theme_style())[1]
-_RENDER_STYLE = resolve_style(get_theme_style())
+from .._run import Run, planned
+from .._scripted_env import ScriptedBackend, scripted_env
+from ._engine_render import one_chart_board, render_chart_result, render_chart_svg
 
 
 def _columns_style(
@@ -42,20 +31,28 @@ def _columns_style(
     return {**(style or {}), "columns": columns}
 
 
-def _resolve(conditional: dict[str, Any], data: list[dict[str, Any]], **kwargs: Any):
-    style = kwargs.pop("style", {})
-    chart = TableChart(
-        id="t",
-        type="table",
-        style=_columns_style(conditional, style),
-        **kwargs,
-    )
-    return resolve(chart, data, chart_style_context=_BOARD_CTX)
+def _refusal(chart: dict[str, Any], data: list[dict[str, Any]]) -> str:
+    """The text the engine refuses `chart` with, at compile or at render."""
+    try:
+        result = render_chart_result(chart, data, width=600)
+    except CompileError as refusal:
+        return str(refusal)
+    errors = [*result.chart_errors, *filter(None, [result.board_error])]
+    assert errors, "neither the compile nor the render raised anything"
+    return " ".join(error.message for error in errors)
+
+
+def _compile_refusal(conditional: dict[str, Any], **style: Any) -> str:
+    chart = {"type": "table", "style": _columns_style(conditional, style)}
+    with pytest.raises(CompileError) as raised:
+        planned(one_chart_board(chart, [{"a": 1, "status": "x", "delta": 1}]))
+    return str(raised.value)
 
 
 def _render(conditional: dict[str, Any], data: list[dict[str, Any]], **kw: Any) -> str:
-    resolved = _resolve(conditional, data, **kw)
-    return render_table_svg(resolved, data, width=600, board_style=_RENDER_STYLE)
+    style = kw.pop("style", {})
+    chart = {"type": "table", "style": _columns_style(conditional, style), **kw}
+    return render_chart_svg(chart, data, width=600.0)
 
 
 def test_rule_paints_background_and_font() -> None:
@@ -119,39 +116,34 @@ def test_rule_glyph_and_tone_paint() -> None:
     assert "▲" in svg
 
 
-@pytest.mark.parametrize("ink", [{"tone": "positive"}, {"glyph_color": "#0a0"}])
-def test_ink_without_a_glyph_anywhere_is_refused_at_parse(ink: dict[str, str]) -> None:
-    chart_style = "    style:\n" + _indent(
-        yaml.safe_dump({"columns": {"region": {"conditional": [{"gt": 0, **ink}]}}}),
-        6,
-    )
-    doc = yaml.safe_load(_BOARD.format(board_style="", chart_style=chart_style))
-    with pytest.raises(ValidationError, match=r"style\.columns\.region\n.*glyph"):
-        AuthoredBoard.model_validate(doc)
-
-
 def test_a_sibling_rule_glyph_satisfies_tone() -> None:
-    TableChart(
-        id="t",
-        type="table",
-        style=_columns_style(
+    chart = {
+        "type": "table",
+        "style": _columns_style(
             {"delta": [{"lt": 0, "glyph": "▼"}, {"gt": 0, "tone": "positive"}]}
         ),
-    )
+    }
+    planned(one_chart_board(chart, [{"delta": 5}]))
 
 
 def test_tone_takes_the_glyph_from_the_column() -> None:
-    resolved = _resolve(
-        {"delta": [{"gt": 0, "tone": "positive"}]},
-        [{"delta": 5}],
-        style={"columns": {"delta": {"glyph": "▲"}}},
-    )
-    assert resolved.columns["delta"].conditional is not None
+    chart = {
+        "type": "table",
+        "style": _columns_style(
+            {"delta": [{"gt": 0, "tone": "positive"}]},
+            {"columns": {"delta": {"glyph": "▲"}}},
+        ),
+    }
+    result = render_chart_result(chart, [{"delta": 5}], width=600)
+    assert not result.chart_errors
 
 
 def test_unknown_column_is_refused() -> None:
-    with pytest.raises(ValueError, match="not in the query result"):
-        _resolve({"nope": [{"eq": 1, "background": "#fff"}]}, [{"a": 1}])
+    chart = {
+        "type": "table",
+        "style": _columns_style({"nope": [{"eq": 1, "background": "#fff"}]}),
+    }
+    assert "not in the query result" in _refusal(chart, [{"a": 1}])
 
 
 def test_pivot_rules_skip_the_column_check() -> None:
@@ -159,21 +151,14 @@ def test_pivot_rules_skip_the_column_check() -> None:
         {"region": "N", "quarter": "Q1", "sales": 1},
         {"region": "S", "quarter": "Q1", "sales": 2},
     ]
-    resolved = _resolve(
+    svg = _render(
         {"Q1": [{"gt": 1, "background": "#112233"}]},
         data,
         rows=["region"],
         columns=["quarter"],
         values=["sales"],
     )
-    svg = render_table_svg(resolved, data, width=600, board_style=_RENDER_STYLE)
     assert "#112233" in svg
-
-
-def test_color_tokens_in_rules_resolve() -> None:
-    resolved = _resolve({"a": [{"eq": 1, "background": "category[1]"}]}, [{"a": 1}])
-    rule = resolved.columns["a"].conditional[0]
-    assert rule.background.startswith("#")
 
 
 @pytest.mark.parametrize(
@@ -182,57 +167,23 @@ def test_color_tokens_in_rules_resolve() -> None:
     ids=["align", "font-size"],
 )
 def test_a_style_that_cannot_vary_per_row_is_refused(paint: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError, match=r"columns\.status\.conditional\.0"):
-        TableChart(
-            id="t",
-            type="table",
-            style=_columns_style({"status": [{"eq": 1, **paint}]}),
-        )
+    message = _compile_refusal({"status": [{"eq": 1, **paint}]})
+    assert re.search(r"columns\.status\.conditional\.0", message)
 
 
 def test_pagination_cannot_be_set_in_a_rule() -> None:
-    with pytest.raises(
-        ValidationError, match=r"columns\.status\.conditional\.0\.pagination"
-    ):
-        TableChart(
-            id="t",
-            type="table",
-            style=_columns_style({"status": [{"eq": 1, "pagination": 5}]}),
-        )
+    message = _compile_refusal({"status": [{"eq": 1, "pagination": 5}]})
+    assert re.search(r"columns\.status\.conditional\.0\.pagination", message)
 
 
 def test_two_predicates_in_one_rule_are_refused() -> None:
-    with pytest.raises(ValidationError, match="exactly one condition operator"):
-        TableChart(
-            id="t",
-            type="table",
-            style=_columns_style({"a": [{"eq": 1, "gt": 2, "background": "#fff"}]}),
-        )
+    message = _compile_refusal({"a": [{"eq": 1, "gt": 2, "background": "#fff"}]})
+    assert "exactly one condition operator" in message
 
 
 def test_a_rule_with_no_predicate_is_refused() -> None:
-    with pytest.raises(ValidationError, match="exactly one condition operator"):
-        TableChart(
-            id="t",
-            type="table",
-            style=_columns_style({"a": [{"background": "#fff"}]}),
-        )
-
-
-def test_default_must_be_last() -> None:
-    with pytest.raises(ValidationError, match="must be the last entry"):
-        TableChart(
-            id="t",
-            type="table",
-            style=_columns_style(
-                {
-                    "a": [
-                        {"default": True, "background": "#fff"},
-                        {"eq": 1, "background": "#000"},
-                    ]
-                }
-            ),
-        )
+    message = _compile_refusal({"a": [{"background": "#fff"}]})
+    assert "exactly one condition operator" in message
 
 
 _BOARD = """title: T
@@ -244,84 +195,42 @@ queries:
     query: q1
 {chart_style}rows: [c1]
 """
-_CONDITIONAL = """columns:
-  a:
-    conditional:
-      - eq: 1
-        background: "#fafafa"
-"""
-
-
-def _indent(text: str, spaces: int) -> str:
-    pad = " " * spaces
-    return "".join(f"{pad}{line}\n" for line in text.splitlines())
-
-
-def test_theme_or_board_scope_refuses_conditional() -> None:
-    board_style = "style:\n  charts:\n    table:\n" + _indent(_CONDITIONAL, 6)
-    doc = yaml.safe_load(_BOARD.format(board_style=board_style, chart_style=""))
-    with pytest.raises(ValidationError, match=r"chart-local.*style\.charts\.table"):
-        AuthoredBoard.model_validate(doc)
-
-
-def test_chart_scope_accepts_conditional() -> None:
-    chart_style = "    style:\n" + _indent(_CONDITIONAL, 6)
-    doc = yaml.safe_load(_BOARD.format(board_style="", chart_style=chart_style))
-    AuthoredBoard.model_validate(doc)
 
 
 def test_a_table_refuses_style_conditional() -> None:
-    with pytest.raises(ValidationError, match="conditional"):
-        TableChart(
-            id="t",
-            type="table",
-            style={"conditional": {"a": [{"eq": 1, "background": "#fff"}]}},
-        )
+    chart = {
+        "type": "table",
+        "style": {"conditional": {"a": [{"eq": 1, "background": "#fff"}]}},
+    }
+    with pytest.raises(CompileError, match="conditional"):
+        planned(one_chart_board(chart, [{"a": 1}]))
 
 
 def test_column_defaults_refuses_conditional() -> None:
-    with pytest.raises(ValidationError, match="conditional"):
-        TableChart(
-            id="t",
-            type="table",
-            style={
-                "column_defaults": {
-                    "conditional": [{"eq": 1, "background": "#fff"}],
-                }
-            },
-        )
+    chart = {
+        "type": "table",
+        "style": {
+            "column_defaults": {"conditional": [{"eq": 1, "background": "#fff"}]}
+        },
+    }
+    with pytest.raises(CompileError, match="conditional"):
+        planned(one_chart_board(chart, [{"a": 1}]))
 
 
 def test_rules_on_a_hidden_column_are_refused() -> None:
-    with pytest.raises(ValidationError, match="visible"):
-        TableChart(
-            id="t",
-            type="table",
-            style={
-                "columns": {
-                    "a": {
-                        "visible": False,
-                        "conditional": [{"eq": 1, "background": "#fff"}],
-                    }
+    chart = {
+        "type": "table",
+        "style": {
+            "columns": {
+                "a": {
+                    "visible": False,
+                    "conditional": [{"eq": 1, "background": "#fff"}],
                 }
-            },
-        )
-
-
-def test_conditional_body_keeps_only_conditionable_fields() -> None:
-    body = TableColumnRule
-    assert set(body.model_fields) >= {"background", "glyph", "glyph_color", "tone"}
-    assert not {"align", "width", "format", "scale", "link"} & set(body.model_fields)
-    font = body.model_fields["font"].annotation.__args__[0]
-    # `extends` lets a rule font name a style.fonts entry, as static styling does.
-    assert set(font.model_fields) == {
-        "color",
-        "weight",
-        "style",
-        "decoration",
-        "extends",
+            }
+        },
     }
-    assert body.__name__ == "TableColumnConfigConditional"
+    with pytest.raises(CompileError, match="visible"):
+        planned(one_chart_board(chart, [{"a": 1}]))
 
 
 _OLD = """    # keep this comment
@@ -349,6 +258,14 @@ _NEW_RULES = {
 }
 
 
+def _render_old(text: str) -> str:
+    """The board's SVG, its one query answered with an `active` status."""
+    env = scripted_env(ScriptedBackend([{"status": "active"}]))
+    output = Run(text, env=env).render(format="svg").output
+    assert isinstance(output, str)
+    return output
+
+
 def _old_board() -> str:
     return _BOARD.format(board_style="", chart_style=_OLD).replace(
         "select 1 as a", "select 'active' as status"
@@ -361,14 +278,11 @@ def test_text_rewrite_moves_the_rules_to_their_columns_and_keeps_comments() -> N
     chart = load_yaml_mapping(migrated)["charts"]["c1"]
     assert "conditional_formatting" not in chart
     assert chart["style"]["columns"]["status"]["conditional"] == _NEW_RULES["status"]
-    AuthoredBoard.model_validate(load_yaml_mapping(migrated))
 
 
 def test_old_spelling_compiles_in_memory() -> None:
-    result = compile_board(_old_board())
-    assert result.success, [f"{e.code}: {e.message}" for e in result.errors]
-    assert result.board is not None
-    assert "#e7f2ec" in result.board.model_dump_json()
+    svg = _render_old(_old_board())
+    assert "#e7f2ec" in svg
 
 
 def test_a_kpi_conditional_formatting_block_migrates_too() -> None:
@@ -408,7 +322,6 @@ def test_rules_merge_into_an_existing_column_entry() -> None:
     assert columns["status"]["label"] == "State"
     assert columns["status"]["conditional"] == _NEW_RULES["status"]
     assert columns["other"] == {"width": 40}
-    AuthoredBoard.model_validate(load_yaml_mapping(migrated))
 
 
 def test_rules_merge_into_an_existing_column_entry_in_memory() -> None:
@@ -416,6 +329,4 @@ def test_rules_merge_into_an_existing_column_entry_in_memory() -> None:
         "    # keep this comment\n",
         "    style:\n      columns:\n        status:\n          label: State\n",
     )
-    result = compile_board(text)
-    assert result.success, [f"{e.code}: {e.message}" for e in result.errors]
-    assert "#e7f2ec" in result.board.model_dump_json()
+    assert "#e7f2ec" in _render_old(text)

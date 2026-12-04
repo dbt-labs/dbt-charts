@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import MissingRequiredVariablesError, render
@@ -37,21 +36,24 @@ rows:
 """
 
 
-def _make_executor(board, query_registry, local_project: Callable[..., Project]):
+def _make_executor(
+    board,
+    local_project: Callable[..., Project],
+    variables=None,
+):
     return Run(
         board,
         env=build_exec_env(local_project(Path.cwd())),
+        variables=variables,
     )
 
 
 def test_required_variable_missing_raises(local_project: Callable[..., Project]):
     """Required variable with no value → MissingRequiredVariablesError before any query runs."""
-    result = compile(_BOARD_REQUIRED)
-    assert result.success and result.board is not None
-    executor = _make_executor(result.board, result.query_registry, local_project)
+    executor = _make_executor(_BOARD_REQUIRED, local_project)
 
     with pytest.raises(MissingRequiredVariablesError) as exc_info:
-        render(result.board, executor.ctx, executor.ledger, format="text")
+        render(executor.ctx, executor.ledger, format="text")
 
     err = exc_info.value
     assert len(err.missing) == 1
@@ -69,18 +71,11 @@ def test_required_variable_missing_raises(local_project: Callable[..., Project])
 
 def test_required_variable_provided_renders(local_project: Callable[..., Project]):
     """Required variable with explicit value → no error."""
-    result = compile(_BOARD_REQUIRED)
-    assert result.success and result.board is not None
-    executor = _make_executor(result.board, result.query_registry, local_project)
+    given = {"account_id": "acct_123"}
+    executor = _make_executor(_BOARD_REQUIRED, local_project, given)
 
     # Should not raise
-    render(
-        result.board,
-        executor.ctx,
-        executor.ledger,
-        format="text",
-        variables={"account_id": "acct_123"},
-    )
+    render(executor.ctx, executor.ledger, format="text", variables=given)
 
 
 def test_required_variable_with_default_renders(local_project: Callable[..., Project]):
@@ -105,12 +100,10 @@ charts:
 rows:
   - c
 """
-    result = compile(yaml)
-    assert result.success and result.board is not None
-    executor = _make_executor(result.board, result.query_registry, local_project)
+    executor = _make_executor(yaml, local_project)
 
     # Default value satisfies required — must not raise
-    render(result.board, executor.ctx, executor.ledger, format="text")
+    render(executor.ctx, executor.ledger, format="text")
 
 
 def test_optional_variable_missing_no_error(local_project: Callable[..., Project]):
@@ -134,12 +127,10 @@ charts:
 rows:
   - c
 """
-    result = compile(yaml)
-    assert result.success and result.board is not None
-    executor = _make_executor(result.board, result.query_registry, local_project)
+    executor = _make_executor(yaml, local_project)
 
     # Optional missing → no raise
-    render(result.board, executor.ctx, executor.ledger, format="text")
+    render(executor.ctx, executor.ledger, format="text")
 
 
 def test_multiple_required_variables_missing_all_listed(
@@ -167,12 +158,10 @@ charts:
 rows:
   - c
 """
-    result = compile(yaml)
-    assert result.success and result.board is not None
-    executor = _make_executor(result.board, result.query_registry, local_project)
+    executor = _make_executor(yaml, local_project)
 
     with pytest.raises(MissingRequiredVariablesError) as exc_info:
-        render(result.board, executor.ctx, executor.ledger, format="text")
+        render(executor.ctx, executor.ledger, format="text")
 
     err = exc_info.value
     assert len(err.missing) == 2
@@ -190,9 +179,7 @@ def test_required_variable_fires_before_any_query_executes(
     required variable is unset — pinning the "validate then execute" ordering
     as a real invariant rather than coincidence.
     """
-    result = compile(_BOARD_REQUIRED)
-    assert result.success and result.board is not None
-    executor = _make_executor(result.board, result.query_registry, local_project)
+    executor = _make_executor(_BOARD_REQUIRED, local_project)
 
     calls: list[str] = []
 
@@ -202,7 +189,7 @@ def test_required_variable_fires_before_any_query_executes(
     monkeypatch.setattr("dbt_charts.core.render.renderer.run_misses", _boom_parallel)
 
     with pytest.raises(MissingRequiredVariablesError):
-        render(result.board, executor.ctx, executor.ledger, format="text")
+        render(executor.ctx, executor.ledger, format="text")
 
     assert calls == [], f"Queries dispatched before validation: {calls}"
 
@@ -211,36 +198,29 @@ def test_required_variable_check_fires_for_all_formats(
     local_project: Callable[..., Project],
 ):
     """The check fires regardless of output format."""
-    result = compile(_BOARD_REQUIRED)
-    assert result.success and result.board is not None
 
     for fmt in ("text", "json", "yaml"):
-        executor = _make_executor(result.board, result.query_registry, local_project)
+        executor = _make_executor(_BOARD_REQUIRED, local_project)
         with pytest.raises(MissingRequiredVariablesError, match="account_id"):
-            render(result.board, executor.ctx, executor.ledger, format=fmt)
+            render(executor.ctx, executor.ledger, format=fmt)
 
 
 def test_error_message_includes_key(local_project: Callable[..., Project]):
     """Error str representation includes the missing variable key."""
-    result = compile(_BOARD_REQUIRED)
-    assert result.success and result.board is not None
-    executor = _make_executor(result.board, result.query_registry, local_project)
+    executor = _make_executor(_BOARD_REQUIRED, local_project)
 
     with pytest.raises(MissingRequiredVariablesError) as exc_info:
-        render(result.board, executor.ctx, executor.ledger, format="text")
+        render(executor.ctx, executor.ledger, format="text")
 
     assert "account_id" in str(exc_info.value)
 
 
 def test_required_variable_empty_string_raises(local_project: Callable[..., Project]):
     """Empty string from URL param (e.g. ?account_id=) is treated as missing."""
-    result = compile(_BOARD_REQUIRED)
-    assert result.success and result.board is not None
-    executor = _make_executor(result.board, result.query_registry, local_project)
+    executor = _make_executor(_BOARD_REQUIRED, local_project)
 
     with pytest.raises(MissingRequiredVariablesError):
         render(
-            result.board,
             executor.ctx,
             executor.ledger,
             format="text",
@@ -269,13 +249,10 @@ charts:
 rows:
   - c
 """
-    result = compile(yaml)
-    assert result.success and result.board is not None
-    executor = _make_executor(result.board, result.query_registry, local_project)
+    executor = _make_executor(yaml, local_project)
 
     with pytest.raises(MissingRequiredVariablesError):
         render(
-            result.board,
             executor.ctx,
             executor.ledger,
             format="text",

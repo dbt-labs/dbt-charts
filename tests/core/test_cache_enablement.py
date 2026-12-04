@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import (
+from dbt_charts.core.config import (
     DEFAULT_CACHE_MAX_AGE,
     default_cache_path,
     reset_config,
@@ -39,7 +39,7 @@ class TestResolveCacheBootDefaults:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            "dbt_charts.core.compile.config.user_cache_dir", lambda: str(tmp_path)
+            "dbt_charts.core.config.user_cache_dir", lambda: str(tmp_path)
         )
         assert default_cache_path() == (
             tmp_path / "com.getdbt" / "charts" / "query-cache.duckdb"

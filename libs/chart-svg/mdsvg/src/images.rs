@@ -1,12 +1,12 @@
 //! `images.py`'s size read for a `data:` URI (`get_image_size` :42 →
-//! `_get_data_uri_image_size` :91): the one source production measures with
+//! `_get_data_uri_image_size` :91): the one source Python measures with
 //! `fetch_image_sizes` off, because the bytes are already in hand. A local
 //! file or remote read is not ported; the renderer refuses it by name.
 //!
 //! Raster headers (`_parse_image_dimensions` and its JPEG/WebP helpers) are
 //! transliterated byte for byte. An SVG's size is read from its root
 //! element's `width`/`height`, else its `viewBox`, as `_parse_svg_dimensions`
-//! does; production parses with expat (`ElementTree.fromstring`), this crate
+//! does; Python parses with expat (`ElementTree.fromstring`), this crate
 //! with roxmltree, so where the two parsers could disagree — a payload that is
 //! not UTF-8, a DTD attribute default, expat's error text — it refuses by name.
 
@@ -47,7 +47,7 @@ pub fn is_data_uri(url: &str) -> bool {
 }
 
 /// `images.py::_get_data_uri_image_size`. `Ok(None)` is an intact payload with
-/// no measurable size; `Err` is production's `ValueError` (or the `struct` /
+/// no measurable size; `Err` is Python's `ValueError` (or the `struct` /
 /// `OverflowError` it lets through) message, or a by-name refusal.
 pub fn data_uri_image_size(url: &str) -> Result<Option<ImageSize>, String> {
     let Some((header, payload)) = url.get(5..).and_then(|rest| rest.split_once(',')) else {

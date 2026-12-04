@@ -30,7 +30,7 @@ class SchemaTarget(BaseModel):
             YAML field is ``schema:``; Python attribute is ``schema_name`` to
             avoid shadowing ``BaseModel.schema`` (a Pydantic v2 legacy
             classmethod). See the same pattern on the ``SchemaQuery``
-            model in ``dbt_charts.core.compile.models.query.normalized``.
+            model in ``dbt_charts.core.query.normalized``.
         table: Table name within the schema (e.g. ``"tickets"``).
         column: Column name, or ``None`` when the evidence applies to the
             whole table.

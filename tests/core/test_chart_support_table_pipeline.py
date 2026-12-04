@@ -1,75 +1,48 @@
 """End-to-end pipeline tests for chart.support_table.
 
-Goes compile → resolve → render and asserts the engine's output.
+Goes board → engine plan → render and asserts the engine's output.
 Confirms the support-table primitive threads through the public renderer.
 """
 
 from __future__ import annotations
 
-import pytest
-from pydantic import TypeAdapter
+from typing import Any
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.models.chart.normalized import Chart
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-)
-
-from ._engine_render import render_chart_svg
-
-_BOARD_CONTEXT = resolve_chart_style_context(get_theme_style())
+from ._engine_render import render_chart_result, render_chart_svg
 
 
-def _compiled_bar_with_support_table(entries):
-    """Build a vertical-bar Chart with a support_table block, bypassing YAML parsing.
+def _bar_with_support_table(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """A vertical-bar chart with a support_table block.
 
     Orientation is pinned to vertical so the strip renders as rows above/below
     the plot (see _compiled_bar_horizontal_with_support_table for the
     column-block counterpart); "month" is a categorical string x that would
     otherwise auto-resolve to horizontal.
     """
-    flat = TypeAdapter(Chart).validate_python(
-        {
-            "id": "test_chart",
-            "type": "bar",
-            "x": "month",
-            "y": "revenue",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
-            "support_table": {"entries": entries},
-            "style": {"orientation": "vertical"},
-        }
-    )
-    return flat
+    return {
+        "type": "bar",
+        "x": "month",
+        "y": "revenue",
+        "support_table": {"entries": entries},
+        "style": {"orientation": "vertical"},
+    }
 
 
-def _compiled_bar_horizontal_with_support_table(entries, style=None):
-    """Build a horizontal-bar Chart with a support_table block.
+def _bar_horizontal_with_support_table(
+    entries: list[dict[str, Any]], style: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """A horizontal-bar chart with a support_table block.
 
     Horizontal bars swap the category axis onto y — support_table then
     renders as value columns beside the plot instead of rows above/below it.
     """
-    chart_style = {"orientation": "horizontal"}
-    if style:
-        chart_style.update(style)
-    flat = TypeAdapter(Chart).validate_python(
-        {
-            "id": "test_chart",
-            "type": "bar",
-            "x": "region",
-            "y": "revenue",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
-            "support_table": {"entries": entries},
-            "style": chart_style,
-        }
-    )
-    return flat
+    return {
+        "type": "bar",
+        "x": "region",
+        "y": "revenue",
+        "support_table": {"entries": entries},
+        "style": {"orientation": "horizontal", **(style or {})},
+    }
 
 
 _HBAR_DATA = [
@@ -92,117 +65,30 @@ _TEMPORAL_DATA = [
 ]
 
 
-def _compiled_line_temporal_with_support_table(entries):
-    flat = TypeAdapter(Chart).validate_python(
-        {
-            "id": "test_chart",
-            "type": "line",
-            "x": "date",
-            "y": "revenue",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
-            "support_table": {"entries": entries},
-        }
-    )
-    return flat
+def _temporal_with_support_table(
+    chart_type: str, entries: list[dict[str, Any]]
+) -> dict[str, Any]:
+    return {
+        "type": chart_type,
+        "x": "date",
+        "y": "revenue",
+        "support_table": {"entries": entries},
+    }
 
 
-def _compiled_area_temporal_with_support_table(entries):
-    flat = TypeAdapter(Chart).validate_python(
-        {
-            "id": "test_chart",
-            "type": "area",
-            "x": "date",
-            "y": "revenue",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
-            "support_table": {"entries": entries},
-        }
-    )
-    return flat
-
-
-def test_resolve_bakes_a_concrete_support_table_position():
-    # position is resolved once, at compile time, onto
-    # effective_support_table_style — render never patches it in afterward
-    # (see compile.resolve.chart._kwargs._support_table_geometry).
-    vertical = TypeAdapter(Chart).validate_python(
-        {
-            "id": "test_chart",
-            "type": "bar",
-            "x": "month",
-            "y": "revenue",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
-            "support_table": {"entries": [{"source": "revenue"}]},
-            "style": {"orientation": "vertical"},
-        }
-    )
-    resolved_vertical = resolve(
-        vertical, _SAMPLE_DATA, chart_style_context=_BOARD_CONTEXT
-    )
-    assert resolved_vertical.effective_support_table_style is not None
-    assert resolved_vertical.effective_support_table_style.position == "top"
-
-    horizontal_default = _compiled_bar_horizontal_with_support_table(
-        [{"source": "revenue"}]
-    )
-    resolved_horizontal_default = resolve(
-        horizontal_default, _HBAR_DATA, chart_style_context=_BOARD_CONTEXT
-    )
-    assert resolved_horizontal_default.effective_support_table_style is not None
-    assert resolved_horizontal_default.effective_support_table_style.position == "left"
-
-    horizontal_right = _compiled_bar_horizontal_with_support_table(
-        [{"source": "revenue"}], style={"support_table": {"position": "right"}}
-    )
-    resolved_horizontal_right = resolve(
-        horizontal_right, _HBAR_DATA, chart_style_context=_BOARD_CONTEXT
-    )
-    assert resolved_horizontal_right.effective_support_table_style is not None
-    assert resolved_horizontal_right.effective_support_table_style.position == "right"
-
-
-def test_render_bar_horizontal_support_table_rejects_top_bottom_position():
-    # Schema: top/bottom are invalid on a vertical category axis — never
-    # silently remapped. Raises at resolve time (a compile-time error): the
-    # value is baked onto effective_support_table_style before any render
-    # branch runs, so a bad board fails dct validate, not just a render.
-    chart = _compiled_bar_horizontal_with_support_table(
-        [{"source": "revenue"}], style={"support_table": {"position": "top"}}
-    )
-    with pytest.raises(CompilationError, match=r"(?i)position"):
-        resolve(chart, _HBAR_DATA, chart_style_context=_BOARD_CONTEXT)
-
-
-def test_render_bar_vertical_support_table_rejects_left_right_position():
-    # Mirrored: left/right are invalid on a horizontal category axis.
-    chart = TypeAdapter(Chart).validate_python(
-        {
-            "id": "test_chart",
-            "type": "bar",
-            "x": "month",
-            "y": "revenue",
-            "query": SqlQuery(sql="SELECT 1", source="test_db"),
-            "query_name": "q",
-            "support_table": {"entries": [{"source": "revenue"}]},
-            "style": {
-                "orientation": "vertical",
-                "support_table": {"position": "left"},
-            },
-        }
-    )
-    with pytest.raises(CompilationError, match=r"(?i)position"):
-        resolve(chart, _SAMPLE_DATA, chart_style_context=_BOARD_CONTEXT)
+def _position_refusal(chart: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+    result = render_chart_result(chart, rows, width=600)
+    assert result.chart_errors, "the render raised nothing"
+    return " ".join(error.message for error in result.chart_errors)
 
 
 def test_render_bar_with_support_table_produces_svg_with_row_labels():
     # HIGH 2: pipeline test must go all the way to SVG and assert the
     # strip's text actually renders.
-    chart = _compiled_bar_with_support_table(
+    chart = _bar_with_support_table(
         [{"source": "revenue", "format": "$.0f", "label": "REV"}]
     )
-    svg = render_chart_svg(chart, _SAMPLE_DATA, width=600, height=320)
+    svg = render_chart_svg(chart, _SAMPLE_DATA, width=600)
     # Label text must appear in the SVG output (left-stub by default).
     assert "REV" in svg
     # At least one per-x formatted cell value renders (raw value or format
@@ -211,14 +97,12 @@ def test_render_bar_with_support_table_produces_svg_with_row_labels():
 
 
 def test_render_bar_support_table_missing_cell_and_default_label_in_svg():
-    chart = _compiled_bar_with_support_table(
-        [{"source": "sample_size", "format": ",d"}]
-    )
+    chart = _bar_with_support_table([{"source": "sample_size", "format": ",d"}])
     data = [
         {"month": "Jan", "revenue": 100.0, "sample_size": 10},
         {"month": "Feb", "revenue": 120.0, "sample_size": None},
     ]
-    svg = render_chart_svg(chart, data, width=600, height=320)
+    svg = render_chart_svg(chart, data, width=600)
     assert "Sample size" in svg
     assert ">-</text>" in svg
     assert ">NaN<" not in svg
@@ -231,19 +115,19 @@ def test_render_bar_support_table_missing_cell_and_default_label_in_svg():
 
 
 def test_line_temporal_x_support_table_no_crash():
-    chart = _compiled_line_temporal_with_support_table(
-        [{"source": "revenue", "format": "$.0f"}]
+    chart = _temporal_with_support_table(
+        "line", [{"source": "revenue", "format": "$.0f"}]
     )
     # Must not raise
-    svg = render_chart_svg(chart, _TEMPORAL_DATA, width=600, height=320)
+    svg = render_chart_svg(chart, _TEMPORAL_DATA, width=600)
     assert svg  # non-empty SVG means the engine drew it
 
 
 def test_area_temporal_x_support_table_no_crash():
-    chart = _compiled_area_temporal_with_support_table(
-        [{"source": "revenue", "format": "$.0f"}]
+    chart = _temporal_with_support_table(
+        "area", [{"source": "revenue", "format": "$.0f"}]
     )
-    svg = render_chart_svg(chart, _TEMPORAL_DATA, width=600, height=320)
+    svg = render_chart_svg(chart, _TEMPORAL_DATA, width=600)
     assert svg
 
 

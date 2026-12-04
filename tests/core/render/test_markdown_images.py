@@ -384,24 +384,6 @@ class TestErrorScope:
         assert "a healthy callout" in svg
 
 
-def test_a_render_with_no_project_reports_the_image() -> None:
-    from dbt_charts.core.compile import compile
-    from dbt_charts.core.render.renderer import render
-
-    from ..._run import Run
-
-    result = compile("text: '![l](logo.svg)'\n")
-    assert result.board is not None
-    executor = Run(
-        result.board,
-        env=make_exec_env(project=InMemoryProject(Path("/p"), {})),
-        result_cache=None,
-    )
-    rendered = render(result.board, executor.ctx, executor.ledger)
-    assert [e.code for e in rendered.chart_errors] == ["ERR-IMAGE-REF-UNRESOLVED"]
-    assert "no project" in rendered.chart_errors[0].message
-
-
 def _charts_board(files: dict[str, str]) -> BoardRenderResult:
     project = _RecordingProject(Path("/proj"), files)
     return _render(project, project.path("charts/cards/board.yml").read_board())
@@ -483,3 +465,19 @@ def _keys(value: object) -> set[str]:
     if isinstance(value, list):
         return {k for v in value for k in _keys(v)}
     return set()
+
+
+def test_a_render_with_no_project_reports_the_image() -> None:
+    from dbt_charts.core.render.renderer import render
+
+    from ..._run import Run
+
+    text = "text: '![l](logo.svg)'\n"
+    executor = Run(
+        text,
+        env=make_exec_env(project=InMemoryProject(Path("/p"), {})),
+        result_cache=None,
+    )
+    rendered = render(executor.ctx, executor.ledger)
+    assert [e.code for e in rendered.chart_errors] == ["ERR-IMAGE-REF-UNRESOLVED"]
+    assert "no project" in rendered.chart_errors[0].message

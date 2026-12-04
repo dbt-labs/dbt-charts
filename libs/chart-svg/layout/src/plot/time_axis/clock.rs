@@ -1,4 +1,4 @@
-//! A continuous time axis over times of day: production's sub-day treatment (`families/subday.rs`,
+//! A continuous time axis over times of day: the sub-day treatment (`families/subday.rs`,
 //! `bare_temporal_ticks`, `with_points`).
 //!
 //! The plan reads the distinct instants of the data: with a time of day among them, a single clock
@@ -10,11 +10,12 @@
 //! at noon between midnight ticks, replace the clock labels when asked for or when the ticks are
 //! a day or more apart, and the data's first and last instants are named where there is room.
 //!
-//! A line or area axis names points beside the ticks (`Clock::points`); production's scatter builds the
+//! A line or area axis names points beside the ticks (`Clock::points`); a scatter builds the
 //! same plan but draws only the clock ticks (no end points, no day labels: `scatter_axis.rs:675, 908-934`).
 //!
-//! What layout cannot see and production reads is the caller's to refuse: `labels.values`, `labels.expr`
-//! and `scale.continuous.domain` (each makes production keep Vega's own labels or extent).
+//! What layout cannot see and the engine reads is the caller's to refuse: `labels.values`,
+//! `labels.expr`
+//! and `scale.continuous.domain` (each keeps Vega's own labels or extent).
 
 use bind::plot::time::ClockExtent;
 use bind::temporal::TimeUnit;
@@ -37,7 +38,7 @@ const LADDER_PITCH_PX: f64 = 64.0;
 const DAY_STEP_BOUNDARY_HOURS: f64 = 16.970_562_748_477_14;
 /// `sqrt(30 * 60)` seconds: where d3's tick ladder steps from seconds to minutes.
 const MINUTE_STEP_BOUNDARY_SECONDS: f64 = 42.426_406_871_192_85;
-/// The card width below which production's tiers call a chart tiny (`typography.width_tier`).
+/// The card width below which the width tiers call a chart tiny (`typography.width_tier`).
 const TINY_MAX_PX: f64 = 352.5;
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -75,7 +76,7 @@ pub struct Clock<'a> {
     pub outer_width: f64,
     /// The width the clock ladder is chosen against: the outer width less the endpoint rail's.
     pub available_width: f64,
-    /// The day labels a line or area axis derives (production's `plan_for`) from `labels.time_unit`,
+    /// The day labels a line or area axis derives from `labels.time_unit`,
     /// `labels.align`, `labels.visible` and the formats: `Authored` for `yearmonthdate`, `OnDayTicks` for
     /// an unset or `auto` unit when interval labels are allowed (`interval_labels_allowed`), else `Off`.
     /// Read only where `points` is set.
@@ -88,7 +89,7 @@ pub struct Clock<'a> {
     pub points: bool,
     /// The data's first and last instants may be named: no authored `scale.continuous.domain`.
     pub edge_points: bool,
-    /// Authored `labels.values`: production keeps the axis's own ticks and the labels it names.
+    /// Authored `labels.values`: the axis keeps its own ticks and the labels it names.
     pub authored_values: bool,
 }
 
@@ -120,8 +121,8 @@ struct Vocab {
     hour_boundary: bool,
 }
 
-/// How production ticks and labels a continuous axis over timed values (`time_unit_detect.py`'s
-/// `default_subday_tick_interval` and `default_subday_label_expr_for`), over a pure extent and width.
+/// How a continuous axis over timed values is ticked and labeled (`default_subday_tick_interval`
+/// and `default_subday_label_expr_for`), over a pure extent and width.
 #[derive(Debug, Clone)]
 pub struct ClockPlan {
     ladder: Option<(Unit, i64)>,
@@ -132,7 +133,7 @@ pub struct ClockPlan {
 }
 
 impl ClockPlan {
-    /// `None` where production keeps Vega's own ticks and labels: an authored interval (a day or
+    /// `None` where Vega's own ticks and labels are kept: an authored interval (a day or
     /// coarser, so every tick lands on midnight).
     pub fn of(
         extent: &ClockExtent,
@@ -268,11 +269,11 @@ fn default_ladder(span: i64, absolute: bool, available_width: f64) -> Option<((U
     })
 }
 
-/// `_midnight_count`: the distinct days' midnights inside `[first, last]` (`last` past `first`), a
-/// wrapped day (opening and closing on a midnight) not counting its closing one. Production also guards
-/// the wrap with `last > first` and floors the count at 0; only `> 1` reads the count here, `last` is
-/// past `first` (two distinct instants), and a count below 1 is no date row either way, so neither changes
-/// a verdict.
+/// The distinct days' midnights inside `[first, last]` (`last` past `first`), a
+/// wrapped day (opening and closing on a midnight) not counting its closing one. The wrap needs no
+/// guard on `last > first`
+/// and no floor of the count at 0: only `> 1` reads the count here, `last` is
+/// past `first` (two distinct instants), and a count below 1 is no date row either way.
 fn midnight_count(first: i64, last: i64) -> i64 {
     let start = (first + DAY_MS - 1).div_euclid(DAY_MS);
     let mut end = last.div_euclid(DAY_MS);
@@ -282,7 +283,7 @@ fn midnight_count(first: i64, last: i64) -> i64 {
     end - start + 1
 }
 
-/// `spec` of the wall instant `at` (days) in the board's time locale, as production's strftime reads it.
+/// `spec` of the wall instant `at` (days) in the board's time locale, as strftime reads it.
 fn clock_text(spec: &str, at: f64) -> Result<String, Diagnostic> {
     let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
     d3rs::time_format::format(spec, ms_of(at) as f64, 0.0, &locale).map_err(diag::err_internal)
@@ -385,7 +386,7 @@ impl TimeAxis<'_> {
         self.with_points(plan, ticks, plot_w)
     }
 
-    /// A row's width as production's clearance tests read it (`measure_weighted`).
+    /// A row's width as the clearance tests read it.
     fn decided(&self, text: &str) -> Result<f64, Diagnostic> {
         decision_width(self.book, text, &self.labels.font)
     }

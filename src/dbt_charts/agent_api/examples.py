@@ -32,6 +32,8 @@ from dbt_charts.core.utils import YAML_LOADER
 # Anchored on the top-level `dbt_charts` package, matching skills.py — anchoring
 # on `dbt_charts.ai` would force-import that package from here.
 _EXAMPLES_DIR = files("dbt_charts") / "ai" / "examples"
+# A specimen's schema modeline is not content a search should match.
+_MODELINE_PREFIX = "# yaml-language-server:"
 
 
 class Example(BaseModel):
@@ -144,9 +146,6 @@ def get_example(slug: str) -> ExampleDetail:
 
 def search_examples(query: str, *, limit: int = 10) -> ExampleSearchResult:
     """Substring search across slug (1.0), title/notes (0.8), YAML (0.5)."""
-    # Deferred: `dct` startup must not load the compiler.
-    from dbt_charts.core.compile.authoring.yaml_patch import MODELINE_PREFIX
-
     q = query.strip().lower()
     if not q:
         raise ValueError("query must be a non-empty string")
@@ -160,7 +159,7 @@ def search_examples(query: str, *, limit: int = 10) -> ExampleSearchResult:
         elif any(
             q in line
             for line in detail.yaml.lower().splitlines()
-            if not line.startswith(MODELINE_PREFIX)
+            if not line.startswith(_MODELINE_PREFIX)
         ):
             score = 0.5
         else:

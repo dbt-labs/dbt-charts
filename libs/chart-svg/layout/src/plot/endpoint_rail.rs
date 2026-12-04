@@ -25,12 +25,12 @@ pub struct Face<'a> {
     pub family: String,
     pub size: f64,
     pub weight: String,
-    /// The label's `font-style`, painted as authored: production measures the pane at the upright face.
+    /// The label's `font-style`, painted as authored: the pane is measured at the upright face.
     pub style: &'static str,
 }
 
 impl<'a> Face<'a> {
-    /// A tiny card names its series in a compact top legend instead of on a rail (`_series_label_layout_for_width`): the plan
+    /// A tiny card names its series in a compact top legend instead of on a rail: the plan
     /// draws the plane bound with its rail off there (`legend::plane`), so a rail never reaches this at the tiny tier.
     pub fn of(rail: &'a Rail, width: f64) -> Result<Self, Diagnostic> {
         let tier = WidthTier::of(width);
@@ -80,7 +80,7 @@ pub struct Measured<'a> {
 
 impl<'a> Measured<'a> {
     /// The labels of `plane`'s rail at card width `width`. A tiny card names its series in a compact top legend
-    /// instead of on a rail (`_series_label_layout_for_width`), on the plane `legend::plane` hands over.
+    /// instead of on a rail, on the plane `legend::plane` hands over.
     pub fn of(plane: &'a Plane, width: f64, book: &FontBook) -> Result<Option<Self>, Diagnostic> {
         let Some(rail) = &plane.naming().rail else { return Ok(None) };
         // The face is the tier of the width the plot is sized at; the labels fit the card's own, which may be none.
@@ -106,8 +106,8 @@ impl<'a> Measured<'a> {
 
     /// The rail's group at plot height `height` (translate it to the pane): each label at its cascaded position on the
     /// y scale `y`, whose cascade range `bounds` the cascade clamps into. `room_below` is how far below the plot a folded
-    /// rail's "+N more" may reach inside the card.
-    pub fn group(&self, chart_id: &str, (y, tear): (&bound::ValueDomain, Option<crate::plot::tear::LineTear>), height: f64, bounds: (f64, f64), room_below: f64, book: &FontBook) -> Result<Node, Diagnostic> {
+    /// rail's "+N more" may reach inside the card. Returns the group and whether the rail folded.
+    pub fn group(&self, chart_id: &str, (y, tear): (&bound::ValueDomain, Option<crate::plot::tear::LineTear>), height: f64, bounds: (f64, f64), room_below: f64, book: &FontBook) -> Result<(Node, bool), Diagnostic> {
         let scale = crate::plot::value_axis::unit_scale(y);
         let t = |v: f64| scale.transformed(v);
         let (y_lo, y_hi) = (y.bounds.extent.lo(), y.bounds.extent.hi());
@@ -156,6 +156,6 @@ impl<'a> Measured<'a> {
         let axis = measure::fonts::css_weight_axis(&self.face.weight).map_err(diag::err_internal)?;
         let family = measure::stand_in_family(&self.face.family);
         nodes.extend(clear_control(view.as_ref(), Some(&self.clear_ink), 0.0, &extents, (0.0, height), self.pane_w, font, |text, size| book.painted_advance(text, family, size, axis)).map_err(diag::err_internal)?);
-        Ok(Node::group(Role::Chrome, Attrs::new(), nodes))
+        Ok((Node::group(Role::Chrome, Attrs::new(), nodes), fold.is_some()))
     }
 }

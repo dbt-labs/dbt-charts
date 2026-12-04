@@ -1,4 +1,4 @@
-//! Production's coded table and pivot data errors (`ChartDataError.from_code`
+//! The coded table and pivot data errors (`ChartDataError.from_code`
 //! in the table's pivot, transpose, swatch and format code): each test pins the code
 //! and its params exactly, under the condition that raises it.
 
@@ -42,7 +42,7 @@ fn pivot(rows: Vec<Value>, dims: Value, columns: Value, values: Value) -> Payloa
 }
 
 fn raised(payload: &Payload) -> Diagnostic {
-    render(payload, &test_fonts()).expect_err("production raises a coded error here")
+    render(payload, &test_fonts()).expect_err("a coded error is raised here")
 }
 
 fn sales() -> Vec<Value> {
@@ -67,7 +67,7 @@ fn a_list_column_that_holds_no_list() {
     assert_eq!(raised(&table(columns, nested)).code, codes::ERR_TABLE_LIST_COLUMN_TYPE.id);
 }
 
-/// `_render_swatch_cell`.
+/// render swatch cell.
 #[test]
 fn a_swatch_cell_that_is_not_a_color() {
     let columns = json!({"n": {"label": "N"}, "c": {"swatch": true}});
@@ -86,9 +86,8 @@ fn a_swatch_cell_that_is_not_a_color() {
     );
 }
 
-/// `_CSS_HEX_COLOR_PATTERN`'s `$` (colors.py:25) also matches before one
-/// final newline, and `sanitize_color` returns the hex as written, so the
-/// newline reaches the attribute as `escape_attr`'s `&#10;`.
+/// `_CSS_HEX_COLOR_PATTERN`'s `$` also matches before one final newline, and `sanitize_color`
+/// returns the hex as written, so the newline reaches the attribute as `xml_escape_attr`'s `&#10;`.
 #[test]
 fn a_swatch_hex_with_one_trailing_newline_paints_as_written() {
     for (hex, fill) in [("#ff0000\n", "fill=\"#ff0000&#10;\""), ("#AbC\n", "fill=\"#AbC&#10;\"")] {
@@ -109,7 +108,7 @@ fn a_swatch_is_not_a_color_past_the_one_trailing_newline() {
     }
 }
 
-/// Production checks a swatch while painting the cell, after layout has
+/// The engine checks a swatch while painting the cell, after layout has
 /// formatted every cell, so a cell format error wins over an earlier row's
 /// bad swatch.
 #[test]
@@ -134,7 +133,7 @@ fn a_bad_swatch_on_a_page_the_export_does_not_render_is_not_checked() {
     assert!(svg.contains("data-page=\"20\""), "the export is capped:\n{svg}");
 }
 
-/// `_authored_spanner_level`.
+/// authored spanner level.
 #[test]
 fn a_spanner_naming_a_column_the_query_lacks() {
     let mut payload = table(json!({}), vec![json!({"a": "x", "b": 1.0, "c": 2.0})]);
@@ -153,7 +152,7 @@ fn a_spanner_naming_a_column_the_query_lacks() {
     );
 }
 
-/// `_authored_spanner_level`.
+/// authored spanner level.
 #[test]
 fn a_spanner_whose_columns_are_not_adjacent() {
     let mut payload = table(json!({}), vec![json!({"a": "x", "b": 1.0, "c": 2.0})]);
@@ -172,7 +171,7 @@ fn a_spanner_whose_columns_are_not_adjacent() {
     );
 }
 
-/// `_transpose_data_for_render`.
+/// transpose data for render.
 #[test]
 fn a_transposed_table_over_two_rows() {
     let mut payload = table(json!({}), vec![json!({"a": "x"}), json!({"a": "y"})]);
@@ -183,7 +182,7 @@ fn a_transposed_table_over_two_rows() {
     );
 }
 
-/// `_transpose_data_for_render`.
+/// transpose data for render.
 #[test]
 fn a_transposed_table_hiding_a_column_the_query_lacks() {
     let columns = json!({"ghost": {"visible": false}, "a": {"label": "A"}});
@@ -198,7 +197,7 @@ fn a_transposed_table_hiding_a_column_the_query_lacks() {
     );
 }
 
-/// `_prepare_columns`.
+/// prepare columns.
 #[test]
 fn a_table_hiding_a_column_it_does_not_render() {
     let columns = json!({"a": {"label": "A"}, "ghost": {"visible": false}});
@@ -222,7 +221,7 @@ fn field_not_found(channel: &str, observed: Value) -> Diagnostic {
     )
 }
 
-/// `_validate_pivot_fields`.
+/// validate pivot fields.
 #[test]
 fn a_pivot_field_the_query_lacks() {
     for (rows, columns, values, field) in [
@@ -249,7 +248,7 @@ fn a_row_role_that_is_a_literal_role() {
     );
 }
 
-/// `_validate_pivot_fields`, explicit `values: []`.
+/// Explicit `values: []`.
 #[test]
 fn a_pivot_with_no_measures() {
     let payload = pivot(sales(), json!(["region"]), json!(["quarter"]), json!([]));
@@ -339,8 +338,8 @@ fn a_pivot_cell_filled_twice() {
     );
 }
 
-/// format_value.py:598 `format_table_cell_value`: an ISO timestamp the regex
-/// accepts but `datetime.fromisoformat` rejects.
+/// `format_table_cell_value`: an ISO timestamp the regex accepts but `datetime.fromisoformat`
+/// rejects.
 #[test]
 fn a_timestamp_cell_with_an_out_of_range_hour() {
     let rows = vec![json!({"event": "deploy", "at": "2024-03-05T25:00:00"})];
@@ -384,7 +383,7 @@ fn pivoted(rows: Vec<Value>) -> Result<PivotResult, Diagnostic> {
 }
 
 fn pivot_raised(rows: Vec<Value>) -> Diagnostic {
-    pivoted(rows).err().expect("production raises here")
+    pivoted(rows).err().expect("a coded error is raised here")
 }
 
 /// keys a wide row by the raw cells under Python equality
@@ -433,13 +432,13 @@ fn a_pivot_cell_filled_twice_across_equal_numbers() {
     assert_eq!(raised.params["row"], json!("k=1e+16"));
 }
 
-/// A list or object cell is unhashable: production's row-key lookup raises
+/// A list or object cell is unhashable: the engine's row-key lookup raises
 /// `TypeError`, so the engine refuses it by name.
 #[test]
 fn a_pivot_row_dimension_holding_a_list_or_object_is_refused_by_name() {
     for cell in [json!([1]), json!({"a": 1})] {
         let refused = pivot_raised(vec![json!({"k": cell, "c": "a", "v": 1})]);
-        assert_eq!(refused.code, codes::ERR_ENGINE_REFUSED.id);
+        assert_eq!(refused.code, codes::ERR_TABLE_SHAPE_INVALID.id);
         assert!(refused.to_string().contains("'k'"), "{refused}");
     }
 }

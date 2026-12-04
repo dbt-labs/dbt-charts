@@ -19,11 +19,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.dialects import get_dialect
 from dbt_charts.core.execute.plan_sources import resolve_source_config
 from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.query.normalized import SqlQuery
 
 if TYPE_CHECKING:
     from dbt_charts.core.execute.env import ExecEnv

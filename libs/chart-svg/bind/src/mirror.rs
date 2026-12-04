@@ -1,4 +1,4 @@
-//! What production refuses of a mirrored y axis (`MirrorAxisFeature.apply`, `mirror_axis.py`): the ghost repeats one
+//! What the engine refuses of a mirrored y axis (`MirrorAxisFeature.apply`, `mirror_axis.py`): the ghost repeats one
 //! shared y scale on the far edge, so a chart whose y is several scales, or that stands an endpoint rail there, has none.
 
 use diagnostic::{diag, Diagnostic};
@@ -16,7 +16,7 @@ pub struct Facts<'a> {
     pub rail: bool,
 }
 
-/// Production's error for a mirrored axis the chart cannot mirror, in the order it raises them.
+/// The engine's error for a mirrored axis the chart cannot mirror, in the order it raises them.
 pub fn check(facts: &Facts<'_>) -> Result<(), Diagnostic> {
     if facts.layered && facts.own_scale {
         return Err(diag::err_mirror_layers(facts.chart_id));
@@ -30,12 +30,12 @@ pub fn check(facts: &Facts<'_>) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// Production raises `ERR-MULTIPLES-INDEPENDENT-SCALE-MIRROR` while it resolves the chart: the card takes the board's width.
+/// The engine raises `ERR-MULTIPLES-INDEPENDENT-SCALE-MIRROR` while it resolves the chart: the card takes the board's width.
 pub fn is_resolve_error(error: &Diagnostic) -> bool {
     error.code == diagnostic::codes::ERR_MULTIPLES_INDEPENDENT_SCALE_MIRROR.id
 }
 
-/// The errors of [`check`], which production raises while it renders the plot: the card takes the plot's slot.
+/// The errors of [`check`], which the engine raises while it renders the plot: the card takes the plot's slot.
 pub fn is_render_error(error: &Diagnostic) -> bool {
     use diagnostic::codes;
     [&codes::ERR_MIRROR_LAYERS, &codes::ERR_MIRROR_MULTI_SERIES, &codes::ERR_MIRROR_ENDPOINT_LABELS, &codes::ERR_MULTIPLES_ENDPOINT_LABELS, &codes::ERR_MIRROR_UNMEASURABLE_ALIGN].iter().any(|code| error.code == code.id)

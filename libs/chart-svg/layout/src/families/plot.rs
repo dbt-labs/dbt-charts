@@ -10,7 +10,7 @@
 //! the height.
 //!
 //! `min_height` is the plot plan's own floor ([`crate::plot::cartesian::floor`]): the least cell it
-//! accepts. It is not a plot floor: production has no plot floor in the plan, and the ratio it
+//! accepts. It is not a plot floor: the plan has none, and the ratio it
 //! estimates one by (`PLOT_HEIGHT_FLOOR_RATIO`, the draft quirk class Q2f-floor-legend) is not decided.
 
 use crate::board::align::Reading;
@@ -72,7 +72,7 @@ impl Family for PlotCard<'_> {
 
 impl PlotCard<'_> {
     /// [`Family::layout`], and whether the strip hid itself. A strip whose cells crowd their columns is hidden whole, and
-    /// production then draws the chart exactly as authored without one: the plot is planned again with its strip off.
+    /// the chart is then drawn exactly as authored without one: the plot is planned again with its strip off.
     pub fn layout_hiding(&self, c: &Constraints<Decisions>, book: &FontBook) -> Result<(Layout<Decisions>, bool), Diagnostic> {
         let (first, warned) = diagnostic::collect(|| self.laid(c, book, false).map(|(laid, _)| laid));
         match first {
@@ -80,7 +80,7 @@ impl PlotCard<'_> {
                 // The bound chart dropped its series legend for the strip's rows, which the plot without a strip draws again.
                 let restored;
                 let card = match &self.chart.family {
-                    Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))) if plane.has_support_naming_series() => {
+                    Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))) if plane.strip_names_series() => {
                         restored = bound::Chart { family: Ok(BoundFamily::Cartesian(Cartesian::Plane(Box::new(plane.with_retired_legends())))), title: self.chart.title.clone(), subtitle: self.chart.subtitle.clone(), frame: self.chart.frame.clone() };
                         PlotCard { chart: &restored, draws: None, ..*self }
                     }
@@ -145,7 +145,7 @@ impl PlotCard<'_> {
         };
         let canvas = canvas_hex(frame);
         let heading = (self.chart.title.is_some() || self.chart.subtitle.is_some()).then_some(Heading { chart_id: self.id, style: self.style, title: &frame.title, tier: self.title_width });
-        let env = |legend: Strip| Env { book, locale: self.locale, rule, card_padding: self.card_padding, x_inset, chart_id: self.id, placement: self.placement, legend, strip_hidden, band };
+        let env = |legend: Strip| Env { book, locale: self.locale, rule, card_padding: self.card_padding, x_inset, chart_id: self.id, placement: self.placement, legend, strip_hidden, band, railless: false };
         let natural = plot_height(frame, crate::plot::bars::torn_growth(plane, frame.sizing.height), self.card_padding, c.width)?;
         // A horizontal bar's pane also grows to the height its categories need (`horizontal.rs`: `payload_height.max(derived)`).
         let natural = if plane.support().is_some() { natural.max(horizontal_floor(plane)?.unwrap_or(0.0)) } else { natural };
@@ -208,8 +208,8 @@ impl PlotCard<'_> {
             // (`facet::draw` adds them there), so the title lands near its own shift and the plot a body shift lower.
             let ((left, right, top, bottom), lift) = band.padded((frame.padding.left, frame.padding.right, frame.padding.top, frame.padding.bottom));
             let padding = Insets { top: top - lift + self.card_padding, right: right + self.card_padding, bottom: bottom + self.card_padding, left: left + self.card_padding };
-            // Production's sizing render at the estimate is kept as the card's box once it overshoots by more than
-            // `SIZING_CLAMP_PX`, and the box is then the canvas of the render at that height (`_fix_slot_heights_in_tree`).
+            // The sizing render at the estimate is kept as the card's box once it overshoots by more than
+            // `SIZING_CLAMP_PX`, and the box is then the canvas of the render at that height.
             // A card still at that box keeps the render; one moved away from it draws again at its own height.
             // A horizontal facet's render raises every height to its categories' floor (`bar/facet.rs`), the sizing
             // render's too, so the estimate's overshoot is measured from the floored canvas.
@@ -359,7 +359,7 @@ impl PlotCard<'_> {
                 let base_marks = base_marks + undercoat.len();
                 nested_rules.iter_mut().for_each(|nested| nested.at += undercoat.len());
                 marks.splice(0..0, undercoat);
-                // The base's labels lie over its points and under its layers' dots, as production paints them.
+                // The base's labels lie over its points and under its layers' dots.
                 let late = late_labels(plot, 0, size, (book, self.id))?.map(|late| late.after(base_marks));
                 if mirrored {
                     marks.extend(mirror_ghosts(plot, (0, layer, &layer.panels[0]), None, size, &planned.y.labels.color)?);

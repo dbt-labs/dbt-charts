@@ -2,7 +2,7 @@
 //! board's `style.formats` aliases) to a [`ResolvedFormat`] (d3 spec, affix,
 //! notation, and the authored `raw` the house rules key on), the one merge rule that
 //! picks a slot's format from its tiers, and the one painter that prints a value
-//! through it under the board's number locale ([`locale`]). `compile/format.py`'s
+//! through it under the board's number locale ([`locale`]). `core/format.py`'s
 //! `resolve_format`, `resolve_format_parts`, `_merge_tiers` and `column_format`, and
 //! `text/format_d3.py`'s `format_d3`, over plain inputs.
 //!
@@ -25,7 +25,7 @@ pub use lanes::{
     check_percent_range, format_kpi_parts, py_lstrip, py_rstrip, suffix_at_register, ColumnScale, FormatParts, KpiParts,
     PartsOptions, ScaledColumn,
 };
-pub use paint::split_si_suffix;
+pub use paint::{split_si_suffix, DigitRun};
 
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
@@ -126,7 +126,7 @@ impl AuthoredFormat {
 }
 
 /// One leaf of a block format as one layer states it. A block merges field by field over the blocks
-/// below it (`merge_onto_base` recurses into models); a name or a `null` ends every leaf, since a block
+/// below it (nested models merge the same way); a name or a `null` ends every leaf, since a block
 /// laid over a bare name replaces it whole and a name over a block replaces the block.
 pub fn block_leaf<'a, F: board_model::primitives::FormatUnion, T>(format: model_core::Tri<&'a F>, select: impl FnOnce(&'a Whole) -> &'a model_core::Tri<T>) -> model_core::Tri<&'a T> {
     match format {
@@ -249,14 +249,17 @@ pub fn authored_whole(block: &Whole) -> AuthoredFormat {
 }
 
 /// The aliases of a board's merged `style.formats` patch (`aliases` reads the resolved one).
-pub fn aliases_patch(formats: &IndexMap<String, Patch>) -> IndexMap<String, Alias> {
-    formats.iter().map(|(name, block)| (name.clone(), Alias::Config(authored_patch(block)))).collect()
+pub fn aliases_patch(formats: &model_core::Tri<IndexMap<String, Patch>>) -> IndexMap<String, Alias> {
+    match formats {
+        model_core::Tri::Value(formats) => formats.iter().map(|(name, block)| (name.clone(), Alias::Config(authored_patch(block)))).collect(),
+        model_core::Tri::Unset | model_core::Tri::Null => IndexMap::new(),
+    }
 }
 
 /// The aliases of a board's `style.formats`, as the formats law reads them: each a mapping, which
-/// is what production's `FormatConfig` makes of a bare name too.
-pub fn aliases(formats: &IndexMap<String, board_model::primitives::FormatConfig>) -> IndexMap<String, Alias> {
-    formats.iter().map(|(name, config)| (name.clone(), Alias::Config(authored_config(config)))).collect()
+/// is what Python's `FormatConfig` makes of a bare name too.
+pub fn aliases(formats: &Option<IndexMap<String, board_model::primitives::FormatConfig>>) -> IndexMap<String, Alias> {
+    formats.iter().flatten().map(|(name, config)| (name.clone(), Alias::Config(authored_config(config)))).collect()
 }
 
 /// The board's `style.formats` aliases (none when the board has no table).
@@ -369,7 +372,7 @@ fn alias_preset<'a>(name: Option<&str>, formats: Formats<'a>) -> Option<&'a str>
     is_engine_name(target).then_some(target)
 }
 
-/// `compile/format.py::resolve_format`: a format to its d3 spec ("" for none), through the board's
+/// `core/format.py::resolve_format`: a format to its d3 spec ("" for none), through the board's
 /// `style.formats` ([`d3rs::format_spec::resolve_spec`]). A grain name the board did not redefine
 /// has no spec: refused.
 pub fn resolve_format(input: &AuthoredFormat, formats: Formats<'_>) -> Result<String, Diagnostic> {
@@ -584,7 +587,7 @@ pub struct Tiers<'a> {
     pub inferred: Option<&'static str>,
 }
 
-/// `inferred_number_format` (`compile/format.py`): `year` for a column named for one whose cells are all
+/// `inferred_number_format` (`core/format.py`): `year` for a column named for one whose cells are all
 /// whole numbers in 1000-2999, `integer` for any column of whole numbers, else no type to speak of.
 pub fn inferred_number_format(name: &str, cells: &[Option<&serde_json::Number>]) -> Option<&'static str> {
     let mut whole = Vec::new();
@@ -756,9 +759,9 @@ pub fn paint_parts(
 mod tests {
     use super::*;
 
-    /// The engine names production defines (`gen_format_names.py`); a name added there must be known here.
+    /// The names `gen_format_names.py` defines; a name added there must be known here.
     #[test]
-    fn the_name_tables_match_production() {
+    fn the_name_tables_match_the_recording() {
         let names: serde_json::Value =
             serde_json::from_str(include_str!("format_names.json")).expect("names");
         let list = |key: &str| -> Vec<String> {

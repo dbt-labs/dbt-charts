@@ -22,9 +22,9 @@ use yaml::{Kind, Value};
 /// (its charts, in authored order, as rows).
 #[derive(Debug, Clone, PartialEq, Model)]
 pub enum Layout {
-    /// Vertical stack of charts and nested boards.
+    /// Vertical stack of charts and nested boards. A bare string is a chart name.
     Rows(Vec<LayoutItem>),
-    /// Horizontal arrangement of charts and nested boards.
+    /// Horizontal arrangement of charts and nested boards. A bare string is a chart name.
     Cols(Vec<LayoutItem>),
     /// CSS-grid style layout with explicit row/column placement.
     Grid(GridLayout),
@@ -49,6 +49,9 @@ pub struct NestedBoard {
     /// `{query, column}` probe.
     #[model(absent = "always drawn")]
     pub visible: Option<Visible>,
+    /// May restate the root board's `regional:`, never differ from it: one page reads numbers and dates in one locale.
+    #[model(absent = "the root board's regional")]
+    pub regional: Option<crate::regional::Regional>,
     #[flatten]
     pub body: BoardBody,
 }
@@ -374,8 +377,8 @@ fn walk<'a>(layout: &'a Layout, at: ItemId, pane: &mut Vec<usize>, out: &mut Vec
 }
 
 /// Drops an authored empty title or text from `body`, its nested boards and its tab panes:
-/// production reads each as `if board.title:`, `if board.text:` and `if tab_item.text`, so an empty
-/// one is none, and a later `Some` holds text the author wrote.
+/// each is read by truthiness (`if board.title:`, `if board.text:` and `if tab_item.text`), so an
+/// empty one is none, and a later `Some` holds text the author wrote.
 pub fn drop_empty_prose(body: &mut BoardBody) {
     body.title = body.title.take().filter(|title| !title.as_str().is_empty());
     body.text = body.text.take().filter(|text| !text.as_str().is_empty());

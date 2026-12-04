@@ -18,9 +18,10 @@ from pathlib import Path
 
 import duckdb
 import pytest
+import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.execute.source_registry import SourceRegistry
 from dbt_charts.core.project import Project
 from dbt_charts.core.registered_views.render_pipeline import (
@@ -366,9 +367,9 @@ class TestRenderRegisteredViewFragmentFormat:
         render_pkg = sys.modules["dbt_charts.core.board"]
         captured: dict[str, object] = {}
 
-        def spy(board: object, ctx: object, ledger: object, **kwargs: object) -> object:
+        def spy(ctx: object, ledger: object, **kwargs: object) -> object:
             captured.update(kwargs)
-            return real_render(board, ctx, ledger, **kwargs)  # type: ignore[arg-type]
+            return real_render(ctx, ledger, **kwargs)  # type: ignore[arg-type]
 
         monkeypatch.setattr(render_pkg, "render", spy)
         env = _make_env(project_with_duckdb)
@@ -383,6 +384,72 @@ class TestRenderRegisteredViewFragmentFormat:
         assert result is not None
         assert captured.get("format") == "svg"
         assert captured.get("controls") is True
+
+
+class TestRenderRegisteredViewYamlFormat:
+    """``format="yaml"`` dumps a registered view's board as authored YAML that
+    compiles again: Cloud's "make this a board" clone, whose source is the view's
+    own board and rows, since a generated data view has no file in git."""
+
+    @staticmethod
+    def _dump(
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+        request_variables: dict[str, str],
+    ) -> str:
+        from dbt_charts.core.execute.env import build_exec_env
+
+        db_path = tmp_path / "wh.duckdb"
+        conn = duckdb.connect(str(db_path))
+        conn.execute("CREATE TABLE tickets (id INTEGER, status VARCHAR)")
+        conn.execute("INSERT INTO tickets VALUES (1, 'open'), (2, 'closed')")
+        conn.close()
+        (tmp_path / "dbt_charts.yml").write_text(
+            f"sources:\n  wh:\n    type: duckdb\n    path: '{db_path}'\n"
+        )
+        (tmp_path / "charts").mkdir()
+        project = local_project(tmp_path)
+        env = build_exec_env(
+            project, read_only=True, profile_type="duckdb", target="dev"
+        )
+        result = render_registered_view(
+            request_path="/data/wh/main/tickets/",
+            project=project,
+            env=env,
+            result_cache=None,
+            format="yaml",
+            request_variables=request_variables,
+        )
+        assert isinstance(result, RenderSuccess)
+        return result.output
+
+    def test_table_view_dumps_yaml_that_compiles_to_the_same_chart_and_query(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.core.utils import YAML_LOADER
+
+        from ..._run import planned
+
+        output = self._dump(tmp_path, local_project, {})
+        found = planned(output)
+        assert set(found.plan["chart_queries"]) == {"row_data"}
+        board = yaml.load(output, Loader=YAML_LOADER)
+        assert board["charts"]["row_data"]["type"] == "table"
+        assert board["queries"]["rows"]["rows"] == [
+            {"id": 1, "status": "open"},
+            {"id": 2, "status": "closed"},
+        ]
+
+    def test_request_variables_filter_the_baked_rows(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        """A row-detail drill's ``?status=`` must reach the yaml render the way it
+        reaches every other format; otherwise the clone freezes the unfiltered rows."""
+        from dbt_charts.core.utils import YAML_LOADER
+
+        output = self._dump(tmp_path, local_project, {"status": "open"})
+        board = yaml.load(output, Loader=YAML_LOADER)
+        assert board["queries"]["rows"]["rows"] == [{"id": 1, "status": "open"}]
 
 
 class TestRenderRegisteredViewPayloadErrorsGate:
@@ -422,7 +489,6 @@ class TestRenderRegisteredViewPayloadErrorsGate:
         )
 
         def fake_render(
-            board: object,
             ctx: object,
             ledger: object,
             format: str = "html",
@@ -499,129 +565,6 @@ class TestRenderRegisteredViewCompileFailure:
         assert result.dashboard.validation_errors == [refusal]
 
 
-class TestRenderRegisteredViewYamlFormat:
-    """``format="yaml"`` dumps a registered view's compiled board to
-    re-compilable authored YAML — collapsed into ``render_registered_view``
-    itself (no separate ``dump_registered_view_yaml``): ``format`` is already
-    a plain passthrough parameter, and ``"yaml"`` is one of the data formats
-    ``render()`` short-circuits before any SVG/link/controls work, so a
-    second function asking for the identical output was a pure restatement.
-
-    This is the "make this a board" clone: a generated data view has no YAML
-    file in git, so the source of the clone is the compiled board itself, not
-    a file on disk. The round-trip contract is the only thing that matters —
-    the dump must compile back to the same charts and queries the view
-    rendered, not merely produce *some* YAML.
-    """
-
-    def test_table_view_dumps_yaml_that_recompiles_to_the_same_charts_and_queries(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        """Dumping /data/<source>/<schema>/<table>/ round-trips through compile().
-
-        The table view (`data/table-index.yaml`) compiles to one `rows` query
-        (raw SQL against the table) and one `row_data` table chart. The dump
-        must compile back to a board carrying the same chart id, chart type,
-        and query name, with the query's rows now inlined as `values:` data
-        matching the fixture — not merely *some* rows, per render_board_yaml's
-        contract.
-        """
-        from dbt_charts.core.compile import compile as compile_yaml
-        from dbt_charts.core.execute.env import build_exec_env
-
-        db_path = tmp_path / "wh.duckdb"
-        conn = duckdb.connect(str(db_path))
-        conn.execute("CREATE TABLE tickets (id INTEGER, status VARCHAR)")
-        conn.execute("INSERT INTO tickets VALUES (1, 'open'), (2, 'closed')")
-        conn.close()
-        (tmp_path / "dbt_charts.yml").write_text(
-            f"sources:\n  wh:\n    type: duckdb\n    path: '{db_path}'\n"
-        )
-        (tmp_path / "charts").mkdir()
-        project = local_project(tmp_path)
-        # read_only=True (build_exec_env's own default, and what dct
-        # serve/Cloud use for /data/ browsing) — not _make_env's
-        # read_only=False: the table route's schema pre-query and its main SQL
-        # query both open the same DuckDB file, and DuckDB refuses a second
-        # connection to one file with a different read_only setting than an
-        # already-open connection.
-        env = build_exec_env(
-            project,
-            read_only=True,
-            profile_type="duckdb",
-            target="dev",
-        )
-
-        result = render_registered_view(
-            request_path="/data/wh/main/tickets/",
-            project=project,
-            env=env,
-            result_cache=None,
-            format="yaml",
-        )
-
-        assert isinstance(result, RenderSuccess)
-        recompiled = compile_yaml(result.output)
-        assert recompiled.success, recompiled.errors
-        board = recompiled.board
-        assert board is not None
-        assert "row_data" in board.charts
-        assert board.charts["row_data"].type == "table"
-        query_name = board.charts["row_data"].query_name
-        assert query_name in board.queries
-        query = board.queries[query_name]
-        assert query.rows == [
-            {"id": 1, "status": "open"},
-            {"id": 2, "status": "closed"},
-        ]
-
-    def test_request_variables_filter_the_baked_rows(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        """CRITICAL: request_variables must reach the yaml-format render the
-        same way they reach every other format (already true of
-        render_registered_view, which is why collapsing dump_registered_view_yaml
-        into it fixes this for free) -- otherwise a row-detail drill's ?id=
-        would freeze on the template's default (unfiltered) rows instead of
-        the one the user drilled into."""
-        from dbt_charts.core.compile import compile as compile_yaml
-        from dbt_charts.core.execute.env import build_exec_env
-
-        db_path = tmp_path / "wh.duckdb"
-        conn = duckdb.connect(str(db_path))
-        conn.execute("CREATE TABLE tickets (id INTEGER, status VARCHAR)")
-        conn.execute("INSERT INTO tickets VALUES (1, 'open'), (2, 'closed')")
-        conn.close()
-        (tmp_path / "dbt_charts.yml").write_text(
-            f"sources:\n  wh:\n    type: duckdb\n    path: '{db_path}'\n"
-        )
-        (tmp_path / "charts").mkdir()
-        project = local_project(tmp_path)
-        env = build_exec_env(
-            project,
-            read_only=True,
-            profile_type="duckdb",
-            target="dev",
-        )
-
-        result = render_registered_view(
-            request_path="/data/wh/main/tickets/",
-            project=project,
-            env=env,
-            result_cache=None,
-            format="yaml",
-            request_variables={"status": "open"},
-        )
-
-        assert isinstance(result, RenderSuccess)
-        recompiled = compile_yaml(result.output)
-        assert recompiled.success, recompiled.errors
-        board = recompiled.board
-        assert board is not None
-        query_name = board.charts["row_data"].query_name
-        assert board.queries[query_name].rows == [{"id": 1, "status": "open"}]
-
-
 class TestRenderRegisteredViewThreadsVariables:
     """Request query params must reach the render as variables.
 
@@ -643,9 +586,9 @@ class TestRenderRegisteredViewThreadsVariables:
 
         captured: dict[str, object] = {}
 
-        def spy(board: object, ctx: object, ledger: object, **kwargs: object) -> object:
+        def spy(ctx: object, ledger: object, **kwargs: object) -> object:
             captured.update(kwargs)
-            return real_render(board, ctx, ledger, **kwargs)  # type: ignore[arg-type]
+            return real_render(ctx, ledger, **kwargs)  # type: ignore[arg-type]
 
         monkeypatch.setattr(render_pkg, "render", spy)
         env = _make_env(project_with_duckdb)

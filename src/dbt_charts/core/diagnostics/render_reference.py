@@ -1,8 +1,8 @@
 """Render the diagnostic registry as a per-level markdown reference page.
 
-Mirrors `compile.schema.renderers.prompt.render_prompt` for the YAML field
-reference: introspect a single source of truth (here, `REGISTRY`) into
-markdown, rendered when the docs site builds, never committed. One function, filtered by `level`: errors and warnings
+Mirrors the YAML field reference (`core.board_grammar.board_reference`): render a
+single source of truth (here, `REGISTRY`) into markdown when the docs site
+builds, never committed. One function, filtered by `level`: errors and warnings
 differ only in which codes match.
 """
 

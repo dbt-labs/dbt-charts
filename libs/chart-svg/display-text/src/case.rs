@@ -176,7 +176,7 @@ fn is_path_like(word: &str) -> bool {
     }
 }
 
-/// Callback for the acronym/brand overrides (`_acronym_callback`). Returns
+/// Callback for the acronym/brand overrides. Returns
 /// the immutable replacement, or `None` to defer to the standard per-word
 /// rules.
 fn acronym_callback(word: &str) -> Option<String> {
@@ -209,7 +209,7 @@ fn is_all_caps_token(token: &str) -> bool {
 const PUNCT: &str =
     "!\"\u{201C}#$%&'\u{2018}()*+,-\u{2013}\u{2012}\u{2014}\u{2015}./:;?@[\\]_`{|}~";
 
-/// titlecase's `CAPFIRST` as production runs it (`^[PUNCT]*?([\w])` — the
+/// titlecase's `CAPFIRST` as Python's `apply_case` runs it (`^[PUNCT]*?([\w])` — the
 /// `regex` module's `\p{Letter}` branch is not installed): uppercase the
 /// first character past the leading punctuation, which changes nothing
 /// unless it is a letter — a digit-led token (`$150k`, `3rd`) stays as
@@ -446,7 +446,7 @@ fn process_line(small: &Small, line: &str, small_first_last: bool) -> String {
     apply_subphrase_fix(small, &joined)
 }
 
-/// Post-process pass (`_lowercase_extra_small_words`): lowercase the
+/// Post-process pass: lowercase the
 /// editorial small-word set when it is NOT the first or last
 /// whitespace-separated token, skipping tokens the callback already
 /// preserved as a standalone all-caps acronym.
@@ -569,7 +569,7 @@ pub fn sentence_case(text: &str) -> String {
     }
 }
 
-/// `case.py::apply_case_to_runs`: case the runs' concatenation as one string,
+/// `apply_case_to_runs`: case the runs' concatenation as one string,
 /// so a word split by emphasis is one word and the first and last words are
 /// the string's, then cut it back at the runs' edges. A transform that
 /// changes the string's length (`ß` upper-cased) moves those edges; then each
@@ -617,10 +617,10 @@ mod inline_period_tests {
         apply_case_in("en", text, case)
     }
 
-    // Expected strings from production:
+    // Expected strings from Python:
     //   uv run python -c "from dbt_charts.core.text.case import apply_case; ..."
     /// titlecase's CAPFIRST steps over punctuation only: `$150k` keeps its
-    /// lowercase k (production renders "Above $150k"), `q4` still
+    /// lowercase k (Python renders "Above $150k"), `q4` still
     /// capitalizes, and a parenthesized word capitalizes past the bracket.
     #[test]
     fn digit_led_tokens_keep_their_first_letter_under_title_case() {
@@ -645,7 +645,7 @@ mod inline_period_tests {
 
     #[test]
     fn all_caps_inline_period_lines_stay_verbatim() {
-        // Production: apply_case('CONFIG.YAML SETTINGS','title')
+        // Python: apply_case('CONFIG.YAML SETTINGS','title')
         //   -> 'CONFIG.YAML SETTINGS' (verified 2026-08-29). The titlecase
         // library appends an INLINE_PERIOD word before its all-caps lowering
         // ever runs, so the word survives uppercase.
@@ -809,13 +809,12 @@ mod inline_period_tests {
 
     #[test]
     fn dbt_stays_lowercase_but_charts_after_it_capitalizes_like_any_other_word() {
-        // Production dropped `_preserve_dbt_charts_brand` (the regex that
-        // used to flatten "dbt Charts" back to "dbt charts") when the brand
-        // recapitalized "Charts" — verified against production:
+        // "dbt Charts" is not flattened back to "dbt charts": the brand
+        // recapitalizes "Charts", verified against Python:
         //   apply_case('made with dbt charts', 'title') -> 'Made with dbt Charts'
         //   apply_case('dbt charts dashboards', 'title') -> 'dbt Charts Dashboards'
-        // `_FORCE_LOWERCASE` still keeps "dbt" itself lowercase; only the
-        // brand-specific override on the following word is gone.
+        // `_FORCE_LOWERCASE` keeps "dbt" itself lowercase; the following word
+        // has no brand-specific override.
         assert_eq!(
             apply_case("made with dbt charts", "title").unwrap(),
             "Made with dbt Charts"
@@ -830,7 +829,7 @@ mod inline_period_tests {
     // `dbt_charts.core.text.case.apply_case` found by an adversarial
     // differential battery (44 mismatches across `mrs`/`dr`, an
     // uppercase-after-punctuation subphrase, and ALL-CAPS initials).
-    // Expected strings verified against production:
+    // Expected strings verified against Python:
     //   uv run python -c "from dbt_charts.core.text.case import apply_case; ..."
 
     #[test]

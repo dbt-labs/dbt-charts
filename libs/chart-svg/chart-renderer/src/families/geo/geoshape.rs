@@ -1,6 +1,5 @@
-//! Geoshape family (`type: map` / `type: geoshape`): a base map, or a choropleth
-//! (`emitters/geo.py` `GeoshapeEmitter`). Production hands Vega-Lite a `geoshape`
-//! spec; this draws what Vega draws from it:
+//! Geoshape family (`type: map` / `type: geoshape`): a base map, or a choropleth. The engine hands
+//! Vega-Lite a `geoshape` spec; this draws what Vega draws from it:
 //!
 //! - a background layer of every feature in the neutral fill, then, for a
 //!   choropleth, an overlay joined to the rows (`lookup` on the join key, last
@@ -485,7 +484,7 @@ fn bind_choropleth(
         Coloring::Gradient { scale, legend_ends }
     } else {
         let mut domain: Vec<String> = Vec::new();
-        // Production's domain holds the text cells alone: a cell of any other kind keeps no fill.
+        // The engine's domain holds the text cells alone: a cell of any other kind keeps no fill.
         for row in rows {
             if let Some(Value::String(s)) = row.get(value_field) {
                 if !domain.contains(s) {
@@ -538,7 +537,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
         name: &resolved.geo_source_name,
     };
     if source.format_type == "json" && source.property.is_none() {
-        // Vega reads the whole document as one datum and draws nothing; production turns an empty chart that
+        // Vega reads the whole document as one datum and draws nothing; the engine turns an empty chart that
         // shows a value into an error and otherwise ships the blank chart.
         if resolved.value_field.as_deref().is_none_or(|f| payload.rows.iter().any(|row| js_cell::has_ink(row.get(f)))) {
             return Err(payload.painted_no_marks());
@@ -568,7 +567,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
         }
         _ => None,
     };
-    // Production builds the link for either map, but only a base map's layer carries it: a
+    // The engine builds the link for either map, but only a base map's layer carries it: a
     // choropleth's lookup layers drop it. The template is still checked, so a channel the chart
     // lacks raises as it does there.
     let color_field = resolved.resolved_channels.get("color").and_then(|c| c.get("data_field")).and_then(Value::as_str);

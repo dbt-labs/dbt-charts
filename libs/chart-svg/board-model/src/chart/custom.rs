@@ -1,4 +1,4 @@
-//! `chart/authored/custom.py`: rows in, SVG out, drawn by a Jinja template.
+//! Rows in, SVG out, drawn by a Jinja template.
 
 use super::{Columns, SharedChartFields};
 use crate::facet::{facet, Facet};
@@ -143,6 +143,6 @@ pub struct CustomChart {
     #[model(fill = fill_empty)]
     pub options: indexmap::IndexMap<String, OptionValue>,
     /// Sizing overrides for this chart alone.
-    #[model(fill = fill_style, nullable)]
+    #[model(fill = fill_style, nullable, role = patch)]
     pub style: CustomChartStyle,
 }

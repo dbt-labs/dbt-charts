@@ -16,12 +16,10 @@ from ..._svg_render import render_board_to_svg
 
 # Authored axis_quantitative.scale.values ladder [10, 20, 30] whose bottom
 # rung (10) sits ABOVE the data floor (5, on metric_b) — multi-metric line
-# reaches the same domain-floor pin as horizontal bar's above, but through
-# resolve_measure_y_scale (emitters/_cartesian.py) rather than
-# _emit_horizontal (bar.py): the smart-zero heuristic abstains for this
-# close-to-zero data, line.py's resolve step bakes an explicit zero-anchor
-# decision onto the scale, and the emitted VL scale used to pin domainMin
-# from the authored ladder's own first rung regardless of provenance.
+# reaches the same domain-floor pin as horizontal bar's above: the smart-zero
+# heuristic abstains for this close-to-zero data, an explicit zero-anchor
+# decision is baked onto the scale, and the scale must not pin its domain
+# minimum from the authored ladder's own first rung regardless of provenance.
 _AUTHORED_LADDER_ABOVE_DATA_FLOOR_LINE_BOARD = """
 title: Authored ladder floor above data floor (line)
 queries:

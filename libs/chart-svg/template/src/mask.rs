@@ -14,7 +14,7 @@ pub fn mask_fenced_code(text: &str) -> String {
     out
 }
 
-/// `markdown_fence.py::resolve_outside_fences`: `resolve` reads `text` with each closed fenced
+/// `resolve_outside_fences`: `resolve` reads `text` with each closed fenced
 /// block replaced by a token, and its output has the blocks put back.
 pub fn resolve_outside_fences<E>(
     text: &str,

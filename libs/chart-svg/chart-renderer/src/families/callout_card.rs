@@ -349,10 +349,9 @@ mod tests {
         assert!(svg.contains("rx=\"4\""), "{svg}");
     }
 
-    /// `_callout_md_renderer` builds the renderer with `fetch_image_sizes=False`
-    /// (`callout.py:123`), so `renderer.py::_render_image_block:2207-2208` never
-    /// reads a source: authored dims size the image, and the block flows between
-    /// paragraphs at the message's own content width (300 - 16 - 16).
+    /// callout md renderer builds the renderer with `fetch_image_sizes=False`, so
+    /// `renderer.py::_render_image_block` never reads a source: authored dims size the image, and
+    /// the block flows between paragraphs at the message's own content width (300 - 16 - 16).
     #[test]
     fn message_image_with_authored_dims_flows_between_paragraphs() {
         let message =
@@ -370,9 +369,8 @@ mod tests {
         assert!(svg.contains("<title>Acme Corp</title>"), "{svg}");
     }
 
-    /// A width with no height takes `width / image_fallback_aspect_ratio`
-    /// (`renderer.py:2270-2272`, 16:9 by `style.py:252`); the alt and the
-    /// href collapse space runs as `collapse_spaces` does (`renderer.py:2280,2290`).
+    /// A width with no height takes `width / image_fallback_aspect_ratio`; the alt and the href
+    /// collapse space runs as `collapse_spaces` does.
     #[test]
     fn message_image_without_a_height_paints_at_the_fallback_ratio() {
         let message = "![A \"quoted\" <alt> & more](https://example.com/missing.png){width=120}";
@@ -401,7 +399,7 @@ mod tests {
         assert!(err.contains("reaches layout with no `data:` URI"), "{err}");
     }
 
-    /// The title takes the same fetch-off renderer (`callout.py:218-226`).
+    /// The title takes the same fetch-off renderer.
     #[test]
     fn title_image_is_laid_out_without_a_size_fetch() {
         let title = "Release notes\n\n![Logo](https://example.com/logo.svg){width=32 height=32}";

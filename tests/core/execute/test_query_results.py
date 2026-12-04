@@ -6,7 +6,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.lookup import CachedRows, Ledger, Lookup
 from dbt_charts.core.execute.plan import make_context
@@ -17,8 +16,8 @@ from dbt_charts.core.execute.query_results import (
 )
 from dbt_charts.core.execute.run import Failed, Rows
 
-from ..._compile import plan_of
 from ..._results import rows_result
+from ..._run import plan_of
 from ..._scripted_env import ScriptedBackend, scripted_env
 
 AT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -32,10 +31,9 @@ def _collect(
     queries = "".join(
         f"  {name}:\n    sql: SELECT 1 AS a\n    source: s\n" for name in names
     )
-    board = compile(f"title: T\nqueries:\n{queries or '  {}'}").board
-    assert board is not None
+    text = f"title: T\nqueries:\n{queries or '  {}'}"
     env = scripted_env(ScriptedBackend())
-    ctx = make_context(plan_of(board, env, AT, all_queries=True), env, clock=lambda: AT)
+    ctx = make_context(plan_of(text, env, AT, all_queries=True), env, clock=lambda: AT)
     ledger = Ledger(ages=[("cached", AT, Mock(), True)])
     return collect(ctx, ledger, Lookup(hits, (), {}), outcomes, VARS)
 

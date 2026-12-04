@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import Diagnostic
 from dbt_charts.core.render import render
 
@@ -339,10 +338,9 @@ width: 600
 
 def _warnings(case: str) -> list[Diagnostic]:
     yaml, rows = _BOARDS[case]
-    result = compile(_QUERY + yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    board_text = _QUERY + yaml
+    run = Run(board_text, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None and rendered.output
     return [w for w in rendered.warnings if w.code == case]
 
@@ -385,20 +383,17 @@ def test_a_failed_query_leaves_the_other_charts_their_bind_warnings() -> None:
             raise RuntimeError("warehouse exploded")
         return _MONTHS
 
-    result = compile(_TWO_QUERIES)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(side_effect=answer)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(_TWO_QUERIES, env=scripted_env(ScriptedBackend(side_effect=answer)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert [
         w.chart for w in rendered.warnings if w.code == "WARN-REDUNDANT-ENCODING"
     ] == ["ok"]
 
 
 def _palette_warned(yaml: str) -> list[str | None]:
-    result = compile(_QUERY + yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(_MONTHS)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    board_text = _QUERY + yaml
+    run = Run(board_text, env=scripted_env(ScriptedBackend(_MONTHS)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     return [w.chart for w in rendered.warnings if w.code == "WARN-PALETTE-UNSUPPORTED"]
 
 
@@ -460,10 +455,9 @@ def test_a_starved_bar_warns_of_its_plot_height() -> None:
         for r in ("NA", "EMEA", "APAC", "LATAM", "Other")
     ]
 
-    result = compile(_QUERY + _STARVED)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    board_text = _QUERY + _STARVED
+    run = Run(board_text, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     found = [w for w in rendered.warnings if w.code == "WARN-PLOT-HEIGHT-BELOW-MINIMUM"]
     assert [w.chart for w in found] == ["c"]
 
@@ -484,14 +478,13 @@ def test_a_dominant_pie_segment_names_its_share_and_anchors_on_the_type() -> Non
 
 def test_a_pie_that_fails_to_resolve_raises_no_dominant_segment_warning() -> None:
     yaml, _ = _BOARDS["WARN-PIE-DOMINANT-SEGMENT"]
-    result = compile(_QUERY + yaml)
-    assert result.success and result.board is not None, result.errors
+    board_text = _QUERY + yaml
     rows = [
         {"category": "A", "amount": None},
         {"category": "B", "amount": 970},
         {"category": "C", "amount": 10},
     ]
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(board_text, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     assert "ERR-PIE-NULL-THETA" in str(rendered.output)
     assert not [w for w in rendered.warnings if w.code == "WARN-PIE-DOMINANT-SEGMENT"]

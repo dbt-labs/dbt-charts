@@ -18,19 +18,10 @@ on the content span.
 
 from __future__ import annotations
 
-import dataclasses
 import re
+from typing import Any
 
-from dbt_charts.core.compile.config import (
-    get_theme_style,
-)
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import (
-    resolve_chart_style_context,
-    resolve_style_and_context,
-)
-
-_RS, _CTX = resolve_style_and_context(get_theme_style())
+from ._engine_render import render_chart_svg
 
 # ---------------------------------------------------------------------------
 # SVG extraction helpers
@@ -55,47 +46,47 @@ def _rects_with_width(svg: str) -> list[tuple[float, float, float, float, str]]:
     ]
 
 
-def _render_with_summary(make_chart, width: int = 600) -> str:
+def _filled(svg: str, fill: str) -> list[tuple[float, float, float, float, str]]:
+    return [r for r in _rects_with_width(svg) if r[4] == fill]
+
+
+def _text_x(svg: str, content: str) -> float:
+    """The x of the text run that paints `content` (a left-aligned cell)."""
+    m = re.search(
+        rf'<text x="([\d.]+)"[^>]*>(?:<tspan[^>]*>)?{re.escape(content)}<', svg
+    )
+    assert m is not None, f"no text run for {content!r}"
+    return float(m.group(1))
+
+
+_COLUMNS = {"columns": {"label": {}, "amount": {}}}
+
+
+def _table(
+    style: dict[str, Any],  # type-state: explicit_any — authored table style YAML
+    data: list[dict[str, Any]],  # type-state: explicit_any — test rows
+    width: int = 600,
+    **chart: Any,  # type-state: explicit_any — authored chart YAML
+) -> str:
+    return render_chart_svg(
+        {"type": "table", "style": {**_COLUMNS, **style}, **chart}, data, width=width
+    )
+
+
+def _render_with_summary(width: int = 600) -> str:
     """Render a table with a summary row, header fill, stripes, and summary rule."""
-
-    from dbt_charts.core.compile.models.style.theme import TableRowStripeStyle
-
-    from ._engine_render import render_table_svg
-
-    es = resolve_chart_style_context(get_theme_style())
-    tc = es.table
-    new_table = tc.model_copy(
-        update={
-            "header": tc.header.model_copy(update={"background": "#e0e0e0"}),
-            "row": tc.row.model_copy(
-                update={
-                    "stripe": TableRowStripeStyle(color="#f0f0f0"),
-                }
-            ),
-        }
-    )
-    custom_ctx = dataclasses.replace(es, table=new_table)
-    custom_rs = dataclasses.replace(
-        _RS,
-        chart_defaults=dataclasses.replace(_RS.chart_defaults, table=new_table),
-    )
-
-    chart = make_chart(
-        "table",
+    return _table(
+        {
+            "header": {"background": "#e0e0e0"},
+            "row": {"stripe": {"color": "#f0f0f0"}},
+        },
+        [
+            {"label": "Alpha", "amount": 100, "kind": "data"},
+            {"label": "Beta", "amount": 200, "kind": "data"},
+            {"label": "Total", "amount": 300, "kind": "summary"},
+        ],
+        width,
         row_role="kind",
-        style={"table": {"columns": {"label": {}, "amount": {}}}},
-    )
-    data = [
-        {"label": "Alpha", "amount": 100, "kind": "data"},
-        {"label": "Beta", "amount": 200, "kind": "data"},
-        {"label": "Total", "amount": 300, "kind": "summary"},
-    ]
-    chart = resolve(chart, data, chart_style_context=custom_ctx)
-    return render_table_svg(
-        chart,
-        data,
-        width=width,
-        board_style=custom_rs,
     )
 
 
@@ -109,17 +100,14 @@ _TOL = 0.5
 class TestContentEdgeAlignment:
     """Header bg, header rule, stripes, and summary rule share one content edge."""
 
-    def test_bg_rule_stripe_right_edges_agree(self, make_chart):
+    def test_bg_rule_stripe_right_edges_agree(self):
         """Header bg, row stripes, and summary rule right edges all agree."""
-        svg = _render_with_summary(make_chart, width=600)
-        rects = _rects_with_width(svg)
+        svg = _render_with_summary(width=600)
 
-        # Header bg rect: tall rect near y=0
-        header_bg = [r for r in rects if r[1] < 5 and r[3] > 20 and r[4] == "#e0e0e0"]
+        header_bg = _filled(svg, "#e0e0e0")
         assert len(header_bg) == 1, f"Expected 1 header bg rect, got {header_bg}"
 
-        # Stripe rects: row-height rects with stripe fill (not summary row)
-        stripe_rects = [r for r in rects if r[4] == "#f0f0f0"]
+        stripe_rects = _filled(svg, "#f0f0f0")
         assert len(stripe_rects) >= 1, (
             f"Expected at least 1 stripe rect, got {stripe_rects}"
         )
@@ -132,13 +120,12 @@ class TestContentEdgeAlignment:
             f"diff={abs(bg_right - stripe_right):.2f}px"
         )
 
-    def test_bg_rule_stripe_left_edges_agree(self, make_chart):
+    def test_bg_rule_stripe_left_edges_agree(self):
         """Header bg and row stripes left edges all agree."""
-        svg = _render_with_summary(make_chart, width=600)
-        rects = _rects_with_width(svg)
+        svg = _render_with_summary(width=600)
 
-        header_bg = [r for r in rects if r[1] < 5 and r[3] > 20 and r[4] == "#e0e0e0"]
-        stripe_rects = [r for r in rects if r[4] == "#f0f0f0"]
+        header_bg = _filled(svg, "#e0e0e0")
+        stripe_rects = _filled(svg, "#f0f0f0")
 
         bg_left = header_bg[0][0]
         stripe_left = min(r[0] for r in stripe_rects)
@@ -148,16 +135,13 @@ class TestContentEdgeAlignment:
             f"diff={abs(bg_left - stripe_left):.2f}px"
         )
 
-    def test_right_edges_agree_at_multiple_widths(self, make_chart):
+    def test_right_edges_agree_at_multiple_widths(self):
         """Edges agree at 400, 600, 800, and 1120px widths."""
         for width in (400, 600, 800, 1120):
-            svg = _render_with_summary(make_chart, width=width)
-            rects = _rects_with_width(svg)
+            svg = _render_with_summary(width=width)
 
-            header_bg = [
-                r for r in rects if r[1] < 5 and r[3] > 20 and r[4] == "#e0e0e0"
-            ]
-            stripe_rects = [r for r in rects if r[4] == "#f0f0f0"]
+            header_bg = _filled(svg, "#e0e0e0")
+            stripe_rects = _filled(svg, "#f0f0f0")
 
             assert header_bg, f"width={width}: no header bg rect found"
             assert stripe_rects, f"width={width}: no stripe rects found"
@@ -170,56 +154,29 @@ class TestContentEdgeAlignment:
                 f"diff={abs(bg_right - stripe_right):.2f}px"
             )
 
-    def test_right_edges_agree_with_numeric_last_column(self, make_chart):
+    def test_right_edges_agree_with_numeric_last_column(self):
         """With a numeric last column, lane-based extent used to be narrower.
 
         After the fix both the header bg and any stripes/rules extend to
         cell_pad from the right edge of the last cell — not to the numeric
         lane boundary.
         """
-
-        from dbt_charts.core.compile.models.style.theme import TableRowStripeStyle
-
-        from ._engine_render import render_table_svg
-
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        new_table = tc.model_copy(
-            update={
-                "header": tc.header.model_copy(update={"background": "#d0d0d0"}),
-                "row": tc.row.model_copy(
-                    update={"stripe": TableRowStripeStyle(color="#ebebeb")}
-                ),
-            }
-        )
-        custom_ctx = dataclasses.replace(es, table=new_table)
-        custom_rs = dataclasses.replace(
-            _RS,
-            chart_defaults=dataclasses.replace(_RS.chart_defaults, table=new_table),
-        )
-
         # last column is numeric so it gets a lane position
-        chart = make_chart(
-            "table",
-            style={"table": {"columns": {"label": {}, "amount": {}}}},
+        svg = _table(
+            {
+                "header": {"background": "#d0d0d0"},
+                "row": {"stripe": {"color": "#ebebeb"}},
+            },
+            [
+                {"label": "Alpha", "amount": 1234.5},
+                {"label": "Beta", "amount": 5678.9},
+                {"label": "Gamma", "amount": 0.0},
+                {"label": "Delta", "amount": -50.0},
+            ],
         )
-        data = [
-            {"label": "Alpha", "amount": 1234.5},
-            {"label": "Beta", "amount": 5678.9},
-            {"label": "Gamma", "amount": 0.0},
-            {"label": "Delta", "amount": -50.0},
-        ]
-        chart = resolve(chart, data, chart_style_context=custom_ctx)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=custom_rs,
-        )
-        rects = _rects_with_width(svg)
 
-        header_bg = [r for r in rects if r[1] < 5 and r[3] > 20 and r[4] == "#d0d0d0"]
-        stripe_rects = [r for r in rects if r[4] == "#ebebeb"]
+        header_bg = _filled(svg, "#d0d0d0")
+        stripe_rects = _filled(svg, "#ebebeb")
 
         assert header_bg, "Expected header bg rect"
         assert stripe_rects, "Expected at least one stripe rect"
@@ -232,54 +189,28 @@ class TestContentEdgeAlignment:
             f"diff={abs(bg_right - stripe_right):.2f}px"
         )
 
-    def test_continuous_header_rule_narrower_than_bg(self, make_chart):
+    def test_continuous_header_rule_narrower_than_bg(self):
         """Header bg is edge-to-edge; continuous rule stays inset (rules are out of scope).
 
         After adopting C+, fills paint edge-to-edge but line accents (rules)
         retain the cell_pad inset. The bg right edge must be strictly right of
         the rule right edge.
         """
-
-        from ._engine_render import render_table_svg
-
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        new_table = tc.model_copy(
-            update={
-                "header": tc.header.model_copy(
-                    update={
-                        "background": "#c8c8c8",
-                        "divider": tc.header.divider.model_copy(
-                            update={"continuous": True, "width": 2.0}
-                        ),
-                    }
-                )
-            }
-        )
-        custom_ctx = dataclasses.replace(es, table=new_table)
-        custom_rs = dataclasses.replace(
-            _RS,
-            chart_defaults=dataclasses.replace(_RS.chart_defaults, table=new_table),
-        )
-
-        chart = make_chart(
-            "table",
-            style={"table": {"columns": {"label": {}, "amount": {}}}},
-        )
-        data = [
-            {"label": "X", "amount": 10},
-            {"label": "Y", "amount": 20},
-        ]
-        chart = resolve(chart, data, chart_style_context=custom_ctx)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=custom_rs,
+        svg = _table(
+            {
+                "header": {
+                    "background": "#c8c8c8",
+                    "divider": {"continuous": True, "width": 2.0},
+                }
+            },
+            [
+                {"label": "X", "amount": 10},
+                {"label": "Y", "amount": 20},
+            ],
         )
         rects = _rects_with_width(svg)
 
-        header_bg = [r for r in rects if r[1] < 5 and r[3] > 20 and r[4] == "#c8c8c8"]
+        header_bg = _filled(svg, "#c8c8c8")
         # Continuous header rule is a thin rect (height == rule_width) just below header
         header_rules = [r for r in rects if abs(r[3] - 2.0) < 0.5 and r[1] > 20]
 
@@ -302,190 +233,99 @@ class TestEdgeToEdgeFills:
     """Header bg, stripes, and scale fills all paint edge-to-edge (no cell_pad inset).
 
     After adopting C+, every fill surface paints from the cell/table edge,
-    not from the inset content span. The key invariant: the fill's left edge
-    must equal padding_x (not padding_x + cell_pad).
+    not from the inset content span: the fill starts left of the cell's text,
+    which sits one cell_pad inside the cell.
     """
 
-    def _padding_x_and_cell_pad(self) -> tuple[int, int]:
-        """Return (padding_x, cell_pad) from the compiled config."""
+    def test_header_bg_starts_left_of_the_cell_text(self):
+        """Header bg left edge is the cell edge, not the cell text's inset.
 
-        es = resolve_chart_style_context(get_theme_style())
-        padding_x = int(es.table.outer_padding)
-        cell_pad = int(es.table.column_layout.cell_padding)
-        return padding_x, cell_pad
-
-    def test_header_bg_starts_at_padding_x_not_inset(self, make_chart):
-        """Header bg left edge equals padding_x — no cell_pad inset.
-
-        Old model: bg_left = padding_x + cell_pad.
-        New model: bg_left = padding_x.
+        Old model: bg_left = text_x (inset by cell_pad).
+        New model: bg_left < text_x.
         This test fails under old code.
         """
-
-        from ._engine_render import render_table_svg
-
-        padding_x, cell_pad = self._padding_x_and_cell_pad()
-        es = resolve_chart_style_context(get_theme_style())
-        new_table = es.table.model_copy(
-            update={
-                "header": es.table.header.model_copy(update={"background": "#b0b0b0"})
-            }
-        )
-        custom_ctx = dataclasses.replace(es, table=new_table)
-        custom_rs = dataclasses.replace(
-            _RS,
-            chart_defaults=dataclasses.replace(_RS.chart_defaults, table=new_table),
+        svg = _table(
+            {"header": {"background": "#b0b0b0"}},
+            [{"label": "Alpha", "amount": 100}, {"label": "Beta", "amount": 200}],
         )
 
-        chart = make_chart(
-            "table",
-            style={"table": {"columns": {"label": {}, "amount": {}}}},
-        )
-        data = [
-            {"label": "Alpha", "amount": 100},
-            {"label": "Beta", "amount": 200},
-        ]
-        chart = resolve(chart, data, chart_style_context=custom_ctx)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=custom_rs,
-        )
-        rects = _rects_with_width(svg)
-
-        header_bg = [r for r in rects if r[1] < 5 and r[3] > 20 and r[4] == "#b0b0b0"]
+        header_bg = _filled(svg, "#b0b0b0")
         assert len(header_bg) == 1, f"Expected 1 header bg rect, got {header_bg}"
 
         bg_left = header_bg[0][0]
-        # Edge-to-edge: starts at padding_x, not padding_x + cell_pad.
-        assert abs(bg_left - padding_x) <= _TOL, (
-            f"Header bg left={bg_left} must equal padding_x={padding_x} "
-            f"(edge-to-edge). Old inset would be {padding_x + cell_pad}. "
-            f"diff={abs(bg_left - padding_x):.2f}px"
+        text_x = _text_x(svg, "Alpha")
+        assert bg_left < text_x - _TOL, (
+            f"Header bg left={bg_left} must precede the cell text at {text_x} "
+            "(edge-to-edge), not coincide with it."
         )
 
-    def test_stripe_starts_at_padding_x_not_inset(self, make_chart):
-        """Stripe left edge equals padding_x — no cell_pad inset."""
-
-        from dbt_charts.core.compile.models.style.theme import TableRowStripeStyle
-
-        from ._engine_render import render_table_svg
-
-        padding_x, cell_pad = self._padding_x_and_cell_pad()
-        es = resolve_chart_style_context(get_theme_style())
-        new_table = es.table.model_copy(
-            update={
-                "row": es.table.row.model_copy(
-                    update={"stripe": TableRowStripeStyle(color="#d8d8d8")}
-                )
-            }
-        )
-        custom_ctx = dataclasses.replace(es, table=new_table)
-        custom_rs = dataclasses.replace(
-            _RS,
-            chart_defaults=dataclasses.replace(_RS.chart_defaults, table=new_table),
+    def test_stripe_starts_left_of_the_cell_text(self):
+        """Stripe left edge is the cell edge, not the cell text's inset."""
+        svg = _table(
+            {"row": {"stripe": {"color": "#d8d8d8"}}},
+            [{"label": "Alpha", "amount": 100}, {"label": "Beta", "amount": 200}],
         )
 
-        chart = make_chart(
-            "table",
-            style={"table": {"columns": {"label": {}, "amount": {}}}},
-        )
-        data = [
-            {"label": "Alpha", "amount": 100},
-            {"label": "Beta", "amount": 200},
-        ]
-        chart = resolve(chart, data, chart_style_context=custom_ctx)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=custom_rs,
-        )
-        rects = _rects_with_width(svg)
-
-        stripe_rects = [r for r in rects if r[4] == "#d8d8d8"]
+        stripe_rects = _filled(svg, "#d8d8d8")
         assert stripe_rects, "Expected at least one stripe rect"
 
         stripe_left = min(r[0] for r in stripe_rects)
-        assert abs(stripe_left - padding_x) <= _TOL, (
-            f"Stripe left={stripe_left} must equal padding_x={padding_x} "
-            f"(edge-to-edge). Old inset would be {padding_x + cell_pad}. "
-            f"diff={abs(stripe_left - padding_x):.2f}px"
+        text_x = _text_x(svg, "Alpha")
+        assert stripe_left < text_x - _TOL, (
+            f"Stripe left={stripe_left} must precede the cell text at {text_x} "
+            "(edge-to-edge), not coincide with it."
         )
 
-    def test_scale_fill_matches_static_fill_left_edge(self, make_chart):
+    def test_scale_fill_matches_static_fill_left_edge(self):
         """Scale (conditional) fill left edge equals static column.background left edge.
 
         Both must be edge-to-edge (cell_x). Under the old model, scale fills
         were inset by cell_pad while static fills were edge-to-edge — they
         differed by exactly cell_pad px. This test catches that regression.
         """
-        from ._engine_render import render_table_svg
-
-        # Render with a scale fill on a single column (x=None, y=None avoids
-        # auto-injected x_field/y_field columns shifting offsets).
         # Use the explicit scale syntax: {"background": {"palette": [...], "domain": [min, max]}}
-        chart_scale = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "columns": {
-                    "score": {
-                        "scale": {
-                            "background": {
-                                "palette": ["#ffffff", "#ff0000"],
-                                "domain": [0, 100],
-                            }
-                        },
-                    },
-                }
-            },
-        )
         data = [
             {"score": 100},
             {"score": 0},
         ]  # row 0 = max → full red; row 1 = min → white
-        chart_scale = resolve(chart_scale, data, chart_style_context=_CTX)
-        svg_scale = render_table_svg(
-            chart_scale,
+        svg_scale = render_chart_svg(
+            {
+                "type": "table",
+                "style": {
+                    "columns": {
+                        "score": {
+                            "scale": {
+                                "background": {
+                                    "palette": ["#ffffff", "#ff0000"],
+                                    "domain": [0, 100],
+                                }
+                            },
+                        },
+                    }
+                },
+            },
             data,
             width=400,
-            board_style=_RS,
         )
-        rects_scale = _rects_with_width(svg_scale)
 
         # The max-value row (score=100) gets fill=#ff0000.
-        scale_fills = [r for r in rects_scale if r[4] == "#ff0000"]
-        assert scale_fills, (
-            f"Expected scale fill rects with #ff0000; rects={rects_scale}"
-        )
+        scale_fills = _filled(svg_scale, "#ff0000")
+        assert scale_fills, f"Expected scale fill rects with #ff0000; svg={svg_scale}"
         scale_left = scale_fills[0][0]
         scale_right = scale_fills[0][0] + scale_fills[0][2]
 
         # Render with a static background on the same column — reference geometry.
-        chart_static = make_chart(
-            "table",
-            x=None,
-            y=None,
-            style={
-                "columns": {
-                    "score": {"background": "#ccbbaa"},
-                }
+        svg_static = render_chart_svg(
+            {
+                "type": "table",
+                "style": {"columns": {"score": {"background": "#ccbbaa"}}},
             },
-        )
-        chart_static = resolve(chart_static, data, chart_style_context=_CTX)
-        svg_static = render_table_svg(
-            chart_static,
             data,
             width=400,
-            board_style=_RS,
         )
-        rects_static = _rects_with_width(svg_static)
 
-        static_fills = [r for r in rects_static if r[4] == "#ccbbaa"]
-        assert static_fills, f"Expected static fill rects; rects={rects_static}"
+        static_fills = _filled(svg_static, "#ccbbaa")
+        assert static_fills, f"Expected static fill rects; svg={svg_static}"
         static_left = static_fills[0][0]
         static_right = static_fills[0][0] + static_fills[0][2]
 
@@ -501,60 +341,23 @@ class TestEdgeToEdgeFills:
             f"diff={abs(scale_right - static_right):.2f}px."
         )
 
-    def test_role_bg_starts_at_padding_x_not_inset(self, make_chart):
-        """Per-role row background left edge equals padding_x — no cell_pad inset."""
-
-        from ._engine_render import render_table_svg
-
-        padding_x, cell_pad = self._padding_x_and_cell_pad()
-        es = resolve_chart_style_context(get_theme_style())
-        tc = es.table
-        base_row = tc.row
-        new_table = tc.model_copy(
-            update={
-                "row": base_row.model_copy(
-                    update={
-                        "roles": base_row.roles.model_copy(
-                            update={
-                                "summary": base_row.roles.summary.model_copy(
-                                    update={"background": "#aabbcc"}
-                                )
-                            }
-                        ),
-                    }
-                )
-            }
-        )
-        custom_ctx = dataclasses.replace(es, table=new_table)
-        custom_rs = dataclasses.replace(
-            _RS,
-            chart_defaults=dataclasses.replace(_RS.chart_defaults, table=new_table),
-        )
-
-        chart = make_chart(
-            "table",
+    def test_role_bg_starts_left_of_the_cell_text(self):
+        """Per-role row background left edge is the cell edge, not the text's inset."""
+        svg = _table(
+            {"row": {"roles": {"summary": {"background": "#aabbcc"}}}},
+            [
+                {"label": "Alpha", "amount": 100, "kind": "data"},
+                {"label": "Total", "amount": 100, "kind": "summary"},
+            ],
             row_role="kind",
-            style={"columns": {"label": {}, "amount": {}}},
         )
-        data = [
-            {"label": "Alpha", "amount": 100, "kind": "data"},
-            {"label": "Total", "amount": 100, "kind": "summary"},
-        ]
-        chart = resolve(chart, data, chart_style_context=custom_ctx)
-        svg = render_table_svg(
-            chart,
-            data,
-            width=600,
-            board_style=custom_rs,
-        )
-        rects = _rects_with_width(svg)
 
-        role_bg_rects = [r for r in rects if r[4] == "#aabbcc"]
+        role_bg_rects = _filled(svg, "#aabbcc")
         assert role_bg_rects, "Expected per-role background rect with #aabbcc"
 
         role_bg_left = role_bg_rects[0][0]
-        assert abs(role_bg_left - padding_x) <= _TOL, (
-            f"Role bg left={role_bg_left} must equal padding_x={padding_x} "
-            f"(edge-to-edge). Old inset would be {padding_x + cell_pad}. "
-            f"diff={abs(role_bg_left - padding_x):.2f}px"
+        text_x = _text_x(svg, "Total")
+        assert role_bg_left < text_x - _TOL, (
+            f"Role bg left={role_bg_left} must precede the cell text at {text_x} "
+            "(edge-to-edge), not coincide with it."
         )

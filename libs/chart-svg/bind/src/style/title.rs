@@ -1,6 +1,6 @@
 //! The chart title slot's priority list: `chart.title`, `family.title`, then the board's
-//! total `charts.title`; `merge_chart_style`'s walk
-//! (`resolve/style/chart_style.py`). The subtitle is a leaf group of the same slot
+//! total `charts.title`; `merge_chart_style`'s walk.
+//! The subtitle is a leaf group of the same slot
 //! (`title.subtitle`), so one ladder serves both.
 
 use board_model::style::board::ChartTitleStyle;
@@ -20,7 +20,7 @@ pub fn title_ladder<'a>(tiers: &Tiers<'a>) -> Ladder<Rung<'a, ChartTitleStyle>> 
 }
 
 /// The board's total title with every leaf the chart's own tier, its family's or the board's can set, each taken from
-/// the walk (production's `merge_unset` of the board's `charts.title`, the family's, then the chart's own), the tiers' named fonts expanded first.
+/// the walk (the engine's `merge_unset` of the board's `charts.title`, the family's, then the chart's own), the tiers' named fonts expanded first.
 pub fn walked_title(tiers: &Tiers<'_>, fonts: &IndexMap<String, NamedFont>, (own_at, family_at): (&str, &str)) -> Result<Option<ChartTitleStyle>, Diagnostic> {
     let own = tiers.own.title.map(|p| expand_title(p, fonts, own_at)).transpose()?;
     let family = tiers.family.title.map(|p| expand_title(p, fonts, family_at)).transpose()?;

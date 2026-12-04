@@ -1,5 +1,5 @@
-//! The errors production raises about a chart's `layers:`, in production's order, ahead of every refusal a family holds
-//! for them. Resolve raises first (`_layers.py`, `_domain.py`, `_axes.py`: a `ChartDataError` or `CompilationError`, the chart's
+//! The errors the engine raises about a chart's `layers:`, in order, ahead of every refusal a family holds
+//! for them. Resolve raises first (a `ChartDataError` or `CompilationError`, the chart's
 //! error card), then render (`cartesian_errors.rs::layers`, `multiples_conflicts`: the card in the plot's slot, see
 //! [`is_render_error`]). Every check reads the authored chart and the rows a layer reads, never a family's bound plot.
 
@@ -54,7 +54,7 @@ pub struct Host<'a> {
     pub y_start: Option<&'a str>,
 }
 
-/// The codes production raises while it resolves a chart: its error card at the chart's own place.
+/// The codes the engine raises while it resolves a chart: its error card at the chart's own place.
 pub fn is_resolve_error(error: &Diagnostic) -> bool {
     [
         &codes::ERR_FIELD_LABELS_FIELD_NOT_FOUND,
@@ -73,7 +73,7 @@ pub fn is_resolve_error(error: &Diagnostic) -> bool {
     .any(|code| error.code == code.id)
 }
 
-/// The codes production raises while it renders a plot: its error card takes the plot's slot (`checks::raised_at_render`).
+/// The codes the engine raises while it renders a plot: its error card takes the plot's slot (`checks::raised_at_render`).
 pub fn is_render_error(error: &Diagnostic) -> bool {
     [
         &codes::ERR_LAYER_COLOR_ALL_NULL,
@@ -89,8 +89,8 @@ pub fn is_render_error(error: &Diagnostic) -> bool {
     .any(|code| error.code == code.id)
 }
 
-/// What a column's first samples say it is (`_domain.py::_span_column_kind`), and whether it is text that reads as numbers,
-/// which production raises as no measure.
+/// What a column's first samples say it is, and whether it is text that reads as numbers,
+/// which the engine raises as no measure.
 pub fn span_kind(types: &column_types::ColumnTypes, rows: &[serde_json::Map<String, Value>], field: &str) -> Result<(&'static str, bool), Diagnostic> {
     Ok(match field_kind(types, rows, field)? {
         ColumnKind::Number { .. } | ColumnKind::Empty => ("numeric", false),
@@ -105,20 +105,12 @@ fn pinned(layer: &Layer<'_>) -> bool {
     layer.base().axis_y.as_ref().is_some_and(|axis| axis.position.is_some())
 }
 
-/// Raises the first error production raises about `layers` of the chart `host` (and about its `field_labels`, which a layer
-/// extends), in production's order. A bar's rail beside a layer on its own y axis raises its endpoint error only on a card wide
+/// Raises the first error the engine raises about `layers` of the chart `host` (and about its `field_labels`, which a layer
+/// extends), in the engine's order. A bar's rail beside a layer on its own y axis raises its endpoint error only on a card wide
 /// enough to fire it (`Plane::with_wide_error`), so the first error of the checks after it is returned beside it: the error a
 /// tiny card, which has no rail, raises instead.
 pub fn check_layers(id: &ChartId, board: &Board, host: &Host<'_>, layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>) -> Result<Option<Diagnostic>, Diagnostic> {
-    let query = crate::hoisted(host.fields.shared.base.query.as_ref())?;
-    // A run without the chart's data is the family's own needs-data error, raised where it reads the rows.
-    let base = match query {
-        Some(query) => match run.datasets.get(query) {
-            Some(base) => base,
-            None => return Ok(None),
-        },
-        None => run.rows_of(None, id)?,
-    };
+    let Some(base) = base_dataset(id, host.fields, run)? else { return Ok(None) };
     field_labels(host, layers, base)?;
     if layers.is_empty() {
         return Ok(None);
@@ -127,7 +119,7 @@ pub fn check_layers(id: &ChartId, board: &Board, host: &Host<'_>, layers: &[Laye
         axis_kinds(id, host, layers, base, run, placed.public_id)?;
     }
     // A bar's own bind raises the endpoint error where the card's width decides whether the rail fires
-    // (`Plane::with_wide_error`). Production raises it ahead of the checks below on a card that fires it.
+    // (`Plane::with_wide_error`). The engine raises it ahead of the checks below on a card that fires it.
     let deferred = host.family == Family::Bar && endpoint_axis_position(host, layers, placed).is_err();
     if host.family != Family::Bar {
         endpoint_axis_position(host, layers, placed)?;
@@ -151,7 +143,7 @@ pub fn check_layers(id: &ChartId, board: &Board, host: &Host<'_>, layers: &[Laye
     }
 }
 
-/// A layer with no `y:` fails production's payload parse after every check above (chart-renderer reads a layer's `y` as a
+/// A layer with no `y:` fails the engine's payload parse after every check above (chart-renderer reads a layer's `y` as a
 /// string): that chart's own error card. An area is its line family there.
 fn untyped_y(host: &Host<'_>, layers: &[Layer<'_>]) -> Result<(), Diagnostic> {
     if layers.iter().all(|layer| layer.base().y.is_some()) {
@@ -162,7 +154,67 @@ fn untyped_y(host: &Host<'_>, layers: &[Layer<'_>]) -> Result<(), Diagnostic> {
     Err(Diagnostic::new(&diagnostic::codes::ERR_ENGINE_REFUSED, [("message", message.into())]).with_sink_param("raised", serde_json::json!(true)))
 }
 
-/// `_channels.py::_validate_field_labels`: a `field_labels` key names a column of the chart's rows or one a layer names.
+/// The rows of the chart's own query. A run without them is the family's own needs-data error, raised where it reads the rows.
+fn base_dataset<'r>(id: &ChartId, fields: &CartesianChartFields, run: &'r RunResult) -> Result<Option<&'r Dataset>, Diagnostic> {
+    match crate::hoisted(fields.shared.base.query.as_ref())? {
+        Some(query) => Ok(run.datasets.get(query)),
+        None => run.rows_of(None, id).map(Some),
+    }
+}
+
+/// [`labels_field_error`] over the rows of a line, area or scatter's own query.
+pub fn base_labels_field(id: &ChartId, host: &Host<'_>, base_fields: &[Option<&str>], layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>) -> Result<(), Diagnostic> {
+    let Some(base) = base_dataset(id, host.fields, run)? else { return Ok(()) };
+    labels_field_error(id, placed, base_fields, host.fields.shared.base.query.as_ref(), layers, base, run)
+}
+
+/// `ValueLabelFeature.apply`: a `labels.field` must name a column of the rows it labels, on the chart's own label slots
+/// (`base_fields`: a bar's bar mark, a line's or area's line and point marks, a scatter's point mark) and on each layer's. It reads
+/// the first row, so a query that returned none raises nothing here. A layer is held to the rows it reads.
+pub(crate) fn labels_field_error(id: &ChartId, placed: &Placed<'_>, base_fields: &[Option<&str>], query: Option<&board_model::chart::ChartQuery>, layers: &[Layer<'_>], dataset: &Dataset, run: &RunResult) -> Result<(), Diagnostic> {
+    let named = |first: &serde_json::Map<String, Value>| {
+        let mut available: Vec<&str> = first.keys().map(String::as_str).collect();
+        available.sort_unstable();
+        available.join(", ")
+    };
+    let source_path = || Value::from(format!("charts.{}", placed.public_id));
+    for field in base_fields.iter().flatten() {
+        if let Some(first) = dataset.rows.first().filter(|first| !first.contains_key(*field)) {
+            return Err(diag::err_labels_field_not_found(placed.public_id, *field, "the chart", named(first)).with_sink_param("source_path", source_path()));
+        }
+    }
+    let chart_query = crate::hoisted(query)?;
+    for (index, layer) in layers.iter().enumerate() {
+        // The check reads each kind's label slots, visible or not (`layer.label_slots()`): a line's line and point marks, an area's line
+        // mark, a bar's bar mark, a scatter's point mark.
+        let (kind, fields): (&str, Vec<Option<String>>) = match layer {
+            Layer::Line(line) => {
+                let marks = line::layer_line_marks(placed, line)?;
+                ("line", vec![marks.line.labels.base.field.clone(), marks.point.labels.base.field.clone()])
+            }
+            Layer::Area(area) => ("area", vec![crate::families::bar::layer_area_marks(placed, area)?.line.labels.base.field.clone()]),
+            Layer::Bar(bar) => ("bar", vec![crate::families::bar::layer_bar_marks(placed, bar)?.labels.labels.base.field.clone()]),
+            Layer::Scatter(scatter) => {
+                let marks = placed.layer_marks(scatter.style.as_ref(), |upper, own| { upper.charts.scatter.marks.point.point = own.marks.point.clone(); upper.charts.scatter.marks.text = own.marks.text.clone(); }, |style| &style.charts.scatter.marks)?;
+                ("scatter", vec![marks.point.point.labels.base.field.clone()])
+            }
+        };
+        let query = match &layer.base().query {
+            Some(board_model::chart::LayerQuery::Hoisted(query)) => Some(query),
+            _ => chart_query,
+        };
+        let source = format!("overlay layer {index} ({kind}, query={})", query.map_or_else(|| "None".to_string(), |query| diagnostic::py_str_repr(query.name().as_ref())));
+        let rows = &crate::layers::layer_dataset(id, *layer, dataset, run)?.rows;
+        for field in fields.iter().flatten().map(String::as_str) {
+            if let Some(first) = rows.first().filter(|first| !first.contains_key(field)) {
+                return Err(diag::err_labels_field_not_found(placed.public_id, field, source, named(first)).with_sink_param("source_path", source_path()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `_validate_field_labels`: a `field_labels` key names a column of the chart's rows or one a layer names.
 fn field_labels(host: &Host<'_>, layers: &[Layer<'_>], base: &Dataset) -> Result<(), Diagnostic> {
     let Some(first) = base.rows.first() else { return Ok(()) };
     let mut named: Vec<&str> = first.keys().map(String::as_str).collect();
@@ -184,9 +236,9 @@ fn field_labels(host: &Host<'_>, layers: &[Layer<'_>], base: &Dataset) -> Result
     Err(diag::err_field_labels_field_not_found(quoted.join(", "), named.join(", ")))
 }
 
-/// `_domain.py::_check_layer_axis_kinds`: each layer's `y` is held to the kind of axis it plots on (a bar's).
+/// Each layer's `y` is held to the kind of axis it plots on (a bar's).
 fn axis_kinds(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], base: &Dataset, run: &RunResult, public_id: &str) -> Result<(), Diagnostic> {
-    // The kind a ranged bar's span shares (`_check_bar_span`), whose own errors the bar raises as it reads its rows.
+    // The kind a ranged bar's span shares, whose own errors the bar raises as it reads its rows.
     let dates = match (host.y_start, &host.fields.y) {
         (Some(start), Some(Columns::One(y))) => {
             if base.rows.iter().any(|row| row.get(start).is_none_or(Value::is_null)) {
@@ -241,7 +293,7 @@ fn layered_rail_shape(host: &Host<'_>, layers: &[Layer<'_>]) -> bool {
     !host.horizontal && matches!(host.fields.y, Some(Columns::One(_))) && layers.iter().all(|layer| layer.base().color.is_none())
 }
 
-/// `_axes.py::_reject_dual_axis_layered_endpoint_labels`: the layered rail anchors on one y scale, which a pinned layer leaves.
+/// The layered rail anchors on one y scale, which a pinned layer leaves.
 fn endpoint_axis_position(host: &Host<'_>, layers: &[Layer<'_>], placed: &Placed<'_>) -> Result<(), Diagnostic> {
     if host.family == Family::Scatter || !layered_rail_shape(host, layers) || !layers.iter().any(pinned) || !endpoints(placed)? {
         return Ok(());
@@ -249,7 +301,7 @@ fn endpoint_axis_position(host: &Host<'_>, layers: &[Layer<'_>], placed: &Placed
     Err(diag::err_layer_axis_position_endpoint_labels(placed.public_id))
 }
 
-/// `_layers.py::_resolve_layer_list`: a layer's own axis title and colors need an axis of its own, which only a pinned side gives.
+/// A layer's own axis title and colors need an axis of its own, which only a pinned side gives.
 fn axis_without_position(layers: &[Layer<'_>], public_id: &str) -> Result<(), Diagnostic> {
     if layers.iter().any(pinned) {
         return Ok(());
@@ -266,7 +318,7 @@ fn axis_without_position(layers: &[Layer<'_>], public_id: &str) -> Result<(), Di
     Ok(())
 }
 
-/// `_axis_color.py::layer_axis_color`: `auto` takes the layer's one ink, which a layer colored by a field does not have.
+/// `layer_axis_color`: `auto` takes the layer's one ink, which a layer colored by a field does not have.
 fn axis_color_auto(layers: &[Layer<'_>], public_id: &str) -> Result<(), Diagnostic> {
     for (index, layer) in layers.iter().enumerate() {
         let auto = layer.base().axis_y.as_ref().is_some_and(|axis| matches!(axis.color, Some(Engine::Rule(Auto::Auto))));
@@ -277,7 +329,7 @@ fn axis_color_auto(layers: &[Layer<'_>], public_id: &str) -> Result<(), Diagnost
     Ok(())
 }
 
-/// `_layers.py::_check_layers_y_domain`: a pinned layer splits the value scale in two, which one chart-level domain cannot pin.
+/// A pinned layer splits the value scale in two, which one chart-level domain cannot pin.
 fn ambiguous_y_domain(layers: &[Layer<'_>], placed: &Placed<'_>) -> Result<(), Diagnostic> {
     if !layers.iter().any(pinned) {
         return Ok(());
@@ -336,7 +388,7 @@ fn horizontal(layers: &[Layer<'_>], placed: &Placed<'_>) -> Result<(), Diagnosti
 
 /// `cartesian_errors.rs::multiples_conflicts`: a layer's own query must not return a partition column. The layered rail
 /// under `multiples:` is layout's, by card width: a wide card raises `ERR-MULTIPLES-ENDPOINT-LABELS`, a tiny one draws a top
-/// legend (`_series_label_layout_for_width`).
+/// legend.
 fn multiples(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], base: &Dataset, run: &RunResult, placed: &Placed<'_>) -> Result<(), Diagnostic> {
     let Some(multiples) = &host.fields.multiples else { return Ok(()) };
     let partition: Vec<&str> = [multiples.rows.as_deref(), multiples.columns.as_deref()].into_iter().flatten().collect();
@@ -357,7 +409,7 @@ fn multiples(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], base: &Dataset
     Ok(())
 }
 
-/// `_domain.py::_reject_non_positive_log_layer_data`: a layer on a log axis it shares draws no value `<= 0`. On `Side::X`
+/// A layer on a log axis it shares draws no value `<= 0`. On `Side::X`
 /// a layer without its own `x:` reads the base's `x_field`.
 pub fn require_positive_layers(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>, side: crate::plot::domain::Side, x_field: &str) -> Result<(), Diagnostic> {
     let query = crate::hoisted(host.fields.shared.base.query.as_ref())?;
@@ -381,8 +433,8 @@ pub fn require_positive_layers(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_
 }
 
 /// `cartesian_errors.rs::layers`' own-x check, which needs the base's x type under its x-axis law (`facts`, a family's Prelude):
-/// a layer authoring its own `x:` shares the base's x scale, so its type must be one that scale takes
-/// (`_overlay.py::_resolve_layer_x_encoding`). A horizontal base raises its own errors first and has no shared x to check.
+/// a layer authoring its own `x:` shares the base's x scale, so its type must be one that scale takes.
+/// A horizontal base raises its own errors first and has no shared x to check.
 pub fn layer_x(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>, facts: &XFacts<'_>) -> Result<(), Diagnostic> {
     if host.horizontal || layers.is_empty() {
         return Ok(());
@@ -405,7 +457,7 @@ fn step_band(host: &Host<'_>, board: &Board, layers: &[Layer<'_>], base: &Datase
     let (true, Some(Columns::One(_)), Some(x)) = (colored, &host.fields.y, host.fields.x.as_ref()) else { return Ok(()) };
     let x_type = field_channel(&base.schema, &base.rows, x.as_str(), Role::Dimension)?;
     let p = crate::families::cartesian::Prelude::of(host.fields, board, x_type, ChannelType::Quantitative, placed)?;
-    let band = crate::families::cartesian::with_x_facts(placed, &p, host.family.name(), host.horizontal, host.fields.color.as_ref().map(|color| color.as_str()), &[], |facts| x_errors::x_is_band(facts, &base.schema, &base.rows))?;
+    let band = crate::families::cartesian::with_x_facts(placed, &p, host.family.name(), host.horizontal, (host.fields.color.as_ref().map(|color| color.as_str()), None), &[], |facts| x_errors::x_is_band(facts, &base.schema, &base.rows))?;
     if band {
         return Err(diag::err_step_band_multi_series(placed.public_id));
     }

@@ -19,7 +19,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -54,15 +53,13 @@ rows:
 
 def _render(variables: dict[str, object] | None) -> str:
     """Compile and render through the path a host uses, returning the SVG."""
-    result = compile(_BOARD)
-    assert result.success, result.errors
     executor = Run(
-        result.board,
+        _BOARD,
         env=build_exec_env(FilesystemProject(Path.cwd())),
         variables=variables,
     )
     output = render(
-        result.board, executor.ctx, executor.ledger, format="svg", variables=variables
+        executor.ctx, executor.ledger, format="svg", variables=variables
     ).output
     assert isinstance(output, str)
     return output

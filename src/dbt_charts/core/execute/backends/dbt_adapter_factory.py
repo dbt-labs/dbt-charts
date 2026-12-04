@@ -20,12 +20,12 @@ from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 from dbt_charts._install_hint import install_hint
-from dbt_charts.core.compile.models.source import infer_bq_method
 from dbt_charts.core.diagnostics import ERR_ADAPTER_NOT_INSTALLED
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.backends.native_attribution import (
     native_attribution_credential,
 )
+from dbt_charts.core.sources.models import infer_bq_method
 
 if TYPE_CHECKING:
     from dbt.config import RuntimeConfig

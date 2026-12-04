@@ -3,9 +3,7 @@ tick labels with no signal today; WARN-AXIS-LABEL-COLLISION is the seam that
 makes it visible.
 
 Mirrors ``test_table_overflow_capture.py``'s shape: compile a real board,
-render it, and read the warning codes off the output — the fact must survive
-the actual render pipeline, not just a hand-built WarningContext (that half
-is covered by ``tests/render/warnings/test_axis_label_collision.py``).
+render it, and read the warning codes off the output.
 
 Uses irregular (non-month-aligned) dates rather than clean first-of-month
 values: a clean monthly/yearly cadence is exactly what
@@ -24,7 +22,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.diagnostics import Diagnostic
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
@@ -61,13 +58,11 @@ def _board(n_points: int, width: int) -> str:
 
 
 def _render_warnings(yaml_text: str) -> list[Diagnostic]:
-    result = compile_board(yaml_text)
-    assert result.success, result.errors
     executor = Run(
-        result.board,
+        yaml_text,
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    output = render(result.board, executor.ctx, executor.ledger, format="svg")
+    output = render(executor.ctx, executor.ledger, format="svg")
     return output.warnings
 
 

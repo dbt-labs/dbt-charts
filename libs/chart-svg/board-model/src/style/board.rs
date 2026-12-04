@@ -1,7 +1,6 @@
-//! `style/theme/board.py`: frame, title, text and placeholder styles.
+//! Frame, title, text and placeholder styles.
 //!
-//! Dissolved, not ported: `RootFontStyle._coerce_bare_name` and
-//! `_RootFontPatchBase._coerce_bare_name` (a bare name or `extends` on the root
+//! Dissolved, not ported: the root font's bare-name coercion (a bare name or `extends` on the root
 //! font is a type error or an unknown key, because [`RootFontStyle`] has no
 //! `extends`), `reject_named_root_font`, `font_weight_as_css` and
 //! `VALID_FONT_WEIGHTS` (consumers of a resolved weight, not model shape).

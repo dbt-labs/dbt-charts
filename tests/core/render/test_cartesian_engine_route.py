@@ -5,9 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-import vl_convert
-
-from dbt_charts.core.compile.models.chart.normalized import Chart
 
 from .._engine_render import render_chart_svg
 
@@ -23,12 +20,11 @@ _ROWS = [
 ]
 
 
-def _chart(chart_type: str, **fields: Any) -> Chart:
-    from pydantic import TypeAdapter
-
-    return TypeAdapter(Chart).validate_python(
-        {"id": "c", "type": chart_type, "query_name": "q", **fields}
-    )
+def _chart(
+    chart_type: str,
+    **fields: Any,  # type-state: explicit_any — authored chart keys
+) -> dict[str, Any]:  # type-state: explicit_any — authored chart YAML
+    return {"type": chart_type, **fields}
 
 
 _CHARTS = {
@@ -43,14 +39,8 @@ _CHARTS = {
 
 @pytest.mark.parametrize("chart_type", sorted(_CHARTS))
 def test_a_cartesian_chart_renders_in_the_engine_without_vega_lite(
-    chart_type: str, monkeypatch: pytest.MonkeyPatch
+    chart_type: str,
 ) -> None:
-    def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("the Vega-Lite path ran")
-
-    monkeypatch.setattr(vl_convert, "vegalite_to_svg", refuse)
-    monkeypatch.setattr(vl_convert, "vegalite_to_scenegraph", refuse)
-
     svg = render_chart_svg(_chart(chart_type, **_CHARTS[chart_type]), _ROWS, width=600)
 
     assert svg.startswith("<svg")
@@ -72,7 +62,6 @@ def test_a_bar_time_part_axis_renders_the_part_labels(
         _chart("bar", x="d", y="y", style={"axis_x": {"time_unit": time_unit}}),
         rows,
         width=600,
-        height=300,
     )
     assert f">{label}</text>" in svg
 
@@ -91,7 +80,6 @@ def test_an_ordered_support_table_strip_past_forty_ticks_renders() -> None:
         ),
         rows,
         width=900,
-        height=300,
     )
     assert "<svg" in svg
 
@@ -106,6 +94,5 @@ def test_a_line_mirror_expr_speaks_the_ghost_axis() -> None:
         ),
         _ROWS,
         width=600,
-        height=300,
     )
     assert "%</text>" in svg

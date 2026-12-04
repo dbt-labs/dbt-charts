@@ -6,10 +6,8 @@ import io
 from pathlib import Path
 
 import pytest
-import vl_convert
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics.codes_render import (
     ERR_CHART_PAINTED_NO_MARKS,
     ERR_GEO_SOURCE_UNAVAILABLE,
@@ -80,15 +78,7 @@ def _render(queries: str, chart: str) -> RenderResult:
 
 
 @pytest.mark.parametrize("chart_type", sorted(_MAPS))
-def test_a_geo_chart_renders_in_the_engine_without_vega_lite(
-    chart_type: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("the Vega-Lite path ran")
-
-    monkeypatch.setattr(vl_convert, "vegalite_to_svg", refuse)
-    monkeypatch.setattr(vl_convert, "vegalite_to_scenegraph", refuse)
-
+def test_a_geo_chart_renders_in_the_engine_without_vega_lite(chart_type: str) -> None:
     result = _render(*_MAPS[chart_type])
 
     assert not result.chart_errors
@@ -241,50 +231,6 @@ _ZOOMED = (
 # resvg drops a clipped layer whose geometry spans more than about 10,000 px once a
 # `cols:` row nests it a viewport deeper, so these zooms leave far-off states and a
 # far-off point well past that span.
-@pytest.mark.parametrize(
-    ("queries", "chart", "min_inked_share"),
-    [
-        # The island fills much of the plot; three points alone ink a few dozen pixels.
-        pytest.param(
-            _BIG_ISLAND,
-            "type: point_map\n    latitude: lat\n    longitude: lng\n"
-            f"{_ZOOMED}    basemap:\n      source: us-states\n",
-            0.1,
-            id="placed-basemap",
-        ),
-        pytest.param(
-            _BIG_ISLAND.replace(
-                "{lat: 19.9, lng: -155.6}",
-                "{lat: 19.9, lng: -155.6}\n      - {lat: 44.0, lng: -70.0}",
-            ),
-            f"type: point_map\n    latitude: lat\n    longitude: lng\n{_ZOOMED}",
-            0.0,
-            id="off-view-point",
-        ),
-    ],
-)
-def test_a_point_map_beside_a_chart_in_a_cols_row_paints_in_the_png(
-    queries: str, chart: str, min_inked_share: float
-) -> None:
-    Image = pytest.importorskip("PIL.Image")
-    board = (
-        f"title: T\nqueries:{queries}"
-        f"charts:\n  m:\n    query: q\n    {chart}"
-        "  b:\n    query: bars\n    type: bar\n    x: k\n    y: n\n"
-        "rows:\n  - cols: [b, m]\n"
-    )
-    compiled = compile(board)
-    assert compiled.success
-    executor = Run(compiled.board, env=build_exec_env(FilesystemProject(Path.cwd())))
-    result = render(compiled.board, executor.ctx, executor.ledger, format="png")
-    assert isinstance(result.output, bytes)
-
-    image = Image.open(io.BytesIO(result.output)).convert("RGB")
-    width, height = image.size
-    map_half = image.crop((width // 2, height // 5, width, height * 4 // 5))
-    pixels = list(map_half.getdata())
-    inked = sum(pixel != (255, 255, 255) for pixel in pixels)
-    assert inked > min_inked_share * len(pixels)
 
 
 _SHARED = {
@@ -337,3 +283,47 @@ def test_maps_sharing_a_registered_source_draw_whether_or_not_they_author_a_proj
     )
     result = render_board_svg_result(board)
     assert not result.chart_errors
+
+
+@pytest.mark.parametrize(
+    ("queries", "chart", "min_inked_share"),
+    [
+        # The island fills much of the plot; three points alone ink a few dozen pixels.
+        pytest.param(
+            _BIG_ISLAND,
+            "type: point_map\n    latitude: lat\n    longitude: lng\n"
+            f"{_ZOOMED}    basemap:\n      source: us-states\n",
+            0.1,
+            id="placed-basemap",
+        ),
+        pytest.param(
+            _BIG_ISLAND.replace(
+                "{lat: 19.9, lng: -155.6}",
+                "{lat: 19.9, lng: -155.6}\n      - {lat: 44.0, lng: -70.0}",
+            ),
+            f"type: point_map\n    latitude: lat\n    longitude: lng\n{_ZOOMED}",
+            0.0,
+            id="off-view-point",
+        ),
+    ],
+)
+def test_a_point_map_beside_a_chart_in_a_cols_row_paints_in_the_png(
+    queries: str, chart: str, min_inked_share: float
+) -> None:
+    Image = pytest.importorskip("PIL.Image")
+    board = (
+        f"title: T\nqueries:{queries}"
+        f"charts:\n  m:\n    query: q\n    {chart}"
+        "  b:\n    query: bars\n    type: bar\n    x: k\n    y: n\n"
+        "rows:\n  - cols: [b, m]\n"
+    )
+    executor = Run(board, env=build_exec_env(FilesystemProject(Path.cwd())))
+    result = render(executor.ctx, executor.ledger, format="png")
+    assert isinstance(result.output, bytes)
+
+    image = Image.open(io.BytesIO(result.output)).convert("RGB")
+    width, height = image.size
+    map_half = image.crop((width // 2, height // 5, width, height * 4 // 5))
+    pixels = list(map_half.getdata())
+    inked = sum(pixel != (255, 255, 255) for pixel in pixels)
+    assert inked > min_inked_share * len(pixels)

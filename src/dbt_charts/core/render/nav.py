@@ -25,7 +25,7 @@ from dbt_charts.core.render.dir_context import (
 )
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.document import Document
+    from dbt_charts.core.engine.document import Document
     from dbt_charts.core.project import ProjectDirectory
 
 logger = logging.getLogger(__name__)
@@ -234,7 +234,7 @@ def render_nav_html(
         if ctx is None:
             return ""
 
-        from dbt_charts.core.compile.theme_chrome import theme_chrome
+        from dbt_charts.core.engine.theme_chrome import theme_chrome
         from dbt_charts.core.render.chrome_css import theme_to_css
 
         # A board lists its own folder; a folder's listing lists the folder above

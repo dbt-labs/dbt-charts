@@ -8,8 +8,7 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.config import reset_config
+from dbt_charts.core.config import reset_config
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -40,14 +39,11 @@ def _reset_config() -> None:
 
 
 def _svg(label: str, local_project: Callable[..., FilesystemProject]) -> str:
-    result = compile_board(_BOARD.format(label=label))
-    assert result.success, result.errors
-    assert result.board is not None
     executor = Run(
-        result.board,
+        _BOARD.format(label=label),
         env=build_exec_env(local_project(Path.cwd())),
     )
-    svg = render(result.board, executor.ctx, executor.ledger, format="svg").output
+    svg = render(executor.ctx, executor.ledger, format="svg").output
     assert isinstance(svg, str)
     return svg
 

@@ -24,7 +24,7 @@ pub struct Lists {
 
 impl Lists {
     /// `lines[row]` is the most values a list of the row holds (0 for a row with none): the row opens by a line for each
-    /// past the first, whole pixels as production rounds them. `shut` draws the lists shut, as a live table does.
+    /// past the first, whole pixels. `shut` draws the lists shut, as a live table does.
     pub fn new(lines: &[usize], line_height: f64, shut: bool) -> Self {
         let extra = lines.iter().map(|&lines| if lines > 1 { ((lines - 1) as f64 * line_height).round_ties_even() } else { 0.0 }).collect();
         Self { extra, shut }

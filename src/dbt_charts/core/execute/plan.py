@@ -39,28 +39,6 @@ from dbt_charts.cli.filesystem_project import (
     FilesystemProject,  # tach-ignore(core->cli: host-type guard; needs a non-cli signal on Project — deferred)
 )
 from dbt_charts.core.board_listings import resolve_listings
-from dbt_charts.core.compile.host_facts import HostFacts, parse_host_facts
-from dbt_charts.core.compile.models.board.normalized import VariableValues
-from dbt_charts.core.compile.models.cache import CachePolicy
-from dbt_charts.core.compile.models.query.normalized import AnyQuery, is_sql_query
-from dbt_charts.core.compile.models.source import (
-    FILE_SOURCE_TYPES,
-    CsvSourceConfig,
-    DuckDBSourceConfig,
-    JsonSourceConfig,
-    ParquetSourceConfig,
-    ResolvedSourceConfig,
-    SQLiteSourceConfig,
-    declared_metricflow,
-    parse_source_config,
-)
-from dbt_charts.core.compile.sql_guard import sqlglot_dialect
-from dbt_charts.core.compile.template.daterange import board_clock as clock_scope
-from dbt_charts.core.compile.template.listings import ListingCall, TextListings
-from dbt_charts.core.compile.template.parameterized import (
-    DateRangeFilter,
-    render_parameterized_with_queries,
-)
 from dbt_charts.core.dbt_ref_check import named_source_target_path
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import (
@@ -70,6 +48,7 @@ from dbt_charts.core.diagnostics.codes_execute import (
 )
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
 from dbt_charts.core.dialects import DIALECTS
+from dbt_charts.core.engine.host_facts import HostFacts, parse_host_facts
 from dbt_charts.core.execute.backends.base import BackendRegistry
 from dbt_charts.core.execute.dbt_jinja import has_dbt_jinja
 from dbt_charts.core.execute.dbt_utils import source_target_path
@@ -81,6 +60,7 @@ from dbt_charts.core.execute.plan_reader import (
     cache_refs,
     expanded_sql,
     holds_text,
+    identifier_options,
     plan_variables,
     planned_project_sources,
     reachable,
@@ -95,7 +75,28 @@ from dbt_charts.core.execute.sql_literals import (
     INLINE_PLACEHOLDERS,
     inline_params_for_dialect,
 )
+from dbt_charts.core.models.cache import CachePolicy
 from dbt_charts.core.project import Project, is_glob
+from dbt_charts.core.query.normalized import AnyQuery, is_sql_query
+from dbt_charts.core.query.sql_guard import sqlglot_dialect
+from dbt_charts.core.sources.models import (
+    FILE_SOURCE_TYPES,
+    CsvSourceConfig,
+    DuckDBSourceConfig,
+    JsonSourceConfig,
+    ParquetSourceConfig,
+    ResolvedSourceConfig,
+    SQLiteSourceConfig,
+    declared_metricflow,
+    parse_source_config,
+)
+from dbt_charts.core.template.daterange import board_clock as clock_scope
+from dbt_charts.core.template.listings import ListingCall, TextListings
+from dbt_charts.core.template.parameterized import (
+    DateRangeFilter,
+    render_parameterized_with_queries,
+)
+from dbt_charts.core.template.variables import VariableValues
 from dbt_charts.core.text.time_zones import TimeZoneName
 
 if TYPE_CHECKING:
@@ -147,6 +148,8 @@ class ExecContext:
     from, which the engine draws from."""
 
     plan: QueryPlan
+    # `Planned.routing_key`.
+    routing_key: Callable[[], str] | None
     compiled: _engine.CompiledBoard
     env: ExecEnv
     result_cache: QueryResultCache | None
@@ -225,6 +228,7 @@ def make_context(
     """
     return ExecContext(
         plan=planned.plan,
+        routing_key=planned.routing_key,
         compiled=planned.compiled,
         env=env,
         result_cache=result_cache,
@@ -324,7 +328,7 @@ def resolve_query_references(
             return query.model_copy(update={"setup_sql": merged_setup})
         return query
 
-    from dbt_charts.core.compile.template.jinja import expand_query_refs
+    from dbt_charts.core.template.jinja import expand_query_refs
 
     # References only. Variables stay author-written so the parameterized
     # render on the way to the warehouse is the single render over them.
@@ -876,6 +880,7 @@ def _render_with_range_filters(
             strict=True,
             warehouse=warehouse,
             range_filters=filters,
+            identifier_options=identifier_options(ctx.plan, {}),
         )
         text = inline_params_for_dialect(
             rendered.sql, rendered.params, INLINE_PLACEHOLDERS, escaping=warehouse

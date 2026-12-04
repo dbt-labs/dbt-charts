@@ -17,18 +17,6 @@ from dbt_charts.agent_api._paths import (
     resolve_board_path,
 )
 from dbt_charts.core.board import partition_compile_warnings
-from dbt_charts.core.compile.column_match import match_column
-from dbt_charts.core.compile.engine import (
-    engine_compile,
-    refusal_diagnostics,
-    wire_diagnostic,
-)
-from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.format import missing_format_columns
-from dbt_charts.core.compile.host_facts import UnboundChart, parse_host_facts
-from dbt_charts.core.compile.resolve.chart.positional import (
-    unbound_columns_error,
-)
 from dbt_charts.core.diagnostics import (
     ERR_FILE_NOT_FOUND,
     ERR_INTERNAL,
@@ -42,6 +30,13 @@ from dbt_charts.core.diagnostics import (
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.execution import ExecutionError
+from dbt_charts.core.engine.compile import (
+    engine_compile,
+    refusal_diagnostics,
+    wire_diagnostic,
+)
+from dbt_charts.core.engine.host_facts import UnboundChart, parse_host_facts
+from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute.chart_columns import (
     missing_column_error,
 )
@@ -53,6 +48,10 @@ from dbt_charts.core.project import (
     PROJECT_CONFIG_NAME,
     Project,
     ProjectPath,
+)
+from dbt_charts.core.query.column_match import match_column, missing_format_columns
+from dbt_charts.core.query.positional import (
+    unbound_columns_error,
 )
 
 if TYPE_CHECKING:
@@ -249,10 +248,15 @@ def _validate_resolved(
     if is_patch_fragment(resolved):
         from dbt_charts.agent_api._paths import patch_file_diagnostics
 
-        errors = patch_file_diagnostics(resolved)
-        return ValidateResult(success=not errors, path=resolved.relpath, errors=errors)
+        errors, warnings = patch_file_diagnostics(resolved)
+        return ValidateResult(
+            success=not errors,
+            path=resolved.relpath,
+            errors=errors,
+            warnings=warnings,
+        )
 
-    from dbt_charts.core.compile.migrations.locked_schema import locked_schema_errors
+    from dbt_charts.core.migrations.locked_schema import locked_schema_errors
 
     try:
         warnings_ignore = project.warnings_ignore  # also reads the lock

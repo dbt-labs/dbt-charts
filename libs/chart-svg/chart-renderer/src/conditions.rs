@@ -1,15 +1,11 @@
-//! Boolean conditions authored in YAML — a layout item's `visible` and a
-//! variable's `enabled` (`render/conditions.py::eval_bool_condition`).
+//! Boolean conditions authored in YAML — a layout item's `visible` and a variable's `enabled`.
 //!
-//! A string condition is a Jinja expression, auto-wrapped in `{{ }}` when it
-//! carries none (`conditions.py:75-79`), rendered against the request's
-//! variable values with `StrictUndefined` (`jinja.py:65`), and the rendered
-//! text coerced by `coerce_bool` (`conditions.py:25-39`). This models the
-//! expression shapes the corpus and the docs author — a variable, a string
-//! literal, `==`, and `and` — with Python's value semantics, and refuses every
-//! other operator, literal, and template shape by name rather than
-//! approximating a Jinja evaluator. A `{query, column}` probe needs an
-//! executor this composer does not have and refuses too.
+//! A string condition is a Jinja expression, auto-wrapped in `{{ }}` when it carries none, rendered
+//! against the request's variable values with `StrictUndefined`, and the rendered text coerced by
+//! `coerce_bool`. This models the expression shapes the corpus and the docs author — a variable, a
+//! string literal, `==`, and `and` — with Python's value semantics, and refuses every other
+//! operator, literal, and template shape by name rather than approximating a Jinja evaluator. A
+//! `{query, column}` probe needs an executor this composer does not have and refuses too.
 
 use serde_json::{Map, Value};
 
@@ -39,7 +35,7 @@ pub fn eval_bool_condition(
     }
 }
 
-/// `coerce_bool` on the rendered text (`conditions.py:33-39`).
+/// `coerce_bool` on the rendered text.
 fn coerce_bool(rendered: &str, subject: &str) -> Result<bool, String> {
     match rendered.trim().to_lowercase().as_str() {
         "true" | "1" | "yes" => Ok(true),
@@ -62,9 +58,8 @@ fn python_str(value: &Value) -> String {
     }
 }
 
-/// The expression inside the one `{{ }}` a condition may carry.
-/// `conditions.py:76-77` wraps a string without `{{` itself; a string with
-/// `{{` is the whole template, of which only a single braced expression
+/// The expression inside the one `{{ }}` a condition may carry. A string without `{{` is wrapped in
+/// one; a string with `{{` is the whole template, of which only a single braced expression
 /// (whitespace around it is dropped by `coerce_bool`'s `strip`) is modeled.
 fn template_expression<'a>(text: &'a str, subject: &str) -> Result<&'a str, String> {
     if text.contains("{%") {

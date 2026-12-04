@@ -189,7 +189,7 @@ class TestSchemaQueryOptionalSource:
     """SchemaQuery can be constructed without source (source: None)."""
 
     def test_schema_query_source_optional(self) -> None:
-        from dbt_charts.core.compile.models.query.normalized import SchemaQuery
+        from dbt_charts.core.query.normalized import SchemaQuery
 
         # Must not raise
         q = SchemaQuery()
@@ -202,7 +202,7 @@ class TestSchemaQueryOptionalSource:
         import pytest
         from pydantic import ValidationError
 
-        from dbt_charts.core.compile.models.query.normalized import SchemaQuery
+        from dbt_charts.core.query.normalized import SchemaQuery
 
         with pytest.raises(ValidationError):
             SchemaQuery(schema="analytics")  # source not set
@@ -211,7 +211,7 @@ class TestSchemaQueryOptionalSource:
         import pytest
         from pydantic import ValidationError
 
-        from dbt_charts.core.compile.models.query.normalized import SchemaQuery
+        from dbt_charts.core.query.normalized import SchemaQuery
 
         with pytest.raises(ValidationError):
             SchemaQuery(table="t")  # schema not set
@@ -220,7 +220,7 @@ class TestSchemaQueryOptionalSource:
         import pytest
         from pydantic import ValidationError
 
-        from dbt_charts.core.compile.models.query.normalized import SchemaQuery
+        from dbt_charts.core.query.normalized import SchemaQuery
 
         with pytest.raises(ValidationError):
             SchemaQuery(source="s", schema="sc", column="c")  # table not set
@@ -236,8 +236,8 @@ class TestSchemaRowsNoSource:
 
     def test_no_source_returns_source_rows(self) -> None:
         """When source is None, schema_rows returns rows with 'name' column."""
-        from dbt_charts.core.compile.models.query.normalized import SchemaQuery
         from dbt_charts.core.execute.schema_adapter import schema_rows
+        from dbt_charts.core.query.normalized import SchemaQuery
 
         mock_registry = MagicMock()
         mock_registry.sources.all.return_value = {
@@ -268,18 +268,20 @@ class TestDataRootTemplate:
         assert root_view.queries is None or root_view.queries == {}
 
     def test_data_root_template_expands(self) -> None:
-        """data/root.yaml expands to a valid authored board."""
-        from dbt_charts.core.registered_views.expander import expand_registered_view
+        """data/root.yaml renders to a board mapping with a title."""
+        import yaml
+
+        from dbt_charts.core.registered_views.expander import (
+            render_registered_view_yaml,
+        )
         from dbt_charts.core.registered_views.router import RouteMatch
 
         views = {v.name: v for v in load_builtin_registry()}
         root_view = views["data_root"]
         match = RouteMatch(view=root_view, path_params={})
         # No pre-template query results needed
-        authored = expand_registered_view(match, {})
-        assert authored is not None
-        # Should have a title
-        assert "title" in authored or authored is not None
+        board = yaml.safe_load(render_registered_view_yaml(match, {}))
+        assert "title" in board
 
     def test_data_root_lists_sources_end_to_end(self, tmp_path: Path) -> None:
         """GET /data/ returns 200 and lists the configured source through the

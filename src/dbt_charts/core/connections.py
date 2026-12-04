@@ -40,15 +40,15 @@ from dbt_charts._install_hint import install_hint
 if TYPE_CHECKING:
     import nanoarrow as na
 
-    from dbt_charts.core.compile.models.source import (
-        BigQuerySourceConfig,
-        ResolvedSourceConfig,
-        SourceConfig,
-    )
     from dbt_charts.core.dialects.base import SQLDialect
     from dbt_charts.core.execute.query_result import RowFetchLimit
     from dbt_charts.core.inspect.bulk_schema import SchemaTree
     from dbt_charts.core.inspect.relations import Relation
+    from dbt_charts.core.sources.models import (
+        BigQuerySourceConfig,
+        ResolvedSourceConfig,
+        SourceConfig,
+    )
 
 
 class WarehouseProbeError(Exception):
@@ -382,7 +382,7 @@ def list_datasets(source_config: SourceConfig) -> list[str]:
     this is what the connection form calls before the user can know which
     datasets exist.
     """
-    from dbt_charts.core.compile.models.source import BigQuerySourceConfig
+    from dbt_charts.core.sources.models import BigQuerySourceConfig
 
     if not isinstance(source_config, BigQuerySourceConfig):
         raise ValueError(
@@ -407,7 +407,7 @@ def _adapter_credentials(
 ) -> dict[str, Any]:  # type-state: explicit_any — raw source_config
     """The credentials ``build_adapter`` gets: schema defaults included, then the
     dialect's own connect bounds, exactly as a render's connection pool builds them."""
-    from dbt_charts.core.compile.config import resolve_max_query_duration_seconds
+    from dbt_charts.core.config import resolve_max_query_duration_seconds
     from dbt_charts.core.dialects import get_dialect
 
     dialect = get_dialect(source_config.type)
@@ -422,11 +422,11 @@ def _adapter_credentials(
 
 def list_catalogs(source_config: SourceConfig) -> list[str]:
     """Catalogs these credentials can see; ``source_config.catalog`` is ignored."""
-    from dbt_charts.core.compile.models.source import DatabricksSourceConfig
     from dbt_charts.core.execute.backends.dbt_adapter_factory import (
         build_adapter,
         open_connection,
     )
+    from dbt_charts.core.sources.models import DatabricksSourceConfig
 
     if not isinstance(source_config, DatabricksSourceConfig):
         raise ValueError(
@@ -454,7 +454,7 @@ def dataset_location(source_config: SourceConfig) -> str:
     resources without a location, so filling it for every listed dataset would
     be an N+1 across potentially hundreds of them.
     """
-    from dbt_charts.core.compile.models.source import BigQuerySourceConfig
+    from dbt_charts.core.sources.models import BigQuerySourceConfig
 
     if not isinstance(source_config, BigQuerySourceConfig):
         raise ValueError(
@@ -649,7 +649,7 @@ def _bulk_rows_for_config(
     """Run a whole-source metadata query for *source_config* and return its rows."""
     # Function-local like every other dbt_charts import in this module: keeping
     # the module itself leaf-light is what lets `dbt_charts.cli.main` import
-    # without eagerly loading core.compile (pinned by test_lazy_imports).
+    # without eagerly loading the engine config (pinned by test_lazy_imports).
     from dbt_charts.core.column_types import reject_duplicate_columns
     from dbt_charts.core.dialects import get_dialect
     from dbt_charts.core.execute.backends.dbt_adapter_factory import (

@@ -1,8 +1,8 @@
-//! `style.conditional` on a mark family that draws one mark per row (bar, line, area, scatter, heatmap): production's
-//! `resolve_mark_conditional` and the walk each family's draw makes over the rules it returns
-//! (`resolve/chart/_conditional.py`). A rule is one predicate beside the leaves of its mark; a row's patch is every
+//! `style.conditional` on a mark family that draws one mark per row (bar, line, area, scatter, heatmap): the engine's
+//! `resolve_mark_conditional` and the walk each family's draw makes over the rules it returns.
+//! A rule is one predicate beside the leaves of its mark; a row's patch is every
 //! matching rule's leaves, the later match winning per leaf and a `default: true` rule firing only when nothing in
-//! its column matched ([`crate::conditional::matching`]). A named font in a rule is expanded as production's
+//! its column matched ([`crate::conditional::matching`]). A named font in a rule is expanded as the engine's
 //! `expand_named_fonts` does before resolve reads it. The leaves a rule may set are each family's; this module is the
 //! one reading of the rest.
 
@@ -57,7 +57,7 @@ pub trait Rule: Clone {
     fn text_font(&self) -> Option<&FontStyleConditional>;
     /// The `axis_x.labels.font` the rule sets.
     fn axis_font(&self) -> Option<&AxisLabelFontConditional>;
-    /// The dotted paths of the mark leaves the rule sets (`_patched_properties`); the fonts' are read from the
+    /// The dotted paths of the mark leaves the rule sets; the fonts' are read from the
     /// accessors above.
     fn leaves(&self) -> Vec<&'static str>;
     /// Sets the mark leaves of the rule on `patch`, a later rule overwriting an earlier per leaf.
@@ -88,7 +88,7 @@ impl<R: Rule> Entry<R> {
 }
 
 
-/// A family's rules with their named fonts expanded (`expand_named_fonts`), which production runs before resolve reads the
+/// A family's rules with their named fonts expanded (`expand_named_fonts`), which the engine runs before resolve reads the
 /// chart: an unknown font in any rule is the chart's error, matched or not.
 #[derive(Debug, Clone)]
 pub struct Expanded<R> {
@@ -96,7 +96,7 @@ pub struct Expanded<R> {
     family: &'static str,
 }
 
-/// A family's rules as production resolves them: their fonts expanded and their aggregates computed.
+/// A family's rules: their fonts expanded and their aggregates computed.
 #[derive(Debug, Clone)]
 pub struct MarkRules<R> {
     by_column: IndexMap<String, Vec<Entry<R>>>,
@@ -131,10 +131,10 @@ pub fn expand<R: Rule>(family: &'static str, chart: &str, rules: &IndexMap<Strin
     Ok(Expanded { by_column, family })
 }
 
-/// `resolve_mark_conditional`: the rules after every check production's resolve raises, in its order: the named fonts
+/// `resolve_mark_conditional`: the rules after every check the engine's resolve raises, in its order: the named fonts
 /// (`expand_named_fonts`, which runs first), a rule column the query lacks and two columns patching one property, then each rule's aggregate
 /// operands over the column's cells. `measures` is a multi-y `y` list: two of its measures may patch the same mark
-/// leaf, each on its own marks. The errors are production's `ValueError` text. A family that raises its own error
+/// leaf, each on its own marks. The errors are the engine's `ValueError` text. A family that raises its own error
 /// between the checks and the aggregates calls the three stages itself.
 pub fn resolve<R: Rule>(
     family: &'static str,
@@ -214,7 +214,7 @@ impl<R: Rule> MarkRules<R> {
                 if let Some(weight) = &entry.label.1 {
                     let css = crate::table::css_weight(weight);
                     if !crate::table::VALID_FONT_WEIGHTS.contains(&css.as_str()) {
-                        return Err(Diagnostic::refused(format!("{}: conditional font weight {css:?} is not a CSS weight", self.family)));
+                        return Err(diagnostic::diag::err_conditional_rule_invalid(self.family, format!("font weight {css:?} is not a CSS weight")));
                     }
                     patch.label_weight = Some(css);
                 }
@@ -223,7 +223,7 @@ impl<R: Rule> MarkRules<R> {
         Ok(patch)
     }
 
-    /// The largest point `size` any rule sets, matched or not (production reserves the reach of the biggest point a datum can draw).
+    /// The largest point `size` any rule sets, matched or not (the engine reserves the reach of the biggest point a datum can draw).
     pub fn point_size_ceiling(&self) -> Option<f64> {
         let sizes = self.by_column.values().flatten().filter_map(|entry| {
             let mut set = MarkPatch::default();
@@ -287,10 +287,10 @@ impl<R: Rule> MarkRules<R> {
                     let mut values = named.iter().filter(|row| !self.other_series(row, column)).map(|row| row.get(column.as_str()));
                     let Some(first) = values.next() else { continue };
                     if values.any(|value| value != first) {
-                        return Err(Diagnostic::refused(format!(
-                            "{}: the x-axis label {category:?} names several rows whose {column} differs (its period spans several x values, or several series share it), so style.conditional.{column} cannot color it; key the rule on the x column instead",
-                            self.family
-                        )));
+                        return Err(diagnostic::diag::err_conditional_axis_label_rule(
+                            column.as_str(),
+                            format!("the label {category:?} names several rows whose {column} differs (its period spans several x values, or several series share it); key the rule on the x column instead"),
+                        ));
                     }
                     first.filter(|cell| !cell.is_null())
                 };

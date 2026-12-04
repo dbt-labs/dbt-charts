@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 from dbt_charts.core.render_format import RenderFormat
@@ -60,14 +59,12 @@ rows:
 
 
 def _render(fmt: RenderFormat, board: str = _BOARD) -> str:
-    result = compile(board)
-    assert result.success, result.errors
     executor = Run(
-        result.board,
+        board,
         env=build_exec_env(FilesystemProject(Path.cwd())),
         clock=pinned_clock,
     )
-    return render(result.board, executor.ctx, executor.ledger, format=fmt).output
+    return render(executor.ctx, executor.ledger, format=fmt).output
 
 
 def _table_card(page: str) -> str:

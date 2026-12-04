@@ -26,11 +26,8 @@ pub struct AxisGrid {
     pub dash: Option<Vec<f64>>,
     pub width: Option<f64>,
     pub color: Option<String>,
-    /// Production's `ResolvedAxisGridStyle.threshold` (renamed from `zero`
-    /// by #8343, generalized to every axis, not just the measure one)
-    /// — the baseline/threshold reference-line style. `Option` for the same
-    /// leniency as this struct's other fields; a production payload always
-    /// bakes it.
+    /// The baseline/threshold reference-line style, on every axis, not just the measure one.
+    /// `Option` for the same leniency as this struct's other fields; a payload always bakes it.
     #[serde(default)]
     pub threshold: Option<AxisGridThreshold>,
     /// `None` draws no tear.
@@ -66,13 +63,10 @@ impl AxisGrid {
         self.stroke(color, width).num_some("opacity", self.opacity.filter(|&o| o != 1.0))
     }
 
-    /// Production's `ResolvedAxisGridThresholdStyle.visible` — the
-    /// independent off-switch `_insert_zero_rule`/`_insert_top_rules`/
-    /// `_apply_unity`/`_apply_x_threshold` all check (`baseline.py`): it
-    /// silences the baseline rule without hiding this axis's other
-    /// gridlines, which `grid.visible` alone could do before. Defaults to
+    /// The independent off-switch the baseline rules all check: it silences the baseline rule
+    /// without hiding this axis's other gridlines. Defaults to
     /// `true` when a threshold style is present but doesn't spell out
-    /// `visible` (production's own baked theme default), `false` when no
+    /// `visible` (the baked theme default), `false` when no
     /// threshold style resolved onto this axis at all.
     pub fn threshold_visible(&self) -> bool {
         self.threshold.as_ref().is_some_and(|t| t.visible.unwrap_or(true))
@@ -136,21 +130,20 @@ pub struct AxisTicks {
     pub count: Option<f64>,
     /// The resolved measure-axis `ticks.step`: Vega-Lite's `tickMinStep`,
     /// set where the axis's fixed-decimal format cannot tell closer ticks
-    /// apart and no ladder is baked (`axis_cascade.py` `tick_step`,
-    /// `bake_tick_ladder` in `vl_field_maps.py`). Read by the unbaked
+    /// apart and no ladder is baked (`tick_step`,
+    /// `bake_tick_ladder`). Read by the unbaked
     /// measure-axis ladders, through `cartesian::unbaked_ticks`, and, beside
     /// `time_unit`, as the authored calendar step of a temporal x axis.
     #[serde(default)]
     pub step: Option<f64>,
     /// The authored x-axis `ticks.time_unit`: a calendar-bucketing grain that
-    /// names the d3 interval Vega draws ticks at (with `step`), production's
-    /// `axis.tickCount: {interval, step}` (`type_inference.py:1026-1052`).
+    /// names the d3 interval Vega draws ticks at (with `step`),
+    /// `axis.tickCount: {interval, step}`.
     /// Read by every family that draws a temporal x axis; a quantitative or
-    /// band x ignores it, as production's paths that skip
-    /// `build_cartesian_x_encoding` do.
+    /// band x ignores it.
     #[serde(default)]
     pub time_unit: Option<String>,
-    /// Axis-group offset from the plot edge — production emits this as the
+    /// Axis-group offset from the plot edge — emitted as the
     /// VL `axis.offset` (1.0 on the themed category axis, absent on value
     /// axes), so it shifts the whole label gutter outward.
     #[serde(default)]
@@ -233,11 +226,10 @@ pub struct AxisStyle {
     /// Temporal cadence field — unsupported in Rust renderer.
     #[serde(default)]
     pub time_unit: Option<Value>,
-    /// Authored `axis_x.type` (`resolve_authored_x_type`, `type_inference.
-    /// py`) — deserialize-only, read through `resolved_authored_type()`
+    /// Authored `axis_x.type` (`resolve_authored_x_type`) — deserialize-only, read through `resolved_authored_type()`
     /// below, never directly: `"ordinal"` forces `resolve_cartesian_x_type`
     /// ordinal (and `pin_sorted_domain` sorts) on a shape this port's own
-    /// categorical gate would otherwise treat as production-temporal and
+    /// categorical gate would otherwise treat as temporal and
     /// leave unsorted; `"temporal"` forces the OPPOSITE — `pin_sorted_
     /// domain` no-ops — on a shape this port's own gate would otherwise
     /// treat as categorical and sort.
@@ -256,26 +248,25 @@ pub struct AxisStyle {
     /// (`ResolvedAxisStyle.grain_formats`); an unredefined grain is absent.
     #[serde(default)]
     pub grain_formats: std::collections::BTreeMap<String, String>,
-    /// How production fills a synthesized (missing) time bucket's measures
+    /// How the axis fills a synthesized (missing) time bucket's measures
     /// (`axis_x.fill`: `"null"`, `"zero"`, an interpolation); the band
     /// axis's bucket completion keys off it.
     #[serde(default)]
     pub fill: Option<String>,
-    /// `false`/`null`, a bare `true`, or production's `ResolvedMirrorAxis`
+    /// `false`/`null`, a bare `true`, or the mirror axis
     /// object (`{format, expr, ruler, tick_label}`) — read through
     /// [`AxisStyle::mirror_ghost`] (or its [`AxisStyle::mirror_requested`]
     /// form), never directly.
     #[serde(default)]
     pub mirror: Option<Value>,
     /// Whether this axis's channel is quantitative (numeric) rather than
-    /// categorical — production's `ResolvedAxisStyle.is_quantitative`,
-    /// baked once at resolve time from the same channel classification
+    /// categorical — baked once at resolve time from the same channel classification
     /// that decides format/label handling. Required, no default: always
     /// present on the resolved axis, the same way its non-defaulted
     /// neighbors (`grid`, `ticks`, `labels`, `position`) are.
     pub is_quantitative: bool,
-    /// Whether this axis's floor is anchored at 0 — production's
-    /// `ResolvedAxisStyle.zero_anchored`, resolve's own anchor DECISION
+    /// Whether this axis's floor is anchored at 0 —
+    /// resolve's own anchor DECISION
     /// (an explicit author pin, or unpinned data close enough to 0 for the
     /// axis to reach it on its own). Distinct from `is_zero_anchored()`
     /// above, which reads the AUTHORED `scale.continuous.zero: true`
@@ -395,10 +386,9 @@ impl AxisStyle {
 
     /// The ghost axis `style.axis_y.mirror` asks for, `None` when there is none.
     ///
-    /// Production bakes every truthy mirror into a `ResolvedMirrorAxis`
-    /// (`resolved/_base.py`), so `mirror: true` arrives as
+    /// Every truthy mirror bakes into a `ResolvedMirrorAxis`, so `mirror: true` arrives as
     /// `{format: null, expr: null, ruler, tick_label: null}` where `ruler` is
-    /// built for the ghost's own edge (`axis_cascade.py:693-701`): a ruled
+    /// built for the ghost's own edge: a ruled
     /// primary gets an identical ghost ruler, while an unruled primary can still get a ruled
     /// ghost (a raw SI format or a non-tabular font). The ghost repaints the
     /// primary's labels unless it carries its own `format`, which only a
@@ -527,7 +517,7 @@ impl AxisStyle {
         }
     }
 
-    /// Production's `resolve_authored_x_type` (`type_inference.py:127-142`):
+    /// The authored x type:
     /// the explicit `axis_x.type` when set to anything but `"auto"`, else
     /// `"temporal"` when `axis_x.scale.continuous.type: temporal` is
     /// authored as a second escape hatch for the same request — an author
@@ -551,7 +541,7 @@ impl AxisStyle {
     }
 
     /// True when the resolver baked either domain edge (`domain_min` /
-    /// `domain_max`, production's `apply_domain_headroom_bounds`): Vega-Lite
+    /// `domain_max`): Vega-Lite
     /// then drops `nice` from the compiled scale.
     pub fn has_baked_edge(&self) -> bool {
         self.domain_min.is_some() || self.domain_max.is_some()
@@ -559,9 +549,8 @@ impl AxisStyle {
 
     /// Returns true when `scale.continuous.zero` is explicitly `false`.
     ///
-    /// Narrower than production's `is_zero_anchored` inverse, which is also
-    /// true for `None` and `"auto"` (`type_inference.py:952-961`) — this
-    /// predicate is true only for an authored, literal `zero: false`. Correct
+    /// Narrower than the inverse of `is_zero_anchored`, which is also true for `None` and `"auto"`:
+    /// this predicate is true only for an authored, literal `zero: false`. Correct
     /// for its one call site (`resolve_measure_domain`'s zoomed-axis gate);
     /// a second caller relying on it to cover `None`/`"auto"` would be wrong.
     pub fn is_zero_false(&self) -> bool {
@@ -572,7 +561,7 @@ impl AxisStyle {
             == Some(false)
     }
 
-    /// Production's `is_zero_anchored` (`type_inference.py`): true only for
+    /// True only for
     /// a literal `scale.continuous.zero: true` — the one state whose axis
     /// pins its own `domainMin` instead of fitting the data's low edge.
     pub fn is_zero_anchored(&self) -> bool {
@@ -607,8 +596,8 @@ impl AxisStyle {
 
     /// The authored `scale.continuous.domain` `(lo, hi)`, or `None`.
     ///
-    /// Production's single spelling of "did the author pin this axis's
-    /// domain" (`authored_measure_domain`) — line/area's and scatter's zero
+    /// The one spelling of "did the author pin this axis's
+    /// domain": line/area's and scatter's zero
     /// rule both suppress on an authored domain excluding 0, and neither
     /// reads the baked `domain_min`/`domain_max` for that guard.
     pub fn authored_continuous_domain(&self) -> Option<(f64, f64)> {

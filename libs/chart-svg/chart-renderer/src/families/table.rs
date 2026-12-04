@@ -68,7 +68,7 @@ pub(crate) use d3rs::native::NULL_DISPLAY;
 use ::bind::bound::RowRole;
 use ::bind::table_pivot::{PivotLevel, Spanner};
 
-/// Port of `_svg_font_family`'s quote-stripping half only:
+/// Port of svg font family's quote-stripping half only:
 /// SVG's `font-family` presentation attribute treats a single/double quote
 /// as a LITERAL character, not a CSS string delimiter, so a multi-word name
 /// baked quoted for CSS use (`'Inter Variable'`) fails to match any real
@@ -106,19 +106,17 @@ struct Resolved {
     #[serde(default, deserialize_with = "crate::common::de_nonempty_string")]
     subtitle: Option<String>,
     title_style: Option<TableTitleStyle>,
-    // Chart-root `ResolvedChart.link` (`_base.py:85`) — `links.auto`/FK-drill's
-    // own row-detail template (`automatic_link.py::_table_row_detail_link`,
-    // `row_detail=True`), keyed by column name (never a channel placeholder —
-    // that form is the non-table chart-mark path, ported separately). Renders
-    // as one whole-row band per value row, not a
-    // per-cell anchor — `ColConfig.link` above is the unrelated per-column
-    // form. `de_nonempty_string` matches production's own `if chart_root_link:`
-    // truthiness gate — an authored empty string is no link.
+    // Chart-root `ResolvedChart.link` — `links.auto`/FK-drill's own row-detail template
+    // (`automatic_link.py::_table_row_detail_link`, `row_detail=True`), keyed by column name (never
+    // a channel placeholder — that form is the non-table chart-mark path, ported separately).
+    // Renders as one whole-row band per value row, not a per-cell anchor — `ColConfig.link` above
+    // is the unrelated per-column form. `de_nonempty_string` matches the `if
+    // chart_root_link:` truthiness gate — an authored empty string is no link.
     #[serde(default, deserialize_with = "crate::common::de_nonempty_string")]
     link: Option<String>,
     link_open: crate::href::LinkOpen,
-    /// `None` when resolve had nothing to materialize (`_materialize_table_columns`):
-    /// the same as no column config, so the query's own columns.
+    /// `None` when resolve had nothing to materialize: the same as no column config, so the query's
+    /// own columns.
     #[serde(deserialize_with = "columns_or_none")]
     columns: serde_json::Map<String, Value>,
     style: ResolvedStyle,
@@ -356,7 +354,7 @@ struct SparkRadiusTheme {
 }
 
 /// Typed `style.columns.<name>.spark`, narrowed to the four supported marks (`line`, `bar`,
-/// `bar-normalize`, `columns`). A field a mark does not read is ignored, as production
+/// `bar-normalize`, `columns`). A field a mark does not read is ignored, as the engine
 /// ignores it (`render_spark` hands each mark only its own options).
 #[derive(Deserialize, Clone)]
 struct SparkConfig {
@@ -499,7 +497,7 @@ struct TableDivider {
 #[derive(Deserialize)]
 struct RowTheme {
     height: f64,
-    // `TableRowStripeStyle | None` in production (`compile/models/style/
+    // `TableRowStripeStyle | None` in the engine (`compile/models/style/
     // `style.row.stripe`: `None` means no
     // alternating row fill, same outcome as `Some(StripeTheme { color:
     // None })`. A board that never authors a stripe resolves the bare
@@ -621,13 +619,13 @@ impl Default for ScrollbarTheme {
 /// Past this many pages a pool draws only the compact pager: a per-page
 /// pager costs about a hundred elements, and a squeezed slot can mean hundreds of pages.
 const POOL_PAGER_MAX_PAGES: usize = 50;
-// Grow-by-2 ( `_PAGINATION_GROW_CAP`): an overflow past page_rows
+// Grow-by-2 ( `PAGINATION_GROW_CAP`): an overflow past page_rows
 // within this cap draws every row on one page instead of paginating —
 // always when unbounded, in a slot only when the rows fit.
 const PAGINATION_GROW_CAP: usize = 2;
 // Anti-dangle squeeze: in a slot, rather than
 // strand a 1-2 row tail on its own page, squeeze the row height ≤15%
-// (floored at 20px) and show every row on one page. Production only fires
+// (floored at 20px) and show every row on one page. The engine only fires
 // this when `row_heights is None` — i.e. wrap is off — so the wrap-on path
 // never squeezes.
 const ANTI_DANGLE_MAX_OVERFLOW: usize = 2;
@@ -645,7 +643,7 @@ const SCROLL_MIN_THUMB: f64 = 24.0;
 const SCROLL_SHADOW: f64 = 6.0;
 
 // MUI-style sibling/boundary window sizing
-// `_paginator_window` defaults.
+// paginator window defaults.
 const PAGINATOR_SIBLING_COUNT: i64 = 1;
 const PAGINATOR_BOUNDARY_COUNT: i64 = 1;
 // The pager's prev/next and ellipsis slots, a share of the item width.
@@ -702,26 +700,24 @@ struct ColConfig {
     /// `style.columns.<col>.conditional`: this column's ordered rules.
     #[serde(default)]
     conditional: Option<Vec<WhenRule>>,
-    // Named engine format (e.g. "currency_whole"), an inline d3 spec, or the
-    // `{spec, prefix, suffix, notation}` object form (`column_format`). With a
-    // baked decimal_pad_table, a column that HAS a format paints at the
-    // spec's fixed precision plus the pad; a column with none keeps every
-    // row's own per-row SI spec (`format_numeric_auto`) and shares only the
-    // pad (#8444's `_unscaled_decimal_pad_table`). Without a pad and without
-    // shared_scale, the format alone decides (precision-0 specs, pivot leaf
-    // columns — see `_as_resolved_table_column`'s docstring in table.py).
+    // Named engine format (e.g. "currency_whole"), an inline d3 spec, or the `{spec, prefix,
+    // suffix, notation}` object form (`column_format`). With a baked decimal_pad_table, a column
+    // that HAS a format paints at the spec's fixed precision plus the pad; a column with none keeps
+    // every row's own per-row SI spec (`format_numeric_auto`) and shares only the pad (#8444's
+    // unscaled decimal pad table). Without a pad and without shared_scale, the format alone
+    // decides (precision-0 specs, pivot leaf columns).
     #[serde(default, deserialize_with = "column_format")]
     format: Option<ResolvedFormat>,
-    // Authored/resolved column width hint — table.py's `TableColumnConfig.width`
-    // (int px, or a string that is either a bare px number or a "NN%" of the
-    // available data-column budget). Resolved through `parse_column_width`.
+    // Authored/resolved column width hint — `TableColumnConfig.width` (int px, or a string that is
+    // either a bare px number or a "NN%" of the available data-column budget). Resolved through
+    // `parse_column_width`.
     #[serde(default)]
     width: Option<WidthHint>,
     // `width`/`max_width` are one sizing slot on the authored surface: a column
     // claiming either is never filled from `column_defaults` on the other.
     // This renderer has no cap-sizing pass of its own; `max_width` is
     // deserialized only to gate the `column_defaults.width` fill below, not
-    // consumed for layout (a genuine, narrower gap than production's — see
+    // consumed for layout (a genuine, narrower gap than the engine's — see
     // AGENTS.md).
     #[serde(default)]
     max_width: Option<WidthHint>,
@@ -740,7 +736,7 @@ struct ColConfig {
     #[serde(default)]
     header_max_lines: Option<LineLimit>,
     // Resolved column alignment ("left"/"right"/"center"), baked once at
-    // resolve time (`classify_date_column_align` / explicit author value).
+    // resolve time (right for a declared `date` column, else the author's value).
     // Only "right" is consulted here, to gate the date lane (invariant #11).
     #[serde(default)]
     align: Option<String>,
@@ -762,9 +758,8 @@ struct ColumnFont {
     decoration: Option<String>,
 }
 
-/// `numeral_scale.py`'s `SuffixMode`. It fixes the register
-/// (`SharedScale.register`: analytic for Anchor, narrative for Repeat). Every
-/// nonzero row paints the magnitude word in either mode, even under
+/// The suffix mode. It fixes the register (`SharedScale.register`: analytic for Anchor, narrative
+/// for Repeat). Every nonzero row paints the magnitude word in either mode, even under
 /// `symbol_mode: anchors`.
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -821,7 +816,7 @@ impl Drop for BoardFormats {
 /// (`format_kpi_parts`); `raw` names the predefined format the sub-unit floor
 /// and the house register key on; `repeat` overrides the table's `symbol_mode`
 /// for this column ([`column_symbol_mode`]); `sign_placement` refuses, as
-/// production's resolve does (`compile/resolve/chart/_table.py:614-616`).
+/// the engine's resolve does.
 fn column_format<'de, D>(d: D) -> Result<Option<ResolvedFormat>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -829,8 +824,8 @@ where
     let Some(mut raw) = Option::<serde_json::Value>::deserialize(d)? else {
         return Ok(None);
     };
-    // An affix-only slot (`{prefix: "$"}`) formats as `number`: production
-    // resolves it at render (`compile/format.py` `_merge_tiers`,
+    // An affix-only slot (`{prefix: "$"}`) formats as `number`: the engine
+    // resolves it at render (`core/format.py` `_merge_tiers`,
     // `_DEFAULT_NAME`), so the payload carries it as authored.
     if let Some(obj) = raw.as_object_mut() {
         if obj.get("spec").is_none_or(serde_json::Value::is_null) {
@@ -841,7 +836,7 @@ where
     if slot.sign_placement.is_some() {
         return Err(serde::de::Error::custom(
             "table column format: sign_placement is not painted here — a column keeps its sign \
-             with the digits (production: ERR-FORMAT-SIGN-PLACEMENT-TABLE-UNSUPPORTED)",
+             with the digits (ERR-FORMAT-SIGN-PLACEMENT-TABLE-UNSUPPORTED)",
         ));
     }
     Ok(Some(slot))
@@ -905,7 +900,7 @@ impl RowRule {
 pub(crate) type RowRules = BTreeMap<String, Vec<RowRule>>;
 
 /// `ConditionalRule.font` (`FontStyle`), narrowed to the four attributes
-/// `_apply_rule_outputs` reads.
+/// apply rule outputs reads.
 #[derive(Deserialize, Clone, Default)]
 struct WhenRuleFont {
     #[serde(default)]
@@ -919,8 +914,8 @@ struct WhenRuleFont {
 }
 
 /// The style keys a matched (or default) rule contributes —
-/// `_apply_rule_outputs`'s `result` dict, typed. `None` on any field means
-/// "no rule set this key", same as the key being absent from production's
+/// apply rule outputs's `result` dict, typed. `None` on any field means
+/// "no rule set this key", same as the key being absent from the
 /// dict; a caller falls through to whatever layer sits beneath (scale,
 /// then the column's own static glyph).
 #[derive(Debug, Default)]
@@ -937,9 +932,9 @@ pub(crate) struct RuleOverrides {
     pub(crate) tone_color: Option<String>,
     // Set when a matched (or default) rule's `tone` needed board tones to
     // resolve `glyph_color` and none were passed. `apply_rule_outputs`
-    // never errors on this itself — production's own `tones is None` is a
+    // never errors on this itself — the engine's own `tones is None` is a
     // reachable, by-design skip, true at EVERY
-    // call site, not just the two production names ("the cell background/
+    // call site, not just the two the engine names ("the cell background/
     // color path and resolve_cell_glyph"). Only `resolve_cell_style`, the
     // one caller that actually paints `glyph_color`, turns this into a
     // refusal — `resolve_cell_glyph` (glyph STRING only, tones always
@@ -947,8 +942,8 @@ pub(crate) struct RuleOverrides {
     pub(crate) tone_needs_board_tones: bool,
 }
 
-/// board.py:36-38's `VALID_FONT_WEIGHTS` — a conditional rule's `font.weight`
-/// must be gated through this set before it reaches the SVG.
+/// `VALID_FONT_WEIGHTS` — a conditional rule's `font.weight` must be gated through this set before
+/// it reaches the SVG.
 pub(crate) const VALID_FONT_WEIGHTS: &[&str] = &[
     "normal", "bold", "100", "200", "300", "400", "500", "600", "700", "800", "900",
 ];
@@ -1050,7 +1045,7 @@ mod resolve_cell_link_tests {
         }
     }
 
-    /// `_TEMPLATE_RE`'s `\w` is `str.isalnum()` or `_` over Unicode; its `\s`
+    /// template re's `\w` is `str.isalnum()` or `_` over Unicode; its `\s`
     /// is `str.isspace()`, which includes `\x1c`-`\x1f`.
     #[test]
     fn a_non_ascii_placeholder_name_is_a_placeholder() {
@@ -1089,9 +1084,9 @@ mod resolve_cell_link_tests {
 // ── Number formatting ─────────────────────────────────────────────────────────
 
 /// Format `v` to at most `max_dp` decimal places, trimming trailing zeros.
-// ── Column allocation — port of production calculate_column_layout
-// (+) and its helpers. Demands/floors/headers arrive
-// padded (content + cell_pad*2), matching production's inputs.
+// ── Column allocation — the column layout and its
+// helpers. Demands/floors/headers arrive
+// padded (content + cell_pad*2).
 
 /// No single column may claim more than this fraction
 /// of the budget in proportional allocation.
@@ -1163,24 +1158,24 @@ struct Cell {
     // draws every distinct variant on every row, hidden off the rows the opening
     // page anchors, so the runtime can show whichever matches the order.
     by_anchor: Option<[(Option<String>, Option<String>); 2]>,
-    // The same affixes UNGATED — what production's measure_column_demands
+    // The same affixes UNGATED — what the engine's measure_column_demands
     // sees (it formats every cell as its own anchor); the paint fields
     // above carry the declare-once gate, these carry the full display.
     full_prefix: Option<String>,
     full_suffix: Option<String>,
     // A shared-scale cell's lanes as the fit cascade measures them
-    // (`_has_overflow` passes `anchored`), where the demand pass reads the
+    // (has overflow passes `anchored`), where the demand pass reads the
     // locale's own currency placement.
     fit_affixes: Option<(String, String)>,
     pad: String,
-    // Raw value was null. Production's per-cell `_is_numeric_cell` gate
+    // Raw value was null. The per-cell numeric gate
     // drops a null off the numeric lane path unless the
     // column carries an explicit `format:` — the paint loop reads this to
     // route the em-dash onto the text path for unformatted columns.
     is_null: bool,
 }
 
-/// Minimum gap between adjacent per-column header rules (`_RULE_GAP`).
+/// Minimum gap between adjacent per-column header rules (rule gap).
 const HEADER_RULE_GAP: f64 = 4.0;
 
 // ── Column width allocation ───────────────────────────────────────────────────
@@ -1389,7 +1384,7 @@ struct WrappedHeader {
     needed_lines: usize,
 }
 
-/// The families a table's text is measured in: production's
+/// The families a table's text is measured in: the engine's
 /// `get_font_measurer` for the body and for the header label, and the numeral
 /// family the digits paint in.
 struct MeasureFonts<'a> {
@@ -1596,7 +1591,7 @@ pub(crate) mod tests {
         value
     }
 
-    /// The title slots a production resolve always bakes: `style.title_font`
+    /// The title slots a resolve always bakes: `style.title_font`
     /// (the width-tiered font) and `title_style` with its subtitle font. Sizes,
     /// inks and weights are `fixtures/table_basic.json`'s; the families are the
     /// generic `serif`/`sans-serif` the fixtures already measured with.
@@ -1778,8 +1773,8 @@ pub(crate) mod tests {
     #[test]
     fn explicit_columns_hide_unlisted_row_keys() {
         // 'nrr' is present in every row but not authored in style.columns —
-        // production never shows it as a column (fill_table_column_defaults /
-        // _materialize_table_columns only materializes explicit keys when
+        // the engine never shows it as a column (fill_table_column_defaults /
+        // materialize table columns only materializes explicit keys when
         // style.columns is authored). The renderer must not error on it.
         let rows = vec![
             json!({"company": "Acme", "revenue": 100.0, "nrr": 1.1}),
@@ -2045,11 +2040,10 @@ pub(crate) mod tests {
         );
     }
 
-    // `currency`/`number` must carry d3's explicit `.3` precision
-    // (predefined_formats.py:102,111) — a bare `~s` defaults to 6
-    // significant digits, so 50752.9 would render "50.7529 K"/"50.7529k"
-    // instead of the "$50.8K"/"50.8k" production emits. This is the same
-    // shared table kpi.rs consumes (`common::predefined_number_spec`).
+    // `currency`/`number` must carry d3's explicit `.3` precision — a bare `~s` defaults to 6
+    // significant digits, so 50752.9 would render "50.7529 K"/"50.7529k" instead of the
+    // "$50.8K"/"50.8k" the engine emits. This is the same shared table kpi.rs consumes
+    // (`common::predefined_number_spec`).
     #[test]
     fn currency_and_number_formats_use_three_significant_digits() {
         let rows = vec![json!({"company": "Acme", "revenue": 50752.9})];
@@ -2116,7 +2110,7 @@ pub(crate) mod tests {
 
     #[test]
     fn paginator_uses_table_body_family_not_its_own() {
-        // Production passes the table body family to the paginator and reads
+        // The engine passes the table body family to the paginator and reads
         // paginator.font only for its size. A distinct
         // paginator family in the theme must NOT reach the emitted SVG.
         let rows: Vec<Value> = (0..30)
@@ -2434,7 +2428,7 @@ pub(crate) mod tests {
     fn pivot_multi_measure_leaf_columns_never_inherit_the_measures_width_pin() {
         // (see the single-measure variant: width chosen off the pin multiple)
         let fonts = test_fonts();
-        // The allocator's demand semantics (production measure_column_demands):
+        // The allocator's demand semantics (the engine measure_column_demands):
         // whole rendered strings (prefix+number), measured with the Inter
         // stand-in; the header label folds in through the word floor. Header
         // and body are both 11px here, so one size serves both.
@@ -2710,7 +2704,7 @@ pub(crate) mod tests {
     // in `pivot_table_data`'s caller makes this fail: the leaf's config_key
     // ("Electronics") never matches "revenue" in style.columns, so the cell
     // falls through to the un-styled `.3~s` auto-format (58.4k) instead of
-    // the currency_whole $58,396 production renders.
+    // the currency_whole $58,396 the engine renders.
     #[test]
     fn pivot_single_measure_fans_measure_keyed_config_to_every_leaf() {
         let rows = vec![
@@ -2728,8 +2722,8 @@ pub(crate) mod tests {
         assert!(svg.contains("Electronics"), "leaf header stays the pivoted value, not the measure name");
     }
 
-    /// A measure-keyed `width:` pin never fans onto pivot leaves — production's
-    /// `_fanned_leaf_config` unconditionally clears `width`/`max_width` on
+    /// A measure-keyed `width:` pin never fans onto pivot leaves — the engine's
+    /// fanned leaf config unconditionally clears `width`/`max_width` on
     /// every fanned leaf: "a per-column width multiplied
     /// across N leaves would inflate the table". Three leaves fanning a
     /// `revenue: {width: 200}` measure config must NOT each pin to 200px —
@@ -2799,7 +2793,7 @@ pub(crate) mod tests {
         );
     }
 
-    // `_render_header_group_rows` fills each group row, then the leaf row is
+    // render header group rows fills each group row, then the leaf row is
     // filled: a pivot header with one group level paints two bands.
     #[test]
     fn a_header_background_fills_the_pivot_group_row_and_leaf_row() {
@@ -2851,9 +2845,8 @@ pub(crate) mod tests {
         found.into_iter().map(|(_, label)| label).collect()
     }
 
-    // A pivot dimension of dates (declared, or a string that reads as one)
-    // reads chronologically, of numbers ascending; other strings keep the
-    // query's order (`_order_col_tuples`).
+    // A pivot dimension of dates (declared, or a string that reads as one) reads chronologically,
+    // of numbers ascending; other strings keep the query's order.
     #[test]
     fn pivot_columns_follow_a_dimensions_canonical_order() {
         let temporal = [json!("2026-03-01"), json!("2026-01-01"), json!("2026-02-01")];
@@ -2998,6 +2991,38 @@ pub(crate) mod tests {
             "b (claims max_width) must not also be filled from column_defaults.width \
              (x_b={x_b}, x_c={x_c}):\n{svg}"
         );
+    }
+
+    /// `column_defaults` fills each field a column leaves unset and never one it set, and over a table that lists no columns it
+    /// reaches every column the query returns.
+    #[test]
+    fn column_defaults_fill_only_unset_fields_and_reach_every_unlisted_column() {
+        let rows = vec![json!({"c1": "x", "c2": "y", "c3": "z"})];
+        let render_with = |columns: Value| -> String {
+            let payload_json = json!({
+                "resolved": {
+                    "link_open": "page",
+                    "title": "Test Table",
+                    "title_style": resolved_title_style(),
+                    "columns": columns,
+                    "column_defaults": {"background": "#fee2e2", "font": {"weight": 700}},
+                    "style": {"table": base_table_theme(), "title_font": resolved_title_font()},
+                    "pivot_columns": null,
+                },
+                "rows": rows,
+                "width": 900.0,
+                "height": 200.0,
+                "background": "#ffffff",
+                "fonts_dir": null,
+                "padding": null,
+            });
+            render(&crate::test_payload(payload_json), &test_fonts()).expect("renders")
+        };
+        let listed = render_with(json!({"c1": {"label": "One", "background": "#eeeeee"}, "c2": {"label": "Two"}}));
+        assert!(listed.contains("#eeeeee"), "c1 keeps its own background:\n{listed}");
+        assert!(listed.contains("#fee2e2"), "c2 takes the default background:\n{listed}");
+        let unlisted = render_with(Value::Null);
+        assert!(unlisted.matches("#fee2e2").count() >= 3, "every query column takes the default background:\n{unlisted}");
     }
 
     // A leaf-keyed entry still wins over the measure-keyed fallback
@@ -4746,7 +4771,7 @@ pub(crate) mod tests {
         assert!(svg.contains(">+25</text>"), "bare +N:\n{svg}");
     }
 
-    // Unbounded grow-by-2 (production's no-height path): an
+    // Unbounded grow-by-2 (the engine's no-height path): an
     // overflow of at most `PAGINATION_GROW_CAP` rows past page_rows draws
     // every row at its natural height, no squeeze and no paginator; one more
     // row paginates at page_rows.
@@ -4806,7 +4831,7 @@ pub(crate) mod tests {
     }
 
     // Bounded wrap-on pagination sizes the canvas for the TALLEST page
-    // (production's `_max_page_sum`): every page shares one
+    // (the max page sum): every page shares one
     // canvas, so two renders of the same row multiset (tall row on page 1 vs
     // page 2) must come out the same height.
     #[test]
@@ -4850,7 +4875,7 @@ pub(crate) mod tests {
         );
     }
 
-    // `_largest_safe_page_rows` probes EVERY page-sized window — sizing off
+    // largest safe page rows probes EVERY page-sized window — sizing off
     // the leading rows alone would let a short page 1 pick a size that
     // overflows a later, taller page (the bug a shared page budget causes).
     #[test]
@@ -4873,7 +4898,7 @@ pub(crate) mod tests {
         assert_eq!(max_page_sum(&heights, 3), 70.0);
     }
 
-    // Bounded slot, data overflows it (production `_resolve_visible_rows`'s
+    // Bounded slot, data overflows it (the visible-rows
     // height branch): the SVG height pins to the slot
     // (`table_height = height` — the slot already budgeted the control
     // band), page 1 slices at page_rows, and the control bar renders.
@@ -4902,10 +4927,10 @@ pub(crate) mod tests {
         assert!(svg.contains("dbt-paginator"), "control bar present");
     }
 
-    // Grow-by-2 short-circuit (`_PAGINATION_GROW_CAP`):
+    // Grow-by-2 short-circuit (`PAGINATION_GROW_CAP`):
     // when every row fits the slot at its natural height AND the overflow
     // past page_rows is ≤ 2, all rows render on one page at NATURAL height
-    // (no anti-dangle squeeze — wrap is on, so production never squeezes
+    // (no anti-dangle squeeze — wrap is on, so the engine never squeezes
     // here) and the SVG shrinks to content, not the slot. Content height:
     // title 31 + header 32 + gap 8 + 22×32 = 775.
     #[test]
@@ -5020,9 +5045,9 @@ pub(crate) mod tests {
         let rule_y: f64 = rule_y.parse().expect("numeric rule y");
         // title_area_h(43: the subtitle-bottom arm 43.5 winning over
         // title_row.height=20.0 and the title-only 31.0, then truncated to
-        // int — production's `int(subtitle_bottom - padding + 8)` at
+        // int — `int(subtitle_bottom - padding + 8)` at
         // truncates every arm of the max) + header_h(39.0)
-        // - rule_width(1.0), production's own placement.
+        // - rule_width(1.0), the engine's own placement.
         assert!(
             (rule_y - 81.0).abs() < 0.01,
             "expected header rule at 81.0 (title+subtitle band = int(43.5) = 43), got {rule_y}:\n{svg}"
@@ -5226,15 +5251,15 @@ pub(crate) mod tests {
         );
     }
 
-    // Default header labels are production's two-step pipeline: slug_to_text
+    // Default header labels are the engine's two-step pipeline: slug_to_text
     // (tokenize, abbreviation table, unit suffix — NO case transform) then
     // apply_case(text, header.font.case) — so the shipped `case: title`
     // keeps minor words lowercase ("Avg Days to Complete", the exact header
     // examples/interactive_0's documents_table paints) and the abbreviation
-    // table matches production's (`avg` → "Avg" comes from the table, not
+    // table applies (`avg` → "Avg" comes from the table, not
     // from title-casing).
     #[test]
-    fn default_header_labels_case_like_production() {
+    fn default_header_labels_case_like_the_abbreviation_table() {
         let rows = vec![json!({"avg_days_to_complete": 3.4, "nps": 42.0})];
         let columns = json!({
             "avg_days_to_complete": {},
@@ -5266,11 +5291,11 @@ pub(crate) mod tests {
         );
         assert!(
             svg.contains("NPS"),
-            "production's abbreviation table maps nps -> NPS:\n{svg}"
+            "the abbreviation table maps nps -> NPS:\n{svg}"
         );
     }
 
-    // The AUTHORED label is cased too — production's `display_name = (label
+    // The AUTHORED label is cased too — the engine's `display_name = (label
     // or slug_to_text(col))` runs through the same apply_case
     // An authored lowercase label is not exempt.
     #[test]
@@ -5305,7 +5330,7 @@ pub(crate) mod tests {
         );
     }
 
-    // Production cases the table title through `apply_case(title,
+    // The engine cases the table title through `apply_case(title,
     // title_style.font.case)` BEFORE measuring/painting
     // (compute_table_title_block_layout) — the shipped
     // themes set `case: title`, so an authored lowercase title paints
@@ -5352,7 +5377,7 @@ pub(crate) mod tests {
         );
     }
 
-    // The subtitle is deliberately NOT cased: production's
+    // The subtitle is deliberately NOT cased: the engine's
     // compute_table_title_block_layout applies apply_case to chart_title
     // only — the subtitle goes through prepare_title_text
     // verbatim, whatever `title_style.font.case` says.
@@ -5448,7 +5473,7 @@ pub(crate) mod tests {
 
     // T3: title ascent ratio — title baseline =
     // `round(font_size * 0.8)`, fitted against Vega-Lite's own title
-    // baseline at all three width-tiered sizes production can pick
+    // baseline at all three width-tiered sizes the engine can pick
     // (11/14/18px). table.rs used an empirical `font_size * 0.78` instead
     // (exact only at 18px; 0.1px off at 14px, 0.4px off at 11px).
     fn title_svg_at_font_size(size: f64) -> String {
@@ -5507,9 +5532,9 @@ pub(crate) mod tests {
         assert!(!svg.contains("y=\"8.6\""), "must not fall back to the 0.78 empirical ratio:\n{svg}");
     }
 
-    // `title_band.py:116-132`: ascent = int(outer_padding) + round(0.8 * size) and the block
-    // runs floor(baseline + size / 2 + 8) from the band's top. At 24px with outer padding 12:
-    // baseline round(19.2) = 19, block floor(19 + 12 + 8) = 39, so (12 + 19, 39 - 19).
+    // Ascent = int(outer_padding) + round(0.8 * size) and the block runs floor(baseline + size / 2
+    // + 8) from the band's top. At 24px with outer padding 12: baseline round(19.2) = 19, block
+    // floor(19 + 12 + 8) = 39, so (12 + 19, 39 - 19).
     #[test]
     fn title_geometry_is_the_bands_ascent_and_the_blocks_remainder() {
         let mut theme = base_table_theme();
@@ -5524,8 +5549,7 @@ pub(crate) mod tests {
         assert_eq!(title_geometry(&resolved, 600.0, &test_fonts()).unwrap(), (31.0, 20.0));
     }
 
-    // The title band reads only theme-supplied slots: production asserts or
-    // requires each (`table.py:352-355`, `:4384-4393`, `:4443-4447`), so a
+    // The title band reads only theme-supplied slots: the engine asserts or requires each, so a
     // payload missing one refuses by name rather than painting a guessed font.
     fn themed_resolved() -> Value {
         let mut theme = base_table_theme();
@@ -5649,8 +5673,8 @@ pub(crate) mod tests {
         );
     }
 
-    // `table.py:340-355`: the subtitle size is asserted only when a subtitle
-    // paints, so a title-only table never reads it.
+    // The subtitle size is asserted only when a subtitle paints, so a title-only table never reads
+    // it.
     #[test]
     fn the_subtitle_size_is_read_only_when_a_subtitle_paints() {
         let mut resolved = themed_resolved();
@@ -5667,14 +5691,14 @@ pub(crate) mod tests {
         assert_eq!(message, "table: style.title_font.size absent (theme required)");
     }
 
-    // T2: production measures the numeric lane's "unsigned" text with
+    // T2: the engine measures the numeric lane's "unsigned" text with
     // `num_str.removeprefix("-")` — ASCII hyphen-minus only.
     // Every numeric formatter in this repo (`_with_minus`, d3-format, d3rs's
     // MINUS) emits U+2212 MINUS SIGN for negatives, so that removeprefix
-    // never actually matches real cell text: it's a no-op, and production's
+    // never actually matches real cell text: it's a no-op, and the
     // measurement still counts the minus glyph's width. table.rs stripped
     // both `-` and U+2212, narrowing the lane and shifting the number left
-    // of production's position (`type_compact`'s first numeric column sat
+    // of the recorded position (`type_compact`'s first numeric column sat
     // 0.21px left of the reference).
     #[test]
     fn numeric_lane_keeps_the_unicode_minus_in_the_unsigned_measurement() {
@@ -5716,7 +5740,7 @@ pub(crate) mod tests {
         assert!(
             svg.contains(&format!("x=\"{right_s}\" text-anchor=\"end\"")),
             "number lane must measure the unsigned text WITH the U+2212 minus \
-             still attached (production's removeprefix(\"-\") never matches it):\n{svg}"
+             still attached (removeprefix(\"-\") never matches it):\n{svg}"
         );
         assert!(
             !svg.contains(&format!("x=\"{wrong_s}\" text-anchor=\"end\"")),
@@ -5852,7 +5876,7 @@ pub(crate) mod tests {
     }
 
     // Title size/weight/family come from the width-tiered `style.title_font`
-    // (production: `ResolvedTableStyle.title_font`, "baked title font from
+    // (`ResolvedTableStyle.title_font`, "baked title font from
     // the width tier"), not the untiered `title_style.font` — a narrow table
     // picks a smaller title tier than its theme base. Reading the wrong
     // source here also throws off the subtitle-band math above, since the
@@ -5958,7 +5982,7 @@ pub(crate) mod tests {
         let rule_y: f64 = rule_y.parse().expect("numeric rule y");
         // title_area_h(100.0 = title_row.height, the winning arm over the
         // natural 24.0 and subtitle-bottom 36.5) + header_h(39.0) -
-        // rule_width(1.0), production's own placement.
+        // rule_width(1.0), the engine's own placement.
         assert!(
             (rule_y - 138.0).abs() < 0.01,
             "expected header rule at 138.0 (title_row.height-dominated band = 100.0), \
@@ -5994,7 +6018,7 @@ pub(crate) mod tests {
 
     #[test]
     fn shared_scale_uses_digit_spec_precision_not_decimal_pad_table() {
-        // With an empty decimal_pad_table (production's usual
+        // With an empty decimal_pad_table (the engine's usual
         // shape for a shared-scale column), the renderer used to derive
         // precision from pad_table.len() (== 0), rounding 24_730_000 scaled
         // to 24.73 down to "25" instead of respecting the column's own
@@ -6363,13 +6387,13 @@ pub(crate) mod tests {
         assert!(svg.contains("clip-path=\"url(#table-clip-"), "{svg}");
     }
 
-    /// Production folds word floors into demands, classifies both columns
+    /// The engine folds word floors into demands, classifies both columns
     /// compact (demand <= 220), and the all-compact over-subscription branch
     /// scales EVERY column below its own floor to fit — a deliberate
-    /// production choice (mid-word clipping over canvas growth). Equal
+    /// the engine choice (mid-word clipping over canvas growth). Equal
     /// demands split the width equally; the render succeeds.
     #[test]
-    fn two_unbreakable_word_floors_scale_down_like_production() {
+    fn two_unbreakable_word_floors_scale_down_to_the_floor_tokens() {
         let long_token = "Supercalifragilisticexpialidociousmore"; // 39 chars, under the 40-char floor-token cap
         let rows = vec![json!({"a": long_token, "b": long_token})];
         let columns = json!({
@@ -6415,12 +6439,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// The word-floor token-length cap counts CHARACTERS (production's
-    /// Table_support.py:519), not bytes. A 35-character accented token is 70
-    /// UTF-8 bytes — over the 40-byte cap if measured by `.len()`, so a byte-counting bug excludes
-    /// it from the floor scan (letting the shrink pass wrap it mid-word); the correct 35-character
-    /// count keeps it under the cap and sets a floor. Two such unbreakable tokens, one per column,
-    /// exceed the 300px table once the floor is honored.
+    /// The word-floor token-length cap counts CHARACTERS, not bytes. A 35-character accented token
+    /// is 70 UTF-8 bytes — over the 40-byte cap if measured by `.len()`, so a byte-counting bug
+    /// excludes it from the floor scan (letting the shrink pass wrap it mid-word); the correct
+    /// 35-character count keeps it under the cap and sets a floor. Two such unbreakable tokens, one
+    /// per column, exceed the 300px table once the floor is honored.
     #[test]
     fn word_floor_token_cap_counts_characters_not_bytes() {
         let long_token = "É".repeat(35); // 35 chars, 70 UTF-8 bytes
@@ -6457,7 +6480,7 @@ pub(crate) mod tests {
 
     /// A header label's word floor must be measured at
     /// `style.table.header.font.size`, and `col_content_width`'s header measurement must use that
-    /// same size — production passes `header_font_size` to both because "a theme that sets
+    /// same size — the engine passes `header_font_size` to both because "a theme that sets
     /// `table.header.font.size` above the body size would otherwise get a floor narrower than the
     /// header word it exists to keep whole" AND because an inconsistent pair (floor at header size,
     /// natural width at body size) can let the floor exceed the column's own natural width, which
@@ -6472,7 +6495,7 @@ pub(crate) mod tests {
     fn header_word_floor_measures_at_the_header_font_size() {
         // Floors measure header tokens at the HEADER font size (60px here,
         // body 11px): both columns' floor-inflated demands overflow the
-        // width, production grows the table, and this renderer clips it to
+        // width, the engine grows the table, and this renderer clips it to
         // the slot. The warning proves the 60px measurement: at body
         // size the columns would fit and render.
         let fonts = test_fonts();
@@ -6537,7 +6560,7 @@ pub(crate) mod tests {
 
 
     /// A URL token must not set a min-word floor — it is excluded from the widest-word scan exactly
-    /// like production's `_candidate_tokens`, "opaque IDs and base64 chunks would force a floor no
+    /// like candidate tokens, "opaque IDs and base64 chunks would force a floor no
     /// column could reach". A narrow table with a URL-only cell must still shrink to
     /// `TEXT_COL_MIN_W` and fit, not error.
     #[test]
@@ -6736,7 +6759,7 @@ pub(crate) mod tests {
             .matches("height=\"1\" fill=\"#222222\" shape-rendering=\"crispEdges\"")
             .count();
         // 1 row-level rule (row 0) + row 2's own unconditional summary-row
-        // overhead rule, which production also formats as a bare int height
+        // overhead rule, which the engine also formats as a bare int height
         // (`max(1, int(summary_divider.width))`) — indistinguishable
         // from the row rule's own bare `rule_reserve_px` by this substring.
         assert_eq!(
@@ -6805,7 +6828,7 @@ pub(crate) mod tests {
     }
 
     /// A row rule spans the cell-content edge (`Σcol_ws`), not the table's
-    /// outer slot (`table_w`) — production's `_compute_content_span`
+    /// outer slot (`table_w`).
     /// Used for both row and summary/total rules. An
     /// all-pinned table whose pins sum well under `table_w` must not paint
     /// its rule past the last column's own content edge.
@@ -6858,7 +6881,7 @@ pub(crate) mod tests {
     }
 
     /// Row stripes and per-role backgrounds span the
-    /// content edge (`_compute_content_span(..., cell_pad=0)`,
+    /// content edge (zero cell padding),
     /// Not `x=outer, width=svg_w` — the same defect
     /// already fixed for the header/row/summary rules above. An all-pinned
     /// table whose pins sum well under `table_w` must not paint the odd-row
@@ -6916,9 +6939,9 @@ pub(crate) mod tests {
     }
 
     /// The row-rule reserve rounds like Python's `round()` (half-to-even),
-    /// not Rust's `f64::round` (half-away-from-zero) — production's
+    /// not Rust's `f64::round` (half-away-from-zero):
     /// `max(1, int(round(row_rule_width)))`. At `width: 2.5`
-    /// production reserves 2px; Rust's `.round()` would reserve 3px.
+    /// the engine reserves 2px; Rust's `.round()` would reserve 3px.
     #[test]
     fn row_rule_reserve_uses_bankers_rounding() {
         let rows: Vec<Value> = (0..3).map(|i| json!({"a": format!("row{i}")})).collect();
@@ -6957,7 +6980,7 @@ pub(crate) mod tests {
     }
 
     /// A divider paints its own color: there is no table-level override tier and
-    /// no fallback to the body text color (`_divider_segment` reads `divider.color`).
+    /// no fallback to the body text color (divider segment reads `divider.color`).
     #[test]
     fn row_divider_paints_its_own_color() {
         let rows: Vec<Value> = (0..3).map(|i| json!({"a": format!("row{i}")})).collect();
@@ -7225,7 +7248,7 @@ pub(crate) mod tests {
         assert!((w - first).abs() <= print::GEOMETRY_TOLERANCE + 1e-9, "rule {w} vs first line {first}");
     }
 
-    /// The segment form is `_divider_segment`'s: a dashed per-column rule is a
+    /// The segment form is divider segment's: a dashed per-column rule is a
     /// stroked `<line>` over the same x span as the solid rect.
     #[test]
     fn a_dashed_per_column_rule_is_a_stroked_line_over_the_rect_span() {
@@ -7273,7 +7296,7 @@ pub(crate) mod tests {
         assert!((w - cased).abs() <= print::GEOMETRY_TOLERANCE + 1e-9, "rule width {w} vs cased {cased}:\n{svg}");
     }
 
-    /// Production measures the row-number column's rule from its internal key,
+    /// The engine measures the row-number column's rule from its internal key,
     /// which this engine does not draw: visible `row_numbers` under a
     /// per-column rule refuses by name instead of dropping the column.
     #[test]
@@ -7782,7 +7805,7 @@ pub(crate) mod tests {
     }
 
     /// The pivot group-header span rule is sourced from the
-    /// header FONT color (`_render_pivot_group_header`'s own
+    /// header FONT color (render pivot group header's own
     /// `rule_color = colors.get("label_color") or colors["color"]`,
     /// Where `colors["label_color"] = tc.header.font.color`,
     /// Not the header divider's color.
@@ -7899,7 +7922,7 @@ pub(crate) mod tests {
         ];
         // A narrow table with a wide, high-precision currency column starves
         // `company` of width (mirrors precision_high's Apex Technologies
-        // wrap in the production golden). `width: 224` (table_w=200) keeps
+        // wrap in the the engine golden). `width: 224` (table_w=200) keeps
         // `company` narrower than its full "Apex Technologies" content
         // (still forcing the 2-line wrap) while staying comfortably above
         // the word-floor clamp boundary (~192.5px) so the allocation
@@ -8054,7 +8077,7 @@ pub(crate) mod tests {
         assert!(!svg.contains("2024-03-15"), "raw ISO string must not leak through:\n{svg}");
     }
 
-    /// `_compute_lane_positions` clamps a date cell's measured width to the
+    /// compute lane positions clamps a date cell's measured width to the
     /// column's content area, so a pinned column narrower than its dates still
     /// anchors the lane's right edge at the cell's content edge.
     #[test]
@@ -8076,7 +8099,7 @@ pub(crate) mod tests {
             .unwrap();
         // The clamped lane ends on the content edge, where the header rule ends.
         assert_eq!(lane_tspan, 582.0, "{svg}");
-        // Production cuts the too-wide date instead of drawing it whole.
+        // The engine cuts the too-wide date instead of drawing it whole.
         assert!(!svg.contains(">15 Mar 2024<"), "the date is cut, not spilled:\n{svg}");
         assert!(svg.contains("data-dbt-full=\"15 Mar 2024\""), "{svg}");
         assert!(svg.contains("\u{2026}</text>"), "{svg}");
@@ -8292,7 +8315,7 @@ pub(crate) mod tests {
 
     #[test]
     fn spark_bar_no_track_scales_against_an_explicit_max() {
-        // Ground truth: production's render_spark_bar(650, max_value=812,
+        // Ground truth: the engine's render_spark_bar(650, max_value=812,
         // width=200, height=16, color="#222222") — `bar` (not
         // bar-normalize): no background track, fill_x bare "0", fill_width
         // genuine `:.1f`, height bare (a Python int), rx `py_float` of the
@@ -8329,7 +8352,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn spark_columns_min_rebased_layout_matches_production() {
+    fn spark_columns_min_rebased_layout_matches_the_recording() {
         // Ground truth: render_spark_columns([271,284,133,50,112,101,596,61],
         // width=228.8, height=16) — no negative, baseline at the array's own
         // minimum (61 -> the shortest bar, at `min_bar_height`).
@@ -8431,7 +8454,7 @@ pub(crate) mod tests {
 
     #[test]
     fn spark_cell_bar_with_a_non_numeric_value_draws_nothing() {
-        // `_render_spark_cell`'s `coerce_numeric_cell(value) is None` gate
+        // render spark cell's `coerce_numeric_cell(value) is None` gate
         // A bar/bar-normalize cell whose value isn't
         // numeric renders nothing (falls through to the ordinary cell
         // paint at the caller), never a zero-width bar.
@@ -8444,7 +8467,7 @@ pub(crate) mod tests {
 
     #[test]
     fn spark_cell_with_an_unmatched_type_refuses_instead_of_aborting() {
-        // render_spark_cell is the only production-reachable caller (guarded
+        // render_spark_cell is the only the engine-reachable caller (guarded
         // by render()'s own column-config parse-time gate), but the function
         // itself returns `Result<_, String>` — a drift between that gate and
         // this match should refuse, not `unreachable!()`-abort the process.
@@ -8630,7 +8653,7 @@ pub(crate) mod tests {
     fn spark_bar_normalize_cell_with_a_zero_value_still_draws_its_track() {
         // Symmetric check: bar-normalize's background track makes the
         // returned content non-empty even at value 0 (only the fill rect is
-        // gated on fill_width > 0), so production DOES draw the mark there.
+        // gated on fill_width > 0), so the engine DOES draw the mark there.
         let rows = vec![json!({"c": "Alpha", "v": 0})];
         let columns = json!({
             "c": {"label": "C"},
@@ -8961,7 +8984,7 @@ mod conditional_formatting_tests {
     #[test]
     fn a_tone_rule_with_no_tones_sets_the_needs_board_tones_flag_not_an_error() {
         // apply_rule_outputs itself never errors on a missing `tones` —
-        // production's own `tones is None` is a by-design skip at every
+        // the engine's own `tones is None` is a by-design skip at every
         // call site, true for the glyph-only
         // callers this crate has too (`resolve_cell_glyph`). Only
         // `resolve_cell_style`, which actually paints `glyph_color`, turns
@@ -9065,7 +9088,7 @@ mod conditional_formatting_tests {
         assert!(err.contains("odd number"), "{err}");
     }
 
-    /// Production's `int(h[0:2], 16)` raises on a stop that is not `#rgb`/`#rrggbb`; the Rust names it.
+    /// `int(h[0:2], 16)` raised on a stop that is not `#rgb`/`#rrggbb`; the Rust names it.
     #[test]
     fn a_palette_stop_that_is_not_hex_is_an_error_naming_it() {
         let stops: Vec<String> = ["#000000", "red"].iter().map(|s| s.to_string()).collect();
@@ -9400,7 +9423,7 @@ mod conditional_formatting_tests {
     }
 
     /// The scale domain must come from the rows
-    /// production actually shows (`scale_rows`, fed
+    /// the engine actually shows (the scale rows, fed
     /// `page_visible_data`/`visible_data` by its two callers), not the
     /// full dataset. 10 rows, page_rows=3 (no slot height, so `n_shown =
     /// page_rows`): the three VISIBLE rows are `[0, 2, 4]`; the seven
@@ -9498,7 +9521,7 @@ mod conditional_formatting_tests {
     /// Round 2 review: distinct from the test above — this pins that a
     /// summary/total row is excluded from the DOMAIN computation, not just
     /// from being painted itself (`is_summary_role(role) → false` in the
-    /// `filter` this row's domain slice above, mirroring production's
+    /// `filter` this row's domain slice above, mirroring the
     /// `scale_rows` construction). Mutating that filter to keep every role
     /// left the test above green (a total row unconditionally never
     /// paints, whatever the domain), while this one goes red.
@@ -9753,20 +9776,16 @@ mod conditional_formatting_tests {
         assert!(err.contains("no board tones"), "{err}");
     }
 
-    // ── object-shaped `format:` ({spec, prefix, suffix, notation}) ─────
-    // Both target corpus rows carry a `format: {spec: ",.0f", suffix: " d"}`
-    // column (open_queue_table's `age_days`, accounts_table's
-    // `days_since_close`) — this is not a conditional-formatting law, but
-    // is a prerequisite: `ColConfig.format` was `Option<String>` only, so
-    // any column authoring the object form failed to deserialize at all
-    // Ported minimally: `spec` drives the d3 format the
-    // same as the string form already did; `prefix`/`suffix` fold onto the
-    // d3-embedded ones with production's exact algebra (`format_kpi_parts(...,
-    // keep_affix_gaps=True)`: `prefix = (explicit_prefix + d3_prefix).lstrip()`
-    // / `suffix = (d3_suffix + explicit_suffix).rstrip()`,
-    // `compile/format_value.py:379-382` — no magnitude suffix on this
-    // branch, that's the `~s`/SI spec path, untouched); `notation` has no
-    // corpus row and refuses.
+    // ── object-shaped `format:` ({spec, prefix, suffix, notation}) ───── Both target corpus rows
+    // carry a `format: {spec: ",.0f", suffix: " d"}` column (open_queue_table's `age_days`,
+    // accounts_table's `days_since_close`) — this is not a conditional-formatting law, but is a
+    // prerequisite: `ColConfig.format` was `Option<String>` only, so any column authoring the
+    // object form failed to deserialize at all Ported minimally: `spec` drives the d3 format the
+    // same as the string form already did; `prefix`/`suffix` fold onto the d3-embedded ones with
+    // the exact algebra of `format_kpi_parts(..., keep_affix_gaps=True)`: `prefix =
+    // (explicit_prefix + d3_prefix).lstrip()` / `suffix = (d3_suffix + explicit_suffix).rstrip()` —
+    // no magnitude suffix on this branch, that's the `~s`/SI spec path, untouched); `notation` has
+    // no corpus row and refuses.
 
     #[test]
     fn object_format_spec_with_explicit_suffix_renders() {
@@ -9821,7 +9840,7 @@ mod conditional_formatting_tests {
 
     // ── The other three glyph-aware measurement
     // sites — measure_column_demands, measure_column_word_floors, and the
-    // fit cascade's _has_overflow — were unported; only the numeric-lane
+    // fit cascade's has overflow — were unported; only the numeric-lane
     // prefix width and the wrap-layout content-width subtraction were.
 
     #[test]
@@ -9932,7 +9951,7 @@ mod conditional_formatting_tests {
         // A single numeric column sized just wide enough for its bare
         // digit string at the theme's font size, but not for glyph + digit
         // string — without the fit-cascade glyph term, this renders at the
-        // theme's own font size; with it, `_has_overflow` fires and the
+        // theme's own font size; with it, has overflow fires and the
         // cascade steps the body font down to 11px.
         let rows = vec![json!({"v": 5})];
         let columns = json!({"v": {"label": "V", "width": 40}});
@@ -10211,7 +10230,7 @@ mod allocator_tests {
     #[test]
     fn layout_all_compact_over_subscription_scales_every_column() {
         // precision_high's exact inputs: every demand <= 220 -> all compact,
-        // over-subscribed -> uniform scale. Production result verified.
+        // over-subscribed -> uniform scale. The engine result verified.
         let got = calculate_column_layout_port(
             &["company", "quarterly_revenue", "growth_rate", "margin"].map(String::from),
             &BTreeSet::new(),
@@ -10257,7 +10276,7 @@ mod allocator_tests {
         // name demand 300 > 220 -> text; qty compact at 80. The budget (400)
         // covers both natural widths (name 300, qty at its 90px header), so
         // each takes its natural width and the 10px left over goes to the
-        // text column: production yields name 310 / qty 90.
+        // text column: the engine yields name 310 / qty 90.
         let got = calculate_column_layout_port(
             &["name", "qty"].map(String::from),
             &BTreeSet::new(),
@@ -10451,19 +10470,17 @@ mod cascade_and_lane_tests {
         );
     }
 
-    /// Production measures the fit cascade against the string the cell
-    /// DISPLAYS (`_has_overflow` → `format_table_cell_value`, table.py:1360),
-    /// in which a magnitude word carries its own gap
-    /// (`display-text/locale/magnitude_words.json`): en's analytic `K` is glued to its
-    /// number, so a column with room for "2.62K" but not "2.62 K" does not
-    /// overflow.
+    /// The engine measures the fit cascade against the string the cell DISPLAYS, in which a
+    /// magnitude word carries its own gap (`display-text/locale/magnitude_words.json`): en's
+    /// analytic `K` is glued to its number, so a column with room for "2.62K" but not "2.62 K" does
+    /// not overflow.
     #[test]
     fn the_fit_cascade_measures_a_glued_magnitude_word_glued() {
         let fonts = test_fonts();
         let glued = fonts.measure("2.62K", "Inter", 11.0).unwrap();
         let spaced = fonts.measure("2.62 K", "Inter", 11.0).unwrap();
         assert!(glued < spaced);
-        // Content area between the two. Width = content area + 2·pad + _FIT_BREATH.
+        // Content area between the two. Width = content area + 2·pad + the fit breath.
         let pin = (glued + spaced) / 2.0 + 2.0 * 8.0 + 4.0;
         let rows = vec![json!({"name": "Apex", "value": 2615.0})];
         let columns = json!({
@@ -10507,7 +10524,7 @@ mod cascade_and_lane_tests {
 
     /// The shared-scale carve-out at the OVERFLOW site (the demand site is
     /// pinned by `a_shared_scale_columns_magnitude_suffix_is_measured_glued_to_its_number`):
-    /// production's `_has_overflow` branches to `format_kpi_parts` for a
+    /// the overflow check branches to `format_kpi_parts` for a
     /// shared-scale column and measures `prefix + number + suffix` glued, so
     /// a column with room for "24.73M" but not "24.73 M" must NOT trip the
     /// cascade.
@@ -10534,7 +10551,7 @@ mod cascade_and_lane_tests {
     }
 
     /// Both measurement passes format every sampled cell as its OWN anchor
-    /// (`_has_overflow` calls `format_table_cell_value`, which knows nothing
+    /// (has overflow calls `format_table_cell_value`, which knows nothing
     /// about `symbol_mode`), so the declare-once gate that strips a repeated
     /// "$" at PAINT must not narrow what the fit cascade measures: a column
     /// too tight for `$1,234.56` overflows even though its non-anchor row
@@ -10566,7 +10583,7 @@ mod cascade_and_lane_tests {
         );
     }
 
-    /// Lane band clamp (production _compute_lane_positions): a `$`-prefixed
+    /// Lane band clamp (the lane-position rule): a `$`-prefixed
     /// number centered in a column with just enough width shifts the whole
     /// band right by min(left overflow, right headroom) so the prefix never
     /// pokes past the content area's left edge.
@@ -10641,11 +10658,10 @@ mod date_like_tests {
     }
     use serde_json::json;
 
-    // Expectations from production's _DATE_RE (core/utils.py:29) — the
-    // seven recognized shapes, pattern-based rather than semantic (an
-    // impossible calendar date that fits a pattern still matches).
+    // Expectations — the date-like pattern set: the seven recognized shapes, pattern-based rather
+    // than semantic (an impossible calendar date that fits a pattern still matches).
     #[test]
-    fn date_like_matches_production_patterns() {
+    fn date_like_matches_the_recorded_patterns() {
         for s in [
             "2024-03", "2024-03-15", "03/15/2024", "Q1 2024", "Mar 15",
             "Mar 15, 2024", "Mar 15 2024", "15 Mar 2024", "2024", "99/99/2024",
@@ -10918,10 +10934,9 @@ mod demand_affix_tests {
         format_numeric_col(&maps, &col, symbol_mode, &roles).expect("formats")
     }
 
-    /// Oracle: `format_kpi_parts(45, {spec: ",.0f", prefix: "CHF "}, None,
-    /// default_number=True, is_anchor=True, keep_affix_gaps=True)` is
-    /// `("CHF ", "45", "")`: the table keeps the authored gap against the number
-    /// (`table.py:2626`).
+    /// Oracle: `format_kpi_parts(45, {spec: ",.0f", prefix: "CHF "}, None, default_number=True,
+    /// is_anchor=True, keep_affix_gaps=True)` is `("CHF ", "45", "")`: the table keeps the authored
+    /// gap against the number.
     #[test]
     fn an_object_format_prefix_keeps_its_trailing_space() {
         let cells = affix_cells(",.0f", "CHF ", "", "all", &[45.0]);
@@ -10952,9 +10967,8 @@ mod demand_affix_tests {
         assert_eq!(cells[0].full_suffix.as_deref(), Some("% pts"));
     }
 
-    /// `symbol_mode: anchors` drops the whole prefix and suffix lane on a
-    /// non-anchor row (`table.py:2657-2663`, whose `removesuffix` takes the
-    /// column suffix `.rstrip()`ed), while measurement keeps the ungated lanes.
+    /// `symbol_mode: anchors` drops the whole prefix and suffix lane on a non-anchor row (the
+    /// suffix is the column suffix `.rstrip()`ed), while measurement keeps the ungated lanes.
     #[test]
     fn a_non_anchor_row_drops_its_affix_lanes_but_measures_them() {
         let cells = affix_cells(",.0f", "CHF ", " d", "anchors", &[45.0, 120.0]);
@@ -10963,10 +10977,9 @@ mod demand_affix_tests {
         assert_eq!((cells[1].full_prefix.as_deref(), cells[1].full_suffix.as_deref()), (Some("CHF "), Some(" d")));
     }
 
-    /// Oracle: `format_kpi_parts(4.5, {spec: "percent_number", prefix: " ~ ",
-    /// suffix: " YoY "}, None, default_number=True, is_anchor=True,
-    /// keep_affix_gaps=True)` is `("~ ", "4.5", "% YoY")` (`format_value.py:
-    /// 271-275`) and `format_table_cell_value` measures `" ~ 4.5% YoY "`.
+    /// Oracle: `format_kpi_parts(4.5, {spec: "percent_number", prefix: " ~ ", suffix: " YoY "},
+    /// None, default_number=True, is_anchor=True, keep_affix_gaps=True)` is `("~ ", "4.5", "%
+    /// YoY")` and `format_table_cell_value` measures `" ~ 4.5% YoY "`.
     #[test]
     fn a_native_format_carries_its_authored_affixes() {
         let cells = affix_cells("percent_number", " ~ ", " YoY ", "anchors", &[4.5, 6.0]);
@@ -10976,7 +10989,7 @@ mod demand_affix_tests {
         assert_eq!((cells[1].prefix.as_deref(), cells[1].suffix.as_deref()), (None, None));
     }
 
-    /// A shared-scale column is the one place production does NOT measure
+    /// A shared-scale column is the one place the engine does NOT measure
     /// `format_table_cell_value`'s string: both measurement sites format its
     /// scaled digit string through `format_kpi_parts` and concatenate
     /// `prefix + number + suffix` with no gap, because that is the text the
@@ -11013,7 +11026,7 @@ mod demand_affix_tests {
         );
     }
 
-    /// Demands measure each cell with its OWN ungated affixes (production
+    /// Demands measure each cell with its OWN ungated affixes (the engine
     /// formats every cell as its own anchor): an auto-SI column mixing
     /// plain values with one K-suffixed outlier must size to the widest
     /// single cell, never to plain values with the outlier's suffix folded
@@ -11072,9 +11085,9 @@ mod demand_affix_tests {
     /// The column format is read by the one `ResolvedFormat` parser: `repeat`
     /// (the table's `symbol_mode`) and `raw` parse, a key the slot does not
     /// know refuses by name instead of vanishing, and so does
-    /// `sign_placement`, which a column never paints: production raises
+    /// `sign_placement`, which a column never paints: the engine raises
     /// `ERR-FORMAT-SIGN-PLACEMENT-TABLE-UNSUPPORTED` at resolve
-    /// (`compile/resolve/chart/_table.py:614-616`) because the prefix lane paints
+    /// because the prefix lane paints
     /// apart from the signed digits.
     #[test]
     fn a_column_format_reads_every_key_through_the_slot_parser() {
@@ -11136,13 +11149,11 @@ mod demand_affix_tests {
         }
     }
 
-    /// Oracle: `format_kpi_parts(1234567.0, resolve_format_parts(name),
-    /// default_number=True, shared_scale=ResolvedColumnSharedScale(exponent=6,
-    /// mode=REPEAT, digit_spec=",.2~f"), keep_affix_gaps=True)` is `('', '1.23',
-    /// 'M')` for `compact` and `('$', '1.23', 'M')` for `currency_compact`, but
-    /// `('', '1.23', 'm')` for `number`: the analytic notation the two-figure
-    /// names bake in wins over the repeat mode's narrative register
-    /// (`format_value.py:319-323`).
+    /// Oracle: `format_kpi_parts(1234567.0, resolve_format_parts(name), default_number=True,
+    /// shared_scale=ResolvedColumnSharedScale(exponent=6, mode=REPEAT, digit_spec=",.2~f"),
+    /// keep_affix_gaps=True)` is `('', '1.23', 'M')` for `compact` and `('$', '1.23', 'M')` for
+    /// `currency_compact`, but `('', '1.23', 'm')` for `number`: the analytic notation the
+    /// two-figure names bake in wins over the repeat mode's narrative register.
     #[test]
     fn a_compact_column_spells_its_authored_register_on_a_repeat_scale() {
         let suffix = |format: Value| {
@@ -11181,11 +11192,9 @@ mod demand_affix_tests {
         assert_eq!(lanes(currency_compact, 45123.0), (Some("$".into()), "45.1".into(), Some("K".into())));
     }
 
-    /// Oracle: production's `table_columns` reference (`number-format-affixes`,
-    /// table `symbol_mode: anchors`) paints `US$` on the first row of `balance`
-    /// (`US$`, no `repeat`) and on all three rows of `budget` (`repeat:
-    /// every`): a column's `repeat` overrides the table's mode
-    /// (`column_symbol_mode`, `compile/format.py:488`).
+    /// Oracle: the recorded `table_columns` reference (`number-format-affixes`, table `symbol_mode:
+    /// anchors`) paints `US$` on the first row of `balance` (`US$`, no `repeat`) and on all three
+    /// rows of `budget` (`repeat: every`): a column's `repeat` overrides the table's mode.
     #[test]
     fn a_column_repeat_overrides_the_tables_symbol_mode() {
         let col = |name: &str, repeat: Option<Repeat>| ColMeta {
@@ -11248,7 +11257,7 @@ mod link_paint_tests {
         &svg[start..=end]
     }
 
-    /// A distinctive body/link color (not production's own `#2a2725`, to
+    /// A distinctive body/link color (not the engine's own `#2a2725`, to
     /// prove this renderer reads the theme rather than a hardcoded literal)
     /// plus an optional `row.role`/`conditional_formatting` for the tests
     /// that exercise the cascade's higher-precedence steps.
@@ -11403,7 +11412,7 @@ mod link_paint_tests {
         );
     }
 
-    /// `if link_raw:` — an empty `link:` is falsy in production, so the
+    /// `if link_raw:` — an empty `link:` is falsy, so the
     /// cell paints as plain text with no anchor and no 500 weight.
     #[test]
     fn an_empty_link_string_paints_a_plain_cell() {
@@ -11416,7 +11425,7 @@ mod link_paint_tests {
     }
 
     /// A verbatim-column link whose cell value is the empty string is no
-    /// link either: production returns `""`, which `if cell_link:` drops.
+    /// link either: the engine returns `""`, which `if cell_link:` drops.
     #[test]
     fn a_verbatim_column_link_with_an_empty_value_paints_a_plain_cell() {
         let rows = vec![json!({"company": "Nucleus", "url": ""})];
@@ -11725,7 +11734,7 @@ mod row_link_tests {
     }
 
     /// The row-detail path's `urlencode` filter is `quote_plus` (a space is
-    /// `+`, where the chart-mark path's `_vega_encode_field` writes `%20`).
+    /// `+`, where the chart-mark path's vega encode field writes `%20`).
     #[test]
     fn a_special_character_id_is_urlencoded() {
         let rows = vec![json!({"id": "A&B C", "status": "open"})];
@@ -11765,7 +11774,7 @@ mod row_link_tests {
 /// Two gaps this task's sweep-driven debugging surfaced on `accounts_table`
 /// once its per-cell `link` refusal no longer masked the row entirely —
 /// both pre-existing, both unrelated to the link feature itself (a table's
-/// own `link` markup matches production byte-for-byte; see
+/// own `link` markup matches the recording byte-for-byte; see
 /// `link_paint_tests` above), both required to get the sweep comparing real
 /// pixels instead of ~40% canvas-wide noise.
 #[cfg(test)]
@@ -11786,7 +11795,7 @@ mod background_and_font_family_tests {
         // The fixture's own header font carries an explicit `family`,
         // shadowing body's for any test that overrides only the body font —
         // clear it so `header_family` falls back to (normalized) body,
-        // matching production's actual law: header and body cell text
+        // matching the actual law: header and body cell text
         // share ONE font family ( — `table_font_family`
         // reused for both, header.font.family is never itself the paint
         // source).
@@ -11809,7 +11818,7 @@ mod background_and_font_family_tests {
             "rows": [{"a": "x"}],
             "width": 200.0,
             "height": 100.0,
-            // The card/page canvas color — production never paints this
+            // The card/page canvas color — the engine never paints this
             // into a table's own SVG ( reads the
             // TABLE's own `background`, not this).
             "background": "#ffffff",
@@ -11821,7 +11830,7 @@ mod background_and_font_family_tests {
     }
 
     /// Omits the background rect entirely when `style.table.background` is unset —
-    /// production leaves whatever sits behind the table (card chrome) showing through. This
+    /// the engine leaves whatever sits behind the table (card chrome) showing through. This
     /// renderer used to paint `payload.background` (the card canvas) unconditionally instead,
     /// opaquing over chrome no authored table asked to cover, and on a full-canvas rect that alone
     /// moved a swept table row's diff_frac from ~0% to double digits.
@@ -11848,9 +11857,9 @@ mod background_and_font_family_tests {
         );
     }
 
-    /// Regression: `svg_utils.card_box` (`render/svg_utils.py:173`) grows the background rect back
-    /// out over the card padding `board_composer::slot_dims` shrank this table's render box by, so
-    /// the fill reaches the same outer box a Vega chart's spec-baked background does
+    /// Regression: `svg_utils.card_box` grows the background rect back out over the card padding
+    /// `board_composer::slot_dims` shrank this table's render box by, so the fill reaches the same
+    /// outer box a Vega chart's spec-baked background does
     /// (`playground/card-background-parity-lab`'s `detail` table). This renderer used to paint the
     /// rect at the inner box only (`x="0" y="0"`), reading no inset at all.
     #[test]
@@ -11866,7 +11875,7 @@ mod background_and_font_family_tests {
         );
     }
 
-    /// `_render_header_section` fills the header band across the content span
+    /// render header section fills the header band across the content span
     /// before its rule; a transparent or unset fill paints nothing.
     #[test]
     fn an_authored_header_background_fills_the_header_band() {
@@ -11896,7 +11905,7 @@ mod background_and_font_family_tests {
         assert!(!svg.contains("<a href"), "{svg}");
     }
 
-    /// `_compute_lane_positions` measures numeric cells only: a null cell's
+    /// compute lane positions measures numeric cells only: a null cell's
     /// placeholder never widens the lane, so a lone narrow number sits where it
     /// would in a column with no null.
     #[test]
@@ -12151,7 +12160,7 @@ mod background_and_font_family_tests {
     }
 
     /// A sentinel string among magnitudes stays text beside a numeric lane that
-    /// still compacts its numbers (`_is_numeric_cell` is a per-cell verdict).
+    /// still compacts its numbers (is numeric cell is a per-cell verdict).
     #[test]
     fn a_text_sentinel_among_numbers_does_not_demote_the_column() {
         let mut payload = payload_with(json!({}));
@@ -12961,7 +12970,7 @@ mod shared_scale_register_tests {
         }
     }
 
-    // Oracles: production `format_kpi_parts(value, "number", shared_scale=...,
+    // Oracles: the recorded `format_kpi_parts(value, "number", shared_scale=...,
     // is_anchor=True)` suffix lane for each (mode, exponent).
     #[test]
     fn a_repeat_scale_speaks_the_narrative_register() {
@@ -13031,11 +13040,10 @@ mod shared_scale_register_tests {
         (prefix.map(str::to_string), number.to_string(), suffix.map(str::to_string))
     }
 
-    // Oracles: production's `format_kpi_parts(v, "currency_whole",
-    // default_number=True, keep_affix_gaps=True[, anchored=True])` under
-    // `Regional(locale="de-DE").format_locale` (`format_value.py:284-288`):
-    // ('', '1.234', '\xa0€'), anchored ('€', '1.234', ''), -1234 ('', '−1.234',
-    // '\xa0€'). The suffix keeps the locale's gap; the anchors lane leads.
+    // Oracles: the recorded `format_kpi_parts(v, "currency_whole", default_number=True,
+    // keep_affix_gaps=True[, anchored=True])` under `Regional(locale="de-DE").format_locale`: ('',
+    // '1.234', '\xa0€'), anchored ('€', '1.234', ''), -1234 ('', '−1.234', '\xa0€'). The suffix
+    // keeps the locale's gap; the anchors lane leads.
     #[test]
     fn a_dollar_column_takes_the_locales_currency_after_the_digits() {
         let de = ::bind::formats::locale::de_de();
@@ -13064,7 +13072,7 @@ mod shared_scale_register_tests {
         });
     }
 
-    // Oracle: production's `format_kpi_parts(27.6, "percent", default_number=True,
+    // Oracle: the recorded `format_kpi_parts(27.6, "percent", default_number=True,
     // keep_affix_gaps=True)` under fr-FR raises `ERR-PERCENT-RANGE`
     // (format_spec '.1%', value 27.6), as does 10.0 under `percent_whole`;
     // `percent_delta` (`+.1%`), `percent_number` and 9.99 under `percent` paint.
@@ -13121,10 +13129,10 @@ mod shared_scale_register_tests {
         });
     }
 
-    // Oracle: production's `format_kpi_parts(24730000.0, "currency",
+    // Oracle: the recorded `format_kpi_parts(24730000.0, "currency",
     // shared_scale=<anchor, 6, ",.2~f">, is_anchor=True, keep_affix_gaps=True)`
-    // under de-DE is ('', '24,73', 'M\xa0€') as `_rendered_cell_text` reads it
-    // for the demand, and with `anchored=True`, as `_has_overflow` reads it for
+    // under de-DE is ('', '24,73', 'M\xa0€') as rendered cell text reads it
+    // for the demand, and with `anchored=True`, as has overflow reads it for
     // the fit cascade, ('€', '24,73', 'M').
     #[test]
     fn a_shared_scale_cell_is_measured_in_each_sites_own_currency_placement() {
@@ -13197,13 +13205,12 @@ mod shared_scale_register_tests {
         (cell.full_prefix.as_deref(), cell.full_suffix.as_deref())
     }
 
-    // Oracle: production's `format_kpi_parts(24730000, {spec: "$,.2~s", prefix:
-    // "US "}, shared_scale=<anchor, 6, ",.2~f">, is_anchor=True,
-    // keep_affix_gaps=True)` is ('US $', '24.73', 'M'): the shared-scale branch
-    // falls through to the common tail (`format_value.py:379-390`), where the
-    // authored prefix leads the `$`. A non-anchor row under `anchors` (second
-    // row, 8.4e6) is ('US $', '8.4', 'M') before `table.py:2657-2663` blanks the
-    // prefix; the demand reads every row as an anchor ('US $', '8.4', 'M').
+    // Oracle: the recorded `format_kpi_parts(24730000, {spec: "$,.2~s", prefix: "US "},
+    // shared_scale=<anchor, 6, ",.2~f">, is_anchor=True, keep_affix_gaps=True)` is ('US $',
+    // '24.73', 'M'): the shared-scale branch falls through to the common tail, where the authored
+    // prefix leads the `$`. A non-anchor row under `anchors` (second row, 8.4e6) is ('US $', '8.4',
+    // 'M') before the prefix is blanked; the demand reads every row as an anchor ('US $', '8.4',
+    // 'M').
     #[test]
     fn a_shared_scale_column_paints_an_authored_prefix_ahead_of_the_currency() {
         let cells = authored_affix_cells(json!({"prefix": "US "}), "anchor", "all", &[24_730_000.0]);
@@ -13217,13 +13224,12 @@ mod shared_scale_register_tests {
         assert_eq!(cells[1].fit_affixes, Some(("US $".to_string(), "M".to_string())));
     }
 
-    // Oracle: production's `format_kpi_parts(24730000, {spec: "$,.2~s", suffix:
-    // " gross"}, shared_scale=<anchor, 6, ",.2~f">, is_anchor=True,
-    // keep_affix_gaps=True)` is ('$', '24.73', 'M gross'): the magnitude word
-    // leads the authored suffix and its gap survives. Every nonzero row keeps
-    // its word, anchor or not ('$', '8.4', 'M gross'), and only the currency
-    // blanks off the non-anchor rows (`table.py:2657-2663`); a `repeat` scale
-    // paints the narrative word the same way ('$', '8.4', 'm gross').
+    // Oracle: the recorded `format_kpi_parts(24730000, {spec: "$,.2~s", suffix: " gross"},
+    // shared_scale=<anchor, 6, ",.2~f">, is_anchor=True, keep_affix_gaps=True)` is ('$', '24.73',
+    // 'M gross'): the magnitude word leads the authored suffix and its gap survives. Every nonzero
+    // row keeps its word, anchor or not ('$', '8.4', 'M gross'), and only the currency blanks off
+    // the non-anchor rows; a `repeat` scale paints the narrative word the same way ('$', '8.4', 'm
+    // gross').
     #[test]
     fn a_shared_scale_column_paints_an_authored_suffix_behind_the_magnitude_word() {
         let cells = authored_affix_cells(json!({"suffix": " gross"}), "anchor", "all", &[24_730_000.0]);
@@ -13244,7 +13250,7 @@ mod shared_scale_register_tests {
     // Oracle: `format_value(4820000.0, "currency")` under de-DE, what a
     // demand measures, is '4,82\xa0M\xa0€': the word carries its own gap.
     #[test]
-    fn a_magnitude_word_before_a_suffix_currency_measures_as_production_does() {
+    fn a_magnitude_word_before_a_suffix_currency_measures_as_a_glued_string() {
         let cfg: ColConfig = crate::families::table::tests::col_config(json!({"format": "currency"})).expect("column config parses");
         let col = ColMeta {
             name: "amount".to_string(),
@@ -13307,7 +13313,7 @@ mod shared_scale_register_tests {
     }
 }
 
-/// Expected strings come from running production's `format_kpi_parts(...,
+/// Expected strings come from running the engine's `format_kpi_parts(...,
 /// keep_affix_gaps=True)` (the lanes a table paints) and
 /// `format_table_cell_value` (the string it measures) on the same inputs, under
 /// `Regional(locale=...)`.

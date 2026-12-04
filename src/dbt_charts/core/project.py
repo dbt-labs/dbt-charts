@@ -15,11 +15,11 @@ import yaml
 from dbt_charts.core.utils import IMAGE_SUFFIXES, UniqueKeyLoader
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.config import ProjectSourcesConfig
-    from dbt_charts.core.compile.engine import EngineIndex
-    from dbt_charts.core.compile.import_refs import ImportRefs
-    from dbt_charts.core.compile.models.config import ProjectCacheConfig
-    from dbt_charts.core.compile.parse.board_text import BoardText
+    from dbt_charts.core.config import ProjectSourcesConfig
+    from dbt_charts.core.engine.compile import EngineIndex
+    from dbt_charts.core.import_refs import ImportRefs
+    from dbt_charts.core.models.config import ProjectCacheConfig
+    from dbt_charts.core.parse.board_text import BoardText
 
 # The conventional subtree under the project root that holds board files.
 CHARTS_SUBDIR = "charts"
@@ -707,7 +707,7 @@ class ProjectPath:
         """True if this file sits under an installed package's board root.
 
         A package board is read-only and ships no ``source:`` of its own --
-        used by the meta.yml cascade (``compile.parse.meta.find_meta_files``)
+        used by the meta.yml cascade (``core.parse.meta.find_meta_files``)
         to prepend the host's outermost meta layer without that module
         needing its own runtime import of ``core.project``.
         """
@@ -749,8 +749,8 @@ class ProjectDirectory:
 
     def __init__(self, project: Project, relpath: str) -> None:
         self._project = project
-        self._relpath = relpath
         self._pure = PurePosixPath(relpath)
+        self._relpath = str(self._pure)
 
     @property
     def relpath(self) -> str:
@@ -892,7 +892,7 @@ class Project(ABC):
         parse overrides this to answer from
         that. Raises ``CompilationError`` when the file cannot be parsed.
         """
-        from dbt_charts.core.compile.import_refs import parse_import_refs
+        from dbt_charts.core.import_refs import parse_import_refs
 
         return parse_import_refs(self.read_text(relpath), relpath)
 
@@ -1085,7 +1085,7 @@ class Project(ABC):
         """The host's own ``charts/`` directory.
 
         The outermost meta.yml cascade layer for a package board (see
-        ``compile.parse.meta.find_meta_files``): a package ships no
+        ``core.parse.meta.find_meta_files``): a package ships no
         ``source:`` of its own, so the host names one for it here -- via the
         board's own ``project`` handle, not the caller-supplied walk bound,
         so this is correct regardless of what upper bound the caller passed.
@@ -1144,15 +1144,15 @@ class Project(ABC):
 
     @cached_property
     def warnings_ignore(self) -> frozenset[str]:
-        # Lazy import avoids a cycle: compile/config.py imports Project at top-level.
-        from dbt_charts.core.compile.config import get_project_warnings_ignore
+        # Lazy import avoids a cycle: core/config.py imports Project at top-level.
+        from dbt_charts.core.config import get_project_warnings_ignore
 
         return get_project_warnings_ignore(self)
 
     @cached_property
     def locked_schema_version(self) -> str | None:
         """The released board schema version dbt_charts.yml locks to; None for preview."""
-        from dbt_charts.core.compile.config import get_project_locked_schema_version
+        from dbt_charts.core.config import get_project_locked_schema_version
 
         return get_project_locked_schema_version(self)
 
@@ -1163,7 +1163,7 @@ class Project(ABC):
         A per-project value, deliberately not the process-global config: one
         Cloud worker compiles for many orgs.
         """
-        from dbt_charts.core.compile.config import get_project_cache_root
+        from dbt_charts.core.config import get_project_cache_root
 
         return get_project_cache_root(self)
 
@@ -1183,13 +1183,13 @@ class BoardRead(NamedTuple):
 def read_board_text(path: ProjectPath) -> BoardRead:
     """A board's label and facts: the engine's when the board folds, else the text-only
     read in ``board_text`` (a markdown board, or one that does not fold, is still named)."""
-    from dbt_charts.core.compile.engine import engine_index as read_engine_index
-    from dbt_charts.core.compile.parse.board_text import (
+    from dbt_charts.core.diagnostics.execution import ExecutionError
+    from dbt_charts.core.engine.compile import engine_index as read_engine_index
+    from dbt_charts.core.parse.board_text import (
         BoardText,
         board_title,
         parse_board_text,
     )
-    from dbt_charts.core.diagnostics.execution import ExecutionError
 
     slug = board_slug(path.relpath)
     readable = True

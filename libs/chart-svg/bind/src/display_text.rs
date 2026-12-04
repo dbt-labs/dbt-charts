@@ -1,12 +1,12 @@
 //! Display text: a board's titles and prose and a chart's title, subtitle and
-//! message, rendered as production's `resolve_display_text` renders them (spec
+//! message, rendered as the engine's `resolve_display_text` renders them (spec
 //! § 5.1 step 4). Undefined names print empty and chain; every value prints as
 //! Python's `str` prints it; `queries.<name>` reads `.rows`, `.one` and `.columns`
 //! of the results the text references; fenced code passes through untouched.
 //!
 //! A query-result access error must reach the author, but a minijinja lookup cannot
 //! fail, so the first error a lookup or print raises is kept beside the render and
-//! returned in place of its output, which is what production's raise amounts to.
+//! returned in place of its output, which is what the engine's raise amounts to.
 
 use std::sync::{Arc, Mutex};
 
@@ -47,7 +47,7 @@ impl Raised {
     }
 }
 
-/// The results each `queries.<name>` in `text` reads, by that name, as production's `text_queries`
+/// The results each `queries.<name>` in `text` reads, by that name, as the engine's `text_queries`
 /// resolves them: a chart another file declares reads that file's queries (`ChartStyles.text_queries`),
 /// any other chart and a board's text (`chart` None) the root's map, which holds a nested board's
 /// queries under their written names. A computed name, or a name the map does not hold, is refused by
@@ -116,11 +116,11 @@ pub fn render_text_in(
     template::mask::resolve_outside_fences(text, |masked| render_masked(masked, variables, builtins, queries, listings, formats, None))
 }
 
-/// The byte length of each piece production draws against the template output budget when it resolves `text`
+/// The byte length of each piece the engine draws against the template output budget when it resolves `text`
 /// (`render_with_budget` draws down one chunk per value the Jinja environment's generator yields). Jinja's code generator
 /// yields one value per run between block tags, a loop body once per iteration, except that each expression that reads a name
 /// is a value of its own and a literal run keeps the constant expressions around it (it folds them in). A text with no
-/// template syntax draws nothing. The fenced blocks are masked as tokens, so a token's length is what production charges for
+/// template syntax draws nothing. The fenced blocks are masked as tokens, so a token's length is what the engine charges for
 /// its block.
 ///
 /// The chunks are read off one render of the text: a call to [`CHUNK_CUT`] stands at each boundary and the render's own
@@ -262,7 +262,7 @@ fn render_masked(
     }
     let info = template::parse(masked, Kind::Text).map_err(|errors| {
         let message = errors.first().map_or_else(String::new, |e| e.message.clone());
-        Diagnostic::refused(refuse!("display text that does not parse is not supported: {message}"))
+        diag::err_jinja_error(message)
     })?;
     if let Some(construct) = info.unanalyzed {
         return Err(Diagnostic::refused(refuse!("display text with {construct} is not supported")));
@@ -377,7 +377,7 @@ fn render_masked(
         let by_value = match kwargs.get::<Option<String>>("by")?.as_deref() {
             None | Some("key") => false,
             Some("value") => true,
-            // jinja2's `FilterArgumentError`, which production words as `ERR-JINJA-ERROR` (see `engine`).
+            // jinja2's `FilterArgumentError`, which the engine words as `ERR-JINJA-ERROR` (see `engine`).
             Some(_) => return Err(Error::new(ErrorKind::MissingArgument, DICTSORT_BY)),
         };
         let reverse = kwargs.get::<Option<bool>>("reverse")?.unwrap_or(false);
@@ -487,7 +487,7 @@ fn render_masked(
             return Value::UNDEFINED;
         }
         let items: Vec<Value> = py_cell::iterated(&value).or_else(|| Some(value.try_iter().ok()?.collect())).unwrap_or_default();
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.subsec_nanos() as usize);
+        let nanos = jiff::Timestamp::now().subsec_nanosecond().unsigned_abs() as usize;
         items.get(nanos % items.len().max(1)).cloned().unwrap_or(Value::UNDEFINED)
     });
     let sink = raised.clone();
@@ -561,7 +561,7 @@ fn listing_function<T: serde::Serialize>(env: &mut minijinja::Environment<'_>, n
 /// The one `FilterArgumentError` text a filter here raises itself; minijinja raises `MissingArgument` for others too.
 const DICTSORT_BY: &str = "You can only sort by either \"key\" or \"value\"";
 
-/// A render's minijinja error: `dictsort`'s own jinja2 error is production's `ERR-JINJA-ERROR`, with its message and the
+/// A render's minijinja error: `dictsort`'s own jinja2 error is the engine's `ERR-JINJA-ERROR`, with its message and the
 /// line it came from (`template_error_location`); any other is [`engine`]'s.
 fn render_error(error: Error, source: &str) -> Diagnostic {
     if error.kind() != ErrorKind::MissingArgument || error.detail() != Some(DICTSORT_BY) {
@@ -575,7 +575,7 @@ fn render_error(error: Error, source: &str) -> Diagnostic {
     })
 }
 
-/// A minijinja error: an invalid operation production raises as `ERR-TEXT-TYPE-ERROR`,
+/// A minijinja error: an invalid operation the engine raises as `ERR-TEXT-TYPE-ERROR`,
 /// anything else refused by name.
 fn engine(error: Error) -> Diagnostic {
     match error.kind() {
@@ -633,7 +633,7 @@ fn arithmetic(raised: &Raised, left: &Value, op: &str, right: &Value) -> Value {
     Value::UNDEFINED
 }
 
-/// An ordering filter's failure over a cell, as production words it (`jinja.py`).
+/// An ordering filter's failure over a cell (`jinja.py`).
 fn unordered(raised: &Raised, why: py_cell::Unordered) -> Value {
     match why {
         py_cell::Unordered::Null => raised.raise(diag::err_text_null_comparison()),
@@ -652,7 +652,7 @@ fn builtin(state: &minijinja::State, name: &str, value: &Value) -> Result<Value,
     }
 }
 
-/// A variable's value as the text reads it: the Python value production's Jinja holds.
+/// A variable's value as the text reads it: the Python value the engine's Jinja holds.
 fn variable(value: &VariableValue) -> Value {
     let slot = |slot: &Option<Atom>| slot.as_ref().map_or(Value::from(()), atom);
     match value {
@@ -889,7 +889,7 @@ impl QueryResult {
             }
             rows.push(Value::from_object(QueryRow { query: name.to_string(), cells, raised: raised.clone() }));
         }
-        // Columns in the first row's order, as production lists them; none without rows.
+        // Columns in the first row's order lists them; none without rows.
         let columns = dataset.rows.first().map_or_else(Vec::new, |row| row.keys().map(|c| Value::from(c.as_str())).collect());
         Ok(Self { name: name.to_string(), rows, columns, raised: raised.clone() })
     }
@@ -996,7 +996,7 @@ const ATTR: &str = "__attr";
 /// call: the sandbox answers it with an undefined that carries its reason and raises it once anything is done with it.
 const FUNCTION_ATTR: &str = "__fnattr";
 
-/// The names production's text context binds to a function.
+/// The names the engine's text context binds to a function.
 const HELPERS: [&str; 2] = ["filter", "filter_date_range"];
 
 /// What a Python function holds under an underscore (`dir(function)`): the only names the sandbox answers as unsafe rather than as missing.
@@ -1309,10 +1309,10 @@ fn with_python_operators(source: &str, info: &template::TemplateInfo) -> Result<
 
 /// Python's ordering of two values ([`py_order::order`]). `None` on either side is
 /// `ERR-TEXT-NULL-COMPARISON` and any other unordered pair `ERR-TEXT-TYPE-ERROR`, as
-/// production words a `TypeError`. Lists, which Python orders item by item, are refused by name.
+/// the engine words a `TypeError`. Lists, which Python orders item by item, are refused by name.
 fn order(left: &Value, op: &str, right: &Value) -> Result<bool, Diagnostic> {
     let modeled = |v: &Value| match v.kind() {
-        ValueKind::Undefined => Err(Diagnostic::refused(refuse!("ordering an undefined name in display text is not supported"))),
+        ValueKind::Undefined => Err(diag::err_jinja_error(format!("an undefined name cannot be compared with '{op}'"))),
         _ if py_cell::cell(v).is_some() || v.downcast_object_ref::<Unreadable>().is_some() => {
             Err(Diagnostic::refused(refuse!("ordering a decimal, date or time cell in display text is not supported")))
         }
@@ -1329,7 +1329,7 @@ fn order(left: &Value, op: &str, right: &Value) -> Result<bool, Diagnostic> {
     })
 }
 
-/// The `format` filter (`display_text._text_format_filter`): a number or date through
+/// The `format` filter: a number or date through
 /// one spec, as a table cell prints it, in the narrative register unless an alias
 /// names its own notation. Anything else is `ERR-TEXT-FORMAT-USAGE`.
 fn format_filter(value: &Value, args: &[Value], formats: Formats<'_>) -> Result<String, Diagnostic> {
@@ -1409,7 +1409,7 @@ fn python_repr(value: &Value) -> Result<String, Diagnostic> {
 
 /// `type(value).__name__` for a value `format` takes as no number or date, where
 /// the value maps to one Python type; any other (a bytes, JSON, list or struct cell,
-/// an undefined name) is named by its minijinja kind, a wording production lacks.
+/// an undefined name) is named by its minijinja kind, a wording the engine lacks.
 fn python_type(value: &Value) -> String {
     if let Some(cell) = py_cell::cell(value) {
         return cell.py_type().rsplit('.').next().unwrap_or_default().to_string();
@@ -1429,7 +1429,7 @@ fn python_type(value: &Value) -> String {
     }
 }
 
-/// `_is_format_spec`: an alias the board defines, a predefined name, a time spec with
+/// An alias the board defines, a predefined name, a time spec with
 /// only the directives the painter knows, or a d3 spec.
 fn is_format_spec(spec: &str, formats: Formats<'_>) -> bool {
     if formats.defines(spec) {
@@ -1455,10 +1455,10 @@ pub(crate) fn is_temporal_text(text: &str) -> bool {
     text.len() >= 10 && matches!(table_dates::parse_temporal(text.trim(), &ColumnType::String), Ok(Some(_)))
 }
 
-/// Number text as production's `_is_number_text` reads it (recorded probes),
+/// Number text as the recorded probes read it,
 /// `None` where it is no number: ASCII whitespace (`\t\n\v\f\r` and space)
 /// stripped, PEP 515 underscores between digits; `\x1c`-`\x1f` are no whitespace.
-/// Production also reads Unicode digits and spaces, which `str::parse` does not,
+/// The engine also reads Unicode digits and spaces, which `str::parse` does not,
 /// so text holding one is refused by name; any other non-ASCII character makes
 /// text no number in both.
 pub(crate) fn python_float(text: &str) -> Result<Option<f64>, Diagnostic> {

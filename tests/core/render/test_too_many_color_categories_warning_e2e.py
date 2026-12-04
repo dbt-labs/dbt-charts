@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
 from ..._run import Run
@@ -51,10 +50,8 @@ queries:
 
 
 def _found(board: str, rows: list[dict[str, Any]]):
-    result = compile(board)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    run = Run(board, env=scripted_env(ScriptedBackend(rows)))
+    rendered = render(run.ctx, run.ledger, format="svg")
     return [w for w in rendered.warnings if w.code == _CODE]
 
 

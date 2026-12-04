@@ -1,4 +1,4 @@
-//! `style/theme/heatmap.py`: the heatmap chart family.
+//! The heatmap chart family.
 //!
 //! `marks.text` is `TextMarkStyle | None` under `SkipInheritSlots(cascade=True)`: its `None`
 //! only meant "copy the global text mark", which the enclosing `marks` slot's leaf mirroring

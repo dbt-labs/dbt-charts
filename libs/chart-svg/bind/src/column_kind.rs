@@ -3,10 +3,10 @@
 //!
 //! Only a declared `string` or `json` column is read by value, and only an `integer`, `decimal`
 //! or `json` column is read for year shape; every other declared type decides alone. A value read
-//! sees the window its production reader sees (`Window`): the first `SAMPLE` non-null cells for
-//! the channel type law (`enrich.py::first_non_null_samples`), the first rows for Vega's type
-//! inference, every non-null cell where production rewrites every row. Sampling is the law where
-//! production samples, not an approximation of a full scan.
+//! sees the window its the engine reader sees (`Window`): the first `SAMPLE` non-null cells for
+//! the channel type law (`first_non_null_samples`), the first rows for Vega's type
+//! inference, every non-null cell where the engine rewrites every row. Sampling is the law where
+//! the engine samples, not an approximation of a full scan.
 
 use column_types::{ColumnType, ColumnTypes};
 use diagnostic::{diag, Diagnostic};
@@ -31,9 +31,9 @@ pub enum ColumnKind {
     /// digits in 1700..=2100. `dated`: the column's name says date and some value is
     /// date-shaped in the first five, or more than 80% of its values are. `date_like`: every
     /// value is a standard date or a date-like bucket, so it may be plotted. `standard`: every
-    /// value is a standard date (`type_inference.py::is_standard_date`). `numeric`: more
+    /// value is a standard date. `numeric`: more
     /// than 80% of the values read as numbers to Python's `float()` (after `,`, `$` and `%`
-    /// are dropped), which production draws as a measure and the engine refuses by name.
+    /// are dropped), which the engine refuses by name rather than draw as a measure.
     Text { year: bool, dated: bool, date_like: bool, standard: bool, numeric: bool },
     /// A time of day, bytes, JSON, a list or a struct.
     Other,
@@ -60,16 +60,15 @@ pub enum ChannelType {
     Nominal,
 }
 
-/// The cells of a column a production reader looks at. Production's readers do not share one
-/// window, so the window is the caller's, and each caller names the one its production reader uses.
+/// The cells of a column an engine reader looks at. The engine's readers do not share one
+/// window, so the window is the caller's, and each caller names the one its the engine reader uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Window {
-    /// The first `n` non-null cells (`enrich.py::first_non_null_samples`; the channel type law).
+    /// The first `n` non-null cells (`first_non_null_samples`; the channel type law).
     NonNull(usize),
-    /// The non-null cells of the first `n` rows (`type_inference.py::infer_vega_type_from_data`,
-    /// `core/utils.py::vega_infers_quantitative`).
+    /// The non-null cells of the first `n` rows (`vega_infers_quantitative`).
     Rows(usize),
-    /// Every non-null cell (`time_unit_detect.py::normalize_labeled_temporal`, which then rewrites
+    /// Every non-null cell (the year-shaped check, which then rewrites
     /// every row, so a sample would be wrong).
     All,
 }
@@ -93,7 +92,7 @@ pub fn column_kind<'a>(name: &str, declared: &ColumnType, cells: impl IntoIterat
         ColumnType::Boolean => ColumnKind::Boolean,
         ColumnType::String => text_kind(name, cells.filter_map(Value::as_str)),
         ColumnType::Json => {
-            // A json cell can be a bare number or text, which production reads as one, years included.
+            // A json cell can be a bare number or text, which the engine reads as one, years included.
             let cells: Vec<&Value> = cells.collect();
             if cells.iter().all(|cell| cell.is_number()) {
                 ColumnKind::Number { year: cells.iter().all(|cell| is_year_number(cell)) }
@@ -142,7 +141,7 @@ pub(crate) fn text_kind<'a>(name: &str, texts: impl Iterator<Item = &'a str>) ->
 /// How many leading samples the name gate of `classify_column_type` reads.
 const HEAD: usize = 5;
 
-/// `utils.py::is_year_shaped`'s text arm: `^\d{4}$` over any Unicode decimal digit, whose `int()` is
+/// `is_year_shaped`'s text arm: `^\d{4}$` over any Unicode decimal digit, whose `int()` is
 /// in range.
 pub(crate) fn is_year_text(text: &str) -> bool {
     year_of(text).is_some_and(|year| YEARS.contains(&year))
@@ -169,7 +168,7 @@ pub(crate) fn year_of(text: &str) -> Option<i64> {
     Some(text.chars().fold(0, |year, c| year * 10 + i64::from(value(c))))
 }
 
-/// `enrich.py::_is_numeric_string`: Python's `float()` over the text with `,`, `$` and `%`
+/// Python's `float()` over the text with `,`, `$` and `%`
 /// removed, which also reads an underscore between digits and any Unicode digit.
 fn is_numeric_text(text: &str) -> bool {
     let stripped = text.replace([',', '$', '%'], "");
@@ -246,9 +245,9 @@ pub fn field_channel(types: &ColumnTypes, rows: &[Map<String, Value>], field: &s
     channel_type(field_kind(types, rows, field)?, role, field)
 }
 
-/// Whether a line's or a bar's `y` is numeric as `_domain.py::_first_non_numeric_y` reads it:
+/// Whether a line's or a bar's `y` is numeric as the first-non-numeric check reads it:
 /// `classify_column_type` over the first [`SAMPLE`] non-null cells, where native numbers and
-/// numeric-looking text count alike. `Ok(false)` is production's "y is not numeric" error, which
+/// numeric-looking text count alike. `Ok(false)` is the engine's "y is not numeric" error, which
 /// the caller raises with its own code; a column holding no value is not one.
 pub fn y_is_numeric(types: &ColumnTypes, rows: &[Map<String, Value>], field: &str, chart_id: &str) -> Result<bool, Diagnostic> {
     if rows.is_empty() && types.get(field).is_err() {
@@ -339,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_sees_the_window_its_production_reader_does() {
+    fn a_read_sees_the_window_its_reader_does() {
         let year = ColumnKind::Number { year: true };
         let not_year = ColumnKind::Number { year: false };
         let mut cells = vec![Value::Null];

@@ -2,8 +2,7 @@
 //! condition, and the `extends` list.
 //!
 //! Each reads as Python's `str | int` or `bool | str | probe` unions do, and a value
-//! none of the arms takes is an error at the node. A size must be positive, as
-//! `normalize/layout.py`'s `_validate_dimension` requires.
+//! none of the arms takes is an error at the node. A size must be positive.
 
 use crate::unit::Px;
 use model_core::{

@@ -128,8 +128,8 @@ impl Span {
 /// ends the run: the charts past it start a new one.
 pub fn align_plots(board: &mut LaidBoard, facts: &mut impl Facts) -> Result<(), Diagnostic> {
     let axis = match board.kind {
-        Kind::Rows => Some(Axis::X),
-        Kind::Cols => Some(Axis::Y),
+        Kind::Rows if board.align_plots => Some(Axis::X),
+        Kind::Cols if board.align_plots => Some(Axis::Y),
         _ => None,
     };
     if let Some(axis) = axis.filter(|_| board.items.iter().filter(|item| matches!(item, LaidItem::Chart(_))).count() >= 2) {

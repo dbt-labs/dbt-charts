@@ -51,13 +51,6 @@ from typing import TYPE_CHECKING
 import sqlglot.expressions as exp
 
 from dbt_charts.core.column_refs import parse_sql_statements, query_column_refs
-from dbt_charts.core.compile.host_facts import HostQuery, sql_texts
-from dbt_charts.core.compile.sql_guard import (
-    SKELETON_PLACEHOLDER_PREFIX,
-    dialect_for_source,
-    is_sqlglot_dialect,
-    sqlglot_dialect,
-)
 from dbt_charts.core.dbt_manifest import LoadedManifest, load_manifest
 from dbt_charts.core.dbt_ref_check import query_target_paths
 from dbt_charts.core.diagnostics.base import DbtChartsError
@@ -68,7 +61,14 @@ from dbt_charts.core.diagnostics.codes_execute import (
 )
 from dbt_charts.core.diagnostics.diagnostic import Diagnostic
 from dbt_charts.core.diagnostics.execution import ExecutionError
+from dbt_charts.core.engine.host_facts import HostQuery, sql_texts
 from dbt_charts.core.execute.dbt_jinja import has_dbt_jinja
+from dbt_charts.core.query.sql_guard import (
+    SKELETON_PLACEHOLDER_PREFIX,
+    dialect_for_source,
+    is_sqlglot_dialect,
+    sqlglot_dialect,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

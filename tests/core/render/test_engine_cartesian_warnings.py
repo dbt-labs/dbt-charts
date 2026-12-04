@@ -1,40 +1,10 @@
-"""Cartesian render-time warnings the engine emits land in their Python sinks.
-
-Every test is a real `dbt_charts._engine` call; the mapping from warning code
-to sink is `engine._WARNING_SINKS`.
-"""
+"""Cartesian render-time warnings the engine raises reach `RenderResult.warnings` from a real board."""
 
 from __future__ import annotations
 
-from collections.abc import Generator
-from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
 from typing import Any
 
-from dbt_charts.core.compile.models.board.normalized import NO_TITLE_SHIFT
-from dbt_charts.core.compile.models.query.normalized import ValuesQuery
-from dbt_charts.core.compile.normalize.charts import normalize_chart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.render.chart.geometry_warnings import (
-    GeometryWarnings,
-    collect_geometry_warnings,
-)
-from dbt_charts.core.render.engine import _render_payload, build_chart_layout
-
-from ..._results import rows_result
-from .test_engine import _BOARD_CTX, _BOARD_RS, _native
-
-
-@dataclass
-class Sinks:
-    geometry: GeometryWarnings
-
-
-@contextmanager
-def _sinks() -> Generator[Sinks]:
-    with ExitStack() as stack:
-        yield Sinks(stack.enter_context(collect_geometry_warnings()))
-
+from .test_engine import _warnings
 
 _RAIL_LINE = {
     "type": "line",
@@ -53,7 +23,7 @@ def _rail_rows(ends: tuple[int, int, int]) -> list[dict[str, Any]]:
     ]
 
 
-def test_rail_label_truncation_lands_in_the_geometry_sink() -> None:
+def test_rail_label_truncation_reaches_the_result() -> None:
     name = (
         "Accessories - Average order value across every region, channel "
         "and fiscal quarter reported"
@@ -63,77 +33,33 @@ def test_rail_label_truncation_lands_in_the_geometry_sink() -> None:
         for m in ("Jan", "Feb")
         for r, v in (("EMEA", 5), (name, 7))
     ]
-    with _sinks() as sinks:
-        _native(_RAIL_LINE, rows, width=600.0, height=320.0)
-    # Too long for two lines at the rail's cap even without its value: the end of line
-    # two is cut and the values stay.
-    [warning] = sinks.geometry["c1"]["WARN-SERIES-LABEL-TRUNCATED"]
-    assert (warning["authored_field"], warning["count"]) == ("color", 1)
-    assert name in warning["labels"]
+    warning = _warnings(_RAIL_LINE, rows, width=600, height=320)[
+        "WARN-SERIES-LABEL-TRUNCATED"
+    ]
+    assert "'color'" in warning.message
+    assert name in warning.message
+    assert "color" in warning.fix
 
 
-def _rail_codes(sinks: Sinks) -> dict[str, list[dict[str, Any]]]:
-    return {
-        code: found
-        for code, found in sinks.geometry["c1"].items()
-        if code.startswith("WARN-ENDPOINT-LABEL-")
-    }
-
-
-def test_rail_gap_that_does_not_fit_lands_in_the_geometry_sink() -> None:
-    with _sinks() as sinks:
-        _native(_RAIL_LINE, _rail_rows((10, 20, 30)), width=600.0, height=60.0)
-    assert _rail_codes(sinks) == {
-        "WARN-ENDPOINT-LABEL-GAP-OVERFLOW": [
-            {"chart_id": "c1", "series_count": 3, "gap_px": 18.2}
-        ]
-    }
-
-
-def test_rail_labels_with_no_room_land_in_the_geometry_sink_as_dropped() -> None:
-    """The bottom series (45) stays at its end and crowds the top one out: the rail
-    lists the other two under "+2 more", top first."""
-    chart = {
-        **_RAIL_LINE,
-        "style": {"axis_y": {"scale": {"continuous": {"domain": [0, 100]}}}},
-    }
-    with _sinks() as sinks:
-        _native(chart, _rail_rows((45, 46, 47)), width=600.0, height=80.0)
-    assert _rail_codes(sinks) == {
-        "WARN-ENDPOINT-LABEL-RAIL-OVERFLOW": [
-            {
-                "chart_id": "c1",
-                "series_count": 3,
-                "gap_px": 18.2,
-                "dropped_count": 2,
-                "dropped_series": ["APAC", "AMER"],
-            }
-        ]
-    }
-
-
-def test_rail_on_one_value_lands_in_the_geometry_sink_as_tied() -> None:
+def test_rail_on_one_value_reaches_the_result_as_tied() -> None:
     chart = {**_RAIL_LINE, "style": {"key": {"direct": {"position": "end"}}}}
-    with _sinks() as sinks:
-        _native(chart, _rail_rows((50, 50, 50)), width=600.0, height=320.0)
-    assert _rail_codes(sinks) == {
-        "WARN-ENDPOINT-LABEL-RAIL-TIED": [
-            {"chart_id": "c1", "series_count": 3, "gap_px": 18.2}
-        ]
-    }
+    warnings = _warnings(chart, _rail_rows((50, 50, 50)), width=600, height=320)
+    assert "all 3 series end on the same value" in (
+        warnings["WARN-ENDPOINT-LABEL-RAIL-TIED"].message
+    )
 
 
-def test_scatter_category_labels_no_tilt_fits_land_in_the_geometry_sink() -> None:
+def test_scatter_category_labels_no_tilt_fits_reach_the_result() -> None:
     rows = [{"segment": f"Segment {i:02}", "revenue": i * 10} for i in range(80)]
     scatter = {"type": "scatter", "query": "q", "x": "segment", "y": "revenue"}
-    with _sinks() as sinks:
-        _native(scatter, rows, width=600.0, height=320.0)
-    assert sinks.geometry["c1"]["WARN-AXIS-LABEL-COLLISION"] == [
-        {"chart_id": "c1", "field": "segment", "label_count": 80}
+    warning = _warnings(scatter, rows, width=600, height=320)[
+        "WARN-AXIS-LABEL-COLLISION"
     ]
+    assert "'segment'" in warning.message
+    assert "80 tick labels" in warning.message
 
 
-def test_line_temporal_labels_no_tilt_fits_land_in_the_geometry_sink() -> None:
+def test_line_temporal_labels_no_tilt_fits_reach_the_result() -> None:
     rows = [
         {"month": f"{2015 + i // 12}-{i % 12 + 1:02}-01", "revenue": i}
         for i in range(80)
@@ -145,51 +71,9 @@ def test_line_temporal_labels_no_tilt_fits_land_in_the_geometry_sink() -> None:
         "y": "revenue",
         "style": {"axis_x": {"labels": {"overlap": {"skip": False, "tilt": True}}}},
     }
-    with _sinks() as sinks:
-        _native(line, rows, width=600.0, height=320.0)
-    assert sinks.geometry["c1"]["WARN-AXIS-LABEL-COLLISION"] == [
-        {"chart_id": "c1", "field": "month", "label_count": 80}
-    ]
-
-
-def test_layer_x_values_the_base_does_not_order_land_in_the_paint_order_sink() -> None:
-    base = [{"month": m, "revenue": 1} for m in ("Jan", "Mar", "May")]
-    projected = [{"month": m, "target": 2} for m in ("Feb", "Apr", "Jun")]
-    registry = {"q": ValuesQuery(rows=base), "p": ValuesQuery(rows=projected)}
-    chart_def = {
-        "type": "bar",
-        "query": "q",
-        "x": "month",
-        "y": "revenue",
-        "layers": [{"type": "bar", "query": "p", "y": "target"}],
-    }
-    chart = resolve(
-        normalize_chart("c1", chart_def, registry, sources={}),
-        base,
-        chart_style_context=_BOARD_CTX,
-    )
-    layout = build_chart_layout(
-        chart,
-        width=600.0,
-        height=320.0,
-        padding=None,
-        board_style=_BOARD_RS,
-        variables={},
-        title_shift=NO_TITLE_SHIFT,
-        is_placeholder=False,
-    )
-    with _sinks() as sinks:
-        _render_payload(
-            layout,
-            rows_result(base),
-            {"q": rows_result(base), "p": rows_result(projected)},
-        )
-    (found,) = sinks.geometry["c1"]["WARN-LAYER-X-DOMAIN-PAINT-ORDER"]
-    assert (found["x_field"], found["n_new"], found["sample"]) == (
-        "month",
-        3,
-        "'Feb', 'Apr', 'Jun'",
-    )
+    warning = _warnings(line, rows, width=600, height=320)["WARN-AXIS-LABEL-COLLISION"]
+    assert "'month'" in warning.message
+    assert "80 tick labels" in warning.message
 
 
 _STRIP_ROWS = [
@@ -198,8 +82,8 @@ _STRIP_ROWS = [
 ]
 
 
-def _strip_bar() -> dict[str, Any]:
-    return {
+def test_support_table_cells_wider_than_their_band_reach_the_result() -> None:
+    chart = {
         "type": "bar",
         "query": "q",
         "x": "product",
@@ -210,10 +94,7 @@ def _strip_bar() -> dict[str, Any]:
         ],
         "style": {"orientation": "vertical"},
     }
-
-
-def test_support_table_cells_wider_than_their_band_land_in_the_geometry_sink() -> None:
-    with _sinks() as sinks:
-        _native(_strip_bar(), _STRIP_ROWS, width=300.0, height=400.0)
-    [warning] = sinks.geometry["c1"]["WARN-SUPPORT-TABLE-CELL-OVERFLOW"]
-    assert "px needed" in warning["detail"]
+    warning = _warnings(chart, _STRIP_ROWS, width=300, height=400)[
+        "WARN-SUPPORT-TABLE-CELL-OVERFLOW"
+    ]
+    assert "px needed" in warning.message

@@ -15,7 +15,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from dbt_charts.core.compile.schema.renderers.yaml_schema_catalog import (
+from dbt_charts.core.schema_catalog import (
     compute_current_schema,
     dev_grammar_bytes,
 )

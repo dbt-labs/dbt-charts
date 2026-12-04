@@ -25,8 +25,8 @@ impl<T> Tri<T> {
 }
 
 /// Whether a layer set a leaf: the one provenance question every "did the board or chart author X"
-/// check asks of a folded patch (production's `pre_style.x is not None`, `model_fields_set`). An
-/// authored `null` is not authored: production cannot tell it from an absent leaf, and inherit
+/// check asks of a folded patch (`model_fields_set`). An
+/// authored `null` is not authored: it cannot be told from an absent leaf, and inherit
 /// refills it from its parent.
 pub trait IsAuthored {
     fn is_authored(&self) -> bool;

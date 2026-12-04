@@ -8,12 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from dbt_charts import _engine
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile as compile_board
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.chart.normalized import BarChart
-from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
+from dbt_charts.core.engine.compile import refusal_diagnostics
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -53,13 +50,15 @@ _TABLE = """    type: table
 
 
 def _svg(links: str, chart: str) -> str:
-    result = compile_board(_BOARD.format(links=links, chart=chart))
-    assert result.success and result.board is not None, result.errors
+    return _svg_of(_BOARD.format(links=links, chart=chart))
+
+
+def _svg_of(board_text: str) -> str:
     executor = Run(
-        result.board,
+        board_text,
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
-    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    rendered = render(executor.ctx, executor.ledger, format="svg")
     assert not rendered.chart_errors, rendered.chart_errors
     assert isinstance(rendered.output, str)
     return rendered.output
@@ -137,24 +136,6 @@ def test_an_implied_email_link_stays_a_page() -> None:
     assert "data-dbt-link-open" not in " ".join(_anchors(svg, "mailto:"))
 
 
-def test_a_synthesized_automatic_link_takes_the_board_default() -> None:
-    compiled = compile_board(
-        _BOARD.format(
-            links="links:\n  auto: true\n  open: preview\n", chart=_bar("null")
-        )
-    )
-    assert compiled.success and compiled.board is not None, compiled.errors
-    chart = compiled.board.charts["c"]
-    assert isinstance(chart, BarChart) and chart.link is None
-    resolved = resolve(
-        chart,
-        [{"region": "North", "revenue": 10}],
-        resolve_chart_style_context(get_theme_style("clarity")),
-        automatic_link_candidate="/auto/{{ x }}",
-    )
-    assert (resolved.link, resolved.link_open) == ("/auto/{{ x }}", "preview")
-
-
 _NESTED = """title: Test
 links:
   open: modal
@@ -178,14 +159,17 @@ rows:
 
 
 def test_a_nested_board_takes_its_roots_default() -> None:
-    result = compile_board(_NESTED % "")
-    assert result.success and result.board is not None, result.errors
-    assert result.board.charts["c"].link_open == "modal"
+    anchors = _anchors(_svg_of(_NESTED % ""), "/d?region=")
+    assert all('data-dbt-link-open="modal"' in a for a in anchors)
 
 
 @pytest.mark.parametrize("authored", ["open: preview", "open: modal", "auto: true"])
 def test_a_nested_board_that_authors_links_is_an_error(authored: str) -> None:
-    result = compile_board(_NESTED % f"    links:\n      {authored}\n")
-    assert not result.success
-    assert [error.code for error in result.errors] == ["ERR-LINKS-NESTED"]
-    assert "move `links:` to the root board" in result.errors[0].message
+    with pytest.raises(_engine.CompileError) as raised:
+        Run(
+            _NESTED % f"    links:\n      {authored}\n",
+            env=build_exec_env(FilesystemProject(Path.cwd())),
+        )
+    errors = refusal_diagnostics(raised.value)
+    assert [error.code for error in errors] == ["ERR-LINKS-NESTED"]
+    assert "move `links:` to the root board" in errors[0].message

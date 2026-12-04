@@ -14,7 +14,6 @@ import tempfile
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import RenderResult, render
 
@@ -92,15 +91,12 @@ def _render(
     yaml_content: str, metric: str, *, strict_variables: bool = True
 ) -> RenderResult:
     project = FilesystemProject(_SOURCES_DIR)
-    result = compile(yaml_content, project_sources=project.sources)
-    assert result.success and result.board is not None, result.errors
     executor = Run(
-        result.board,
+        yaml_content,
         env=build_exec_env(project),
         variables={"metric": metric},
     )
     return render(
-        result.board,
         executor.ctx,
         executor.ledger,
         variables={"metric": metric},

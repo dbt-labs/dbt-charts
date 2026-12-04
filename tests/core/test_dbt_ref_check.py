@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from dbt_charts.core.compile.host_facts import HostQuery
+from dbt_charts.core.engine.host_facts import HostQuery
 
 _REF_SQL = "SELECT * FROM {{ ref('orders') }}"
 _SOURCE_SQL = "SELECT * FROM {{ source('jaffle', 'customers') }}"

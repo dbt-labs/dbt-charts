@@ -1,10 +1,10 @@
-//! The drawing law of a literal `curve: step` over a band x (`step_band.py`): each row stands on its band's two
+//! The drawing law of a literal `curve: step` over a band x (`step_band`): each row stands on its band's two
 //! edges and a null row breaks the path. One law for the engine's plateau lines and chart-renderer's line.
 
 
 /// Where a band-step row's two vertices sit across its band: the whole band,
 /// or — `connect: false` — each plateau's inset share of it
-/// (`step_band.py`'s `offset_range`).
+/// (`step_band`'s `offset_range`).
 pub fn band_step_edges(plateau_share: f64) -> (f64, f64) {
     let inset = (1.0 - plateau_share) / 2.0;
     (inset, 1.0 - inset)
@@ -41,7 +41,7 @@ pub enum Cell {
 }
 
 /// The runs of a band-step path. Connected, a run extends through every band until a null; `disconnected`, every
-/// band is its own run (production's per-band `detail` split).
+/// band is its own run (a per-band `detail` split).
 pub fn band_step_runs(cells: impl IntoIterator<Item = Cell>, disconnected: bool) -> Vec<Vec<(f64, f64)>> {
     let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut open = false;

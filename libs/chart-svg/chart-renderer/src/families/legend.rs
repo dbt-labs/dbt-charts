@@ -1,10 +1,10 @@
 //! Shared vertical legend — title + swatch/label rows, used by any cartesian
 //! family whose resolved `legend.direction == "vertical"` (right or bottom
-//! placement; production renders both as the same vertical column, only the
+//! placement; the engine renders both as the same vertical column, only the
 //! anchor point differs — see `line.rs`'s callers).
 //!
 //! Geometry constants match the pre-existing right-side legend in
-//! `scatter.rs`/`heatmap.rs`, measured against production reference SVGs in
+//! `scatter.rs`/`heatmap.rs`, measured against recorded reference SVGs in
 //! an earlier wave: symbol radius 5px, label gap 8px, row height 16px, title
 //! band 17px.
 
@@ -34,9 +34,8 @@ pub struct LegendConfig {
     #[serde(deserialize_with = "legend_position")]
     pub position: LegendPosition,
     pub direction: String,
-    /// The resolver's wrap (`_axes.py`: `legend_wrap_columns`, the most
-    /// columns the measured labels fit, when the card is too narrow for one
-    /// row, else 0 — one row).
+    /// The resolver's wrap (the most columns the measured labels fit when the card is too narrow
+    /// for one row, else 0 — one row).
     #[serde(default)]
     pub columns: Option<u32>,
     /// The wrap [`limited_labels`] found a top or bottom legend needs once its labels were measured
@@ -45,13 +44,10 @@ pub struct LegendConfig {
     pub fitted_columns: Cell<Option<u32>>,
     pub label: LegendLabel,
     pub title: LegendTitle,
-    /// Authored `style.legend.values`. A grouped bar's legend domain uses
-    /// it (resolved: an exact spelling, or a case/`-`/`_`/space-folded one)
-    /// when it's a FULL reordering of the chart's own color domain (same
-    /// set, different order -- a curated subset is a legend-only filter,
-    /// not a usable domain) -- see `grouped_legend_domain` in `bar.rs`,
-    /// mirroring `emitters/_channels.py`'s `resolve_legend_entries` +
-    /// `bar.py`'s own gate for this branch.
+    /// Authored `style.legend.values`. A grouped bar's legend domain uses it (resolved: an exact
+    /// spelling, or a case/`-`/`_`/space-folded one) when it's a FULL reordering of the chart's own
+    /// color domain (same set, different order -- a curated subset is a legend-only filter, not a
+    /// usable domain) -- see `grouped_legend_domain` in `bar.rs`.
     #[serde(default)]
     pub values: Option<Vec<String>>,
     /// VL `symbolLimit` (`legend_to_vl`'s `limit`): the most entries a
@@ -179,10 +175,10 @@ pub(crate) fn legend_position<'de, D: serde::Deserializer<'de>>(d: D) -> Result<
     Ok(LegendPosition { placed: decide_placed(Some(edge), Some(align), Some(raw.overlay), false, false), corners })
 }
 
-/// A placement production's cartesian resolve never draws is its `ERR-LEGEND-POSITION-UNSUPPORTED`
+/// A placement the engine's cartesian resolve never draws is its `ERR-LEGEND-POSITION-UNSUPPORTED`
 /// (`validate_cartesian_position`): a reserved strip with `align: end`, a floating side legend off center. A family
 /// that draws no legend (table, kpi, pie) is `legendless` in the resolver, which leaves a board-wide `end` default unvalidated
-/// on its payload, and production renders it.
+/// on its payload, and the engine renders it.
 pub fn refuse_unmodeled_slide(chart_type: &str, resolved: &serde_json::Value) -> Result<(), Diagnostic> {
     if !matches!(chart_type, "line" | "area" | "bar" | "histogram" | "heatmap" | "scatter") {
         return Ok(());
@@ -192,13 +188,11 @@ pub fn refuse_unmodeled_slide(chart_type: &str, resolved: &serde_json::Value) ->
     validate_cartesian_position(placement.placed, chart_id)
 }
 
-/// How far a legend slides along its edge: `(dx, dy)` from its start-anchored
-/// origin. A centered legend's block moves to `(span − block)/2`, `span` the
-/// plot's own extent along the edge (width on a top or bottom edge, height on
-/// a side) and `block` the legend's (`legend_align.py:93-103`); a reserved
-/// strip's block starts at the plot's own origin (0), a floating one at its
-/// corner. A legend no smaller than its plot has nowhere to slide
-/// (`legend_align.py:84-97`).
+/// How far a legend slides along its edge: `(dx, dy)` from its start-anchored origin. A centered
+/// legend's block moves to `(span − block)/2`, `span` the plot's own extent along the edge (width
+/// on a top or bottom edge, height on a side) and `block` the legend's; a reserved strip's block
+/// starts at the plot's own origin (0), a floating one at its corner. A legend no smaller than its
+/// plot has nowhere to slide.
 pub fn legend_slide(
     chart_id: &str,
     position: &Placement,
@@ -270,24 +264,19 @@ pub struct LegendLabel {
 /// bounds −0.5…12.5 (boundStroke expands by the full stroke width), label
 /// bounds 0…11.
 ///
-/// **Mixed-mark exception** (`entries` carrying a `Stroke` glyph —
-/// `_mixed_mark_legend_symbols`, `_overlay.py:679-687`): binding
-/// `symbolSize`/`symbolStrokeWidth` to a `datum`-conditional signal breaks
-/// Vega's own `sizeExpression` (`vega-parser/legend.js:176-183`), which
-/// runs once as a transform PARAM with no `datum` in scope — probed via
-/// `vega_to_scenegraph` on the compiled `dual-y-axis-lab/
-/// revenue_vs_conversion` spec: every entry's cell collapses to
-/// `fontSize` alone (`c = fontSize/2`, not `max(ceil(sqrt(size)+
-/// strokeWidth), fontSize)`), while each entry's OWN ink still follows
-/// its REAL shape — a square/circle keeps the glyph box (`symbol.size`, 10 at
-/// the base) plus its 1.5 stroke, a
-/// `stroke` glyph's VERTICAL ink is just half its OWN stroke width (a
-/// horizontal line has no radius; its horizontal reach is the segment's
-/// half-length, the glyph box, plus the full stroke width — `half_extent`'s
-/// per-axis split below). Probed at the base box: entry0 (square) reports
-/// scenegraph height 12, entry1 (stroke, width 2) reports 10.5, both centered
-/// at the SAME `c = 5.5`. A larger `symbol.size` grows that cell by twice the
-/// growth (see `legend_grid`), which Vega's own legend has no knob for.
+/// **Mixed-mark exception** (`entries` carrying a `Stroke` glyph): binding
+/// `symbolSize`/`symbolStrokeWidth` to a `datum`-conditional signal breaks Vega's own
+/// `sizeExpression` (`vega-parser/legend.js:176-183`), which runs once as a transform PARAM with no
+/// `datum` in scope — probed via `vega_to_scenegraph` on the compiled `dual-y-axis-lab/
+/// revenue_vs_conversion` spec: every entry's cell collapses to `fontSize` alone (`c = fontSize/2`,
+/// not `max(ceil(sqrt(size)+ strokeWidth), fontSize)`), while each entry's OWN ink still follows
+/// its REAL shape — a square/circle keeps the glyph box (`symbol.size`, 10 at the base) plus its
+/// 1.5 stroke, a `stroke` glyph's VERTICAL ink is just half its OWN stroke width (a horizontal line
+/// has no radius; its horizontal reach is the segment's half-length, the glyph box, plus the full
+/// stroke width — `half_extent`'s per-axis split below). Probed at the base box: entry0 (square)
+/// reports scenegraph height 12, entry1 (stroke, width 2) reports 10.5, both centered at the SAME
+/// `c = 5.5`. A larger `symbol.size` grows that cell by twice the growth (see `legend_grid`), which
+/// Vega's own legend has no knob for.
 ///
 /// `gridLayout` then, per item with bounds relative to its origin: a
 /// column's pitch is `columnPadding + ceil(−x1) + ceil(max x2 in the
@@ -365,9 +354,8 @@ pub fn legend_grid(
     }
     let columns = if columns == 0 { n } else { columns.min(n) };
     let rows = n.div_ceil(columns);
-    // `_mixed_mark_legend_symbols`: a stroke-family glyph collapses the cell to
-    // the font size; entries drawing only Vega's default 100-size square or
-    // circle keep the uniform row.
+    // A stroke-family glyph collapses the cell to the font size; entries drawing only Vega's
+    // default 100-size square or circle keep the uniform row.
     let mixed = mixed_marks
         || symbols
             .iter()
@@ -541,7 +529,7 @@ pub fn size_legend_grid(
     SizeLegendGrid { symbol_c, label_x, row_c, row_y, box_h, width }
 }
 
-/// Vega's default legend `titlePadding`; production forwards none.
+/// Vega's default legend `titlePadding`; the engine forwards none.
 /// Shared with heatmap's gradient legend, whose title band follows the
 /// same `titleFontSize + titlePadding` rule.
 pub const VEGA_LEGEND_TITLE_PADDING: f64 = 5.0;
@@ -952,10 +940,9 @@ pub fn vega_legend(
     legend_from_widths(&ws, &symbols, mixed_marks, title_text, title_w, cfg)
 }
 
-/// Vega's `entryColumns` (vega-parser `guides/guide-util.js:23-26`): the
-/// authored `columns`, else one column for a vertical legend and every entry
-/// in one row (0) for a horizontal one. Production forwards only a positive
-/// count (`legend_to_vl`, `vl_field_maps.py:1050-1051`).
+/// Vega's `entryColumns` (vega-parser `guides/guide-util.js:23-26`): the authored `columns`, else
+/// one column for a vertical legend and every entry in one row (0) for a horizontal one. The engine
+/// forwards only a positive count.
 pub fn entry_columns(cfg: &LegendConfig) -> usize {
     match cfg.fitted_columns.get().or(cfg.columns.filter(|&columns| columns > 0)) {
         Some(columns) => columns as usize,
@@ -1003,14 +990,12 @@ pub fn legend_from_widths(
     Ok(VegaLegend { grid, order, title: title_text.to_string(), title_band, box_w, pad, block, stack: None })
 }
 
-/// The symbol Vega draws per legend entry: a size-100 square stroked in
-/// the mark border color (bar), a size-100 circle stroked in its own fill
-/// (line/area), or a horizontal segment twice the glyph box long stroked in its own fill
-/// at `width` (a layered chart's mixed legend gives a `line` layer's entry
-/// this "stroke" glyph — `_mixed_mark_legend_symbols`, `_overlay.py:649` —
-/// distinct from a plain multi-series line chart's own circle default). A
-/// filled point mark (scatter) carries no stroke color, so its symbol paints
-/// the fill alone and bounds the bare 10px glyph.
+/// The symbol Vega draws per legend entry: a size-100 square stroked in the mark border color
+/// (bar), a size-100 circle stroked in its own fill (line/area), or a horizontal segment twice the
+/// glyph box long stroked in its own fill at `width` (a layered chart's mixed legend gives a `line`
+/// layer's entry this "stroke" glyph — distinct from a plain multi-series line chart's own circle
+/// default). A filled point mark (scatter) carries no stroke color, so its symbol paints the fill
+/// alone and bounds the bare 10px glyph.
 #[derive(Clone, Copy)]
 pub enum LegendSymbol<'a> {
     Square(&'a str),
@@ -1125,15 +1110,12 @@ pub fn vega_default_legend(themed: &LegendConfig, canvas: &str) -> LegendConfig 
     }
 }
 
-/// The legend Vega lays out for a symbol legend (`VegaLegend`): the
-/// title (when the band is reserved) at baseline top, then each entry's
-/// 10px symbol (stroke 1.5) centered at `size/2` in its cell, the label
-/// `size + labelOffset` in at middle baseline, entries at the grid's
-/// column x / row y under the title band. An entry carrying its own
-/// `entry.symbol` paints that instead of the shared `default_symbol` — a
-/// layered chart's mixed legend (`_mixed_mark_legend_symbols`,
-/// `_overlay.py:649`), one entry per paint layer with that layer's own
-/// mark's glyph.
+/// The legend Vega lays out for a symbol legend (`VegaLegend`): the title (when the band is
+/// reserved) at baseline top, then each entry's 10px symbol (stroke 1.5) centered at `size/2` in
+/// its cell, the label `size + labelOffset` in at middle baseline, entries at the grid's column x /
+/// row y under the title band. An entry carrying its own `entry.symbol` paints that instead of the
+/// shared `default_symbol` — a layered chart's mixed legend, one entry per paint layer with that
+/// layer's own mark's glyph.
 #[allow(clippy::too_many_arguments)]
 pub fn symbol_legend(
     entries: &[LegendEntry],
@@ -1198,12 +1180,11 @@ pub fn symbol_legend(
             symbol.attrs = receded(std::mem::take(&mut symbol.attrs));
             Node::group(Role::Legend, ::layout::contract::legend_symbol_attrs(linked), vec![symbol])
         });
-        // `data-dbt-series` -- the untruncated join key `_stamp_series_keys`
-        // (converters/chart.py:367-385, :457-461: the label's text, stripped) stamps -- fires exactly when
-        // `stamp_series` is true: a series row was promoted with NO
-        // `ROLE_ORDER` rank baked alongside it (the caller computes this once
-        // from the SAME `order_domain`/series-promotion facts its own tooltip
-        // already derived, never a second scan of the SVG).
+        // `data-dbt-series` -- the untruncated join key stamp series keys stamps -- fires
+        // exactly when `stamp_series` is true: a series row was promoted with NO `ROLE_ORDER` rank
+        // baked alongside it (the caller computes this once from the SAME
+        // `order_domain`/series-promotion facts its own tooltip already derived, never a second
+        // scan of the SVG).
         let series_key = stamp_series.then(|| entry.series_key.unwrap_or(entry.label).trim());
         let label_face = Attrs::new()
             .set("text-anchor", "start")
@@ -1561,8 +1542,8 @@ pub enum LegendAction<'a> {
 }
 
 /// Title text for a legend: the color field's display name, cased per the
-/// legend's own title font (production's `field_display_text`) — empty when
-/// `legend.title.visible: false` is authored, production's own signal to
+/// legend's own title font (the field display text) — empty when
+/// `legend.title.visible: false` is authored, the engine's own signal to
 /// drop the title from layout entirely, not just hide the text. The wide
 /// fold's synthetic color field names no title (`fold_wide_measures`'s
 /// `"title": None`).
@@ -1647,7 +1628,7 @@ mod tests {
     }
 
     /// `end` reads as a placement; whether a family may draw it is the
-    /// family's own gate (`refuse_unmodeled_slide`): production's cartesian
+    /// family's own gate (`refuse_unmodeled_slide`): the cartesian
     /// resolve raises for it, a pie key slides to the far end.
     #[test]
     fn an_end_aligned_strip_reads_and_only_the_cartesian_families_refuse_it() {
@@ -1660,7 +1641,7 @@ mod tests {
             assert!(err.starts_with("ERR-LEGEND-POSITION-UNSUPPORTED") && err.contains("align=\"end\""), "{err}");
         }
         // A family that draws no legend never reads the baked placement: a
-        // board-wide `end` default reaches its payload, and production renders it.
+        // board-wide `end` default reaches its payload, and the engine renders it.
         for family in ["table", "kpi", "callout", "spark_bar", "sankey", "geoshape"] {
             assert!(refuse_unmodeled_slide(family, &resolved).is_ok(), "{family}");
         }
@@ -1699,7 +1680,7 @@ mod tests {
         assert!(err.starts_with("ERR-LEGEND-POSITION-UNSUPPORTED"), "{err}");
     }
 
-    /// `legendParams`' corner branches, probed on production's own specs
+    /// `legendParams`' corner branches, probed on the engine's own specs
     /// (`legend-position-cartesian`, `legend-position-centered`): a 222×30
     /// box on a 449×300.67 plot sits 18px inside its two edges, the far edge
     /// rounded; a floating legend adds no fit bound; a centered one slides
@@ -1747,7 +1728,7 @@ mod tests {
         assert!(refuse_unmodeled_slide("scatter", &resolved("top", "start", false)).is_ok());
     }
 
-    /// Production's own slides (`fixtures/boards/legend-align`): a 62px
+    /// The recorded slides (`fixtures/boards/legend-align`): a 62px
     /// right legend in a 354px plot moves 146, a 176px top legend in a
     /// 968px plot 396 -- `(span - block) / 2`.
     #[test]
@@ -1760,16 +1741,15 @@ mod tests {
         assert_eq!(slide_block("c", &at("top", center), block, plot), Ok((396.0, 0.0)));
         assert_eq!(slide_block("c", &at("bottom", center), block, plot), Ok((396.0, 0.0)));
         assert_eq!(slide_block("c", &at("right", LegendAlign::Start), block, plot), Ok((0.0, 0.0)));
-        // `legend_align.py:100-103`: end is `span - block`.
+        // End is `span - block`.
         assert_eq!(slide_block("c", &at("right", LegendAlign::End), block, plot), Ok((0.0, 292.0)));
         assert_eq!(slide_block("c", &at("bottom", LegendAlign::End), block, plot), Ok((792.0, 0.0)));
         let err = slide_block("c", &at("right", center), (60.0, 354.0), plot).unwrap_err();
         assert!(err.contains("ERR-LEGEND-ALIGN-UNSUPPORTED") && err.contains("354px"), "{err}");
     }
 
-    /// `legend_align.py:98` prints both extents through `:g`, six significant
-    /// digits: a 120.123456px legend in a 100px plot reads `120.123px` and
-    /// `100px`.
+    /// Both extents print through `:g`, six significant digits: a 120.123456px legend in a 100px
+    /// plot reads `120.123px` and `100px`.
     #[test]
     fn legend_slide_refusal_prints_extents_with_format_g() {
         let position = Placement { edge: LegendEdge::Top, align: LegendAlign::Center, overlay: false };
@@ -1777,8 +1757,8 @@ mod tests {
         assert_eq!(err.params["reason"], "its legend (120.123px) is larger than its plot (100px)");
     }
 
-    /// `legend_align.py:89-93`: a plot with no span along the legend's edge
-    /// refuses with production's own reason, not the larger-than one.
+    /// A plot with no span along the legend's edge refuses with the engine's own reason, not the
+    /// larger-than one.
     #[test]
     fn legend_slide_refusal_names_an_empty_plot_span() {
         let position = Placement { edge: LegendEdge::Top, align: LegendAlign::Center, overlay: false };
@@ -1824,21 +1804,17 @@ mod tests {
         assert!(legend_grid(&[], &[], false, 11.0, 2, 8.0, 10.0, 10.0).row_y.is_empty());
     }
 
-    /// `_mixed_mark_legend_symbols`'s `symbolSize`/`symbolStrokeWidth`
-    /// exprs are bound to `datum.value` (`_overlay.py:679-682`) — a
-    /// per-item condition Vega's own `sizeExpression` (vega-parser
-    /// `legend.js:176-183`) cannot resolve outside a per-entry encode
-    /// context, since it runs once as a transform PARAM with no `datum`.
-    /// Probed via `vega_to_scenegraph` on the compiled
-    /// `dual-y-axis-lab/revenue_vs_conversion` spec: every entry's
-    /// symbol/label centers at `fontSize/2` (5.5 at 11px — both entries'
-    /// own `x`/`y` are `5.5`, not `size/2` from either entry's OWN
-    /// `symbolSize`/`symbolStrokeWidth`), while each entry's OWN drawn ink
-    /// still follows its real shape: the square entry (size 100, stroke
-    /// 1.5) reports scenegraph height 12, the stroke entry (a thin
-    /// horizontal line, no radius — its ink is just half its OWN stroke
-    /// width, 2) reports height 10.5. The row (and `box_h`) is the max
-    /// across entries — 12, not the uniform law's 13.
+    /// mixed mark legend symbols's `symbolSize`/`symbolStrokeWidth` exprs are bound to
+    /// `datum.value` — a per-item condition Vega's own `sizeExpression` (vega-parser
+    /// `legend.js:176-183`) cannot resolve outside a per-entry encode context, since it runs once
+    /// as a transform PARAM with no `datum`. Probed via `vega_to_scenegraph` on the compiled
+    /// `dual-y-axis-lab/revenue_vs_conversion` spec: every entry's symbol/label centers at
+    /// `fontSize/2` (5.5 at 11px — both entries' own `x`/`y` are `5.5`, not `size/2` from either
+    /// entry's OWN `symbolSize`/`symbolStrokeWidth`), while each entry's OWN drawn ink still
+    /// follows its real shape: the square entry (size 100, stroke 1.5) reports scenegraph height
+    /// 12, the stroke entry (a thin horizontal line, no radius — its ink is just half its OWN
+    /// stroke width, 2) reports height 10.5. The row (and `box_h`) is the max across entries — 12,
+    /// not the uniform law's 13.
     #[test]
     fn mixed_mark_legend_centers_on_font_size_not_the_uniform_cell() {
         let symbols = [Some(LegendSymbol::Square("#40639c")), Some(LegendSymbol::Stroke(2.0))];
@@ -2229,10 +2205,9 @@ mod tests {
         assert!((1..6).contains(&fitted), "{fitted}");
     }
 
-    /// `entryColumns` (vega-parser `guides/guide-util.js:23-26`): the
-    /// authored count, else one column for a vertical legend and every entry
-    /// in one row (0) for a horizontal one. Production forwards only a
-    /// positive count (`legend_to_vl`, `vl_field_maps.py:1050-1051`).
+    /// `entryColumns` (vega-parser `guides/guide-util.js:23-26`): the authored count, else one
+    /// column for a vertical legend and every entry in one row (0) for a horizontal one. The engine
+    /// forwards only a positive count.
     #[test]
     fn entry_columns_reads_the_authored_count_else_the_direction() {
         assert_eq!(entry_columns(&legend_cfg("vertical", Some(3))), 3);
@@ -2292,11 +2267,9 @@ mod tests {
         assert!(drawn[0] < drawn[3] && drawn[3] < drawn[1], "drawn in slot order: {drawn:?}");
     }
 
-    /// A layered chart's legend mixes symbols — the bar base keeps its own
-    /// square swatch, the line layer's entry paints a stroke circle, even
-    /// though both come off the SAME `entries` slice and one shared-symbol
-    /// `emit_vega_legend` call (`_mixed_mark_legend_symbols`,
-    /// `_overlay.py:649`).
+    /// A layered chart's legend mixes symbols — the bar base keeps its own square swatch, the line
+    /// layer's entry paints a stroke circle, even though both come off the SAME `entries` slice and
+    /// one shared-symbol `emit_vega_legend` call.
     #[test]
     fn entry_symbol_override_paints_its_own_glyph_not_the_shared_default() {
         let cfg: LegendConfig = serde_json::from_value(serde_json::json!({

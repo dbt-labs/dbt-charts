@@ -9,11 +9,11 @@ def test_schema_hints_returns_typed_view_of_compile_constants() -> None:
     # chart_types reflects the authorable chart type tags
     assert "bar" in result.chart_types
     assert "line" in result.chart_types
-    # Internal chart types (UI-hidden in _INTERNAL_CHART_TYPES) must not leak
+    # Internal chart types (UI-hidden) must not leak
     # into the public schema view consumed by LSP autocomplete.
     assert "auto" not in result.chart_types
     assert "donut" not in result.chart_types
-    # input_types reflects VariableInputType
+    # input_types reflects the variable input types
     assert "select" in result.input_types
     assert "slider" in result.input_types
     # theme_names reflects user_facing_theme_names()
@@ -21,8 +21,7 @@ def test_schema_hints_returns_typed_view_of_compile_constants() -> None:
     # Private/diagnostic-only themes must not leak into the LSP-facing view.
     assert not any(t.startswith("_") for t in result.theme_names)
     assert not any(t.startswith("diagnostics-") for t in result.theme_names)
-    # chart_type_display is a typed model with label + icon, matching the
-    # shape of the canonical CHART_TYPE_DISPLAY dict in core.
+    # chart_type_display is a typed model with label + icon.
     bar_display = result.chart_type_display["bar"]
     assert bar_display.label == "Bar"  # pin the live value
     assert bar_display.icon  # non-empty string

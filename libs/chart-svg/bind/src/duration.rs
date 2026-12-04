@@ -1,10 +1,10 @@
 //! A date measure's durations: the one unit a span chart reads its lengths in and the date its hover prints
-//! (`_tooltip.py::_DURATION_UNITS`, `span_duration_unit`).
+//! (`_DURATION_UNITS`, `span_duration_unit`).
 
 use d3rs::calendar::civil_from_days;
 
 /// A duration reads in the coarsest unit that keeps it a readable number
-/// (`_tooltip.py::_DURATION_UNITS`): days up to three weeks, weeks up to
+/// (`_DURATION_UNITS`): days up to three weeks, weeks up to
 /// eight, months beyond.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DurationUnit {
@@ -48,7 +48,7 @@ impl DurationUnit {
         }
     }
 
-    /// `_unit_text_expr`: the length in this unit, its word in the board
+    /// The length in this unit, its word in the board
     /// language chosen by the PRINTED number (1.04 weeks prints "1 week").
     pub fn text(self, days: f64) -> Result<String, String> {
         let scaled = days / self.days();

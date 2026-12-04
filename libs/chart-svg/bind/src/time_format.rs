@@ -4,8 +4,8 @@ use d3rs::calendar::civil_from_days;
 use crate::table_dates::{is_time_format, strftime, Moment};
 
 /// An `axis_x.labels.format` that is a d3 time format on a temporal x axis: the
-/// label TEXT production paints one row per speaking tick
-/// (`default_label_expr_for(authored_format=...)`, `time_unit_detect.py`) and
+/// label TEXT painted one row per speaking tick
+/// (`default_label_expr_for(authored_format=...)`) and
 /// measures in the cadence ladder (`cadence_label_text`). The format decides
 /// the text only; which ticks speak is still the opener gate and the ladder.
 ///
@@ -14,7 +14,7 @@ use crate::table_dates::{is_time_format, strftime, Moment};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AuthoredTimeFormat<'a>(&'a str);
 
-/// Production's compile-time gate (`VEGA_SAFE_TIME_DIRECTIVES`): the directives
+/// The engine's compile-time gate (`VEGA_SAFE_TIME_DIRECTIVES`): the directives
 /// Vega's `utcFormat` and `portable_strftime` (`text/format_d3.py`) paint
 /// byte-identically. A date-bucketed tick is a UTC midnight, so its time-of-day
 /// directives read zeros.
@@ -41,7 +41,7 @@ impl<'a> AuthoredTimeFormat<'a> {
                 letter = chars.next();
             }
             if let Some(l) = letter.filter(|l| l.is_ascii_alphabetic() && !AUTHORED_DIRECTIVES.contains(*l)) {
-                return Err(format!("{family}: authored time format {fmt:?} uses %{l}, which production's compile-time gate rejects"));
+                return Err(format!("{family}: authored time format {fmt:?} uses %{l}, which the compile-time gate rejects"));
             }
         }
         // The modifier and trailing-`%` faults `portable_strftime` rejects.

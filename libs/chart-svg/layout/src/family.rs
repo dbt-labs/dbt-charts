@@ -6,7 +6,7 @@
 //! are not yet: they still plan and draw through their own entries and migrate in later changes.
 //!
 //! The table is the one family with exceptions: with pagination on, a `Fill` below its `min_height` draws pinned to the
-//! slot (production clips an authored `height:` the same way); an unpinned `Fill` (pagination off, or a table over no
+//! slot (an authored `height:` is clipped the same way); an unpinned `Fill` (pagination off, or a table over no
 //! rows) draws at the table's content height, with no padding.
 
 use crate::geom::{Insets, Rect};

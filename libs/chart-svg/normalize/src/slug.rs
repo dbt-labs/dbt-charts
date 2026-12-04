@@ -1,4 +1,4 @@
-//! Python's `slugify` (`normalize/dispatch.py`): `re.sub(r"[^\w\s-]", "", text.lower().strip())`,
+//! Python's `slugify`: `re.sub(r"[^\w\s-]", "", text.lower().strip())`,
 //! then runs of whitespace and `-` become `_`, then `_` is stripped from both ends.
 //!
 //! `\w` and `\s` are Python's `str` predicates, not Rust's: `isalnum()` is the letter, number

@@ -1,10 +1,7 @@
 //! Harness CLI for the mdsvg Rust port.
 //!
 //! Reads one JSON request from stdin, renders or measures it against the
-//! Rust port, and writes the result to stdout — so
-//! `chart_svg_dev/mdsvg_diff.py` can build the exact production `Style`/
-//! `FontSlots` in Python, hand them to this binary verbatim, and diff the
-//! bytes against Python mdsvg's own output for the same input.
+//! Rust port, and writes the result to stdout.
 //!
 //! Request shape (JSON):
 //! ```json

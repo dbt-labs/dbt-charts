@@ -26,7 +26,6 @@ from dbt_charts.core.execute.plan_sources import resolve_source_config
 from dbt_charts.core.registered_views.expander import (
     ExpansionError,
     TemplateLoadError,
-    parse_registered_view,
     render_registered_view_yaml,
 )
 from dbt_charts.core.registered_views.loader import load_builtin_registry
@@ -100,9 +99,9 @@ def _compile_registered_view(
     generated board's YAML text, which the engine compiles and renders.
     """
     from dbt_charts.core.board import BoardRenderResult
-    from dbt_charts.core.compile.sql_guard import is_sqlglot_dialect, sqlglot_dialect
     from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
     from dbt_charts.core.diagnostics.base import DbtChartsError
+    from dbt_charts.core.query.sql_guard import is_sqlglot_dialect, sqlglot_dialect
 
     match = _BUILTIN_ROUTER.match(request_path)
     if match is None:
@@ -154,12 +153,11 @@ def _compile_registered_view(
             )
         return source_type
 
-    # --- Step 2: expand template into an AuthoredBoard ---
+    # --- Step 2: render the template to board YAML ---
     try:
         rendered_yaml = render_registered_view_yaml(
             match, query_results, resolve_dialect
         )
-        parse_registered_view(rendered_yaml, match.view.template)
     except (TemplateLoadError, ExpansionError) as exc:
         return RenderError(
             dashboard=BoardRenderResult(
@@ -234,8 +232,8 @@ def render_registered_view(
     import json
 
     from dbt_charts.core.board import render_dashboard
-    from dbt_charts.core.compile.document import parse_document
-    from dbt_charts.core.compile.engine import engine_compile_board
+    from dbt_charts.core.engine.compile import engine_compile_board
+    from dbt_charts.core.engine.document import parse_document
     from dbt_charts.core.project import InMemoryBoard
 
     rendered_yaml = _compile_registered_view(request_path, env, result_cache)

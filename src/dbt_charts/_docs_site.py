@@ -18,8 +18,3 @@ def docs_site_url() -> str:
     if not raw:
         return DEFAULT_DOCS_SITE_URL
     return raw.rstrip("/")
-
-
-def yaml_reference_url() -> str:
-    """Return the docs site's YAML field reference page, the pointer error hints use."""
-    return f"{docs_site_url()}/reference/yaml-reference/"

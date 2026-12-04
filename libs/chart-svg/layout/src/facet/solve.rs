@@ -3,11 +3,11 @@
 use diagnostic::Diagnostic;
 use scene::Node;
 
-/// Production sizes a chart's box from a first render at the static estimate and keeps THAT render, so a
+/// A chart's box is sized from a first render at the static estimate, and THAT render is kept, so a
 /// composite that overshoots the estimate by more than this is placed in a box exactly as tall as its
 /// own canvas.
 pub const SIZING_CLAMP_PX: f64 = 2.0;
-/// A faceted card's box (`_fix_slot_heights_in_tree`): `drawn(height, sizing)` draws the card at `height` and returns it with
+/// A faceted card's box: `drawn(height, sizing)` draws the card at `height` and returns it with
 /// its canvas height. A sizing render at the `natural` estimate that overshoots it by more than [`SIZING_CLAMP_PX`] keeps
 /// its own canvas as the box, drawn again at that height; a card whose `slot` is not that box draws again at the slot.
 pub fn fit_box<T>(natural: f64, slot: Option<f64>, mut drawn: impl FnMut(f64, bool) -> Result<(T, f64), Diagnostic>) -> Result<T, Diagnostic> {

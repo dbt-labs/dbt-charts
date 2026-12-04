@@ -19,7 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile import compile as df_compile
 from dbt_charts.core.execute import QueryError
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure
 from dbt_charts.core.execute.plan import plan
@@ -55,7 +54,7 @@ class TestExecutorFailureCacheBlocksAdapter:
         # the seeded key always matches what execute_query will look up.
         backend = ScriptedBackend([{"value": 42}])
         env = scripted_env(backend)
-        [planned] = plan(Run(df_compile(BOARD_YAML).board, env=env).ctx, ["my_query"])
+        [planned] = plan(Run(BOARD_YAML, env=env).ctx, ["my_query"])
         source_hash, query_hash, variables_hash = planned.cache_key
         seed = TrivialDuckDBCache(db_path=db, failure_ttl_seconds=9000)
         seed.put(
@@ -69,10 +68,9 @@ class TestExecutorFailureCacheBlocksAdapter:
         seed.close()
 
         cache = TrivialDuckDBCache(db_path=db, failure_ttl_seconds=9000)
-        result = df_compile(BOARD_YAML)
         try:
             executor = Run(
-                result.board,
+                BOARD_YAML,
                 env=env,
                 result_cache=cache,
             )

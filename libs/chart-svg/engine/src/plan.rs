@@ -10,15 +10,15 @@
 //!
 //! The clock is the board's own: `regional.time_zone` (UTC when the board has no `regional`)
 //! dates `now_epoch`. A caller cannot know the zone before it has compiled, and execute compiles
-//! here and in Python at once, so the zone is read here and echoed in the header beside the rest
+//! once, so the zone is read here and echoed in the header beside the rest
 //! of the board clock: `today` (the civil date, `YYYY-MM-DD`, that dates presets), `week_start`
 //! (0 = Sunday) and `fiscal_year_start_month`.
 //!
 //! A query is planned if a placed chart or layer, a variable (`query`, `options.query`, `enabled`
 //! probe), a `visible` probe or a `{{ queries.X }}` in board, tab or chart display text reads it
 //! (text that does not parse reads none). `all_queries` also plans every unplaced SQL query, which
-//! a warehouse check runs. `active_tab_only` plans only what the tabs layouts show, as Python's
-//! `scope_tabs` does: each tabs layout shows the tab its variable names in `given`, else its
+//! a warehouse check runs. `active_tab_only` plans only what the tabs layouts show, as the tabs
+//! layouts draw: each tabs layout shows the tab its variable names in `given`, else its
 //! default (an empty value is unset; a value naming no tab is `ERR-TAB-UNKNOWN`); the other tabs
 //! are hidden with everything under them, nested tabs and boards included, their queries,
 //! variable queries and tab titles or text included, though the variables they declare still
@@ -33,7 +33,7 @@
 //! every row its reader would aggregate away.
 //!
 //! The engine names queries by what it hoists them to (an inline query is keyed by position, a
-//! named one by its name), not by the synthetic names Python gives them, so the plan says which
+//! named one by its name), not by synthetic names, so the plan says which
 //! query each chart and variable reads, by the keys of `queries`. `chart_queries` is
 //! `{public chart id: {query, layers}}` for every chart the plan shows (a chart placed twice
 //! appears once): `query` is the chart's own query key, `null` for a chart that reads none (a
@@ -57,7 +57,7 @@
 //! those of every query it embeds) and its effective `incremental` watermark (its own, else its
 //! board's). The tab and details variables are added at their defaults.
 //!
-//! `only_charts` (`None` plans the whole board) is Python's `focus_on_chart` for each named chart,
+//! `only_charts` (`None` plans the whole board) focuses the board on each named chart,
 //! by the id users see (`Chart.id`): the plan reads the named charts alone, as if they were the
 //! board's whole layout, so it holds their queries (layers and display text included) and what
 //! those embed, the board's own `text:` queries (its title is dropped), and only the variables the
@@ -68,15 +68,15 @@
 //! board does not have is `ERR-UNKNOWN-CHART`, never an empty plan. A chart a nested board or
 //! another file declares is planned like any other (names are board-global). A variable a nested
 //! board declares is planned when a named chart depends on it, and the chart widens through the
-//! variables of its own board alone, as `focus_on_chart` does: a variable of another board is
+//! variables of its own board alone: a variable of another board is
 //! planned by name and what it reads is not followed. A nested board every one of whose charts is
-//! named is drawn whole, as `focus_on_item` draws a markdown fence, so the queries its titles and
-//! text rows read are planned too (a `focus_on_chart` of such a board's only chart plans them
+//! named is drawn whole, as a markdown fence is, so the queries its titles and
+//! text rows read are planned too (focusing on such a board's only chart plans them
 //! though it draws only the chart).
 //! `only_charts` does not combine with `all_queries` and may not be empty (callers' bugs,
 //! `ERR-INTERNAL` naming what to pass).
 //!
-//! `strict` mirrors Python's `strict_variables`: when true a name in `given` the board does not
+//! `strict` is the strict-variables mode: when true a name in `given` the board does not
 //! declare is `ERR-UNKNOWN-VARIABLE-OVERRIDE`; when false it is ignored. `builtins` (name to JSON
 //! value, such as the directory-navigation variables a host supplies) are echoed verbatim, not
 //! kind-tagged, into both `variables` views with no declaration check; a name that is also a
@@ -97,7 +97,7 @@ use board_model::ids::{ItemId, QueryId};
 use board_model::query::{Query, QueryAuthored};
 use board_model::variable::{Enabled, OptionsQuery, Variable, VariableQuery};
 use board_model::variable_value::{Atom, VariableValue};
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use indexmap::{IndexMap, IndexSet};
 use model_core::Spell;
 use normalize::values::{resolve, Clock, Declared};
@@ -108,12 +108,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use template::Kind;
 
 /// The wire version; a reader refuses another.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// A field always on the wire, null when absent.
 #[cfg(feature = "schema")]
 pub(crate) fn nullable_text(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": ["string", "null"]})
+}
+
+/// A list always on the wire, null when absent.
+#[cfg(feature = "schema")]
+fn nullable_texts(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["array", "null"], "items": {"type": "string"}})
 }
 
 /// The query keys a placed chart reads.
@@ -141,6 +147,10 @@ pub struct VariableQueries {
     /// The `options.column` the variable authors, null when it has none.
     #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_text"))]
     pub options_column: Option<String>,
+    /// The non-empty static options when they are text, null otherwise: the names `identifier()`
+    /// may write for the variable without an options query.
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_texts"))]
+    pub text_options: Option<Vec<String>>,
 }
 
 /// The wire document; `dbt_charts.core.execute.query_plan.QueryPlan` mirrors it field for field.
@@ -499,12 +509,11 @@ fn hidden_prefetch(
     Ok(hidden)
 }
 
-/// The board's day, and how its weeks and fiscal years run (Python's `Regional.week_start`
+/// The board's day, and how its weeks and fiscal years run (`regional.week_start`
 /// and `fiscal_year_start_month`).
 fn clock(board: &Board, now_epoch: i64) -> Result<Clock, Diagnostic> {
-    let tag = crate::scope::time_tag(board.regional.as_ref())?;
     let regional = board.regional.as_ref();
-    let week_start = display_text::locale::week_start(tag).map_err(diag::err_internal)?;
+    let week_start = crate::scope::week_start(regional)?;
     let fiscal = regional
         .and_then(|r| r.fiscal_year_start_month.spell().as_u64())
         .unwrap_or(1);
@@ -691,6 +700,7 @@ impl Walk<'_> {
                     enabled,
                     untyped_choice,
                     options_column: var.options.as_ref().and_then(|o| o.column.clone()),
+                    text_options: var.static_options().and_then(|o| o.strings()).map(<[String]>::to_vec),
                 },
             );
         }
@@ -764,7 +774,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// The board `body` focused on the charts `ids` name (Python's `focus_on_chart`): the charts
+    /// The board `body` focused on the charts `ids` name (focused on the charts): the charts
     /// alone in the layout, the board's text but not its title, and only the variables the charts
     /// depend on. Names are board-global, so a chart placed more than once is read once.
     fn focused(&mut self, body: &BoardBody, ids: &[String]) -> Result<(), Diagnostic> {
@@ -818,7 +828,7 @@ impl Walk<'_> {
     }
 
     /// The queries the titles, text and `visible` probes of `body` and of every board nested in it
-    /// read: a nested board whose every chart is named is drawn whole (Python's `focus_on_item`),
+    /// read: a nested board whose every chart is named is drawn whole,
     /// text rows included.
     fn display_text(&mut self, body: &BoardBody, at: &ItemId) -> Result<(), Diagnostic> {
         for text in [
@@ -844,7 +854,7 @@ impl Walk<'_> {
     }
 
     /// The variables of `body`, of its tabs and of the boards nested in it that `needed` names: names are
-    /// board-global, and Python's focus keeps a nested board's variables with the board.
+    /// board-global, and a focus keeps a nested board's variables with the board.
     fn needed_variables(
         &mut self,
         body: &BoardBody,
@@ -946,8 +956,8 @@ fn queries<'a>(
                 let embedded = normalize::sql::query_id(name, id.file())
                     .map_err(|e| diag::err_internal(format!("{e:?}")))?;
                 if !compiled.structure.queries.contains_key(&embedded) {
-                    return Err(Diagnostic::refused(refuse!(
-                        "the query {key} embedding {embedded}, a query compile does not hoist, is not supported"
+                    return Err(diag::err_internal(format!(
+                        "the query {key} embeds {embedded}, which compile does not hoist"
                     )));
                 }
                 embeds.push(key_of(board, &embedded));

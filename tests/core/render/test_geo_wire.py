@@ -1,33 +1,18 @@
-"""The geo sources the engine's whole-board route is sent."""
+"""The geo sources the engine's board draw is sent."""
 
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
-from dbt_charts.core.compile.models.chart.resolved import ResolvedGeoshapeChart
+import pytest
+
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.diagnostics.codes_render import ERR_GEO_SOURCE_UNAVAILABLE
-from dbt_charts.core.render.engine import geo_wire
+from dbt_charts.core.models.config import ConfigNode
+from dbt_charts.core.render.geo import sources
 from dbt_charts.core.render.geo.loader import geometry_fetcher_scope
-
-_DESCRIPTOR = {
-    "format_type": "topojson",
-    "feature": "features",
-    "property": None,
-    "join_key": "id",
-    "key_format": "",
-    "key_examples": [],
-    "source_name": "",
-    "projection": None,
-}
-
-
-def _chart(name: str, url: str) -> ResolvedGeoshapeChart:
-    return ResolvedGeoshapeChart.model_construct(
-        geo_source_name=name,
-        geo_url=url,
-        engine_geo_source={**_DESCRIPTOR, "url": url},
-    )
+from dbt_charts.core.render.geo.sources import geo_descriptor, geo_wire
 
 
 def test_a_board_without_maps_sends_no_geo() -> None:
@@ -37,9 +22,9 @@ def test_a_board_without_maps_sends_no_geo() -> None:
 def test_the_wire_keys_a_source_by_the_name_a_chart_authors_and_carries_its_document() -> (
     None
 ):
-    named = _chart("us-states", "bundled:us-10m.json")
-    raw = _chart("", "bundled:world-110m.json")
-    text, failures = geo_wire({"a": named, "b": named, "c": raw}, set())
+    text, failures = geo_wire(
+        {"a": "us-states", "b": "us-states", "c": "bundled:world-110m.json"}, set()
+    )
     wire = json.loads(text)
     assert failures == {}
     assert list(wire) == ["us-states", "bundled:world-110m.json"]
@@ -52,13 +37,13 @@ def test_an_unloadable_source_is_left_out_and_fails_each_chart_naming_it() -> No
             raise OSError("connection refused")
         return b'{"type":"Topology","objects":{},"arcs":[]}'
 
-    charts = {
-        "a": _chart("", "https://example.test/none.json"),
-        "b": _chart("", "https://example.test/none.json"),
-        "c": _chart("", "https://example.test/ok.json"),
+    sources = {
+        "a": "https://example.test/none.json",
+        "b": "https://example.test/none.json",
+        "c": "https://example.test/ok.json",
     }
     with geometry_fetcher_scope(fetch):
-        text, failures = geo_wire(charts, set())
+        text, failures = geo_wire(sources, set())
     assert list(json.loads(text)) == ["https://example.test/ok.json"]
     assert set(failures) == {"a", "b"}
     for error in failures.values():
@@ -71,7 +56,50 @@ def test_a_chart_that_already_failed_loads_nothing() -> None:
         raise AssertionError("fetched")
 
     with geometry_fetcher_scope(fetch):
-        text, failures = geo_wire(
-            {"a": _chart("", "https://example.test/x.json")}, {"a"}
-        )
+        text, failures = geo_wire({"a": "https://example.test/x.json"}, {"a"})
     assert (text, failures) == ("{}", {})
+
+
+def test_a_registered_format_the_engine_does_not_read_is_described_as_topojson(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = ConfigNode.model_validate({"url": "bundled:us-10m.json", "format": "shp"})
+    monkeypatch.setattr(
+        sources, "get_config", lambda: SimpleNamespace(geo_sources={"mine": entry})
+    )
+    assert geo_descriptor("mine")["format_type"] == "topojson"
+
+
+def test_a_registry_name_describes_its_entry_with_its_projection_name() -> None:
+    assert geo_descriptor("us-states") == {
+        "url": "bundled:us-10m.json",
+        "format_type": "topojson",
+        "feature": "states",
+        "property": None,
+        "join_key": "id",
+        "key_format": "numeric",
+        "key_examples": ["6", "48", "36"],
+        "source_name": "us-states",
+        "projection": "albersUsa",
+    }
+
+
+def test_a_registry_projection_block_is_its_plain_mapping() -> None:
+    projection = geo_descriptor("sf-neighborhoods")["projection"]
+    assert isinstance(projection, dict)
+    assert projection["type"] == "mercator"
+    assert projection["scale"] == 80000
+
+
+def test_a_raw_url_is_a_topojson_features_source_with_no_name_or_projection() -> None:
+    assert geo_descriptor("bundled:world-110m.json") == {
+        "url": "bundled:world-110m.json",
+        "format_type": "topojson",
+        "feature": "features",
+        "property": None,
+        "join_key": "id",
+        "key_format": "",
+        "key_examples": [],
+        "source_name": "",
+        "projection": None,
+    }

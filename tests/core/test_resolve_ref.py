@@ -7,18 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.compile.errors import CompilationError, ReferenceError
-from dbt_charts.core.compile.file_refs import (
-    anchor_images,
-    resolve_file_source,
-    resolve_image,
-    resolve_ref,
-)
-from dbt_charts.core.compile.validate.authoring_warnings import YamlValue
 from dbt_charts.core.diagnostics.codes_compile import (
     ERR_FILE_SOURCE_AMBIGUOUS,
     ERR_UNRESOLVED_REFERENCE,
 )
+from dbt_charts.core.errors import CompilationError, ReferenceError
+from dbt_charts.core.file_refs import resolve_file_source, resolve_image, resolve_ref
 from dbt_charts.core.project import Project, ProjectDirectory, assert_relpath
 
 FILES = {
@@ -244,26 +238,3 @@ class TestImage:
     ) -> None:
         with pytest.raises(ReferenceError, match="does not exist"):
             resolve_image("../../x.png", _sub(project))
-
-
-class TestAnchorImages:
-    def test_relative_paths_are_respelled_from_charts(self, project: Project) -> None:
-        data: dict[str, YamlValue] = {
-            "title": '![t](img/logo.PNG "Logo"){width=10} and ![u](img/logo.PNG)',
-            "rows": [{"n": {"type": "callout", "message": "![m](../shared.png)"}}],
-            "text": "![r](/assets/brand.svg) ![w](https://x.example/a.png)",
-        }
-        anchor_images(data, _sub(project))
-        assert data == {
-            "title": (
-                '![t](/sub/img/logo.PNG "Logo"){width=10} and ![u](/sub/img/logo.PNG)'
-            ),
-            "rows": [{"n": {"type": "callout", "message": "![m](/shared.png)"}}],
-            "text": "![r](/assets/brand.svg) ![w](https://x.example/a.png)",
-        }
-
-    def test_an_image_outside_charts_cannot_be_inherited(
-        self, project: Project
-    ) -> None:
-        with pytest.raises(ReferenceError, match="outside 'charts'"):
-            anchor_images({"text": "![l](data/logo.png)"}, project.directory("."))

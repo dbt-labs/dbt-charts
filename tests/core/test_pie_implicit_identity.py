@@ -157,20 +157,6 @@ class TestNoExtraColumnUnaffected:
         assert texts, "expected direct slice labels"
 
 
-def test_infer_implicit_color_field_unit_excludes_nothing_itself() -> None:
-    """The inference helper only ever sees the raw row shape -- it keeps
-    ignoring the theta column itself when it's the only other key (an empty
-    candidate set, not a false match). Previously grouped under a
-    conditional_formatting-on-pie test class; pie can no longer author
-    conditional_formatting at all, but this property of the helper itself
-    is unrelated to that and still holds."""
-    from dbt_charts.core.compile.resolve.chart.pie_attachment import (
-        infer_implicit_color_field,
-    )
-
-    assert infer_implicit_color_field("revenue", [{"revenue": 100}]) is None
-
-
 class TestNullCategoryDoesNotRenderLiteralNone:
     """A NULL in the inferred identity column must not surface as the
     literal string "None" in a wedge label -- that is a Jinja
@@ -205,44 +191,3 @@ class TestFullTableModeNamesAttachedRows:
         assert isinstance(result.data, str)
         for name, _ in rows:
             assert f">{name}</text>" in result.data, (name, result.data)
-
-
-class TestInferImplicitColorFieldUnit:
-    def test_returns_sole_other_column(self) -> None:
-        from dbt_charts.core.compile.resolve.chart.pie_attachment import (
-            infer_implicit_color_field,
-        )
-
-        assert (
-            infer_implicit_color_field(
-                "value", [{"segment": "A", "value": 1}, {"segment": "B", "value": 2}]
-            )
-            == "segment"
-        )
-
-    def test_returns_none_with_no_other_columns(self) -> None:
-        from dbt_charts.core.compile.resolve.chart.pie_attachment import (
-            infer_implicit_color_field,
-        )
-
-        assert infer_implicit_color_field("value", [{"value": 1}, {"value": 2}]) is None
-
-    def test_returns_none_with_ambiguous_other_columns(self) -> None:
-        from dbt_charts.core.compile.resolve.chart.pie_attachment import (
-            infer_implicit_color_field,
-        )
-
-        assert (
-            infer_implicit_color_field(
-                "value",
-                [{"segment": "A", "region": "West", "value": 1}],
-            )
-            is None
-        )
-
-    def test_returns_none_with_empty_data(self) -> None:
-        from dbt_charts.core.compile.resolve.chart.pie_attachment import (
-            infer_implicit_color_field,
-        )
-
-        assert infer_implicit_color_field("value", []) is None

@@ -8,7 +8,7 @@ inputs:
     default: libs/chart-svg/python/target
   cache-name:
     description: >-
-      Names what the job builds in `target` (ext, workspace, equivalence); a
+      Names what the job builds in `target` (ext, workspace); a
       cache key label, not a cargo profile. One cache per name, so a job restores
       only the artifacts it uses. Jobs that share a name must build the same
       crates: an exact hit backdates the sources, so a narrower build's entry

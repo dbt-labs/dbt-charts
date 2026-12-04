@@ -1,7 +1,6 @@
 //! The one recipe from a `normalize::CompiledBoard` to the engine's inputs: the board, each
 //! placement's total family style and the scopes layout reads. The Python host calls it through
-//! `_engine.render_board`, and the equivalence chart-side and the engine's tests call it too, so
-//! what chart-mode equivalence proves is what production runs.
+//! `_engine.render_board`, and the engine's tests call it too, so what they prove is what the Python host runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -64,7 +63,7 @@ pub fn chart_facts(
 /// The total [`Board`] of `compiled`.
 pub fn board_of(compiled: &normalize::CompiledBoard) -> Result<Board, Diagnostic> {
     let mut board = compiled.board().map_err(|e| diag::err_internal(format!("{e:?}")))?;
-    // Production draws a section from the container that places it, so the root's `details` changes nothing.
+    // A section draws from the container that places it, so the root's `details` changes nothing.
     board.body.details = None;
     Ok(board)
 }
@@ -126,6 +125,23 @@ impl Derived {
     pub fn styles(&self, compiled: &normalize::CompiledBoard) -> Result<Arc<ChartStyles>, Diagnostic> {
         self.styles.get_or_init(|| crate::chart_styles(compiled).map(Arc::new)).clone()
     }
+
+    /// The host facts: normalize's, with what only the engine reads: the number locale (`bind`'s
+    /// `NumberLocale` as its wire JSON) and each chart's positional channel shapes.
+    pub fn host_facts(&self, compiled: &normalize::CompiledBoard) -> Result<normalize::host_facts::HostFacts, Diagnostic> {
+        let board = self.board(compiled)?;
+        let number = crate::scope::number_locale(board.regional.as_ref())?;
+        let format_locale = serde_json::to_string(&number).map_err(|e| diag::err_internal(e.to_string()))?;
+        let mut facts = compiled.host_facts(format_locale)?;
+        let public: BTreeMap<&str, &str> = compiled.structure.index.public_ids.iter().map(|(id, public)| (id.as_ref(), public.as_str())).collect();
+        for (key, chart) in &board.body.charts {
+            let shown = public.get(key.as_str()).copied().unwrap_or(key.as_str());
+            if let Some(placed) = facts.charts.get_mut(shown) {
+                placed.positional_channels = bind::positional::positional_channels(chart);
+            }
+        }
+        Ok(facts)
+    }
 }
 
 impl Facts {
@@ -177,7 +193,7 @@ impl EngineFacts for Facts {
 
 /// The error card of the chart `chart` that failed with `error` (`code`, `fields`, a host's `hint`, and
 /// `query_name` when a query failed): the registered code and its fields, over the `query_name`
-/// and `chart_id` production stamps on it. An error with no `query_name` is a chart-local failure
+/// and `chart_id` the host stamps on it. An error with no `query_name` is a chart-local failure
 /// (an unknown font or color token), which has no query to name.
 pub fn failure(error: &Value, chart: &str) -> Result<Diagnostic, String> {
     let id = error["code"]
@@ -257,7 +273,7 @@ pub fn instant(name: &str, text: &str) -> Result<Timestamp, String> {
 /// under the board's variable defaults, which rank the category colors (empty when the render runs under them), `truncations` `{plan key: cut}` the queries a limit cut short, `chart_errors`
 /// `{chart id: execute error}` (see [`failure`]), `empty_filters` the filters that reach each chart that can draw empty
 /// (`RunResult::empty_filters`), `automatic_links` the link the host synthesized for each chart at run time
-/// (`RunResult::automatic_links`), `x_date_ranges` the date range each bar's x is proven filtered to
+/// (`RunResult::automatic_links`), `x_date_ranges` the date range each query column is proven filtered to
 /// (`RunResult::x_date_ranges`), `fk_column_links` the foreign-key drill the host resolved for each table's columns on a
 /// `links.auto` board (`RunResult::fk_column_links`), `variables` the values `plan` returned, `presets` `plan`'s
 /// `variables.presets` and `overridden` the names the caller set, `derived_formats` `{plan key: {column: format}}` the formats the
@@ -273,7 +289,7 @@ pub struct RunFacts {
     pub chart_errors: serde_json::Map<String, Value>,
     pub empty_filters: IndexMap<String, Vec<(String, String)>>,
     pub automatic_links: IndexMap<String, String>,
-    pub x_date_ranges: IndexMap<String, [String; 2]>,
+    pub x_date_ranges: IndexMap<String, IndexMap<String, [String; 2]>>,
     pub fk_column_links: IndexMap<String, IndexMap<String, String>>,
     pub variables: IndexMap<String, VariableValue>,
     pub presets: IndexMap<String, String>,
@@ -324,11 +340,48 @@ impl RunFacts {
                 interactive_controls: false,
                 template_output_bytes: u64::MAX,
                 template_consumed: 0, template_spent: Default::default(), template_ledger: Default::default(),
-                // A board's render draws each chart over its own query's rows: production's board path never asks for placeholders.
+                // A board's render draws each chart over its own query's rows, and never asks for
+                // placeholders.
                 is_placeholder: false,
             },
         }
     }
+}
+
+/// Each chart whose channel names a column its query's rows lack, by the board's own chart id: the host fails that chart alone, as an
+/// error card (`ERR-CHART-COLUMN-NOT-IN-RESULT`). A column is named as the rows spell it, so a case-only difference matches, and a
+/// reference two columns fold alike to is the chart's own bind error. Rows with no columns (zero rows) pass: the zero-row warning owns
+/// them. A table, a KPI and a custom chart name a missing column themselves, and a chart whose rows are absent (its query failed) is
+/// its query error's.
+fn missing_columns(compiled: &normalize::CompiledBoard, datasets: &IndexMap<String, Dataset>) -> Result<IndexMap<ChartId, Diagnostic>, String> {
+    let facts = compiled.structure.host_facts().map_err(|e| format!("{e:?}"))?;
+    let by_public = by_public(compiled);
+    let columns = |query: &str| {
+        datasets.get(query).map(|dataset| {
+            let mut found: Vec<&str> = dataset.rows.iter().flat_map(|row| row.keys().map(String::as_str)).collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        })
+    };
+    let mut missing = IndexMap::new();
+    for (public, refs) in &facts.column_refs {
+        let Some(_) = facts.charts.get(public).filter(|chart| chart.query.is_some() && !matches!(chart.family.as_str(), "custom" | "kpi" | "table")) else { continue };
+        let Some(read) = refs.iter().map(|(query, channel, column)| Some((query, channel, column, columns(query)?))).collect::<Option<Vec<_>>>() else { continue };
+        for (query, channel, column, available) in read {
+            match bind::column_refs::match_column(column, &available, "") {
+                Ok(None) if !available.is_empty() => {
+                    let id = by_public.get(public).ok_or_else(|| format!("column_refs: the board has no chart {public}"))?;
+                    let error = diag::err_chart_column_not_in_result(public.as_str(), channel.as_str(), column.as_str(), query.as_str(), available);
+                    missing.insert(id.clone(), error.with_sink_param("chart_id", json!(public)));
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    Ok(missing)
 }
 
 /// `facts` as the run `compiled`'s board draws over. A dataset or chart error naming nothing of the board is the host's bug.
@@ -345,9 +398,10 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, facts: Run
             })
             .collect()
     };
-    // A chart whose own style does not fold (an unknown font or color token) fails before its query runs, as Python's resolve
+    // A chart whose own style does not fold (an unknown font or color token) fails before its query runs: resolve
     // raises it ahead of any execute error.
-    let mut chart_errors = decoded_errors(&by_public(compiled), &facts.chart_errors)?;
+    let mut chart_errors = missing_columns(compiled, &facts.datasets)?;
+    chart_errors.extend(decoded_errors(&by_public(compiled), &facts.chart_errors)?);
     chart_errors.extend(compiled.chart_failures.clone());
     Ok(RunResult {
         focused_item: facts.focused_item,
@@ -370,7 +424,16 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, facts: Run
         chart_errors,
         empty_filters: facts.empty_filters,
         automatic_links: facts.automatic_links,
-        x_date_ranges: facts.x_date_ranges,
+        x_date_ranges: facts
+            .x_date_ranges
+            .into_iter()
+            .map(|(key, columns)| {
+                if !board.body.queries.contains_key(&key) {
+                    return Err(format!("x date range {key}: the board has no query with that plan key"));
+                }
+                Ok((normalize::sql::query_id(&key, &compiled.structure.file).map_err(|e| format!("x date range {key}: {e:?}"))?, columns))
+            })
+            .collect::<Result<_, String>>()?,
         fk_column_links: facts.fk_column_links,
         geo: facts.geo,
         images: facts.images,
@@ -443,7 +506,7 @@ pub fn chart_svgs(nodes: &[scene::Node]) -> Vec<(String, String)> {
     out
 }
 
-/// The cell a host draws one chart in, as production's `render_native` takes it. The host is the
+/// The cell a host draws one chart in, as `render_native` takes it. The host is the
 /// layout authority: its sizing decides the box, the padding and the title shift, so those laws live
 /// in one place and the engine never applies them. The chart draws at the larger of the cell's height
 /// and its own natural one, and [`InCell::height`] is that height, which the host's sizing reads; a
@@ -474,7 +537,7 @@ pub struct InCell {
     pub svg: String,
     /// The `<svg>`'s own height: the cell's, or the card's natural one when it outgrows it.
     pub height: f64,
-    /// The chart's warnings, in production's order.
+    /// The chart's warnings, in drawing order.
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -496,7 +559,7 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
             _ => return Err(Diagnostic::refused(diagnostic::refuse!("drawing this chart family in a host's cell is not supported"))),
         };
         let chart = match bind::board::bind_chart(board, styles, &at, &chart_id, run, &scales) {
-            Err(refusal) if refusal.code == diagnostic::codes::ERR_ENGINE_REFUSED.id => return Err(bind::board::naming(styles, &chart_id, refusal)?),
+            Err(refusal) if bind::board::fails_its_bind(&refusal) => return Err(bind::board::naming(styles, &chart_id, refusal)?),
             bound => bound?,
         };
         match &chart.family {
@@ -504,7 +567,7 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
             // A chart its rows fail (a KPI's second row, a missing value column) is that error,
             // which the host draws as the chart's error card.
             Err(failure) => Err(failure.diagnostic.clone()),
-            // Production assigns a KPI no title shift (`title_band.py::chart_title_metrics`).
+            // A KPI takes no title shift.
             Ok(bind::bound::Family::Kpi(_)) if cell.title_shift != TitleShift::default() => {
                 Err(diag::err_internal(format!("the KPI {chart_id} is given a title shift, and a KPI takes no title shift")))
             }
@@ -517,7 +580,7 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
                 let svg = scene::Node::new(scene::Role::Chrome, scene::Attrs::new(), scene::Shape::Svg { extent, children: content });
                 Ok(InCell { svg: print::print(std::slice::from_ref(&svg)), height: extent.height, diagnostics })
             }
-            // A callout is untitled for the band (`title_band.py::chart_title_metrics`), and the
+            // A callout is untitled for the band, and the
             // host pads its card from outside, so the card ignores the cell's inset.
             Ok(bind::bound::Family::Callout(_)) if cell.title_shift != TitleShift::default() => {
                 Err(diag::err_internal(format!("the callout {chart_id} is given a title shift, and a callout takes no title shift")))
@@ -596,6 +659,8 @@ pub struct CellBoard {
     errors: serde_json::Map<String, Value>,
     /// The charts whose own style does not fold: each draws as that failure, ahead of any execute error.
     failures: IndexMap<ChartId, Diagnostic>,
+    /// The charts naming a column their rows lack ([`missing_columns`]), behind any execute error.
+    missing: IndexMap<ChartId, Diagnostic>,
 }
 
 impl CellBoard {
@@ -608,9 +673,10 @@ impl CellBoard {
         if let Some(chart) = errors.keys().find(|chart| !by_public.contains_key(*chart)) {
             return Err(format!("chart_errors: the board has no chart {chart}"));
         }
+        let missing = missing_columns(compiled, &facts.datasets)?;
         let run = run_result(compiled, &board, facts)?;
         let failures = compiled.chart_failures.clone();
-        Ok(Self { board, styles, run, by_public, errors, failures })
+        Ok(Self { board, styles, run, by_public, errors, failures, missing })
     }
 
     /// [`check_presets`] over the render's run, which every draw shares.
@@ -645,7 +711,8 @@ impl CellBoard {
                 (chart.clone(), error)
             })
             .collect();
-        self.run.chart_errors = decoded_errors(&self.by_public, &errors)?;
+        self.run.chart_errors = self.missing.clone();
+        self.run.chart_errors.extend(decoded_errors(&self.by_public, &errors)?);
         self.run.chart_errors.extend(self.failures.clone());
         self.run.empty_filters = IndexMap::from([(drawn.to_string(), empty_filters)]);
         self.run.automatic_links = automatic_link.into_iter().map(|link| (drawn.to_string(), link)).collect();

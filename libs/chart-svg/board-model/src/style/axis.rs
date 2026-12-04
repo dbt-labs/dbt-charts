@@ -1,4 +1,4 @@
-//! `style/theme/axis.py`: axis, scale and tooltip styles.
+//! Axis, scale and tooltip styles.
 //!
 //! The same models serve the `axis` baseline and the per-role (`axis_x`,
 //! `axis_y`) and per-scale (`axis_quantitative`, `axis_band`) slots, whose
@@ -17,8 +17,8 @@
 //! would repeat), so those are models of their own and share the unchanged
 //! fields through [`TicksRest`], which has no Python counterpart.
 //!
-//! Dissolved validators: `AxisXStyle._yaml_null_is_null_fill_mode` (`fill: null`
-//! reads as the `null` mode) is a parse error on the spine (D-07; the built-in
+//! Dissolved validators: `fill: null` (which would read as the `null` mode)
+//! is a parse error on the spine (D-07; the built-in
 //! themes quote `"null"`); `domain`'s `[min, max]` shorthand is
 //! `AxisDomain`'s `shorthand_with`. `NullHint` on the axis title is a message
 //! template (spec § 6), not an attribute.
@@ -138,7 +138,7 @@ macro_rules! scalar_leaf {
 }
 
 macro_rules! non_empty_list {
-    ($(#[$m:meta])* $name:ident, $item:ty $(, $distinct:ident)?) => {
+    ($(#[$m:meta])* $name:ident, $item:ty $(, $distinct:ident)? $(; $check:path)?) => {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name(pub Vec<$item>);
@@ -160,6 +160,12 @@ macro_rules! non_empty_list {
                             node.span,
                             format!("Value error, {} repeats; each entry must be distinct", model_core::Spell::spell(repeat.1)),
                         );
+                        return None;
+                    }
+                )?
+                $(
+                    if let Some(why) = items.iter().find_map(|item| $check(item)) {
+                        cx.invalid(node.span, format!("Value error, {why}"));
                         return None;
                     }
                 )?
@@ -355,7 +361,7 @@ pub struct AxisDomain {
 }
 
 /// `[min, max]` widened as [`crate::primitives::domain_list`] widens it, and a date beside an
-/// open end refused (Python's `AxisDomain._reject_open_date_end`): only a number is fitted against.
+/// open end refused: only a number is fitted against.
 fn axis_domain(node: &Node, cx: &mut Cx) -> model_core::Shorthand {
     use model_core::{Kind, Shorthand};
     let widened = crate::primitives::domain_list(node, cx);

@@ -35,13 +35,13 @@ from dbt_charts.core.execute.cache_backend import (
 )
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.board.normalized import VariableValues
-    from dbt_charts.core.compile.template.listings import ListingCall, TextListings
-    from dbt_charts.core.compile.template.parameterized import DateRangeFilter
     from dbt_charts.core.dbt_manifest import RawTableFormats
     from dbt_charts.core.diagnostics.base import DbtChartsError
     from dbt_charts.core.execute.link_schema import LinkSchema
     from dbt_charts.core.execute.query_plan import QueryPlan
+    from dbt_charts.core.template.listings import ListingCall, TextListings
+    from dbt_charts.core.template.parameterized import DateRangeFilter
+    from dbt_charts.core.template.variables import VariableValues
 
 
 # Not @runtime_checkable: `cache_hit_ats` is a property, so this is a data
@@ -103,9 +103,6 @@ class ResolveDataProvider(ChartDataProvider, Protocol):
 
     @property
     def link_schema(self) -> LinkSchema: ...
-
-    @property
-    def links_auto(self) -> bool: ...
 
     @property
     def plan(self) -> QueryPlan: ...

@@ -112,23 +112,6 @@ class ResultRows:
         sizing probes and paints draw from it."""
         return _engine.load_rows(dumps_rows(self.rows, self.schema))
 
-    @cached_property
-    def datetimes_as_text(self) -> ResultRows:
-        """This result with each datetime cell as `str(cell)` and its column
-        declared a string; built once so its `engine_rows` loads once."""
-        return ResultRows(
-            [
-                {k: str(v) if isinstance(v, datetime) else v for k, v in row.items()}
-                for row in self.rows
-            ],
-            {
-                column: ColumnType(kind="string")
-                if declared.kind in ("datetime", "datetime_tz")
-                else declared
-                for column, declared in self.schema.items()
-            },
-        )
-
 
 def _require_aware(value: datetime, field: str) -> None:
     """Reject a naive timestamp crossing the cache-backend seam.

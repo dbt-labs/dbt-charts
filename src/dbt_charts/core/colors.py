@@ -10,12 +10,11 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Literal, get_args, overload
+from typing import Literal, get_args
 
 from dbt_charts.core.diagnostics.base import DbtChartsError
 
-# The four literal categorical-variant tiers (compile/resolve/style/palette.py's
-# `variant()`) -- defined here, below both compile and render, so the shape
+# The four literal categorical-variant tiers (`variant()`) -- defined here, below both compile and render, so the shape
 # gate below, the schema-name generator, Cloud's design panel, and every
 # variant-related message string derive from one source instead of five
 # hand-kept lists that can drift out of step with each other.
@@ -212,8 +211,6 @@ _CSS_NAMED_COLOR_HEX: dict[str, str] = {
     "yellow": "#ffff00",
     "yellowgreen": "#9acd32",
 }
-
-CSS_COLOR_NAMES: frozenset[str] = frozenset(_CSS_NAMED_COLOR_HEX)
 
 
 def css_named_color_to_hex(name: str) -> str | None:
@@ -454,119 +451,6 @@ def is_color_token(value: str) -> bool:
     return bool(_COLOR_TOKEN_PATTERN.match(value))
 
 
-# A bare word with no dot/bracket suffix -- distinct from is_color_token's
-# dotted/bracket shape ("category[2]", "chrome.white"). Both shapes can be an
-# unresolved theme-role reference at board/chart scope ("category", a role
-# name authored as a bare string, matches neither a hex literal nor a CSS
-# keyword by pattern alone).
-_BARE_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
-
-
-# Reserved CSS keywords that are bare-identifier-shaped (matching
-# _BARE_IDENTIFIER_PATTERN, exactly like a role name or a typo would) but are
-# never a candidate role: a browser reserves these, so they can only ever be
-# an unreadable color, same as oklch()/var(--x). Deferring them the way a
-# genuine role candidate defers would route them to ERR-PALETTE-UNKNOWN
-# ("unknown role") instead of the parse-failure fallback every other
-# unreadable color takes -- a different, wrong reason.
-_CSS_RESERVED_UNREADABLE_KEYWORDS = frozenset(
-    {"currentcolor", "inherit", "initial", "unset", "revert"}
-)
-
-
-def is_deferred_color_reference(value: str) -> bool:
-    """True when ``value`` is shaped like a possible theme-role reference
-    (a color token, or a bare identifier) rather than literal color data.
-
-    Shape only, same contract as ``is_color_token``: whether the reference
-    actually resolves needs the theme's ``palettes:``/``roles:`` maps, which
-    live in the style cascade. Shared by ``mark_ink()``
-    (``compile/resolve/style/palette.py``) and the palette-list validator
-    (``compile/resolve/style/tokens.py``) -- both need to tell a candidate
-    role name/typo apart from literal, already-parseable color data.
-
-    A CSS-reserved keyword (``currentColor``, ``inherit``, ...) matches the
-    bare-identifier shape too, but is never a role candidate -- it is a
-    definite, unreadable color, not a name that might resolve later.
-    """
-    if value.strip().lower() in _CSS_RESERVED_UNREADABLE_KEYWORDS:
-        return False
-    return is_color_token(value) or bool(_BARE_IDENTIFIER_PATTERN.match(value))
-
-
-_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
-
-
-def _any_case(word: str) -> str:
-    """``word`` spelled case-insensitively; ECMA regex has no ``(?i:)``."""
-    return "".join(f"[{c}{c.upper()}]" for c in word)
-
-
-# Everything a color field may hold, as one ECMA-compatible regex so the JSON
-# Schema and the validator share it. Color functions include the ones
-# `parse_css_color` cannot read; their body may not open a declaration or a rule.
-AUTHORED_COLOR_PATTERN = "|".join(
-    f"(?:{p})"
-    for p in (
-        r"^$",
-        r"^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
-        _IDENTIFIER_PATTERN.pattern,
-        _COLOR_TOKEN_PATTERN.pattern,
-        "^(?:"
-        + "|".join(
-            _any_case(w)
-            for w in (
-                "rgb",
-                "rgba",
-                "hsl",
-                "hsla",
-                "oklch",
-                "oklab",
-                "lab",
-                "lch",
-                "color",
-                "var",
-            )
-        )
-        + r""")\([^;{}<>"'\\*\x00-\x1f\x7f]*\)$""",
-    )
-)
-_AUTHORED_COLOR_RE = re.compile(AUTHORED_COLOR_PATTERN)
-
-# `by_tone` is a callout's own placeholder: the cascade replaces it with the
-# tone's color before anything is drawn.
-BY_TONE = "by_tone"
-_KEYWORD_COLORS = frozenset({"transparent", "none", "currentcolor", BY_TONE})
-
-
-def check_authored_color(value: str) -> str:
-    """Return ``value`` if it is shaped like something a color field may hold.
-
-    Shape only: a bare identifier passes, because on a table column it can name a
-    column. See ``is_unknown_color_name`` for the name check.
-    """
-    if _AUTHORED_COLOR_RE.fullmatch(value):
-        return value
-    raise ValueError(
-        f"{value!r} is not a color: use hex, a CSS color name, a palette token "
-        "(palette.slot), or a color function such as rgb() or oklch()"
-    )
-
-
-def is_unknown_color_name(value: str) -> bool:
-    """True when ``value`` is a bare identifier that names no color.
-
-    A leading underscore marks an internal column reference and is never
-    flagged.
-    """
-    return bool(
-        _IDENTIFIER_PATTERN.match(value)
-        and not value.startswith("_")
-        and value.lower() not in _KEYWORD_COLORS
-        and value.lower() not in CSS_COLOR_NAMES
-    )
-
-
 _CSS_COLOR_KEYWORDS = frozenset({"transparent", "none"})
 
 
@@ -575,57 +459,6 @@ def is_sanitizable_color(color: str) -> bool:
     return bool(_CSS_HEX_COLOR_PATTERN.match(color)) or color.lower() in (
         _CSS_COLOR_KEYWORDS
     )
-
-
-# is_color_token or is_sanitizable_color as one regex, for fields whose JSON
-# Schema must reject exactly what those predicates reject. Keywords are spelled
-# case-insensitively with character classes because ECMA regex has no `(?i:)`.
-TOKEN_OR_SANITIZABLE_COLOR_PATTERN = "|".join(
-    f"(?:{p})"
-    for p in (
-        _COLOR_TOKEN_PATTERN.pattern,
-        _CSS_HEX_COLOR_PATTERN.pattern,
-        "^(?:"
-        + "|".join(
-            "".join(f"[{c}{c.upper()}]" for c in word)
-            for word in sorted(_CSS_COLOR_KEYWORDS)
-        )
-        + ")$",
-    )
-)
-
-
-@overload
-def sanitize_color(color: str | None, fallback: str) -> str: ...
-
-
-@overload
-def sanitize_color(color: str | None, fallback: None = ...) -> str | None: ...
-
-
-def sanitize_color(color: str | None, fallback: str | None = None) -> str | None:
-    """Validate and sanitize a color value for safe use in SVG/HTML.
-
-    Accepts hex colors (``#fff``, ``#FFFFFF``), CSS color names (returned as
-    their hex) and the CSS keywords ``transparent`` and ``none``.  Presets use ``transparent`` to
-    explicitly clear an inherited theme color (YAML ``null`` means
-    "no override" in the merge system, so it doesn't disable an
-    inherited fill).
-
-    ``fallback`` is returned when ``color`` is None or empty.  A non-None
-    ``color`` that is not a valid hex, name or keyword raises ``InvalidColorError``
-    immediately — authored colors that are not valid are a configuration error,
-    not a case for silent defaulting.
-    """
-    if not color:
-        return fallback
-    if _CSS_HEX_COLOR_PATTERN.match(color):
-        return color
-    if color.lower() in {"transparent", "none"}:
-        return "transparent"
-    if (named_hex := css_named_color_to_hex(color)) is not None:
-        return named_hex
-    raise InvalidColorError(f"Invalid color value: {color!r}")
 
 
 def _srgb_to_linear(c: float) -> float:
@@ -722,203 +555,6 @@ def oklch_to_hex(L: float, C: float, H: float) -> str:
     return f"#{int(round(rs * 255)):02x}{int(round(gs * 255)):02x}{int(round(bs * 255)):02x}"
 
 
-# CIE Lab under the D50 white point, plus its cylindrical form LCh(ab) --
-# distinct from this module's OKLCH functions above (a newer, different
-# perceptual space). This one exists solely to reproduce Vega-Lite's own
-# continuous color-scale `interpolate: "hcl"` (also its unset default --
-# confirmed empirically: see `interpolate_hcl`'s docstring), which is built
-# on d3-color's Lab/HCL, not OKLab. The matrices and white point below are
-# d3-color's own sRGB to XYZ (white point D50) coefficients (the CSS Color 4
-# Lab definition), not the D65 CIE textbook values, so a bit-for-bit match
-# with Vega's rendered output requires them exactly as given.
-_CIE_LAB_XN, _CIE_LAB_YN, _CIE_LAB_ZN = 0.96422, 1.0, 0.82521
-_CIE_LAB_T0 = 4 / 29
-_CIE_LAB_T1 = 6 / 29
-_CIE_LAB_T2 = 3 * _CIE_LAB_T1 * _CIE_LAB_T1
-_CIE_LAB_T3 = _CIE_LAB_T1**3
-
-
-def _xyz_to_lab_f(t: float) -> float:
-    return t ** (1 / 3) if t > _CIE_LAB_T3 else t / _CIE_LAB_T2 + _CIE_LAB_T0
-
-
-def _lab_to_xyz_f(t: float) -> float:
-    return t**3 if t > _CIE_LAB_T1 else _CIE_LAB_T2 * (t - _CIE_LAB_T0)
-
-
-def _rgb01_to_lab(r: float, g: float, b: float) -> tuple[float, float, float]:
-    rl, gl, bl = _srgb_to_linear(r), _srgb_to_linear(g), _srgb_to_linear(b)
-    y = _xyz_to_lab_f((0.2225045 * rl + 0.7168786 * gl + 0.0606169 * bl) / _CIE_LAB_YN)
-    if r == g == b:
-        # d3-color's own shortcut (rgb2lab): for any true gray, x and z are
-        # set equal to y directly rather than computed independently through
-        # the X/Z matrix rows. Computing them independently -- even for an
-        # exact gray input -- leaves floating-point noise on most gray
-        # levels (e.g. #e4e4e4 comes out with a/b around 1e-14, not exactly
-        # 0), enough to read as a spurious ~90-degree hue and mistint the
-        # color. Reusing the SAME y value for x and z instead makes a=b=0
-        # exact by construction (x - y and y - z both become "v - v"), no
-        # floating-point luck required.
-        fx = fz = y
-    else:
-        fx = _xyz_to_lab_f(
-            (0.4360747 * rl + 0.3850649 * gl + 0.1430804 * bl) / _CIE_LAB_XN
-        )
-        fz = _xyz_to_lab_f(
-            (0.0139322 * rl + 0.0971045 * gl + 0.7141733 * bl) / _CIE_LAB_ZN
-        )
-    return 116 * y - 16, 500 * (fx - y), 200 * (y - fz)
-
-
-def _lab_to_rgb01(lightness: float, a: float, b: float) -> tuple[float, float, float]:
-    fy = (lightness + 16) / 116
-    fx = fy + a / 500
-    fz = fy - b / 200
-    x = _CIE_LAB_XN * _lab_to_xyz_f(fx)
-    y = _CIE_LAB_YN * _lab_to_xyz_f(fy)
-    z = _CIE_LAB_ZN * _lab_to_xyz_f(fz)
-    rl = 3.1338561 * x - 1.6168667 * y - 0.4906146 * z
-    gl = -0.9787684 * x + 1.9161415 * y + 0.0334540 * z
-    bl = 0.0719453 * x - 0.2289914 * y + 1.4052427 * z
-    # d3-color's own lab2rgb clamps each channel to [0, 1] rather than
-    # gamut-clipping (unlike this module's oklch_to_hex) -- matched here so
-    # an interpolated point that briefly leaves sRGB gamut (rare, between two
-    # in-gamut endpoints) degrades the same way Vega's own renderer does.
-    return (
-        max(0.0, min(1.0, _linear_to_srgb(rl))),
-        max(0.0, min(1.0, _linear_to_srgb(gl))),
-        max(0.0, min(1.0, _linear_to_srgb(bl))),
-    )
-
-
-def _rgb01_to_lch(r: float, g: float, b: float) -> tuple[float, float, float]:
-    """(lightness, chroma, hue-degrees), with d3-color's own UNDEFINED-value
-    rules for an achromatic color: hue is undefined (``nan``) whenever
-    ``a == b == 0`` (any true gray, including black/white); chroma is
-    ADDITIONALLY undefined at the two lightness poles (pure black or pure
-    white), where even "no hue" isn't enough to pin the color down. A
-    genuine in-between gray (e.g. ``#f7f7f7``) keeps a perfectly good,
-    defined chroma of 0 -- only its hue is undefined. See
-    ``interpolate_hcl``'s docstring for why this distinction is load-bearing.
-    """
-    lightness, a, b_ = _rgb01_to_lab(r, g, b)
-    if a == 0.0 and b_ == 0.0:
-        return lightness, (0.0 if 0.0 < lightness < 100.0 else math.nan), math.nan
-    chroma = math.hypot(a, b_)
-    hue = math.degrees(math.atan2(b_, a)) % 360
-    return lightness, chroma, hue
-
-
-def _lch_to_rgb01(
-    lightness: float, chroma: float, hue: float
-) -> tuple[float, float, float]:
-    # An undefined (nan) hue carries no direction -- d3-color's own
-    # hcl-to-lab conversion drops chroma entirely in this case (a=b=0)
-    # rather than propagating `chroma * nan`, which IEEE 754 always turns
-    # into nan even when chroma is exactly 0.
-    if math.isnan(hue):
-        return _lab_to_rgb01(lightness, 0.0, 0.0)
-    hue_rad = math.radians(hue)
-    return _lab_to_rgb01(
-        lightness, chroma * math.cos(hue_rad), chroma * math.sin(hue_rad)
-    )
-
-
-def _hue_lerp(h0: float, h1: float, t: float) -> float:
-    """Interpolate hue angles the short way around the circle -- 350deg to
-    10deg moves through 0 (a 20-degree step), never the long way through
-    180. Matches d3-interpolate's own ``interpolateHue``, including its
-    undefined-hue rule: when either endpoint's hue is undefined (``nan`` --
-    an achromatic color), the result holds CONSTANT at whichever endpoint
-    DOES have a defined hue for the entire ramp, rather than interpolating
-    toward/through an arbitrary placeholder angle."""
-    if math.isnan(h0) or math.isnan(h1):
-        return h1 if math.isnan(h0) else h0
-    d = h1 - h0
-    if d == 0:
-        return h0
-    if d > 180 or d < -180:
-        d -= 360 * round(d / 360)
-    return h0 + d * t
-
-
-def _hold_or_lerp(a: float, b: float, t: float) -> float:
-    """Plain linear interpolation, except when either endpoint is undefined
-    (``nan``) -- an achromatic color's chroma at a lightness pole, or every
-    channel of ``transparent`` -- in which case the result holds CONSTANT at
-    whichever endpoint DOES have a defined value, for the entire ramp.
-    Mirrors d3-interpolate's own ``nogamma`` fallback (the numeric sibling
-    of ``_hue_lerp``'s hue rule)."""
-    if math.isnan(a) or math.isnan(b):
-        return b if math.isnan(a) else a
-    return a + (b - a) * t
-
-
-_UNDEFINED_COLOR_KEYWORDS = frozenset({"transparent", "none"})
-
-
-def interpolate_hcl(color1: str, color2: str, t: float) -> str:
-    """Blend two CSS/SVG colors in CIE LCh(ab) space at position ``t`` in [0, 1].
-
-    Matches Vega-Lite's own continuous color-scale ``interpolate: "hcl"`` --
-    also its unset default: confirmed empirically by compiling
-    ``{"domain": [0, 1], "range": [c1, c2]}`` through
-    ``vl_convert.vegalite_to_svg`` with no ``interpolate`` set, with
-    ``interpolate: "rgb"``, and with ``interpolate: "hcl"`` -- the unset case
-    matches "hcl" exactly (bit-for-bit on the rendered fill) and differs from
-    "rgb" at every interior sample. Pinned by
-    ``tests/core/test_colors.py::TestHclInterpolation``.
-
-    An achromatic endpoint (gray, white, black) or a wholly undefined one
-    (``transparent``/``none``) has no real hue (and, at a lightness pole or
-    for ``transparent``, no real chroma either) -- d3-color's own HCL
-    conversion leaves these components UNDEFINED rather than pinning them to
-    an arbitrary value, and d3-interpolate then HOLDS the other endpoint's
-    defined hue/chroma CONSTANT across the whole ramp instead of
-    interpolating toward/through an undefined placeholder. Getting this
-    wrong (forcing hue 0 on an achromatic center stop) is a parity bug: a
-    diverging ramp through a gray/white/black/transparent center swings
-    through red/magenta instead of holding the correct hue, tinting
-    negative-side values toward the positive color.
-
-    Alpha is interpolated linearly, independent of the perceptual L/C/H path
-    -- alpha has no analog in Lab/LCh space, and this mirrors d3-interpolate's
-    own separate ``opacity`` lerp run alongside ``hcl``. Returned as
-    ``rgba(r, g, b, a)`` when the blended alpha is below 1, otherwise a plain
-    6-digit hex -- both are native VL/CSS color strings.
-    """
-    l1, c1, h1 = _endpoint_lch(color1)
-    l2, c2, h2 = _endpoint_lch(color2)
-    lightness = _hold_or_lerp(l1, l2, t)
-    chroma = _hold_or_lerp(c1, c2, t)
-    hue = _hue_lerp(h1, h2, t)
-    r, g, b = _lch_to_rgb01(lightness, chroma, hue)
-    _, _, _, a1 = parse_css_color(color1)
-    _, _, _, a2 = parse_css_color(color2)
-    alpha = a1 + (a2 - a1) * t
-    if alpha >= 1.0:
-        return rgb01_to_hex(r, g, b)
-
-    def _byte(c: float) -> int:
-        return max(0, min(255, round(c * 255)))
-
-    return f"rgba({_byte(r)}, {_byte(g)}, {_byte(b)}, {round(alpha, 4)})"
-
-
-def _endpoint_lch(color: str) -> tuple[float, float, float]:
-    """``interpolate_hcl``'s own color-to-LCh step, with ``transparent``/
-    ``none`` special-cased to an entirely undefined (``nan``, ``nan``,
-    ``nan``) color -- matching d3-color's ``Rgb(NaN, NaN, NaN, 0)`` for the
-    literal keyword, rather than ``parse_css_color``'s general-purpose
-    ``(0, 0, 0, 0)`` (opaque black), which is correct for compositing but
-    would wrongly darken an HCL ramp toward black instead of holding the
-    other endpoint's own color."""
-    if color.strip().lower() in _UNDEFINED_COLOR_KEYWORDS:
-        return math.nan, math.nan, math.nan
-    r, g, b, _a = parse_css_color(color)
-    return _rgb01_to_lch(r, g, b)
-
-
 def relative_luminance(hex_str: str) -> float:
     """WCAG 2.1 relative luminance of an sRGB hex color."""
     h = hex_str.lstrip("#")
@@ -935,32 +571,6 @@ def wcag_contrast(hex_a: str, hex_b: str) -> float:
     return (l1 + 0.05) / (l2 + 0.05)
 
 
-def opacity_for_contrast(ink: str, canvas: str, target: float) -> float:
-    """The opacity at which ``ink`` over ``canvas`` reaches ``target`` contrast.
-
-    A fixed opacity would leave a dark ink louder than a pale one; solving per
-    ink gives every ink one apparent strength, light canvas or dark. An ink that
-    never reaches ``target`` stays opaque.
-    """
-    r, g, b, _ = parse_css_color(ink)
-    under = parse_css_color(canvas)
-
-    def contrast(opacity: float) -> float:
-        painted = composite_over((r, g, b, opacity), under)
-        return wcag_contrast(rgb01_to_hex(*painted[:3]), canvas)
-
-    if contrast(1.0) <= target:
-        return 1.0
-    low, high = 0.0, 1.0
-    for _ in range(12):
-        middle = (low + high) / 2
-        if contrast(middle) < target:
-            low = middle
-        else:
-            high = middle
-    return round(high, 3)
-
-
 def is_light_canvas(canvas: str) -> bool:
     """True when black ink has more contrast against `canvas` than white does.
 
@@ -972,18 +582,6 @@ def is_light_canvas(canvas: str) -> bool:
     ``ensure_readable_ink``'s docstring for the failure a 0.5 pivot causes.
     """
     return wcag_contrast("#000000", canvas) >= wcag_contrast("#ffffff", canvas)
-
-
-CanvasTone = Literal["light", "dark"]
-
-
-def canvas_tone(canvas: str) -> CanvasTone:
-    """Whether an opaque `canvas` is light or dark, by `is_light_canvas`.
-
-    Derived, never authored: the tone of a canvas is a fact about its color,
-    so a theme cannot declare one that disagrees with the canvas it paints.
-    """
-    return "light" if is_light_canvas(canvas) else "dark"
 
 
 def is_board_ink(color: str, ink: str | None) -> bool:
@@ -1016,9 +614,8 @@ def ensure_readable_ink(
 
     Raises ``ValueError`` when neither black nor white can clear
     ``min_ratio`` against *background* -- the same "can't be met, don't
-    return a failing color" contract ``_table_surface_seq``
-    (``compile/resolve/style/palette.py``) already follows for its own WCAG
-    floor.
+    return a failing color" contract the table surface
+    ramp follows for its own WCAG floor.
     """
     if is_board_ink(color, ink) or wcag_contrast(color, background) >= min_ratio:
         return color

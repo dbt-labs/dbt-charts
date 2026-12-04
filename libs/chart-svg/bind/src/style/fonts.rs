@@ -1,4 +1,4 @@
-//! A tier's named fonts, expanded as production's `expand_named_fonts` does before it merges a chart's
+//! A tier's named fonts, expanded as the engine's `expand_named_fonts` does before it merges a chart's
 //! style: the registry font a slot `extends` fills each leaf the slot leaves unset, and the slot no
 //! longer names it. The tiers a walk reads are patches the cascade never expanded.
 

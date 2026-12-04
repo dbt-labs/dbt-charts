@@ -1,4 +1,4 @@
-//! `style/theme/pie.py`: the pie and donut chart family.
+//! The pie and donut chart family.
 
 use crate::chart::conditional_formatting::Predicate;
 use crate::primitives::{ColorStyle, PatternStyle};

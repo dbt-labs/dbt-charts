@@ -1,7 +1,7 @@
 //! `BoardIndex`, first slice: the layout facts `bind` needs, read from the authored board before
 //! ids are filled (whether an `id:` was written decides a variable's name).
 //!
-//! Names are Python's, exactly (`normalize/layout.py`). A board's Python id is the root's
+//! Names are Python's, exactly. A board's Python id is the root's
 //! `id` / slugified title / `untitled_board`, then `{parent}_{row|col|grid}{n}` for an item and
 //! `{parent}_tab{n}` for a tab pane, whatever `id:` a nested board writes. The facts are keyed by
 //! tree position, the YAML path of the board (`@`, `@rows[1]`, `@rows[1].tabs[0]`).
@@ -9,7 +9,7 @@
 //! [`LayoutFacts`] reads the authored board for each tabs layout's variable, slugs and default
 //! tab, each details board's variable and default, each board's structural title level, and the
 //! visible variables each board declares with their defaults, by [`ItemId`] (tree position),
-//! matching `normalize/layout.py`. The `fixtures` feature builds the shared `host_inputs` for tests.
+//! matching Python's. The `fixtures` feature builds the shared `host_inputs` for tests.
 
 use crate::files::ProjectFiles;
 use crate::hoist::BoardScope;
@@ -83,6 +83,12 @@ pub struct BoardIndex {
     /// (`input_auto_detected`), by name, in the whole tree: only these may have the control their
     /// options settle on drawn in place of the select compile gave them. Set by the fill pass, so a [`compile_index`] result has none.
     pub input_auto_detected: BTreeSet<String>,
+    /// The directory of the file each placed board file was read from, by the position it is placed
+    /// at: the board's own content, and every board written inline below it, resolves relative
+    /// paths from there. A board with no entry (and none above it) was written in the root's file.
+    pub board_dirs: BTreeMap<ItemId, String>,
+    /// The directory of the file each chart a `charts:` ref brought in is declared in, by its key.
+    pub chart_dirs: BTreeMap<String, String>,
 }
 
 /// A tabs layout: the variable that selects a tab, and each tab's slug: its `id`, else its title's slug.
@@ -130,7 +136,7 @@ pub struct LayoutFacts {
     /// in this file.
     pub prose_imports: BTreeSet<ItemId>,
     /// The boards placed from another file, by position: an item at or below one has no
-    /// coordinates in this file, so Python stamps no authored path on it (`_nested_variables_path`).
+    /// coordinates in this file, so Python stamps no authored path on it.
     pub imported_boards: BTreeSet<ItemId>,
     /// The facts of each chart a layout item places, by position: Python compiles a copy of a chart
     /// per place, so a chart placed twice has two. Read from the merged root
@@ -717,9 +723,6 @@ impl Walk<'_> {
             path: name.to_string(),
             why,
         };
-        if name.contains("{{") || name.contains("{%") {
-            return Err(fail("a templated import path is not ported yet".into()));
-        }
         if matches!(
             ProjectPath::try_from(name),
             Err(project::PathError::NotRelative(_) | project::PathError::Empty(_))

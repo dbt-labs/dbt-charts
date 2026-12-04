@@ -29,7 +29,7 @@ pub struct Bound {
     pub(crate) val_on_right: bool,
     /// `axis_y.mirror`: the far edge repeats the count labels.
     pub(crate) ghost: Option<MirrorGhost>,
-    /// An own-side `labels.align` over an authored numeric domain: production bakes a measured
+    /// An own-side `labels.align` over an authored numeric domain: the engine bakes a measured
     /// `labelPadding`.
     pub(crate) own_side_measured: bool,
     /// Every bin, empty ones included: an empty bin draws nothing but still lies on the x scale.
@@ -84,11 +84,9 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
     r.link_context = payload.link_context.clone();
     let ax_x = &r.style.axis_x;
     let ax_y = &r.style.axis_y;
-    // `_emit_histogram` bakes `orient` from the resolved `axis_y.position`
-    // via `measure_axis_to_vl` — this arm models
-    // both left and right; any other position (the theme resolves an
-    // unauthored one to the literal string `"left"`) would silently render
-    // on the wrong side.
+    // `orient` is baked from the resolved `axis_y.position` — this arm models both left and right;
+    // any other position (the theme resolves an unauthored one to the literal string `"left"`)
+    // would silently render on the wrong side.
     let val_on_right = match ax_y.position.as_deref() {
         Some("left") => false,
         Some("right") => true,
@@ -98,13 +96,11 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
     // `axis_y.mirror: true` repeats the labels and ticks on the opposite edge at
     // the primary's own offset (`mirror_axis`), relabeled by the ghost's own `format`.
     let ghost = ax_y.mirror_ghost("histogram")?;
-    // `measure_axis_to_vl` bakes a measured `labelPadding` only for an own-side
-    // `labelAlign` on an axis whose tick labels it can reconstruct: no
-    // `labelExpr` (an authored `labels.expr`), no upper/lower `font.case`, a
-    // concrete `labels.format`, and, since histogram's `tick_values` and
-    // `y_fields` are both empty, an authored numeric `scale.continuous.domain`
-    // to estimate them from. Anything less falls back to Vega-Lite's un-flipped
-    // default (`_fallback_reversed_label_align`).
+    // `measure_axis_to_vl` bakes a measured `labelPadding` only for an own-side `labelAlign` on an
+    // axis whose tick labels it can reconstruct: no `labelExpr` (an authored `labels.expr`), no
+    // upper/lower `font.case`, a concrete `labels.format`, and, since histogram's `tick_values` and
+    // `y_fields` are both empty, an authored numeric `scale.continuous.domain` to estimate them
+    // from. Anything less falls back to Vega-Lite's un-flipped default.
     let own_side = if val_on_right { "right" } else { "left" };
     let own_side_measured = ax_y.labels.align.as_deref() == Some(own_side)
         && ax_y.labels.format.is_some()
@@ -149,7 +145,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
     if !bins.is_empty() && bin_stop <= bin_start {
         return Err("histogram: x domain is degenerate (max ≤ min)".into());
     }
-    // Vega-Lite's invalid filter can leave no mark at all, which production
+    // Vega-Lite's invalid filter can leave no mark at all, which the engine
     // raises as a chart that painted nothing. A plain chart with no bin has
     // an empty mark group, which is no mark to measure; a color channel
     // splits it into per-series groups that each hold an empty mark.
@@ -310,9 +306,8 @@ struct StackColor {
     dated: bool,
 }
 
-/// Production's `_emit_histogram` color encoding over `binned_rows` (every
-/// row with a numeric x): the stack's series, base first, and each row's
-/// series. A row with none is one Vega-Lite's invalid filter drops, which
+/// The color encoding over `binned_rows` (every row with a numeric x): the stack's series, base
+/// first, and each row's series. A row with none is one Vega-Lite's invalid filter drops, which
 /// leaves the quantitative and temporal scales' own nulls out of every bin.
 ///
 /// The column types the way `infer_vega_type_from_data` reads it. A nominal
@@ -327,7 +322,7 @@ fn stack_color(
     binned_rows: &[&serde_json::Map<String, Value>],
 ) -> Result<Option<(StackColor, Vec<Option<usize>>)>, String> {
     let Some(cf) = r.color.as_deref() else { return Ok(None) };
-    // `_flag_quantitative_color` stamps every resolved color channel, so a
+    // flag quantitative color stamps every resolved color channel, so a
     // color field without one is a payload no resolver produced.
     let channel = r
         .resolved_channels

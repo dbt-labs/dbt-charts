@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 
-/// The channels a family binds by position, as `positional.py`'s `POSITIONAL_CHANNELS`: the x
+/// The channels a family binds by position, as Python's `POSITIONAL_CHANNELS`: the x
 /// channel's place among the projections, by projection count.
 fn positional_x(family: &str, columns: usize) -> Option<usize> {
     match (family, columns) {
@@ -31,8 +31,7 @@ fn positional_x(family: &str, columns: usize) -> Option<usize> {
     }
 }
 
-/// The fields whose being named means a chart chose its columns (`CHANNELS` and `PINNED_FIELDS`
-/// in `compile/resolve/chart/positional.py`).
+/// The fields whose being named means a chart chose its columns (`CHANNELS` and `PINNED_FIELDS`).
 fn named_fields(family: &str) -> &'static [&'static str] {
     match family {
         "bar" => &[
@@ -41,6 +40,7 @@ fn named_fields(family: &str) -> &'static [&'static str] {
             "color",
             "pattern",
             "y_start",
+            "group",
             "layers",
             "multiples",
             "tooltip",
@@ -160,7 +160,7 @@ fn x_columns(
     by_query
 }
 
-/// Python's `_is_space`: what `str.split` and `\s` take as a separator.
+/// What `str.split` and `\s` take as a separator.
 fn space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }

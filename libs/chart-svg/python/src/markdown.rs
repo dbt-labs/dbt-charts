@@ -1,0 +1,49 @@
+//! The markdown board front-end for Python readers: a `.md` file read as a board, as the engine reads it.
+
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+use crate::board::{key_to_py, to_py};
+
+/// Whether markdown `text` holds a chart fence, without reading what is in it.
+#[pyfunction]
+fn has_chart_fence(text: &str) -> bool {
+    yaml::markdown::has_chart_fence(text)
+}
+
+/// Whether a markdown file is a board: any readable one in a boards directory, a named one with a chart fence, else
+/// one whose frontmatter holds a `board:` key.
+#[pyfunction]
+fn is_markdown_board_content(text: &str, in_boards: bool, named: bool) -> bool {
+    yaml::markdown::is_markdown_board_content(text, in_boards, named)
+}
+
+/// A markdown board as `(board, metadata, fences)`: the board mapping (the frontmatter's `board:` block, then the
+/// `rows:` the body makes), the frontmatter's other keys, and each chart fence as `(first_line, last_line, row)`, its
+/// 0-based inclusive lines in the file and its index in `rows:`. A frontmatter or fence the engine cannot read is a
+/// `ValueError`.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn read_markdown_board<'py>(
+    py: Python<'py>,
+    text: &str,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyDict>, Vec<(usize, usize, usize)>)> {
+    let parsed = yaml::markdown::parse_markdown_board(text).map_err(|diagnostics| {
+        let messages: Vec<String> = diagnostics.iter().map(ToString::to_string).collect();
+        PyValueError::new_err(messages.join("\n"))
+    })?;
+    let metadata = PyDict::new(py);
+    for (key, entry) in &parsed.metadata {
+        metadata.set_item(key_to_py(py, entry.key_kind, key)?, to_py(py, &entry.value)?)?;
+    }
+    let fences = parsed.fences.iter().map(|f| (f.first_line, f.last_line, f.row)).collect();
+    Ok((to_py(py, &parsed.board)?, metadata, fences))
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(has_chart_fence, m)?)?;
+    m.add_function(wrap_pyfunction!(is_markdown_board_content, m)?)?;
+    m.add_function(wrap_pyfunction!(read_markdown_board, m)?)?;
+    Ok(())
+}

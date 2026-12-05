@@ -1411,15 +1411,15 @@ WARN_VALUE_LABELS_CROWD_WIDTH = REGISTRY.register(
     )
 )
 
-WARN_VALUE_LABELS_THINNED = REGISTRY.register(
+WARN_VALUE_LABELS_LEFT_OUT = REGISTRY.register(
     WarningCode(
-        code="WARN-VALUE-LABELS-THINNED",
+        code="WARN-VALUE-LABELS-LEFT-OUT",
         domain="render",
-        title="Value labels were thinned to keep the rest readable",
-        message_template="Chart {chart_id!r}: {dropped} of {total} value labels had no clear spot and were not drawn; hovering a point still shows its value.",
-        fix_template="Label fewer points (`labels.visible: last`), widen or heighten the chart, shorten the number format, or show the values in a `support_table`.",
-        doc="Fired when a chart's `auto` value labels cannot all find a spot that keeps clear of the marks, gridlines, axis labels and each other, so more than a quarter of them are left undrawn. An authored `position` pins a label, which is never moved or dropped. The warning replaces the crowded-labels warning on the same chart.",
-        summary="Fired when more than a quarter of a chart's auto value labels are dropped.",
+        title="Value labels you asked for were left out",
+        message_template="Chart {chart_id!r}: {left_out} were left out for want of a clear spot; hovering a mark still shows its value.",
+        fix_template="Label fewer points (`labels.visible: [last]`), label one series, widen or heighten the chart, shorten the number format, or show the values in a `support_table`.",
+        doc="Fired once per chart when value labels the author asked for (a `labels.visible` or `labels.field` set on the chart or a board above it) have no spot clear of the marks, gridlines, axis labels and each other, and are left out. It names each series that lost labels and how many of its labels it lost. A theme's default labels that find no spot are left out silently, and a label that only repeats a tick or another label at the same point is not counted. An authored `position` pins a label, which is never moved or left out.",
+        summary="Fired when value labels the author asked for are left out for want of a clear spot.",
         docs_topic="charts",
     )
 )
@@ -1431,7 +1431,7 @@ WARN_VALUE_LABELS_NO_MARKERS = REGISTRY.register(
         title="Value labels on a line or area with no point markers",
         message_template="Chart {chart_id!r}: value labels are shown for several series on a line or area with no point markers, so a label cannot be traced to its point.",
         fix_template="Show the points with `style.marks.point.size`, or label fewer series.",
-        doc="Fired when a line or unstacked area labels more than one series with `auto` value labels but draws no point markers. Without a dot, a label between two lines has nothing tying it to its own. A single series never raises it; a label that moved off its default spot stays near enough its point to trace, and one that cannot is dropped and counts toward `WARN-VALUE-LABELS-THINNED`.",
+        doc="Fired when a line or unstacked area labels more than one series with `auto` value labels but draws no point markers. Without a dot, a label between two lines has nothing tying it to its own. A single series never raises it; a label that moved off its default spot stays near enough its point to trace, and one that cannot is left out (`WARN-VALUE-LABELS-LEFT-OUT`).",
         summary="Fired when several series carry value labels on a line or area with no point markers.",
         docs_topic="charts",
     )

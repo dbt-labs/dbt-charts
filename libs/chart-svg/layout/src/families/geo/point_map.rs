@@ -389,7 +389,7 @@ impl BaselineKey {
 }
 
 /// The `named` largest circles' sizes, each right of its dot, else left; a spot past the card or on another dot or label is taken.
-/// When neither side is free the label is dropped, as an auto value label is.
+/// When neither side is free the label is left out, as an auto value label is.
 fn named_labels(card: &PointMapCard, sizes: &SizeKey, places: &[[f64; 2]], plot: Rect, card_width: f64, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
     let map = card.map;
     let face = LabelFace::of(&sizes.base)?;
@@ -430,6 +430,8 @@ fn named_labels(card: &PointMapCard, sizes: &SizeKey, places: &[[f64; 2]], plot:
             None => dropped += 1,
         }
     }
-    crate::plot::placement::warn_value_labels_thinned(card.chart_id, dropped, named_points.len());
+    if map.named_asked && dropped > 0 {
+        diagnostic::warn(bind::value_labels::left_out(card.chart_id, &[(None, dropped, named_points.len())]));
+    }
     Ok(nodes)
 }

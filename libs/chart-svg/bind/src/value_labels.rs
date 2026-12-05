@@ -237,14 +237,84 @@ pub fn labels_site(chart_id: &str, layer: Option<usize>, marks: &LabelMarks, mea
     (diagnostic::ModelPath(path), labels.field.clone().or_else(|| measure.map(str::to_string)))
 }
 
-/// The value-label warnings (`WARN-VALUE-LABELS-CROWD-WIDTH`, `-THINNED`, `-NO-MARKERS`) of one render, anchored: each takes the path `site`
+/// Whether `patch`, a tier an author wrote (a chart's own `style:` or a board's), asks a chart whose style sits in the family
+/// slot `slot` (`ChartAuthored::family_slot`) for value labels: a `labels.visible` or `labels.field` on a mark the family labels,
+/// or a point map's `named`. A theme's tier is never one.
+pub fn asks(patch: &crate::derived::StylePatch, slot: &str) -> bool {
+    use model_core::IsAuthored;
+    let set = |base: &<board_model::style::marks::MarkLabelsBase as model_core::Leaf>::Patch| base.visible.is_authored() || base.field.is_authored();
+    let (charts, every) = (&patch.charts, &patch.charts.marks);
+    match slot {
+        "line" => [&every.line.labels.base, &every.point.labels.base, &charts.line.marks.line.labels.base, &charts.line.marks.point.labels.base].into_iter().any(set),
+        "area" => [&every.line.labels.base, &every.point.labels.base, &charts.area.marks.line.labels.base, &charts.area.marks.point.labels.base].into_iter().any(set),
+        "scatter" => [&every.point.labels.base, &charts.scatter.marks.point.point.labels.base].into_iter().any(set),
+        "point_map" => charts.point_map.named.is_authored(),
+        _ => false,
+    }
+}
+
+/// One series' asked-for labels: its name (none for a chart's only series), how many were left out and how many were asked for.
+pub type LeftOut = (Option<String>, usize, usize);
+
+/// `WARN-VALUE-LABELS-LEFT-OUT` for chart `chart_id`'s `series`, each listed as "5 of 6 Target values". The counts ride in the
+/// `series` param, which [`anchor_warnings`] sums over a chart's panels and layers into its one warning.
+pub fn left_out(chart_id: &str, series: &[LeftOut]) -> Diagnostic {
+    let each: Vec<String> = series.iter().map(|(name, out, of)| format!("{out} of {of} {}values", name.as_ref().map_or_else(String::new, |name| format!("{name} ")))).collect();
+    let phrase = match each.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    let counts: Vec<Value> = series.iter().map(|(name, out, of)| serde_json::json!([name, out, of])).collect();
+    diag::warn_value_labels_left_out(chart_id, phrase).with_sink_param("series", Value::Array(counts))
+}
+
+/// The one `WARN-VALUE-LABELS-LEFT-OUT` of each chart among `warnings`, in place of the first, over the summed counts of all of them.
+fn one_left_out_per_chart(warnings: &mut Vec<Diagnostic>) {
+    use diagnostic::codes::WARN_VALUE_LABELS_LEFT_OUT as LEFT_OUT;
+    let mut charts: Vec<(String, Vec<LeftOut>)> = Vec::new();
+    for d in warnings.iter().filter(|d| d.code == LEFT_OUT.id) {
+        let chart = d.params["chart_id"].as_str().expect("a left-out warning names its chart").to_string();
+        let at = charts.iter().position(|(seen, _)| *seen == chart).unwrap_or_else(|| {
+            charts.push((chart, Vec::new()));
+            charts.len() - 1
+        });
+        for count in d.params["series"].as_array().into_iter().flatten() {
+            let name = count[0].as_str().map(str::to_string);
+            let tally = |at: usize| count[at].as_u64().expect("a left-out count is a whole number") as usize;
+            let (out, of) = (tally(1), tally(2));
+            let tally = &mut charts[at].1;
+            match tally.iter_mut().find(|(held, ..)| *held == name) {
+                Some(held) => (held.1, held.2) = (held.1 + out, held.2 + of),
+                None => tally.push((name, out, of)),
+            }
+        }
+    }
+    let mut told: Vec<String> = Vec::new();
+    warnings.retain_mut(|d| {
+        if d.code != LEFT_OUT.id {
+            return true;
+        }
+        let chart = d.params["chart_id"].as_str().expect("a left-out warning names its chart").to_string();
+        if told.contains(&chart) {
+            return false;
+        }
+        let (_, series) = charts.iter().find(|(seen, _)| *seen == chart).expect("every left-out chart is tallied");
+        *d = left_out(&chart, series);
+        told.push(chart);
+        true
+    });
+}
+
+/// The value-label warnings (`WARN-VALUE-LABELS-CROWD-WIDTH`, `-LEFT-OUT`, `-NO-MARKERS`) of one render, anchored: each takes the path `site`
 /// names for its (chart id, layer), crowding the column it prints too, and a chart or layer that crowds in several facet panels or color groups
-/// keeps its worst overshoot alone. `site` is the caller's reading of its own chart: none for a family whose labels have no style path here.
+/// keeps its worst overshoot alone. A chart that left out labels in several panels or layers is told once, over all of them. `site` is the
+/// caller's reading of its own chart: none for a family whose labels have no style path here.
 pub fn anchor_warnings(
     warnings: &mut Vec<diagnostic::Diagnostic>,
     mut site: impl FnMut(&str, Option<usize>) -> Result<Option<(diagnostic::ModelPath, Option<String>)>, diagnostic::Diagnostic>,
 ) -> Result<(), diagnostic::Diagnostic> {
-    use diagnostic::codes::{WARN_VALUE_LABELS_CROWD_WIDTH as CROWD, WARN_VALUE_LABELS_NO_MARKERS as NO_MARKERS, WARN_VALUE_LABELS_THINNED as THINNED};
+    use diagnostic::codes::{WARN_VALUE_LABELS_CROWD_WIDTH as CROWD, WARN_VALUE_LABELS_LEFT_OUT as LEFT_OUT, WARN_VALUE_LABELS_NO_MARKERS as NO_MARKERS};
     use std::collections::BTreeMap;
     let key = |d: &diagnostic::Diagnostic| (d.params["chart_id"].as_str().unwrap_or_default().to_string(), d.params.get("layer").and_then(Value::as_u64).map(|layer| layer as usize));
     let overshoot = |d: &diagnostic::Diagnostic| d.params["label_width"].as_f64().unwrap_or(0.0) - d.params["slot_width"].as_f64().unwrap_or(0.0);
@@ -253,6 +323,7 @@ pub fn anchor_warnings(
         let over = overshoot(d);
         worst.entry(key(d)).and_modify(|seen| *seen = seen.max(over)).or_insert(over);
     }
+    one_left_out_per_chart(warnings);
     let mut kept: Vec<(String, Option<usize>)> = Vec::new();
     warnings.retain(|d| {
         if d.code != CROWD.id {
@@ -265,7 +336,7 @@ pub fn anchor_warnings(
         kept.push(at);
         true
     });
-    for d in warnings.iter_mut().filter(|d| [CROWD.id, THINNED.id, NO_MARKERS.id].contains(&d.code)) {
+    for d in warnings.iter_mut().filter(|d| [CROWD.id, LEFT_OUT.id, NO_MARKERS.id].contains(&d.code)) {
         let (chart, layer) = key(d);
         let Some((path, field)) = site(&chart, layer)? else { continue };
         // The host's geometry sinks keep a warning's params alone, so the anchor rides in them too.
@@ -276,4 +347,24 @@ pub fn anchor_warnings(
         *d = anchored;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod left_out_tests {
+    use super::{left_out, one_left_out_per_chart};
+
+    #[test]
+    fn a_chart_that_leaves_labels_out_in_two_panels_is_told_once_over_both() {
+        let mut warnings = vec![
+            left_out("c", &[(Some("Target".into()), 5, 6)]).with_sink_param("panel", 0.into()),
+            left_out("c", &[(Some("Target".into()), 1, 6), (Some("Won".into()), 1, 10)]).with_sink_param("panel", 1.into()),
+            left_out("d", &[(None, 2, 3)]),
+        ];
+        one_left_out_per_chart(&mut warnings);
+        let told: Vec<String> = warnings.iter().map(|d| d.message().unwrap()).collect();
+        assert_eq!(told, [
+            "Chart 'c': 6 of 12 Target values and 1 of 10 Won values were left out for want of a clear spot; hovering a mark still shows its value.",
+            "Chart 'd': 2 of 3 values were left out for want of a clear spot; hovering a mark still shows its value.",
+        ]);
+    }
 }

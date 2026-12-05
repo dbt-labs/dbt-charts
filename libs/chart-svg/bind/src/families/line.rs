@@ -487,9 +487,10 @@ fn label_face(labels: &PointLabelsStyle, placed: &Placed<'_>) -> Result<LabelFac
 
 /// A single-series line's value labels (`features/value_labels.py`): one per defined datum, in the datums' order, each
 /// printing `labels.field`'s cell or the value in the label's own format over the measure axis's,
-/// voted by the values it paints. The face is the labels' own font over the text mark's.
+/// voted by the values it paints. The face is the labels' own font over the text mark's. `dots_every` is a line whose every
+/// label may take a dot: not a step, an area or a scatter.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums: &[Datum], rows: &[serde_json::Map<String, Value>], axis_format: &ResolvedFormat, p: &Prelude<'_>, painted: &[f64], locale: &crate::formats::locale::NumberLocale, (by_rows, railed, width, point_size): (bool, bool, Option<f64>, Option<f64>), row_panel: &[usize], value: &dyn Fn(&Datum) -> f64) -> Result<bound::LineLabels, Diagnostic> {
+pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums: &[Datum], rows: &[serde_json::Map<String, Value>], axis_format: &ResolvedFormat, p: &Prelude<'_>, painted: &[f64], locale: &crate::formats::locale::NumberLocale, (by_rows, railed, width, point_size, dots_every): (bool, bool, Option<f64>, Option<f64>, bool), row_panel: &[usize], value: &dyn Fn(&Datum) -> f64) -> Result<bound::LineLabels, Diagnostic> {
     let base = &labels.base;
     // Labels on every mark printing the measure beside an axis that shows its labels are a run.
     let run = base.visible == Engine::Value(LabelVisible::All) && base.field.is_none() && p.y_ladder.labels_visible() != Some(&Engine::Value(false));
@@ -557,6 +558,8 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
         sites.push(bound::LineLabelSite { panel: panel_of(datum), datum: local[index], text, digits, value: value(datum) });
     }
     let face = label_face(labels, placed)?;
+    // A labeled point on a dense line gets a dot: wherever there is room for its label there is room for one.
+    let dense_dots = dots_every && base.visible == Engine::Value(LabelVisible::All) && width != Some(0.0) && point_size.is_none();
     Ok(bound::LineLabels {
         position: match &labels.position {
             Engine::Value(position) => position.as_str().to_string(),
@@ -565,6 +568,7 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
         dx: match &base.dx { Engine::Value(pixels) => Some(f64::from(*pixels)), Engine::Rule(_) => None },
         dy: match &base.dy { Engine::Value(pixels) => Some(f64::from(*pixels)), Engine::Rule(_) => None },
         auto: labels_unplaced(labels),
+        asked: placed.asks_labels,
         right: false,
         family: face.family,
         features: face.features,
@@ -577,7 +581,12 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
         series_ink: false,
         weight: face.weight,
         slant: face.slant,
-        anchored_only: (!anchors.is_empty() && width != Some(0.0) && point_size.is_none_or(|size| size == 0.0)).then(|| datums.iter().enumerate().filter(|(_, datum)| datum.defined && anchored.contains(&picked(datum))).map(|(index, datum)| (panel_of(datum), local[index])).collect()),
+        anchored_only: if dense_dots {
+            Some(sites.iter().map(|site| (site.panel, site.datum)).collect())
+        } else {
+            (!anchors.is_empty() && width != Some(0.0) && point_size.is_none_or(|size| size == 0.0)).then(|| datums.iter().enumerate().filter(|(_, datum)| datum.defined && anchored.contains(&picked(datum))).map(|(index, datum)| (panel_of(datum), local[index])).collect())
+        },
+        dense_only: dense_dots,
         sites,
         run,
     })
@@ -2513,11 +2522,13 @@ pub(crate) fn plotted(
     let mark = match (mark, labels) {
         (Mark::Lines(style), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
-            Mark::Lines(LineStyle { labels: Some(bound::LineLabels { right, ..line_labels(labels, placed, &datums, &dataset.rows, &y_axis.format, &p, &drawn, &locale, (fields.color.is_some() || wide_series(&fields.y), railed, style.width, style.point_size), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1))? }), ..style })
+            let stepped = style.band_step.is_some() || matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter);
+            let bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &y_axis.format, &p, &drawn, &locale, (fields.color.is_some() || wide_series(&fields.y), railed, style.width, style.point_size, !stepped), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1))?;
+            Mark::Lines(LineStyle { labels: Some(bound::LineLabels { right, ..bound_labels }), ..style })
         }
         (Mark::Areas(area), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
-            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, if normalized { &unpinned_format } else { &y_axis.format }, &p, &drawn, &locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1))?;
+            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, if normalized { &unpinned_format } else { &y_axis.format }, &p, &drawn, &locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size, false), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1))?;
             // A normalized pile's labels read the format the axis had before its `.0%` pin: the raw value, as the resolve fallback does.
             // A pile's rail prints no values and a layered rail names the layers, so neither takes the last label's place (`rail_has_value`).
             // A pile's subtotals do not read as values, so only an authored position labels them.

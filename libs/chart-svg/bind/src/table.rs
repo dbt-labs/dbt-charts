@@ -1046,7 +1046,7 @@ fn bind_flattened(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let mut style = placed.style.clone();
     style.charts.table.transpose = false;
     let chart = source.chart.map(|chart| TableChart { spanners: None, row_role: None, ..chart.clone() });
-    let flat = Placed { chart: placed.chart, chain: placed.chain.clone(), style: &style, own: placed.own, scope: placed.scope, rhythm_slot: placed.rhythm_slot, public_id: placed.public_id, styles: placed.styles };
+    let flat = Placed { chart: placed.chart, chain: placed.chain.clone(), style: &style, own: placed.own, scope: placed.scope, rhythm_slot: placed.rhythm_slot, asks_labels: placed.asks_labels, public_id: placed.public_id, styles: placed.styles };
     bind_table(id, &flat, board, run, Source { dataset: &dataset, query: source.query, chart: chart.as_ref(), shared_scale: source.shared_scale,
             authored: Some(&flat_columns) })
 }

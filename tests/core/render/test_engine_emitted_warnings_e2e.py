@@ -74,7 +74,7 @@ def test_crowded_value_labels_warn_on_line_and_area(family: str) -> None:
     assert "WARN-VALUE-LABELS-CROWD-WIDTH" in _warning_codes(chart, rows)
 
 
-def test_auto_value_labels_with_no_room_are_thinned_and_the_crowd_warning_steps_aside() -> (
+def test_asked_for_labels_with_no_room_are_left_out_and_the_crowd_warning_steps_aside() -> (
     None
 ):
     rows = [f"{{c: cat{i:02d}, v: 7.46761}}" for i in range(40)]
@@ -83,7 +83,7 @@ def test_auto_value_labels_with_no_room_are_thinned_and_the_crowd_warning_steps_
         "    style:\n      marks:\n        line:\n          labels:\n            visible: true"
     )
     codes = _warning_codes(chart, rows)
-    assert "WARN-VALUE-LABELS-THINNED" in codes
+    assert "WARN-VALUE-LABELS-LEFT-OUT" in codes
     assert "WARN-VALUE-LABELS-CROWD-WIDTH" not in codes
 
 
@@ -171,16 +171,16 @@ def test_a_single_color_patterned_bar_too_narrow_for_its_tile_is_an_error() -> N
     assert [e.code for e in result.chart_errors] == ["ERR-PATTERN-FALLBACK-FLAT"]
 
 
-def test_a_thinned_scatter_warns_on_its_point_labels() -> None:
+def test_a_scatter_that_leaves_labels_out_warns_on_its_point_labels() -> None:
     rows = [f"{{x: {i % 3}, y: {i % 3}, v: {1000000 + i}}}" for i in range(40)]
     chart = (
         "    type: scatter\n    x: x\n    y: y\n    style:\n      marks:\n"
         "        point:\n          labels:\n            visible: true"
     )
-    (thinned,) = [
-        w for w in _warnings(chart, rows) if w.code == "WARN-VALUE-LABELS-THINNED"
+    (left_out,) = [
+        w for w in _warnings(chart, rows) if w.code == "WARN-VALUE-LABELS-LEFT-OUT"
     ]
-    assert thinned.path == "charts.c.style.marks.point.labels"
+    assert left_out.path == "charts.c.style.marks.point.labels"
 
 
 def test_an_overlay_legend_over_a_line_warns_and_the_chart_still_renders() -> None:

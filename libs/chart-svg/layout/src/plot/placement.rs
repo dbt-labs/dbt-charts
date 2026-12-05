@@ -83,8 +83,6 @@ pub const LINE_PAD: f64 = 2.0;
 pub const ANNOTATION_RULE_PAD: f64 = 12.0;
 /// A preferred spot with at least this much room to spare stays put.
 const COMFORT: f64 = 2.0 * LABEL_PAD;
-/// More dropped labels than this share of a chart's labels raises the thinned warning.
-pub const THINNED_SHARE: f64 = 0.25;
 /// Slack past this buys nothing: a spot this open ranks by tier, so a label stays centered on its datum.
 const OPEN_ENOUGH: f64 = LABEL_PAD;
 /// How much further out than its default offset a label may step off a sloped line.
@@ -285,22 +283,9 @@ pub fn repeats_axis(y: f64, text: &str, ticks: &[(f64, f64, String)]) -> Option<
     ticks.iter().position(|(top, bottom, label)| (*top..=*bottom).contains(&y) && label == text)
 }
 
-/// `WARN-VALUE-LABELS-THINNED`: raised when more than `THINNED_SHARE` of a chart's
-/// `total` auto labels were `dropped`. Returns whether it fired.
-pub fn warn_value_labels_thinned(chart_id: &str, dropped: usize, total: usize) -> bool {
-    let fires = dropped as f64 > THINNED_SHARE * total as f64;
-    if fires {
-        diagnostic::warn(Diagnostic::new(
-            &codes::WARN_VALUE_LABELS_THINNED,
-            [("chart_id", json!(chart_id)), ("dropped", json!(dropped)), ("total", json!(total))],
-        ));
-    }
-    fires
-}
-
 /// `WARN-VALUE-LABELS-NO-MARKERS`: a line or area with value labels on several series and no
 /// point markers, so a label cannot be traced to its own series' point. A label that moved stays
-/// within reach of its point; one that cannot is dropped and counts toward the thinned warning.
+/// within reach of its point; one that cannot is left out.
 pub fn warn_value_labels_no_markers(chart_id: &str) {
     diagnostic::warn(Diagnostic::new(&codes::WARN_VALUE_LABELS_NO_MARKERS, [("chart_id", json!(chart_id))]));
 }

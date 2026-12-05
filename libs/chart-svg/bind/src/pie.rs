@@ -774,7 +774,7 @@ fn attached_table(at: &Attached<'_>, listed: &[usize], heading: Option<String>) 
     style.charts.table.columns = columns;
     let public_id = format!("{}__attached_table", at.placed.public_id);
     let id = ChartId::try_from(public_id.as_str()).map_err(diag::err_internal)?;
-    let placed = Placed { chart: at.placed.chart, chain: at.placed.chain.clone(), style: &style, own: at.placed.own, scope: at.placed.scope, rhythm_slot: None, public_id: &public_id, styles: at.placed.styles };
+    let placed = Placed { chart: at.placed.chart, chain: at.placed.chain.clone(), style: &style, own: at.placed.own, scope: at.placed.scope, rhythm_slot: None, asks_labels: at.placed.asks_labels, public_id: &public_id, styles: at.placed.styles };
     // The table reads no variable and no link: a wedge key is not a filter. It is never a row pool either, whatever the
     // page ships (an attached table is never a row pool).
     let run = RunResult { variables: IndexMap::new(), automatic_links: IndexMap::new(), env: crate::run::RenderEnv { page_runtime: false, ..at.run.env.clone() }, ..at.run.clone() };

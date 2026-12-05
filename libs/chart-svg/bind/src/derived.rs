@@ -97,6 +97,8 @@ pub struct Placed<'a> {
     pub own: &'a StylePatch,
     pub scope: &'a Resolved<Style>,
     pub rhythm_slot: Option<u32>,
+    /// The author asked for the chart's value labels (`ChartStyles::asks_labels`): one left out is told.
+    pub asks_labels: bool,
     /// The chart's `Chart.id`: the name the engine writes in its errors, which for an inline
     /// chart is not its position.
     pub public_id: &'a str,

@@ -2254,12 +2254,12 @@ pub fn warn_value_labels_crowd_width(chart_id: impl Into<Value>, label_width: im
     Diagnostic::new(&codes::WARN_VALUE_LABELS_CROWD_WIDTH, [("chart_id", chart_id.into()), ("label_width", label_width.into()), ("slot_width", slot_width.into())])
 }
 
-pub fn warn_value_labels_no_markers(chart_id: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_VALUE_LABELS_NO_MARKERS, [("chart_id", chart_id.into())])
+pub fn warn_value_labels_left_out(chart_id: impl Into<Value>, left_out: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_VALUE_LABELS_LEFT_OUT, [("chart_id", chart_id.into()), ("left_out", left_out.into())])
 }
 
-pub fn warn_value_labels_thinned(chart_id: impl Into<Value>, dropped: impl Into<Value>, total: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_VALUE_LABELS_THINNED, [("chart_id", chart_id.into()), ("dropped", dropped.into()), ("total", total.into())])
+pub fn warn_value_labels_no_markers(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_VALUE_LABELS_NO_MARKERS, [("chart_id", chart_id.into())])
 }
 
 pub fn warn_variable_buttons_overflow(variable: impl Into<Value>, needed: impl Into<Value>, available: impl Into<Value>) -> Diagnostic {

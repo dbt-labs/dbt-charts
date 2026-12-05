@@ -21,5 +21,6 @@ RETIRED_WARNING_CODES: frozenset[str] = frozenset(
         # format's page counts are the engine's finished line now.
         "WARN-STATIC-PAGINATION-CAPPED",
         "WARN-TABLE-CRAMPED",
+        "WARN-VALUE-LABELS-THINNED",
     }
 )

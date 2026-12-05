@@ -413,6 +413,7 @@ const RETIRED_WARNING_CODES: &[&str] = &[
     "WARN-REDUNDANT-AUTHORED-LABEL",
     "WARN-STATIC-PAGINATION-CAPPED",
     "WARN-TABLE-CRAMPED",
+    "WARN-VALUE-LABELS-THINNED",
 ];
 
 /// Each retired code a chart's `warnings_ignore` or a query's `ignore` names: it can no longer

@@ -1,0 +1,3 @@
+kind: Fixes
+body: Value labels you ask for that have no clear spot now raise one `WARN-VALUE-LABELS-LEFT-OUT` per chart, naming each series and how many of its labels were left out, however few. It replaces `WARN-VALUE-LABELS-THINNED`, which fired only once more than a quarter of a chart's labels were dropped. A theme's default labels are left out without a warning.
+time: 2026-12-05T06:35:30.000000000Z

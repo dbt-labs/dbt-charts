@@ -3342,8 +3342,10 @@ pub(crate) fn plot_body(
         let under: Vec<Node> = inner.iter().chain(&marks[..at]).chain(&foreground).cloned().collect();
         let crate::plot::line_labels::Placed { nodes: placed, told, gone } = late.place(&under, &ticks, plan.rail.as_ref().map(|rail| (std::slice::from_ref(&rail.group), (rail.offset, 0.0))), &plan.canvas)?;
         marks.splice(at..at, placed);
+        // A clear hover target at the same spot keeps announcing its datum.
         let is_gone_dot = |node: &Node| {
             matches!(node.shape, Shape::Circle { .. } | Shape::Path(_))
+                && node.attrs.get("opacity") != Some("0")
                 && matches!(node.transform.as_slice(), [scene::Transform::Translate { x, y }] if gone.iter().any(|(gx, gy)| (gx - x).abs() < 0.01 && (gy - y).abs() < 0.01))
         };
         scene::prune(&mut marks, &is_gone_dot);

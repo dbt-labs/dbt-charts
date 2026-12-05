@@ -153,6 +153,8 @@ pub struct Metrics {
     pub ceiling: Option<f64>,
     /// The width the density was read at: the layers' reach is baked at it, whatever width a fit pass lays the plot out at.
     pub basis: f64,
+    /// The line draws points only at its labeled datums (`LineLabels::anchored_only`), each sized by the stroke.
+    pub labeled_only: bool,
 }
 
 impl Metrics {
@@ -175,7 +177,7 @@ impl Metrics {
             Some(point) => ((point > 0.0).then_some(point), if point > 0.0 { point } else { size }),
             None => ((px_per_point >= POINT_MIN_PX_PER_POINT && stroke > 0.0).then_some(size), size),
         };
-        Ok(Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point, basis: width })
+        Ok(Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point, basis: width, labeled_only: false })
     }
 
     /// The marks of a line where nothing measures density (`resolve_px_per_point` is 0): the stroke is the authored one or the
@@ -187,7 +189,7 @@ impl Metrics {
             Some(point) => ((point > 0.0).then_some(point), if point > 0.0 { point } else { size }),
             None => (None, size),
         };
-        Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point, basis: 0.0 }
+        Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point, basis: 0.0, labeled_only: false }
     }
 
     /// The metrics of the one line or area layer of `plot` in a chart `width` px wide, by its densest
@@ -219,11 +221,12 @@ impl Metrics {
         // A facet whose budget leaves no panel width has no density to measure; a lone line is sized at the view width (`Plane::sized_width`).
         // A base with no measurable x has no density either: its marks are sized undensed.
         let metrics = if densest == 0 || (plot.panels() != &bound::Panels::Single && width <= 0.0) { Self::undensed(style.width, style.point_size) } else { Self::of(width, densest, style.width, style.point_size)? };
-        // Labels on anchors size the anchored points by the stroke, whatever the density (`anchored_only`).
+        // Labels on anchors size the anchored points by the stroke, whatever the density (`anchored_only`); labels on every
+        // point do so only where the density draws none.
         let metrics = match &style.labels {
-            Some(labels) if labels.anchored_only.is_some() && metrics.stroke > 0.0 => {
+            Some(labels) if labels.anchored_only.is_some() && metrics.stroke > 0.0 && !(labels.dense_only && metrics.point.is_some()) => {
                 let size = (POINT_DIAMETER_RATIO * metrics.stroke).powi(2);
-                Self { point: Some(size), pad: x_edge_pad(size), ..metrics }
+                Self { point: Some(size), pad: x_edge_pad(size), labeled_only: true, ..metrics }
             }
             _ => metrics,
         };
@@ -615,7 +618,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     let cut_pair = cut_pair(y, stacked);
     let past = |datum: &Datum| is_past(cut_pair, datum);
     // Labels on anchors draw the points at the anchored datums alone.
-    let keeps_point = |index: usize| style.labels.as_ref().and_then(|labels| labels.anchored_only.as_ref()).is_none_or(|kept| kept.contains(&(panel, index)));
+    let keeps_point = |index: usize| !metrics.labeled_only || style.labels.as_ref().and_then(|labels| labels.anchored_only.as_ref()).is_none_or(|kept| kept.contains(&(panel, index)));
     // A rule's size replaces the point's own, and 0 hides it; a rule may draw points a sparse density does not.
     let patch_of = |datum: &Datum| style.patches.get(&(datum.series, datum.row.0));
     let lone = if style.point_size.is_none() { lone_series(datums) } else { HashSet::new() };
@@ -1096,7 +1099,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 let opacity = patch.and_then(|patch| patch.opacity);
                 let attrs = keyed(*series, paint);
                 let attrs = if opacity.is_none() { attrs.num("opacity", 1.0) } else { attrs };
-                let attrs = described(&datum.tooltip.text(), attrs)?;
+                // A dot a dropped label can take away leaves its datum's description to the hover target, which stays.
+                let attrs = if metrics.labeled_only { attrs } else { described(&datum.tooltip.text(), attrs)? };
                 let attrs = match opacity {
                     Some(opacity) => attrs.num("opacity", opacity),
                     None => attrs,
@@ -1105,14 +1109,15 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 Ok(linked(datum.href.as_ref(), style.link_open, symbol(patch.and_then(|patch| patch.shape.as_deref()), role, point, attrs)?.translate(*x, *y)))
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?;
-        marks.push(mark_group("symbol", "layer_3_marks", circles).map_err(diag::err_internal)?);
+        marks.push(if metrics.labeled_only { hidden_mark_group("symbol", "layer_3_marks", circles) } else { mark_group("symbol", "layer_3_marks", circles).map_err(diag::err_internal)? });
     }
-    // A drawn point already announces its datum; with none, or with one an anchor filter withholds, the hover target does.
+    // A drawn point already announces its datum; with none, one an anchor filter withholds, or a dot a dropped label can take
+    // away, the hover target does.
     marks.extend(hover_targets(
         hovered().map(|(series, index, datum, at)| {
             // A patterned band is hovered as the band it is: its target takes the band's fill and ink.
             let band = bands_drawn[*series].as_ref().filter(|mark| mark.ink.is_some());
-            (datum.tooltip.text(), band.map_or(colors[*series].as_str(), |mark| mark.fill.as_str()), band.and_then(|mark| mark.ink.as_deref()), *at, datum.href.as_ref(), point_of(datum).is_none() || !keeps_point(*index))
+            (datum.tooltip.text(), band.map_or(colors[*series].as_str(), |mark| mark.fill.as_str()), band.and_then(|mark| mark.ink.as_deref()), *at, datum.href.as_ref(), point_of(datum).is_none() || !keeps_point(*index) || metrics.labeled_only)
         }),
         has_points,
         style.link_open,
@@ -1326,7 +1331,7 @@ fn late_labels(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, 
     let style = edge_of(&layer.mark)?.0;
     let lone = if style.point_size.is_none() { lone_series(datums) } else { HashSet::new() };
     let radius = |datum: &Datum| drawn_point(patches.get(&(datum.series, datum.row.0)).and_then(|patch| patch.size), lone.contains(&datum.series), metrics).map_or(0.0, VegaSymbol::radius);
-    let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Line { named: plot.series().iter().map(|series| plot.series().len() > 1 || !matches!(series.key, bound::SeriesKey::Measure(_))).collect() }, drawn: metrics.ceiling.is_some_and(|ceiling| ceiling > 0.0), radius: &radius };
+    let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Line { named: plot.series().iter().map(|series| plot.series().len() > 1 || !matches!(series.key, bound::SeriesKey::Measure(_))).collect() }, drawn: metrics.ceiling.is_some_and(|ceiling| ceiling > 0.0), labeled_only: metrics.labeled_only, radius: &radius, names: crate::plot::line_labels::series_names(plot.series()) };
     // A cut datum draws no label.
     let pair = cut_pair(y, edge_of(&layer.mark)?.1.is_some_and(|area| area.stacked));
     let labels = &bound::LineLabels { sites: labels.sites.iter().filter(|site| !is_past(pair, &datums[site.datum])).cloned().collect(), ..labels.clone() };

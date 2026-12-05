@@ -1,4 +1,4 @@
-"""Crowded, thinned and markerless value labels reach `RenderResult.warnings`."""
+"""Crowded, left-out and markerless value labels reach `RenderResult.warnings`."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ _CASES: dict[str, tuple[str, list[str]]] = {
         "          labels:\n            visible: true\n            position: top",
         _CROWDED,
     ),
-    "WARN-VALUE-LABELS-THINNED": (
+    "WARN-VALUE-LABELS-LEFT-OUT": (
         "    type: line\n    x: c\n    y: v\n    style:\n      marks:\n        line:\n"
         "          labels:\n            visible: true",
         _CROWDED,
@@ -70,7 +70,7 @@ def _board(code: str) -> str:
     ("code", "field"),
     [
         ("WARN-VALUE-LABELS-CROWD-WIDTH", "v"),
-        ("WARN-VALUE-LABELS-THINNED", None),
+        ("WARN-VALUE-LABELS-LEFT-OUT", None),
         ("WARN-VALUE-LABELS-NO-MARKERS", None),
     ],
 )
@@ -113,7 +113,7 @@ def test_a_layers_crowded_labels_anchor_under_the_layer_and_name_its_measure() -
     ]
 
 
-def test_a_thinned_point_map_and_a_thinned_scatter_both_warn_with_their_anchors() -> (
+def test_a_point_map_and_a_scatter_that_leave_labels_out_both_warn_with_their_anchors() -> (
     None
 ):
     """A point map names its largest points by `style.named`; when they crowd, the warning anchors there.
@@ -140,7 +140,7 @@ def test_a_thinned_point_map_and_a_thinned_scatter_both_warn_with_their_anchors(
     found = {
         w.chart: (w.path, w.field)
         for w in result.warnings
-        if w.code == "WARN-VALUE-LABELS-THINNED"
+        if w.code == "WARN-VALUE-LABELS-LEFT-OUT"
     }
     assert found == {
         "map": ("charts.map.style.named", None),

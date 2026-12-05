@@ -933,6 +933,8 @@ pub struct PointMap {
     pub halo: Option<f64>,
     /// `style.named`: how many of the largest circles name their size beside them.
     pub named: usize,
+    /// The author asked for `named` (`Placed::asks_labels`), so a name left out is told.
+    pub named_asked: bool,
     /// `style.tints`: the ramp whose lightest tint fills the basemap.
     pub tints: Option<PlanePattern>,
     /// What the rows the engine drops warn of.
@@ -4032,6 +4034,8 @@ pub struct LineLabels {
     pub dy: Option<f64>,
     /// Nothing positioned the labels (no position, `dx` or `dy`): they start at `top` and may step to a clearer spot.
     pub auto: bool,
+    /// The author asked for the labels (`Placed::asks_labels`), so one left out is told.
+    pub asked: bool,
     /// The y axis stands on the plot's right, where the last label may take the axis' label channel.
     pub right: bool,
     pub family: String,
@@ -4054,6 +4058,8 @@ pub struct LineLabels {
     /// Labels on anchors draw the line's points at the anchored datums alone, sized by the stroke (`anchored_only`): the
     /// layer's datums that keep one.
     pub anchored_only: Option<std::collections::HashSet<(usize, usize)>>,
+    /// The `anchored_only` dots draw only where the line's density draws no point.
+    pub dense_only: bool,
 }
 
 /// One value label of a line: the datum it sits on (an index into its panel's datums) and what it prints; `None` prints a blank mark.

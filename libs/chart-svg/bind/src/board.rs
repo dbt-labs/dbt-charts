@@ -79,6 +79,9 @@ pub struct ChartStyles {
     /// its tokens resolved, empty for a chart that authored none. The engine reads a chart's fill
     /// from it alone, never from the family or board tier that `placed` folds in.
     pub own: BTreeMap<ItemId, StylePatch>,
+    /// The placements whose value labels an author asked for (`value_labels::asks`) in the chart's own `style:` or the root's
+    /// or a nested board's above it. A theme's default labels ask nothing.
+    pub asks_labels: BTreeSet<ItemId>,
     /// The `color.categorical.palette` each placement's chart authors before the cascade bakes it to stops: `Some(name)` for a
     /// palette name, `None` for a color list. A placement that authors none has no entry. The cascade drops a name, and
     /// `WARN-PALETTE-UNSUPPORTED` reads it.
@@ -2109,6 +2112,7 @@ pub fn placement<'a>(board: &'a Board, styles: &'a ChartStyles, at: &ItemId, cha
         own: styles.own_at(at)?,
         scope: styles.scope_at(at)?,
         rhythm_slot: styles.rhythm.get(at).copied(),
+        asks_labels: styles.asks_labels.contains(at),
         public_id: styles.public_id(id)?,
         styles,
     })

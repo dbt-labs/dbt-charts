@@ -15,7 +15,7 @@ use crate::contract::{linked, value_label_group};
 use crate::geom::Size;
 use crate::plot::bar_labels::{crowded_worst, label_node, weight_value, LabelFace, LabelSpot};
 use crate::plot::placement::{
-    grid_rows, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, warn_value_labels_thinned, CaptionSpot, Field, LabelReq, Priority,
+    grid_rows, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, CaptionSpot, Field, LabelReq, Priority,
 };
 use crate::text_ink::{numeral_shift, text_ink};
 use crate::vega_bounds::Bounds;
@@ -84,12 +84,20 @@ pub enum Law {
     Points { group: String },
 }
 
-/// What a plot's marks are to the labels: the law that places them, whether they draw markers at all, and each datum's
-/// marker radius.
+/// What a plot's marks are to the labels: the law that places them, whether they draw markers at all, each datum's
+/// marker radius and each series' name in a warning ([`series_names`]).
 pub struct Marks<'a> {
     pub law: Law,
     pub drawn: bool,
+    /// The line draws points only at its labeled datums (`lines::Metrics::labeled_only`).
+    pub labeled_only: bool,
     pub radius: &'a dyn Fn(&bound::Datum) -> f64,
+    pub names: Vec<Option<String>>,
+}
+
+/// Each of `series`' name as a left-out warning gives it: none for a plot's only series.
+pub fn series_names(series: &[bound::Series]) -> Vec<Option<String>> {
+    series.iter().map(|one| (series.len() > 1).then(|| one.display.clone())).collect()
 }
 
 /// A drawn tick's claim on a dropped value: its index, the series (`None`: unnamed, or a second one at the point), the
@@ -111,6 +119,12 @@ pub struct Late {
     sites: Vec<Site>,
     spot: CaptionSpot,
     auto: bool,
+    /// The author asked for the labels: one left out is told.
+    asked: bool,
+    /// Each series' name in that warning.
+    names: Vec<Option<String>>,
+    /// The facet panel the labels sit in: each panel's left-out labels are told apart, then summed for the chart.
+    panel: usize,
     right: bool,
     has_points: bool,
     /// How a linked point's label opens its link.
@@ -118,6 +132,8 @@ pub struct Late {
     law: Law,
     /// The line draws points only at its labels' anchors.
     anchored_only: bool,
+    /// Those points dot every label of a dense line, so a dropped label takes its dot even beside a rail.
+    dense_only: bool,
     size: Size,
     family: String,
     features: Vec<String>,
@@ -189,11 +205,15 @@ pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl
         sites,
         spot,
         auto: labels.auto,
+        asked: labels.asked,
+        names: marks.names,
+        panel,
         right: labels.right,
         has_points: marks.drawn,
         open: LinkOpen::Page,
         law: marks.law,
-        anchored_only: labels.anchored_only.is_some(),
+        anchored_only: marks.labeled_only,
+        dense_only: labels.dense_only,
         size,
         family: labels.family.clone(),
         features: labels.features.clone(),
@@ -350,7 +370,7 @@ impl Late {
         // An anchor-only dot marks the point its label names: no drawn label and no tick telling it, no dot. A rail that
         // names each series beside its end already labels the dot there.
         let dots_of = |drawn: &[(f64, f64)]| -> Vec<(f64, f64)> {
-            if !self.anchored_only || rail.is_some() {
+            if !self.anchored_only || (rail.is_some() && !self.dense_only) {
                 return Vec::new();
             }
             let told_at: Vec<(f64, f64)> = sole.iter().map(|entry| entry.3).collect();
@@ -416,14 +436,26 @@ impl Late {
             let label = label_node(&at, (0.0, 0.0), &painted, fill, Some(&site.aria), true, Some(site.text.as_deref().unwrap_or("")), Some(ink.into())).map_err(diag::err_internal)?;
             nodes.push(linked(site.href.as_ref(), self.open, label));
         }
-        let total = reqs.iter().filter(|req| req.movable).count();
-        let dropped = reqs.iter().zip(&spots).filter(|(req, spot)| req.movable && spot.is_none()).count();
-        let thinned = self.auto && warn_value_labels_thinned(&self.chart_id, dropped, total);
+        let mut left_out: Vec<bind::value_labels::LeftOut> = Vec::new();
+        for ((site, _), spot) in kept.iter().zip(&reqs).zip(&spots).filter(|((_, req), _)| req.movable) {
+            let name = &self.names[site.series];
+            let at = left_out.iter().position(|(held, ..)| held == name).unwrap_or_else(|| {
+                left_out.push((name.clone(), 0, 0));
+                left_out.len() - 1
+            });
+            left_out[at].1 += usize::from(spot.is_none());
+            left_out[at].2 += 1;
+        }
+        left_out.retain(|(_, out, _)| *out > 0);
+        let warned = self.asked && !left_out.is_empty();
+        if warned {
+            diagnostic::warn(bind::value_labels::left_out(&self.chart_id, &left_out).with_sink_param("panel", Value::from(self.panel)));
+        }
         if line && self.auto && !self.has_points && owners.len() > 1 {
             warn_value_labels_no_markers(&self.chart_id);
         }
-        // A thinned chart already says its labels are too many; the crowd check would repeat it.
-        if line && !thinned {
+        // A chart that told what it left out already says its labels are too many; the crowd check would repeat it.
+        if line && !warned {
             if let Some((label_width, slot_width)) = crowded_worst(inks.into_iter().map(|(ink, room): (Bounds, Option<f64>)| (scene::Bounds::from(ink), room))) {
                 diagnostic::warn(diag::warn_value_labels_crowd_width(self.chart_id.as_str(), label_width, slot_width).with_sink_param("layer", Value::Null));
             }
@@ -446,11 +478,15 @@ mod tests {
             sites,
             spot: CaptionSpot::top(),
             auto,
+            asked: true,
+            names: vec![None],
+            panel: 0,
             right: false,
             has_points: true,
             open: LinkOpen::Page,
             law: Law::Line { named: vec![true] },
             anchored_only: false,
+            dense_only: false,
             size: Size { width: 200.0, height: 200.0 },
             family: "Inter".into(),
             features: Vec::new(),
@@ -490,6 +526,17 @@ mod tests {
         let placed = labels.place(&[], &[tick], None, "#ffffff").unwrap();
         assert!(placed.told.is_empty(), "the tick tells nothing: {:?}", placed.told);
         assert!(placed.nodes.iter().all(|group| group.children().is_empty()), "the repeating label is dropped");
+    }
+
+    /// A label that only repeats the tick level with it is dropped and the tick tells its value: asked for or not, it is not
+    /// left out.
+    #[test]
+    fn a_label_that_repeats_its_tick_is_not_counted_as_left_out() {
+        let labels = late(&[(0.0, 100.0)], true);
+        let tick = Tick { ink: Bounds::new(-20.0, 95.0, -6.0, 105.0), text: "1".into(), x: -6.0, align: "right", width: 14.0, channel: true };
+        let (placed, warned) = diagnostic::collect(|| labels.place(&[], &[tick], None, "#ffffff").unwrap());
+        assert!(placed.nodes.iter().all(|group| group.children().is_empty()), "the repeat is dropped");
+        assert!(warned.is_empty(), "{warned:?}");
     }
 
     #[test]

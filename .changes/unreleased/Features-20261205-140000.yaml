@@ -1,0 +1,3 @@
+kind: Features
+body: On a line too dense to draw its points, each value label that is drawn now sits on a dot in the series color, so it is clear which point it names.
+time: 2026-12-05T14:00:00.000000-08:00

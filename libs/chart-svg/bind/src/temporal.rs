@@ -207,7 +207,7 @@ pub fn date_column_aware<R: std::borrow::Borrow<serde_json::Map<String, serde_js
 }
 
 /// A date color's time scale domain `(min, max, aware)`: the raw date extent (a time scale is never niced; a column that is
-/// all one date has a zero-width domain) and [`date_column_aware`]. (`chart-renderer`'s heatmap and its facet composite.)
+/// all one date has a zero-width domain) and [`date_column_aware`].
 pub fn date_color_extent<R: std::borrow::Borrow<serde_json::Map<String, serde_json::Value>>>(types: &ColumnTypes, rows: &[R], field: &str) -> Result<(f64, f64, bool), String> {
     let days = rows.iter().filter_map(|row| date_cell_day(row.borrow().get(field)?));
     let (min, max) = days.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), day| (lo.min(day), hi.max(day)));

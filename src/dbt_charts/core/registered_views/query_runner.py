@@ -206,7 +206,9 @@ def run_registry_queries(
             # today; if a future entry authors a SqlQuery against a file source,
             # this key must fold in Project.file_version first, or edited data
             # files would go stale.
-            cache_key = compute_cache_key(query, time_zone=UTC)
+            cache_key = compute_cache_key(
+                query, time_zone=UTC, fingerprint_key=cache.fingerprint_key
+            )
             outcome = cache.get(*cache_key, ttl=query.cache.ttl_timedelta)
             # Registry queries raise on failure rather than caching the error
             # (below), so only a rows outcome can be here — narrowed anyway so

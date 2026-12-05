@@ -15,6 +15,8 @@
 //! rather than reached through `variant("dark")`: it steps away from a
 //! canvas, a different move on a dark one.
 
+pub mod vision;
+
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -41,6 +43,13 @@ pub fn label_ink_min_contrast() -> f64 {
 /// checked against at render time (`WARN-LOW-TEXT-CONTRAST`).
 pub const TEXT_MIN_RATIO: f64 = 4.5;
 pub const LARGE_TEXT_MIN_RATIO: f64 = 3.0;
+
+/// The floors a chart's author-typed colors are held to, below WCAG's 4.5:1 on purpose: only what a reader would lose.
+/// None is authorable.
+pub const PRIMARY_TEXT_MIN_RATIO: f64 = 3.0;
+pub const MARK_MIN_RATIO: f64 = 2.0;
+pub const CONTEXT_MARK_MIN_RATIO: f64 = 1.5;
+pub const RED_GREEN_MIN_DELTA_E: f64 = 5.0;
 
 /// The engine constants in `core/constants/color.py` and
 /// `LABEL_INK_MIN_CONTRAST` in `core/constants/contrast.py`, embedded as

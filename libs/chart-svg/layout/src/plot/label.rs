@@ -236,7 +236,6 @@ pub(crate) fn drawn_labels(domain: &ValueDomain, values: &[f64], texts: &[&str],
 /// (`defaultLabelAlign` and `defaultLabelBaseline`): centered at 0° and 180°, else the text's
 /// start or end on the anchor by which half-turn the angle is in, its middle on the anchor within
 /// 45° of vertical and hanging or standing by the side of the axis. The one copy, which
-/// chart-renderer's `vega_fit::vl_x_label_anchor` reads.
 pub fn tilted_anchor(angle: f64, orient_bottom: bool) -> (Align, Baseline) {
     let align = if angle % 180.0 == 0.0 {
         Align::Center
@@ -259,7 +258,7 @@ pub fn tilted_anchor(angle: f64, orient_bottom: bool) -> (Align, Baseline) {
 /// (`defaultLabelAlign` and `defaultLabelBaseline`; `vega_fit::vl_y_label_anchor`):
 /// centered at 90° and 270°, else the text's start or end on the anchor by which half-turn the
 /// angle is in relative to the axis side, and the baseline at the edge facing away from the plot
-/// between 45° and 135° (and its mirror), else the middle. The one copy, which chart-renderer's
+/// between 45° and 135° (and its mirror), else the middle. The one copy, which
 /// `vega_fit::vl_y_label_anchor` reads.
 pub fn tilted_y_anchor(angle: f64, orient_left: bool) -> (Align, Baseline) {
     let align = if (angle - 90.0) % 180.0 == 0.0 {
@@ -277,4 +276,56 @@ pub fn tilted_y_anchor(angle: f64, orient_left: bool) -> (Align, Baseline) {
         Baseline::Middle
     };
     (align, baseline)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text_ink::text_ink;
+
+    fn at(center: f64) -> Bounds {
+        Bounds { x1: center - 10.0, y1: 0.0, x2: center + 10.0, y2: 11.0 }
+    }
+
+    #[test]
+    fn greedy_tests_each_candidate_against_the_last_kept_not_its_predecessor() {
+        // Right-oriented labels of a log y axis (11px, gap 16) share their right edge; "400M"/"4G" sit
+        // 21.36px from the last kept box and go, "500M"/"5G" sit 26.93px from that same box and stay.
+        let ys = [345.0, 293.52387074145935, 263.4122654429379, 242.04774148291864, 225.4761292585408, 174.00000000000014, 122.5238707414592, 92.41226544293774, 71.04774148291852, 54.476129258540944, 3.0];
+        let ink: Vec<Bounds> = ys.iter().map(|&y| text_ink(0.0, y, 0.0, 11.0, "right", "middle").into()).collect();
+        assert_eq!(greedy_visible(&ink, 16.0), [true, true, true, false, true, true, true, true, false, true, true]);
+        assert!(greedy_visible(&[], 16.0).is_empty());
+        let apart: Vec<Bounds> = (0..5).map(|i| at(i as f64 * 100.0)).collect();
+        assert!(greedy_visible(&apart, 16.0).iter().all(|&shown| shown));
+    }
+
+    #[test]
+    fn greedy_hides_nothing_under_three_candidates() {
+        assert_eq!(greedy_visible(&[at(0.0), at(5.0)], 16.0), [true, true]);
+    }
+
+    #[test]
+    fn greedy_shows_the_last_label_in_place_of_the_last_survivor_when_fewer_than_three_survive() {
+        let ink = [at(0.0), at(10.0), at(50.0), at(55.0), at(70.0)];
+        assert_eq!(greedy_visible(&ink, 16.0), [true, false, false, false, true]);
+    }
+
+    #[test]
+    fn greedy_leaves_the_last_label_hidden_when_three_survive_without_it() {
+        let ink = [at(0.0), at(10.0), at(50.0), at(55.0), at(100.0), at(105.0)];
+        assert_eq!(greedy_visible(&ink, 16.0), [true, false, true, false, true, false]);
+    }
+
+    #[test]
+    fn a_turned_label_takes_the_corner_box_of_its_rotated_corners() {
+        // A 60x11 box anchored at its right edge, turned 270 degrees about (100, 6): it hangs below the anchor
+        // and spans one font height across it.
+        let turned = vega_turn(text_ink(100.0, 6.0, 60.0, 11.0, "right", "middle").into(), 270.0, (100.0, 6.0));
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(near(turned.x1, 94.0) && near(turned.x2, 105.0) && near(turned.y1, 6.0) && near(turned.y2, 66.0), "{turned:?}");
+        // 330 degrees: a right/top box reaches w*cos left and h*sin plus w/2 down.
+        let tilted = vega_turn(text_ink(0.0, 0.0, 60.0, 11.0, "right", "top").into(), 330.0, (0.0, 0.0));
+        assert!(near(tilted.x1, -60.0 * 0.75_f64.sqrt()), "{tilted:?}");
+        assert!(near(tilted.y2, 60.0 * 0.5 + 11.0 * 0.75_f64.sqrt()), "{tilted:?}");
+    }
 }

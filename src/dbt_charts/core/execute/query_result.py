@@ -41,7 +41,6 @@ from dbt_charts.core.diagnostics.codes_execute import (
 )
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.diagnostics.registry import ErrorCode
-from dbt_charts.core.template.variables import VariableValues
 
 # Type alias for query parameters
 QueryParams = list[Any] | None
@@ -224,19 +223,6 @@ def primary_truncation_reason(
     """Combine the reason rows were cut upstream with a later cut's: a byte
     cut outranks a row cut, and either outranks none."""
     return cut if upstream is None or cut == "max_result_bytes" else upstream
-
-
-def resolve_setup_sql(
-    setup_sql: str,
-    variables: VariableValues | None,
-) -> str | QueryResult:
-    """Resolve Jinja in setup_sql. Returns resolved string or a QueryResult on error."""
-    from dbt_charts.core.template.jinja import resolve_jinja_template
-
-    try:
-        return resolve_jinja_template(setup_sql, variables=variables or {})
-    except Exception as e:  # noqa: BLE001
-        return handle_adapter_error("setup_sql template resolution", e)
 
 
 def plain_error(message: str) -> QueryResult:

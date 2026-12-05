@@ -18,8 +18,8 @@ objects:
   query:
     path: SqlQuery
     label: queries.<name>
-    keys: [sql, source, notes, formats]
-    detail: [sql, formats]
+    keys: [sql, source, notes, formats, setup_sql]
+    detail: [sql, formats, setup_sql]
   chart_common:
     path: chart:bar
     label: charts.<name>

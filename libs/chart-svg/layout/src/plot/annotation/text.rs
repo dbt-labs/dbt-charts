@@ -18,15 +18,15 @@ pub(crate) struct Metrics {
 
 /// What annotation text is measured with: a font book.
 pub trait Fonts {
-    /// The advance of `text` in the face `family` names, at `size` px and the weight axis `weight`.
-    fn advance(&self, text: &str, family: &str, size: f64, weight: Option<f32>) -> Result<f64, String>;
+    /// The advance of `text` in the face `family` names with `features` on, at `size` px and the weight axis `weight`.
+    fn advance(&self, text: &str, family: &str, features: &[String], size: f64, weight: Option<f32>) -> Result<f64, String>;
     /// The face's `(ascent, descent)` in em.
     fn extent_em(&self, family: &str) -> Result<(f64, f64), String>;
 }
 
 impl Fonts for measure::FontBook {
-    fn advance(&self, text: &str, family: &str, size: f64, weight: Option<f32>) -> Result<f64, String> {
-        self.measure_at_weight(text, family, size, weight)
+    fn advance(&self, text: &str, family: &str, features: &[String], size: f64, weight: Option<f32>) -> Result<f64, String> {
+        self.measure_at_weight_featured(text, family, features, size, weight)
     }
 
     fn extent_em(&self, family: &str) -> Result<(f64, f64), String> {
@@ -36,8 +36,8 @@ impl Fonts for measure::FontBook {
 }
 
 impl Fonts for measure::shaped::FontBook {
-    fn advance(&self, text: &str, family: &str, size: f64, weight: Option<f32>) -> Result<f64, String> {
-        self.weighted_advance(text, &measure::shaped::Font { family, size, weight, italic: false })
+    fn advance(&self, text: &str, family: &str, features: &[String], size: f64, weight: Option<f32>) -> Result<f64, String> {
+        self.weighted_advance(text, &measure::shaped::Font { family, size, weight, italic: false, features })
     }
 
     fn extent_em(&self, family: &str) -> Result<(f64, f64), String> {
@@ -51,7 +51,7 @@ pub(crate) fn measure(fonts: &dyn Fonts, text: &str, style: &TextStyle) -> Resul
     // The raw list, not the escaped CSS stack: a font book matches names.
     let family = font.family.join(",");
     let weight = measure::fonts::css_weight_axis(&font.weight.to_string())?;
-    let w = fonts.advance(text, &family, font.size, weight)?;
+    let w = fonts.advance(text, &family, &font.features, font.size, weight)?;
     let (ascent_em, descent_em) = fonts.extent_em(&family)?;
     Ok(Metrics { w, h: (ascent_em + descent_em) * font.size, ascent: ascent_em * font.size })
 }
@@ -138,6 +138,7 @@ fn text_element(b: &TextBox, style: &TextStyle, (x, anchor): (f64, &str), paint:
     let attrs = Attrs::new()
         .set("text-anchor", anchor)
         .set("font-family", css_family(&font.family))
+        .font_features(&font.features)
         .num("font-size", font.size)
         .num("font-weight", font.weight)
         .set_if(font.style == FontStyle::Italic, "font-style", "italic")
@@ -181,6 +182,17 @@ pub(crate) mod tests {
         let mut bold = style.clone();
         bold.font.weight = 700.0;
         assert!(measure(&fonts, "FY24 goal", &bold).unwrap().w > m.w);
+    }
+
+    #[test]
+    fn measure_turns_on_the_slot_s_features_it_paints() {
+        let fonts = fonts();
+        let mut style = crate::plot::annotation::model::tests::contract()[0].style.text.clone();
+        style.font.family = vec!["Inter Variable".to_string()];
+        let plain = measure(&fonts, "1111.11", &style).unwrap().w;
+        style.font.features = vec!["tnum".to_string()];
+        let tabular = measure(&fonts, "1111.11", &style).unwrap().w;
+        assert!(tabular > plain, "tnum widens the 1s: {tabular} vs {plain}");
     }
 
     #[test]

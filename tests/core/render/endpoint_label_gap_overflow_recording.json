@@ -1,0 +1,25 @@
+{
+ "four tied ends in 90px": [],
+ "six spread ends in 600px": [],
+ "six spread ends in 90px": [
+  {
+   "chart": "rail",
+   "field": null,
+   "fields": {},
+   "fix": "Give the chart more height, reduce the number of series, or switch to a color legend instead of an endpoint-label rail.",
+   "message": "Chart 'rail' has 6 endpoint labels needing 14px apart in a plot shorter than that: the rail shows the labels that fit and lists the rest under \"+N more\".",
+   "path": "charts.rail.style.key.direct"
+  }
+ ],
+ "twelve ends in 200px": [
+  {
+   "chart": "rail",
+   "field": null,
+   "fields": {},
+   "fix": "Give the chart more height, reduce the number of series, or switch to a color legend instead of an endpoint-label rail.",
+   "message": "Chart 'rail' has 12 endpoint labels needing 14px apart in a plot shorter than that: the rail shows the labels that fit and lists the rest under \"+N more\".",
+   "path": "charts.rail.style.key.direct"
+  }
+ ],
+ "two ends in 90px": []
+}

@@ -1,0 +1,3 @@
+kind: Fixes
+body: A bar on numbers with a missing x value now draws instead of failing.
+time: 2026-12-04T11:41:35.176802246Z

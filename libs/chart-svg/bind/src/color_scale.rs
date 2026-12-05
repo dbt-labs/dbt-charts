@@ -1,11 +1,11 @@
 //! The color-scale law a KPI's `{column, scale}` background reads: domain, nice widening, diverging hinge and arms,
-//! and the stop interpolation. Ported from `chart-renderer` (`families/table/bind.rs`, `families/color_scale.rs`),
-//! error wording included, since the engine's card prints it. `chart-renderer`'s copy goes at cutover.
+//! and the stop interpolation. Error wording is included, since the engine's card prints it.
 
 use board_model::primitives::{ScalePalette, ScaleTargetConfig, ScaleTargetRest};
 use d3rs::color::{byte, format_hex, format_rgb, interpolate_hcl_color, interpolate_rgb, piecewise, rgb_text, Color, Rgb};
 use d3rs::scale::linear_range;
 use d3rs::sequential::{Diverging, Sequential};
+use diagnostic::{diag, Diagnostic};
 use serde_json::Value;
 
 /// Ticks a nice-widened gradient domain lays out.
@@ -60,15 +60,15 @@ pub fn expand_hex(c: &str) -> String {
 
 /// A `#rgb` or `#rrggbb` stop, which the engine's `int(h[0:2], 16)` raises on
 /// when it is anything else.
-fn parse_stop(c: &str) -> Result<Rgb, String> {
-    d3rs::color::parse_hex(&expand_hex(c)).ok_or_else(|| format!("table: scale palette stop {c:?} is not a #rgb or #rrggbb color"))
+fn parse_stop(c: &str) -> Result<Rgb, Diagnostic> {
+    d3rs::color::parse_hex(&expand_hex(c)).ok_or_else(|| diag::err_scale_palette_unresolved(format!("stop {c:?} is not a #rgb or #rrggbb color")))
 }
 
 /// A lerp along the whole of `stops` (the palette, or one diverging arm) at `t`: the engine's
 /// `segment = t * n_segments; i = min(int(segment), n_segments - 1)` is d3's `piecewise(interpolateRgb)`, and its
 /// `int(a + (b - a) * t + 0.5)` is `Math.round` for the non-negative channels here.
-fn lerp_stops(stops: &[Rgb], t: f64) -> Result<String, String> {
-    let mixed = piecewise(interpolate_rgb, stops, t).map_err(|e| format!("table: scale palette {e}"))?;
+fn lerp_stops(stops: &[Rgb], t: f64) -> Result<String, Diagnostic> {
+    let mixed = piecewise(interpolate_rgb, stops, t).map_err(|e| diag::err_internal(e.to_string()))?;
     Ok(format_hex(Color::opaque(mixed)))
 }
 
@@ -173,20 +173,23 @@ pub fn interpolate_scale_color(
     palette: &[String],
     hinge: Option<f64>,
     arm_mode: &str,
-) -> Result<String, String> {
+) -> Result<String, Diagnostic> {
+    if palette.is_empty() {
+        return Err(diag::err_scale_palette_unresolved("is empty"));
+    }
     let palette: Vec<Rgb> = palette.iter().map(|c| parse_stop(c)).collect::<Result<_, _>>()?;
     let Some(hinge) = hinge else {
         if min_val == max_val {
             return Ok(format_hex(Color::opaque(palette[palette.len() / 2])));
         }
+        if palette.len() < 2 {
+            return Err(diag::err_scale_palette_unresolved(format!("needs two or more stops; it has {}", palette.len())));
+        }
         let t = ((value - min_val) / (max_val - min_val)).clamp(0.0, 1.0);
         return lerp_stops(&palette, t);
     };
     if palette.len() < 3 || palette.len().is_multiple_of(2) {
-        return Err(format!(
-            "table: diverging palette must have an odd number of stops >= 3, got {}",
-            palette.len()
-        ));
+        return Err(diag::err_scale_palette_unresolved(format!("must have an odd number of stops, at least 3, to diverge; it has {}", palette.len())));
     }
     let hinge = hinge.clamp(min_val, max_val);
     let (neg_denom, pos_denom) =
@@ -294,7 +297,7 @@ fn hcl_ramp(colors: &[Color], t: f64) -> String {
 }
 
 /// The resolved stops interpolated piecewise in sRGB (`d3.interpolateRgb`), printed the way d3 formats
-/// a color: a heatmap's baked named palette (`chart-renderer`'s `families/heatmap.rs::interp_color`).
+/// a color: a heatmap's baked named palette.
 pub fn interp_color(stops: &[String], domain_min: f64, domain_max: f64, value: f64) -> Result<String, String> {
     let colors = stops
         .iter()
@@ -330,8 +333,7 @@ impl GradientColors {
     }
 }
 
-/// A heatmap's color domain and legend ticks over the numbers `field` holds in `rows`
-/// (`chart-renderer`'s `families/heatmap.rs::gradient_ladder`).
+/// A heatmap's color domain and legend ticks over the numbers `field` holds in `rows`.
 ///
 /// An authored `min` AND `max` win outright. A single-sided bound is honored as that exact edge with
 /// the raw data extent for the free one: Vega compiles it to `domainMin`/`domainMax` and nices neither
@@ -376,7 +378,7 @@ pub fn pivot_ticks(ticks: &[f64], (lo, hi): (f64, f64), pivot: f64) -> Vec<f64> 
     ticks
 }
 
-/// A heatmap gradient's colors and ladder (`chart-renderer`'s `families/heatmap.rs::ColorGradient::ladder`):
+/// A heatmap gradient's colors and ladder:
 /// a named palette's baked stops (`bake_scale_target_stops`: any palette name that is no Vega scheme) paint
 /// by `interp_color` unless the scale is pivoted, any other by the scale `target` builds. The ticks of a
 /// pivoted scale run over its own bounds.
@@ -452,8 +454,17 @@ impl ContinuousColor {
     }
 
     /// Vega-Lite's default ramp, the Blues scheme, over the extent `[lo, hi]` of the values drawn.
+    #[cfg(test)]
     pub fn blues(lo: f64, hi: f64) -> Self {
         Self { ramp: Ramp::Rgb(&d3rs::vega_schemes::BLUES), lo, hi, dates: false, aware: false, pivot: None }
+    }
+
+    /// The theme's default ramp for a number `color:` with no authored gradient: its `sequence` palette over the drawn extent `[lo, hi]`.
+    pub fn sequence(style: &board_model::style::style::Style, lo: f64, hi: f64) -> Result<Self, diagnostic::Diagnostic> {
+        let name = style.palettes.get("sequence").ok_or_else(|| diagnostic::diag::err_internal("the theme binds no `sequence` palette"))?;
+        let scheme = board_model::facet::SchemeName::try_from(name.as_str().to_string()).map_err(diagnostic::diag::err_internal)?;
+        let target = ScaleTarget { palette: ScalePalette::Name(scheme), min: None, max: None, nice: Some(false), hinge: None, arm_mode: "asymmetric".to_string() };
+        Self::gradient(&target, Some((lo, hi)), (lo, hi), false).map_err(diagnostic::diag::err_internal)
     }
 
     /// A time scale over `[lo, hi]` days colored from `scheme` (Vega's Blues, a heatmap's `yellowgreenblue`) sampled at a third and two thirds and mixed in HCL
@@ -1071,5 +1082,71 @@ mod tests {
         assert_eq!(opaque.a, 1.0);
         assert!(blended(stop("notacolor"), stop("red"), 0.5).is_err());
         assert!(python_color("hsl(0 80% 50% / 50%)").is_some_and(|c| c.a == 0.5));
+    }
+
+    fn hexes(stops: &[&str]) -> Vec<String> {
+        stops.iter().map(|stop| stop.to_string()).collect()
+    }
+
+    /// A table column's sequential scale over the `bookings_share` domain of the dundersign accounts table on the 11-stop amber ramp.
+    #[test]
+    fn a_sequential_table_scale_runs_its_stops_over_the_domain() {
+        let stops = hexes(&["#f6edde", "#f0e3cb", "#ead8b8", "#e4cea7", "#ddc495", "#d6b985", "#cfaf75", "#c8a565", "#c09b56", "#b89146", "#b08837"]);
+        let (lo, hi) = (0.03504673019051552, 0.08099688589572906);
+        let at = |value: f64| interpolate_scale_color(value, lo, hi, &stops, None, "asymmetric").unwrap();
+        assert_eq!((at(lo), at(hi), at(0.059968847781419754)), ("#f6edde".to_string(), "#b08837".to_string(), "#d3b57e".to_string()));
+    }
+
+    /// A diverging table scale over the `win_rate` domain, hinge 0.4: the asymmetric arms share the wider arm's unit, so the domain's low end
+    /// stops short of the first stop; symmetric arms each run to their own extreme.
+    #[test]
+    fn a_diverging_table_scale_shares_or_splits_its_arm_unit() {
+        let stops = hexes(&["#c07995", "#cb8fa6", "#d5a6b7", "#dfbebd", "#e0d8d1", "#deddd5", "#c4d1b9", "#a1c6a7", "#88b891", "#6eaa7b", "#539d64"]);
+        let (lo, hi, hinge) = (0.3448275923728943, 0.6129032373428345, Some(0.4));
+        let at = |value: f64, arms: &str| interpolate_scale_color(value, lo, hi, &stops, hinge, arms).unwrap();
+        assert_eq!(at(0.4888888895511627, "asymmetric"), "#9fc5a5");
+        assert_eq!((at(0.4, "asymmetric"), at(lo, "asymmetric"), at(hi, "asymmetric")), ("#deddd5".to_string(), "#e0d0cb".to_string(), "#539d64".to_string()));
+        assert_eq!(at(lo, "symmetric"), "#c07995");
+    }
+
+    /// A degenerate domain paints the middle stop; a diverging palette needs an odd stop count of at least three; a stop that is not hex and a
+    /// one-stop palette over a varying domain are refused naming themselves.
+    #[test]
+    fn a_table_scale_palette_that_cannot_be_interpolated_is_refused_by_name() {
+        let three = hexes(&["#000000", "#808080", "#ffffff"]);
+        assert_eq!(interpolate_scale_color(5.0, 5.0, 5.0, &three, None, "asymmetric").unwrap(), "#808080");
+        let two = hexes(&["#000000", "#ffffff"]);
+        let odd = interpolate_scale_color(0.5, 0.0, 1.0, &two, Some(0.5), "asymmetric").unwrap_err();
+        assert!(odd.to_string().contains("odd number"), "{odd}");
+        let named = interpolate_scale_color(0.5, 0.0, 1.0, &hexes(&["#000000", "red"]), None, "asymmetric").unwrap_err();
+        assert!(named.to_string().contains("red"), "{named}");
+        let single = interpolate_scale_color(0.5, 0.0, 1.0, &hexes(&["#808080"]), None, "asymmetric").unwrap_err();
+        assert!(single.to_string().contains("two or more stops"), "{single}");
+        let empty = interpolate_scale_color(0.5, 0.0, 1.0, &[], None, "asymmetric").unwrap_err();
+        assert!(empty.to_string().contains("is empty"), "{empty}");
+    }
+
+    /// `hinge: auto` pivots at zero when the domain crosses it (touching it from below counts), at one on a percent column that crosses one, else
+    /// at the midpoint; an authored number is the pivot, and a degenerate domain is sequential whatever was authored.
+    #[test]
+    fn the_hinge_decision_tree_runs_zero_then_percent_one_then_the_midpoint() {
+        let auto = serde_json::json!("auto");
+        assert_eq!(resolve_hinge(Some(&serde_json::json!(0.4)), -100.0, 100.0, None), Some(0.4));
+        assert_eq!(resolve_hinge(Some(&auto), 5.0, 5.0, None), None);
+        assert_eq!((resolve_hinge(Some(&auto), -5.0, 10.0, None), resolve_hinge(Some(&auto), -5.0, 0.0, None)), (Some(0.0), Some(0.0)));
+        assert_eq!(resolve_hinge(Some(&auto), 0.5, 2.0, Some(".0%")), Some(1.0));
+        assert_eq!(resolve_hinge(Some(&auto), 0.5, 2.0, Some("percent")), Some(1.25), "the raw name holds no `%`; only the resolved spec does");
+        assert_eq!(resolve_hinge(Some(&auto), 2.0, 8.0, None), Some(5.0));
+        assert_eq!(resolve_hinge(None, 2.0, 8.0, None), None);
+    }
+
+    /// The domain is the numbers' extent; no number reads `(0, 1)`; two authored bounds win outright and one replaces its side.
+    #[test]
+    fn a_scale_domain_is_the_extent_unless_authored() {
+        assert_eq!(scale_domain([3.0, 9.0], None, None), (3.0, 9.0));
+        assert_eq!(scale_domain([], None, None), (0.0, 1.0));
+        assert_eq!(scale_domain([], Some(-1.0), Some(1.0)), (-1.0, 1.0));
+        assert_eq!(scale_domain([3.0, 9.0], Some(-1.0), Some(1.0)), (-1.0, 1.0));
+        assert_eq!(scale_domain([3.0, 9.0], Some(0.0), None), (0.0, 9.0));
     }
 }

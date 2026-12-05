@@ -16,6 +16,7 @@ use model_core::Engine;
 use board_model::ids::{BoardId, ChartId, ItemId};
 use board_model::style::board::{ChartTitleStyle, PaddingStyle};
 use board_model::style::font::FontStyle;
+use board_model::style::style::Style;
 use board_model::primitives::LineLimit;
 use board_model::style::table::CellAlign;
 use board_model::style::marks::RectMarkStyle;
@@ -332,6 +333,8 @@ pub struct Frame {
     /// The card fill the chart's marks root paints (`ChartStyleContext.background`): clear where the
     /// chart has no card of its own, else the chart's own fill or the scope's card.
     pub card: CardFill,
+    /// `style.charts.plot.background`: the databox fill as authored, `None` where the board sets none.
+    pub plot_fill: Option<String>,
     pub padding: PaddingStyle,
     /// Title and subtitle styles; the width-tier offsets are part of it, layout picks the tier.
     pub title: ChartTitleStyle,
@@ -387,7 +390,6 @@ pub enum Family {
 
 /// A heatmap: a grid of cells over a nominal x and y, each filled by its row's color: a number on a gradient, or a
 /// category's palette slot.
-/// Shaped after chart-renderer's `heatmap/bind.rs::Bound`, which layout will draw from.
 #[derive(Debug)]
 pub struct Heatmap {
     pub x: Dimension,
@@ -686,6 +688,8 @@ pub struct Pie {
     /// The color column names more categories than a reader can tell apart (`WARN-TOO-MANY-COLOR-CATEGORIES`).
     pub excess_categories: Option<CategoryExcess>,
     pub dominant: Option<Dominant>,
+    /// The generated screen-reader summary ([`crate::summary`]); none for a pie with no named slices or fewer than two.
+    pub summary: Option<String>,
     /// The color column reads as a magnitude (`vega_infers_quantitative`: its first ten rows are numbers or
     /// bools, nulls aside), which the chart's wrapper flags so hover never recedes a slice.
     pub magnitude_colored: bool,
@@ -998,6 +1002,7 @@ pub struct SizeKey {
     pub areas: Vec<f64>,
     pub base: LegendStyleBase,
     pub paint: SizePaint,
+    pub footnote: Option<SizeFootnote>,
 }
 
 /// How a size legend's circles are painted (`legend/encode.ts` `symbols()`).
@@ -1069,7 +1074,7 @@ pub struct SymbolKey {
 pub struct GradientKey {
     pub scale: crate::color_scale::ContinuousColor,
     /// The values the bar labels instead of the scale's own ticks: the authored `legend.values`, else the scale's two ends when
-    /// the chart authors both bounds or `nice: false` (`legend_ends` in chart-renderer's `bind_choropleth`).
+    /// the chart authors both bounds or `nice: false`.
     pub ends: Option<Vec<f64>>,
     /// The cased field name; none when the title is hidden.
     pub title: Option<String>,
@@ -1172,7 +1177,7 @@ pub struct HeaderSpan {
     pub columns: usize,
 }
 
-/// A row's role (`chart-renderer/src/families/table/bind.rs`, `resolve_row_roles`): `summary` and `total` rows are drawn apart
+/// A row's role: `summary` and `total` rows are drawn apart
 /// from the value rows (`is_summary_role` holds for both).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowRole {
@@ -1188,7 +1193,7 @@ impl RowRole {
     }
 }
 
-/// Where a table's rows and cells link (`chart-renderer/src/families/table/bind.rs`, `resolve_cell_link`).
+/// Where a table's rows and cells link.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableLinks {
     /// The chart's `link:`, one entry per row (none for a row a null placeholder drops); `None` when the
@@ -1226,7 +1231,7 @@ pub enum ColumnWidth {
 }
 
 impl ColumnWidth {
-    /// An authored width string, the one copy chart-renderer's `parse_column_width` and bind call: a plain number pins that many pixels when it is above 0, `N%` that percent when it is
+    /// An authored width string: a plain number pins that many pixels when it is above 0, `N%` that percent when it is
     /// above 0, and an empty string, a `px` suffix (which Python's `float()` cannot read) or a value of 0 or below no width.
     /// Any other text, an infinite number among it (no layout can place one), is the engine's error, worded.
     pub fn parse(text: &str) -> Result<Option<ColumnWidth>, String> {
@@ -1324,7 +1329,7 @@ impl CellPaint {
     }
 }
 
-/// A column's sparks (`chart-renderer/src/families/table/layout.rs`, `render_spark_cell`): what each row's mark
+/// A column's sparks: what each row's mark
 /// reads of its cell, the colors and scales resolved. The marks' geometry is layout's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spark {
@@ -1430,7 +1435,7 @@ pub enum TableCell {
     List(Vec<String>),
 }
 
-/// A number cut into the lanes it paints in (`chart-renderer/src/families/table/bind.rs`, `Cell`):
+/// A number cut into the lanes it paints in:
 /// the prefix (a currency symbol), the digits (with their sign) and the suffix (a unit or magnitude
 /// word). Under `symbol_mode: anchors` only the anchor rows paint every symbol.
 #[derive(Debug, Clone, PartialEq)]
@@ -1697,6 +1702,7 @@ pub struct Plane {
     /// beside the bars (`style.charts.bar.labels_above.max_share`) before layout draws it.
     names_above: Option<Box<(f64, Result<Plane, Diagnostic>)>>,
     wide: Option<Diagnostic>,
+    summary: Option<String>,
     direct: DirectPlacement,
     attempt: Option<Box<Result<Plane, Diagnostic>>>,
     names_in_plot: Option<InPlotNames>,
@@ -2013,7 +2019,7 @@ impl Plane {
         for (legend, entry) in legends.iter().enumerate() {
             let Some(toggle) = &entry.toggle else { continue };
             let named = toggle.keys.len() == entry.entries.len() && toggle.keys.iter().all(|key| toggle.domain.contains(key));
-            if !named || toggle.domain.len() < 2 {
+            if !named || (toggle.domain.len() < 2 && toggle.declared.is_none()) {
                 return Err(Invalid::LegendToggle { legend });
             }
         }
@@ -2049,6 +2055,7 @@ impl Plane {
             tiny: None,
             names_above: None,
             wide: None,
+            summary: None,
             export: Export::default(),
             direct: DirectPlacement::End,
             attempt: None,
@@ -2058,6 +2065,15 @@ impl Plane {
             line_palette: Vec::new(),
             frame: None,
         })
+    }
+
+    /// The plane carrying its generated screen-reader summary ([`crate::summary`]).
+    pub fn with_summary(self, summary: Option<String>) -> Self {
+        Plane { summary, ..self }
+    }
+
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
     }
 
     /// The plane carrying what its bind decided for the host ([`Export`]).
@@ -2685,6 +2701,8 @@ pub struct LayerLabels {
     pub dx: Option<f64>,
     pub dy: Option<f64>,
     pub family: String,
+    /// The face's OpenType features, painted as `font-feature-settings` and measured with.
+    pub features: Vec<String>,
     pub size: f64,
     pub ink: LabelInk,
     /// The ink of a [`LabelInk::Neutral`] caption (`Placed::label_ink`).
@@ -2802,6 +2820,8 @@ pub struct ShapeScale {
     pub by_row: BTreeMap<usize, usize>,
     /// The board's root font family (Vega's `config.font`), the shape legend's face.
     pub font: String,
+    /// The root font's OpenType features, which the shape legend paints and measures with.
+    pub font_features: Vec<String>,
     /// The description of the point mark each fired rule's layer carries, in the rules' order (y zero, y unity, x zero, x unity).
     /// `None` is a point the engine leaves undescribed (a wide fold's).
     /// Empty when no rule fires; otherwise `domain`'s first category is `undefined`, theirs.
@@ -2840,11 +2860,32 @@ pub struct SizeScale {
     pub domain: (f64, f64),
     pub style: SizeScaleStyle,
     pub by_row: BTreeMap<usize, f64>,
+    pub footnote: Option<SizeFootnote>,
+}
+
+/// The note under a size legend naming a scale whose circles are not proportional to the value, in the board's secondary ink.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SizeFootnote {
+    pub text: String,
+    pub ink: String,
+}
+
+impl SizeFootnote {
+    /// The note a `log` or `sqrt` scale draws; a `linear` one draws none.
+    pub fn of(scale: SizeScaleType, style: &Style) -> Result<Option<Self>, Diagnostic> {
+        let id = match scale {
+            SizeScaleType::Linear => return Ok(None),
+            SizeScaleType::Sqrt => "legend.size_scale_sqrt",
+            SizeScaleType::Log => "legend.size_scale_log",
+        };
+        let text = display_text::language::tr(id, None, &[]).map_err(diag::err_internal)?;
+        Ok(Some(Self { text, ink: crate::derived::secondary_ink(style)? }))
+    }
 }
 
 impl SizeScale {
     /// The area a sized point of value `v` draws: its place in the transformed domain, then linear onto the `style.size`
-    /// range (the law of chart-renderer's `legend::SizeScale::area`). A zero-width domain maps every value to the middle of
+    /// range. A zero-width domain maps every value to the middle of
     /// the range, as d3's `normalize` does.
     pub fn area(&self, v: f64) -> f64 {
         let (lo, hi) = self.domain;
@@ -3356,6 +3397,8 @@ pub struct Ticks {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub family: String,
+    /// The slot's OpenType features, painted as `font-feature-settings` and measured with.
+    pub features: Vec<String>,
     pub size: f64,
     pub weight: FontWeightValue,
     pub color: String,
@@ -3398,6 +3441,9 @@ pub struct MarkStyle {
     pub points: Option<PointStyle>,
     pub bars: Option<BarStyle>,
     pub bins: Option<BinStyle>,
+    /// A link that sets a variable from the category of a colorless bar or from the color: a bar recedes unless it links the held value,
+    /// and each legend entry links as its series' marks do.
+    pub link: Option<SetterLink>,
 }
 
 /// The share of the plot under which a bar is too short to hover, which the engine's hover band layer
@@ -3457,8 +3503,6 @@ pub struct BarStyle {
     pub labels: Vec<BarLabels>,
     /// How a linked bar's `<a>` opens; read only where a datum carries an `href`.
     pub link_open: LinkOpen,
-    /// A plain bar's `?name={{ x }}` link, which recedes the bars of every other category once the board holds a value.
-    pub link: Option<SetterLink>,
     /// A bar on a time scale: how it is sized and how far the scale's range stands off the plot's edges.
     pub time: Option<TimeBars>,
     /// A bar on a numeric x (`bar/continuous.rs`): how it is sized. The x scale is [`ScaleKind::Padded`].
@@ -3567,6 +3611,8 @@ pub struct TornOutlier {
     pub run: Option<LabelRun>,
     /// The caps' labels' face: the value labels', drawn or not.
     pub family: String,
+    /// The face's OpenType features, painted as `font-feature-settings` and measured with.
+    pub features: Vec<String>,
     pub size: f64,
     pub color: Option<String>,
     /// The ink of a cap label with no color of its own: the board's text color as is, as main's cap labels take it.
@@ -3588,6 +3634,8 @@ pub struct OffChart {
     pub run: Option<LabelRun>,
     /// The labels' face: the value labels', drawn or not.
     pub family: String,
+    /// The face's OpenType features, painted as `font-feature-settings` and measured with.
+    pub features: Vec<String>,
     pub size: f64,
     pub color: Option<String>,
     /// The ink of a label with no color of its own: the board's text color.
@@ -3686,6 +3734,8 @@ pub struct BarLabels {
     pub dx: Option<f64>,
     pub dy: Option<f64>,
     pub family: String,
+    /// The face's OpenType features, painted as `font-feature-settings` and measured with.
+    pub features: Vec<String>,
     pub size: f64,
     /// `None` takes the position's own ink (the canvas inside the bar, the series or neutral ink outside).
     pub color: Option<String>,
@@ -3749,6 +3799,8 @@ impl Ribbons {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RibbonFace {
     pub family: String,
+    /// The face's OpenType features, painted as `font-feature-settings` and measured with.
+    pub features: Vec<String>,
     pub size: f64,
     /// `None` takes the ink the label's place gives it.
     pub color: Option<String>,
@@ -3906,7 +3958,7 @@ pub struct LineStyle {
     /// `marks.line.connect: true` joins the points across a large gap in x, which the line breaks at otherwise.
     pub connect: bool,
     /// The authored `axis_x.scale.padding` of a continuous x, in pixels: it replaces the edge pad the x range keeps off each plot
-    /// edge (0 keeps the edge law, `chart-renderer`'s `authored_x_padding`).
+    /// edge (0 keeps the edge law).
     pub x_padding: f64,
     /// The value labels over the series' points; only a single-series line binds them.
     pub labels: Option<LineLabels>,
@@ -3983,6 +4035,8 @@ pub struct LineLabels {
     /// The y axis stands on the plot's right, where the last label may take the axis' label channel.
     pub right: bool,
     pub family: String,
+    /// The face's OpenType features, painted as `font-feature-settings` and measured with.
+    pub features: Vec<String>,
     pub size: f64,
     /// `None` takes the neutral ink, or each series' own where `series_ink` is set.
     pub color: Option<String>,
@@ -4549,6 +4603,13 @@ pub struct Gutter {
 }
 
 impl ValueDomain {
+    /// Runs the scale from its high end to its low end, as an authored descending `domain` does: its extent stays the
+    /// one it drew.
+    pub fn reverse(&mut self) {
+        let extent = self.authored.map_or(self.bounds.extent, |authored| authored.extent);
+        self.authored = Some(Authored { extent, reversed: true });
+    }
+
     /// The extent the scale rounds outward from: the authored domain, else the data's with zero joined when the axis anchors it,
     /// each end a pin overwrites (`unauthored_measure_domain`).
     pub fn unrounded(&self) -> Result<Extent, Invalid> {
@@ -5204,7 +5265,7 @@ impl Grid {
 }
 
 /// A resolved annotation anchor value: a number, or an ISO date (`YYYY-MM-DD[THH:MM[:SS]]`).
-/// `chart-renderer`'s `annotation::model::Scalar` reads the same two shapes. `Text` is a category a mark prints
+/// `Text` is a category a mark prints
 /// (`{{ value }}`) and is never an anchor's scalar: a category anchors as [`AnnotationAnchor::Category`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(untagged)]
@@ -5313,6 +5374,9 @@ pub struct AnnotationCircle {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct AnnotationFont {
     pub family: Vec<String>,
+    /// The slot's OpenType features; an empty list is left off the wire.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
     pub size: f64,
     pub weight: f64,
     pub style: &'static str,
@@ -5402,8 +5466,7 @@ pub struct AnnotationTrend {
 }
 
 /// An annotation over a single-series chart on its base y scale, with every value resolved: the
-/// payload `chart-renderer`'s `annotation::model::Annotation` reads
-/// (Python's `ResolvedAnnotation`).
+/// payload (Python's `ResolvedAnnotation`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Annotation {
     /// Position in the authored list.

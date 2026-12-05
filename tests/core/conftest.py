@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -101,3 +103,14 @@ class DbtHarness:
 
     def close(self) -> None:
         close_env(self.registry)
+
+
+@pytest.fixture
+def fake_pyodbc(monkeypatch: pytest.MonkeyPatch) -> type[Exception]:
+    """pyodbc's ``Error``, whose ``args`` lead with the SQLSTATE, on a stand-in
+    module: the real one needs the system's unixODBC library to import."""
+    pyodbc = ModuleType("pyodbc")
+    error = type("Error", (Exception,), {})
+    pyodbc.__dict__["Error"] = error
+    monkeypatch.setitem(sys.modules, "pyodbc", pyodbc)
+    return error

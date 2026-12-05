@@ -383,19 +383,19 @@ rows:
     ("scale", "code"),
     [
         pytest.param(
-            "          palette: blues\n          min: 0\n          max: 10000",
+            "          palette: category10\n          min: 0\n          max: 10000",
             "ERR-SCALE-PALETTE-UNRESOLVED",
-            id="vega-scheme-name",
+            id="categorical-vega-scheme-name",
         ),
         pytest.param(
             '          palette: ["#000000", "#808080", "#ffffff", "#ff0000"]\n'
             "          min: 0\n          max: 10000\n          hinge: 50",
-            "ERR-ENGINE-REFUSED",
+            "ERR-SCALE-PALETTE-UNRESOLVED",
             id="even-diverging-list",
         ),
         pytest.param(
             "          palette: editorial-10\n          min: 0\n          max: 10000\n          hinge: 50",
-            "ERR-ENGINE-REFUSED",
+            "ERR-SCALE-PALETTE-UNRESOLVED",
             id="even-named-palette-with-a-hinge",
         ),
     ],
@@ -409,6 +409,19 @@ def test_a_kpi_whose_scale_palette_the_engine_errors_on_is_that_charts_error_car
     rendered = _render(_SCALED.replace("@SCALE@", scale), local_project)
     assert rendered.board_error is None
     assert [e.code for e in rendered.chart_errors] == [code]
+
+
+def test_a_kpi_scale_palette_may_name_a_continuous_vega_scheme(
+    local_project: Callable[..., FilesystemProject],
+) -> None:
+    rendered = _render(
+        _SCALED.replace(
+            "@SCALE@",
+            "          palette: blues\n          min: 0\n          max: 10000",
+        ),
+        local_project,
+    )
+    assert rendered.chart_errors == []
 
 
 def test_a_kpi_with_notes_is_drawn_and_its_wrapper_carries_them(

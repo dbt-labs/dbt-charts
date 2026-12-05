@@ -12,7 +12,7 @@ boundary ``core/AGENTS.md`` commits to — render as a pure function of
 ``(Resolved*, data)`` plus foreign-format translation.
 
 **Deliberately absent**, because the post-resolve path does not use them:
-``link_schema`` and the other resolve-time reads. The resolve
+``link_facts`` and the other resolve-time reads. The resolve
 path takes ``ResolveDataProvider``, which adds them; ``QueryResults`` satisfies
 it. ``render()`` collects its queries up front and reads ``QueryResults``, which
 never executes a query.
@@ -37,8 +37,8 @@ from dbt_charts.core.execute.cache_backend import (
 if TYPE_CHECKING:
     from dbt_charts.core.dbt_manifest import RawTableFormats
     from dbt_charts.core.diagnostics.base import DbtChartsError
-    from dbt_charts.core.execute.link_schema import LinkSchema
     from dbt_charts.core.execute.query_plan import QueryPlan
+    from dbt_charts.core.execute.rows_wire import JsonDict
     from dbt_charts.core.template.listings import ListingCall, TextListings
     from dbt_charts.core.template.parameterized import DateRangeFilter
     from dbt_charts.core.template.variables import VariableValues
@@ -97,12 +97,12 @@ class ChartDataProvider(Protocol):
 
 class ResolveDataProvider(ChartDataProvider, Protocol):
     """A ``ChartDataProvider`` plus the resolve-time context the board resolve
-    path reads: the schema and foreign keys auto-link needs (planned before
+    path reads: the facts the engine decides automatic links from (gathered before
     render), and the dbt column formats lineage starts from. ``QueryResults``
     satisfies it."""
 
     @property
-    def link_schema(self) -> LinkSchema: ...
+    def link_facts(self) -> Mapping[str, JsonDict]: ...
 
     @property
     def plan(self) -> QueryPlan: ...

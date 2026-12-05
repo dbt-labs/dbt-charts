@@ -1,4 +1,4 @@
-//! chart-renderer's payload wire form of a [`ResolvedFormat`] (`ResolvedFormat` in
+//! The payload wire form of a [`ResolvedFormat`] (`ResolvedFormat` in
 //! `core/models/primitives.py`): a bare d3 spec, or an object once the format carries an
 //! affix, a notation, a sign placement, a repeat or its authored name (`raw`). Unset fields
 //! arrive as null; `spec` defaults to empty.

@@ -12,3 +12,6 @@ regex = "1"
 fancy-regex = "0.19"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 d3rs = { path = "../d3rs" }
+
+[dev-dependencies]
+serde = "1"

@@ -8,9 +8,8 @@
 //! written. [`is_aware`] is the one place that tells them apart.
 //!
 //! [`with_time_zone`] opens the zone for one render; the engine opens the board's own
-//! `regional.time_zone`. Outside any scope the zone is UTC: the host default of the
-//! chart-renderer entry points, which open no scope (the engine reads the zone from
-//! its payload per chart) and of unit tests. It is the schema's own fill, not a fallback.
+//! `regional.time_zone`. Outside any scope the zone is UTC: the default of
+//! unit tests and of callers that open no scope. It is the schema's own fill, not a fallback.
 
 use std::cell::RefCell;
 

@@ -16,7 +16,7 @@ pub fn font_file(family_css: &str) -> &'static str {
     }
 }
 
-// legacy: the chart-renderer measures from a font directory.
+// legacy: measuring from a font directory.
 pub fn font_path(fonts_dir: &str, family_css: &str) -> String {
     format!("{fonts_dir}/{}", font_file(family_css))
 }
@@ -34,26 +34,10 @@ pub struct RegistryFace {
 pub const REGISTRY_FACES: &[(&str, bool, &str, bool)] = &[
     ("Inter Variable", false, "InterVariable.ttf", true),
     ("Inter Variable", true, "InterVariable-Italic.ttf", true),
-    ("dbt Sans Tabular", false, "DBTSansTabular-Regular.ttf", true),
     ("Source Serif 4", false, "SourceSerif4Variable.ttf", true),
     ("Source Serif 4", true, "SourceSerif4-Italic.ttf", true),
-    ("dbt Serif Medium", false, "SourceSerif4-Medium.ttf", false),
-    ("dbt Serif Medium", true, "SourceSerif4-MediumItalic.ttf", false),
-    ("dbt Serif SemiBold", false, "SourceSerif4-SemiBold.ttf", false),
-    ("dbt Serif SemiBold", true, "SourceSerif4-SemiBoldItalic.ttf", false),
-    ("dbt Sans Tabular Medium", false, "DBTSansTabular-Medium.ttf", false),
-    ("dbt Sans Tabular SemiBold", false, "DBTSansTabular-SemiBold.ttf", false),
-    ("dbt Sans Tabular Bold", false, "DBTSansTabular-Bold.ttf", false),
-    ("Inter Variable Medium", false, "InterVariable-Medium.ttf", false),
-    ("Inter Variable Medium", true, "InterVariable-MediumItalic.ttf", false),
-    ("Inter Variable SemiBold", false, "InterVariable-SemiBold.ttf", false),
-    ("Inter Variable SemiBold", true, "InterVariable-SemiBoldItalic.ttf", false),
-    ("Inter Variable Bold", false, "InterVariable-Bold.ttf", false),
-    ("Inter Variable Bold", true, "InterVariable-BoldItalic.ttf", false),
     ("Noto Emoji", false, "NotoEmoji-Regular.ttf", false),
     ("Source Code Pro", false, "SourceCodePro-Regular.ttf", false),
-    ("dbt Serif Oldstyle Tabular", false, "DBTSerifOldstyleTabular-Regular.ttf", false),
-    ("dbt Serif Oldstyle Proportional", false, "DBTSerifOldstyleProportional-Regular.ttf", false),
 ];
 
 /// `font_measure.py::_face_for(registry_family(family), style, ..)`: the registry row a CSS stack's primary family has for
@@ -70,7 +54,7 @@ pub fn registry_face(family_css: &str, italic: bool) -> Option<RegistryFace> {
 /// `get_mono_font_path` — always Source Code Pro, no family input.
 pub const MONO_FILE: &str = "SourceCodePro-Regular.ttf";
 
-// legacy: the chart-renderer measures from a font directory.
+// legacy: measuring from a font directory.
 pub fn mono_font_path(fonts_dir: &str) -> String {
     format!("{fonts_dir}/{MONO_FILE}")
 }
@@ -85,8 +69,6 @@ mod tests {
         assert_eq!(font_path("/f", "Georgia, serif"), "/f/InterVariable.ttf");
         assert_eq!(mono_font_path("/f"), "/f/SourceCodePro-Regular.ttf");
         assert_eq!(registry_face("'Source Serif 4', serif", true).map(|face| face.file), Some("SourceSerif4-Italic.ttf"));
-        assert_eq!(registry_face("'dbt Serif Medium'", true).map(|face| face.file), Some("SourceSerif4-MediumItalic.ttf"));
         assert_eq!(registry_face("Georgia, serif", true), None);
-        assert_eq!(registry_face("'dbt Sans Tabular Bold'", true), None);
     }
 }

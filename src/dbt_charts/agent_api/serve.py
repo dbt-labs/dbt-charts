@@ -190,18 +190,6 @@ class DetachedServeError(RuntimeError):
     """A detached server could not be started, found or stopped."""
 
 
-class CheckedBoard(BaseModel):
-    """A served board: its file, its URL and what checking it found."""
-
-    model_config = ConfigDict(frozen=True)
-
-    path: str
-    url: str
-    errors: list[Diagnostic]
-    warnings: list[Diagnostic]
-    description: str | None
-
-
 class DetachedServer(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -209,7 +197,7 @@ class DetachedServer(BaseModel):
     port: int
     reused: bool
     replaced: str | None = None
-    boards: list[CheckedBoard]
+    board_urls: list[str]
 
 
 class _State(BaseModel):
@@ -364,101 +352,23 @@ def _spawn(
         time.sleep(0.2)
 
 
-def _board_urls(project: FilesystemProject, base_url: str) -> dict[str, str]:
-    """Every board file of the project (relpath) and the URL it is served at."""
+def _board_urls(project: FilesystemProject, base_url: str) -> list[str]:
+    """The URL of every board file of the project."""
     from dbt_charts.agent_api.boards import list_boards
     from dbt_charts.core.project import CHARTS_SUBDIR
 
     listing = list_boards(project, under=CHARTS_SUBDIR)
     # A file the listing skips (not valid YAML, not a mapping) is still a board
-    # the author wrote: the check reports why it does not render.
+    # the author wrote: its URL shows why it does not render.
     relpaths = sorted(
         [b.file.relpath for b in listing.boards]
         + [s.file.relpath for s in listing.skipped_files]
     )
-    served_at = {
-        relpath: relpath.removeprefix(f"{CHARTS_SUBDIR}/").removesuffix(".yml")
+    stems = [
+        relpath.removeprefix(f"{CHARTS_SUBDIR}/").removesuffix(".yml")
         for relpath in relpaths
-    }
-    return {relpath: f"{base_url}/{stem}/" for relpath, stem in served_at.items()}
-
-
-def _check_boards(
-    project: FilesystemProject,
-    urls: dict[str, str],
-    *,
-    settings: ServeSettings,
-    describe: bool,
-) -> list[CheckedBoard]:
-    """Render every board as the text check, under the server's own settings.
-
-    The env comes from ``build_serve_env``, the server's own, and the
-    cache from the same settings, so a board passes here exactly when the
-    server can render it.
-    """
-    from dbt_charts.agent_api._paths import (
-        render_crash_diagnostic,
-        resolve_board_or_error,
-    )
-    from dbt_charts.agent_api.cache import project_cache_ctx
-    from dbt_charts.agent_api.project_session import ProjectSession
-    from dbt_charts.core.serve.server import build_serve_env
-
-    env = build_serve_env(
-        project,
-        dialect=settings.dialect,
-        target=settings.target,
-        max_workers=settings.max_workers,
-    )
-    checked: list[CheckedBoard] = []
-    with (
-        project_cache_ctx(
-            project, no_cache=settings.no_cache, cache_path=settings.cache_path
-        ) as cache,
-        ProjectSession.from_project(
-            project,
-            cache=cache,
-            env=env,
-            owns_env=True,
-        ) as session,
-    ):
-        for relpath, url in urls.items():
-            errors: list[Diagnostic]
-            warnings: list[Diagnostic] = []
-            description: str | None = None
-            try:
-                resolved = resolve_board_or_error(Path(relpath), project)
-                if isinstance(resolved, Diagnostic):
-                    errors = [resolved]
-                else:
-                    result = session.render_board(
-                        board=resolved,
-                        format="text",
-                        use_cache=not settings.no_cache,
-                        max_workers=settings.max_workers,
-                    )
-                    errors = [
-                        *(
-                            result.validation_errors
-                            or ([result.board_error] if result.board_error else [])
-                        ),
-                        *result.chart_errors,
-                    ]
-                    warnings = result.warnings
-                    if describe and isinstance(result.data, str):
-                        description = result.data
-            except Exception as exc:  # noqa: BLE001 — one board's crash is its verdict
-                errors = [render_crash_diagnostic(Path(relpath), exc)]
-            checked.append(
-                CheckedBoard(
-                    path=relpath,
-                    url=url,
-                    errors=errors,
-                    warnings=warnings,
-                    description=description,
-                )
-            )
-    return checked
+    ]
+    return [f"{base_url}/{stem}/" for stem in stems]
 
 
 def start_detached(
@@ -471,10 +381,9 @@ def start_detached(
     max_workers: int | None = None,
     no_cache: bool = False,
     cache_path: Path | None = None,
-    describe: bool = False,
     startup_timeout: float = 90,
 ) -> DetachedServer:
-    """Serve *project* in a background process, wait until it answers, check it.
+    """Serve *project* in a background process and wait until it answers.
 
     The server takes the same options as ``dct serve``. Without *port* the
     project's own running detached server is found first, wherever
@@ -482,7 +391,7 @@ def start_detached(
     port with the same options is reused; a detached server started with other
     options or for another project there is stopped and replaced (the last
     request on a port wins); any other listener is an error and nothing is
-    spawned. Every board is then checked under the server's settings.
+    spawned. Renders nothing itself: check boards with ``dct render``.
 
     Raises:
         DetachedServeError: port taken, or the server did not come up.
@@ -552,12 +461,7 @@ def start_detached(
         port=served_port,
         reused=reused,
         replaced=replaced,
-        boards=_check_boards(
-            project,
-            _board_urls(project, f"http://{host}:{served_port}"),
-            settings=settings,
-            describe=describe,
-        ),
+        board_urls=_board_urls(project, f"http://{host}:{served_port}"),
     )
 
 

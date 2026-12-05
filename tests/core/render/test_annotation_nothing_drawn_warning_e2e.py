@@ -1,13 +1,9 @@
 """An annotation that draws nothing warns once.
 
-The expected warnings (`annotation_nothing_drawn_main.json`: path, field, message, fix and related
-locations, or silence) are main's own Python detector output for each board, recorded in the main
-oracle worktree."""
+Each case's findings (or silence) are held to `annotation_nothing_drawn_recording.json`."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +13,7 @@ from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
+from ._warning_recording import assert_recorded
 
 _CODE = "WARN-ANNOTATION-NOTHING-DRAWN"
 _TREND = {"type": "trend", "fit": "linear()"}
@@ -125,13 +122,9 @@ _CASES.update(
     }
 )
 
-_MAIN = json.loads(
-    (Path(__file__).parent / "annotation_nothing_drawn_main.json").read_text()
-)
-
 
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+def test_the_warning_matches_its_recording(case: str) -> None:
     fields, rows = _CASES[case]
     board = {
         "queries": {"q": {"sql": "SELECT * FROM t", "source": "test_source"}},
@@ -154,4 +147,4 @@ def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
         for w in rendered.warnings
         if w.code == _CODE
     ]
-    assert got == _MAIN[case]
+    assert_recorded("annotation_nothing_drawn", case, got)

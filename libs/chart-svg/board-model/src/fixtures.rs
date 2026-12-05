@@ -39,6 +39,7 @@ pub fn chart_base_with_query(query: &str) -> Result<ChartBase, String> {
     Ok(ChartBase {
         id: None,
         notes: None,
+        alt: None,
         query: Some(ChartQuery::Hoisted(QueryId::try_from(query.to_string())?)),
         link: None,
         visible: None,
@@ -282,10 +283,11 @@ pub fn project_effective_tiers(want: &mut <Style as Leaf>::Patch) {
 
 fn project_map_font(want: &mut <Style as Leaf>::Patch) {
     // The leaves the family sets keep their value over the enclosing font's.
-    let enclosing = want.charts.font.clone();
+    let charts = &mut *want.charts;
+    let enclosing = charts.font.clone();
     for font in [
-        &mut want.charts.geoshape.geo.card.font,
-        &mut want.charts.point_map.geo.card.font,
+        &mut charts.geoshape.geo.card.font,
+        &mut charts.point_map.geo.card.font,
     ] {
         let mut merged = enclosing.clone();
         merged.merge(font.clone());
@@ -323,14 +325,15 @@ fn project_single_series_ink(want: &mut <Style as Leaf>::Patch) {
         return;
     };
     let (ink, whole) = (root.single_series_palette.clone(), root.clone());
+    let charts = &mut *want.charts;
     let mut families = [
-        &mut want.charts.bar.cartesian.painted.color,
-        &mut want.charts.line.cartesian.painted.color,
-        &mut want.charts.area.cartesian.painted.color,
-        &mut want.charts.scatter.cartesian.painted.color,
-        &mut want.charts.histogram.cartesian.painted.color,
-        &mut want.charts.heatmap.cartesian.painted.color,
-        &mut want.charts.pie.color,
+        &mut charts.bar.cartesian.painted.color,
+        &mut charts.line.cartesian.painted.color,
+        &mut charts.area.cartesian.painted.color,
+        &mut charts.scatter.cartesian.painted.color,
+        &mut charts.histogram.cartesian.painted.color,
+        &mut charts.heatmap.cartesian.painted.color,
+        &mut charts.pie.color,
     ];
     for color in &mut families {
         match &mut color.categorical {

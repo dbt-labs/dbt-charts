@@ -158,6 +158,46 @@
     "other": "{n} řad"
   },
   "spark.item": "Položka {n}",
+  "summary.all_equal": "Každá kategorie má hodnotu {value}.",
+  "summary.categories": {
+    "one": "{n} kategorie",
+    "few": "{n} kategorie",
+    "many": "{n} kategorie",
+    "other": "{n} kategorií"
+  },
+  "summary.extremes": "Nejvyšší hodnota je {max} ({max_x}), nejnižší {min} ({min_x}).",
+  "summary.fell": "{measure}: pokles o {percent} procent, z {first} ({first_x}) na {last} ({last_x}).",
+  "summary.fell_plain": "{measure}: pokles, z {first} ({first_x}) na {last} ({last_x}).",
+  "summary.flat": "{measure}: téměř beze změny, z {first} ({first_x}) na {last} ({last_x}).",
+  "summary.largest": "{top} je největší: {top_value}, tedy {share} procent z celku {total}; {bottom} je nejmenší: {bottom_value}.",
+  "summary.largest_unshared": "{top} je největší: {top_value}; {bottom} je nejmenší: {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Ostatní hodnoty: {list}.",
+  "summary.points": {
+    "one": "{n} bod",
+    "few": "{n} body",
+    "many": "{n} bodu",
+    "other": "{n} bodů"
+  },
+  "summary.range_all": "Hodnoty se pohybují od {min} do {max}.",
+  "summary.rose": "{measure}: nárůst o {percent} procent, z {first} ({first_x}) na {last} ({last_x}).",
+  "summary.rose_plain": "{measure}: nárůst, z {first} ({first_x}) na {last} ({last_x}).",
+  "summary.scope_categories": "{type}: {count}.",
+  "summary.scope_series": "{type}: {series}, {points}.",
+  "summary.scope_time": "{type}: {count}, {first_x} – {last_x}.",
+  "summary.series": {
+    "one": "{n} řada",
+    "few": "{n} řady",
+    "many": "{n} řady",
+    "other": "{n} řad"
+  },
+  "summary.series_end": "{top} končí nejvýše ({top_value}); {bottom} končí nejníže ({bottom_value}).",
+  "summary.series_total": "{top} má největší součet ({top_value}); {bottom} nejmenší ({bottom_value}).",
+  "summary.type_area": "Plošný graf",
+  "summary.type_bar": "Sloupcový graf",
+  "summary.type_line": "Spojnicový graf",
+  "summary.type_pie": "Výsečový graf",
   "tab.title": "Karta {n}",
   "table.metric": "Metrika",
   "table.value": "Hodnota",
@@ -177,5 +217,7 @@
   "unit.hour": "h",
   "unit.minute": "min",
   "unit.points": "b.",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Logaritmická škála",
+  "legend.size_scale_sqrt": "Odmocninová škála"
 }

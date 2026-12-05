@@ -1,7 +1,7 @@
 """Format alias resolution — gap site regression tests.
 
 Covers sites where format aliases bypassed resolve_format() and were emitted
-as raw alias strings into Vega-Lite specs.
+as raw alias strings into the engine payload.
 
 Gap sites fixed in PR #2872:
 1. support_table source row

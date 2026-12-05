@@ -637,9 +637,7 @@ class TestFontFaces:
         # Static (non-variable): no 'fvar' table, so _measurer_at_weight
         # returns None for any requested weight — the exact case that fell
         # through to the regular face before this fix.
-        heading_path = str(
-            dbt_charts_fonts_dir / "DBTSerifOldstyleProportional-Regular.ttf"
-        )
+        heading_path = str(dbt_charts_fonts_dir / "SourceCodePro-Regular.ttf")
         fonts = FontFaces(
             regular=FontFace(path=regular_path),
             heading=FontFace(path=heading_path),

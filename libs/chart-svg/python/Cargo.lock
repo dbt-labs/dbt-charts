@@ -189,38 +189,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
-name = "chart-renderer"
-version = "0.0.1"
-dependencies = [
- "base64 0.22.1",
- "bind",
- "board-model",
- "column-types",
- "custom",
- "d3rs",
- "dbt-charts-color",
- "diagnostic",
- "display-text",
- "jiff",
- "krilla",
- "krilla-svg",
- "layout",
- "md-5",
- "mdsvg",
- "measure",
- "print",
- "quick-xml",
- "regex",
- "resvg",
- "roxmltree 0.20.0",
- "scene",
- "serde",
- "serde_json",
- "sha2",
- "usvg",
-]
-
-[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -362,12 +330,12 @@ version = "0.0.1"
 dependencies = [
  "bind",
  "board-model",
- "chart-renderer",
  "column-types",
  "custom",
  "diagnostic",
  "display-text",
  "engine",
+ "export",
  "indexmap",
  "layout",
  "measure",
@@ -547,6 +515,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "export"
+version = "0.0.1"
+dependencies = [
+ "krilla",
+ "krilla-svg",
+ "resvg",
+ "usvg",
 ]
 
 [[package]]

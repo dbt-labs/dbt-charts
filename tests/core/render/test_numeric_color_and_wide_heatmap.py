@@ -1,5 +1,5 @@
-"""Vega draws a numeric `color:` as a continuous scale and a multi-measure heatmap as
-the measures' values on the y bands; the engine draws the same."""
+"""The engine draws a numeric `color:` as a continuous scale and a multi-measure
+heatmap as the measures' values on the y bands."""
 
 from __future__ import annotations
 

@@ -46,20 +46,6 @@ class TestBarValueLabels:
 
 
 # =============================================================================
-# New comprehensive tests (TDD: written before implementation)
-# =============================================================================
-
-
-# =============================================================================
-# TestBarTotalLabel — stack total label feature (TDD: written before impl)
-# =============================================================================
-
-
-# =============================================================================
-# TestHouseRegister — mark labels speak the house register, not raw d3 SI.
-# =============================================================================
-
-# =============================================================================
 # TestKpiProvenance -- board-default vs chart-local KPI format provenance.
 # _resolve_kpi's format_native gate reads the merged style (chart-local
 # overriding theme default), so a board-level alias and a chart-local literal
@@ -94,133 +80,6 @@ class TestKpiProvenance:
         assert any(t.strip() == "M" for t in tspan_texts) and not any(
             t.strip() == "m" for t in tspan_texts
         ), f"native KPI SVG must contain raw d3 'M' in a tspan, not 'm': {tspan_texts}"
-
-
-# =============================================================================
-# TestLineLabelTransformRegister -- line/area/scatter labels use calculate
-# transform (not top-level spec.transforms) for the narrative register.
-# =============================================================================
-
-
-# =============================================================================
-# TestLineVsPointLabelSelection -- line vs point label selection in value_labels.
-# _apply_line picks chart.style.line_label_is_house vs point_label_is_house
-# based on which mark is visible; the two flags can diverge independently.
-# =============================================================================
-
-
-# =============================================================================
-# TestHistogramNoValueLabels -- histogram endpoint_labels.visible is always
-# False. _resolve_histogram computes label_is_house through
-# _label_format_fallback exactly as _resolve_bar does (its bin count is still
-# a value-label surface with an authorable format); total_label_is_house is
-# hardcoded False, since a histogram has no stack totals.
-# =============================================================================
-
-
-# =============================================================================
-# Histogram label alias resolution: _resolve_histogram must call
-# _label_format_fallback so alias strings resolve before reaching the render
-# layer, which uses is_d3_si_spec on the format string.
-# =============================================================================
-
-
-# =============================================================================
-# Overlay house-register label must preserve the base chart's authored sort.
-# =============================================================================
-
-
-# =============================================================================
-# An overlay layer's own labels.field must be validated against ITS OWN rows
-# (own query, when diverging from the base's; the base's own already-
-# normalized rows otherwise) — not skipped entirely, and not checked against
-# the wrong side's columns.
-# =============================================================================
-
-
-# =============================================================================
-# Overlay label render-level proof: is_house=False (native) must propagate
-# from the resolved layer model to the emitted VL encoding.
-# =============================================================================
-
-
-# =============================================================================
-# Area and scatter base-chart chart-local-literal SI format tests.
-# =============================================================================
-
-
-# =============================================================================
-# Overlay layer with temporal or quantitative x must render correctly:
-# the label sublayer must not inject a hardcoded nominal x type.
-# =============================================================================
-
-
-# =============================================================================
-# Histogram labels use the same narrative/native gate as bar labels.
-# The three-case matrix: default -> narrative, alias -> narrative, literal -> native.
-# =============================================================================
-
-
-# =============================================================================
-# Overlay label register: alias membership is the sole gate.
-# =============================================================================
-
-
-# =============================================================================
-# Authored categorical-domain sort: numeric coercion and aggregate choice.
-# =============================================================================
-
-
-# =============================================================================
-# KPI format_native gate: gated on the spec string, not on FormatConfig existence.
-# =============================================================================
-
-
-# =============================================================================
-# Area and scatter base-chart register verified at the render (emit) level.
-# =============================================================================
-
-
-# =============================================================================
-# Line/point label ternary (line_label_is_house vs point_label_is_house)
-# pinned at the render level.
-# =============================================================================
-
-
-# =============================================================================
-# Bar position bottom/middle/middle_aligned with is_house=True must splice the
-# house-register calculate transform alongside the position transform.
-# =============================================================================
-
-
-# =============================================================================
-# KPI notation field forces house register regardless of spec string.
-# =============================================================================
-
-
-# =============================================================================
-# Overlay is_house wiring verified at the render (emit) level for all four
-# base-chart families.
-# =============================================================================
-
-
-# =============================================================================
-# datetime.date x-values must not break an overlay's authored sort.
-# rendered_x_domain normalizes raw category keys so they match the ISO-string
-# keys in the emitted domain array.
-# =============================================================================
-
-
-# =============================================================================
-# A stacked bar overlay must use sum for the sort aggregate.
-# The shared categorical-domain helper uses sum, matching Vega-Lite's own
-# EncodingSortField.op default for the bar shapes this codebase emits.
-# =============================================================================
-
-
-# =============================================================================
-# Null measures: no value, no label
-# =============================================================================
 
 
 # ---------------------------------------------------------------------------
@@ -350,24 +209,6 @@ class TestFitTestMeasuresThePlotRect:
             "all four 287-unit segments must keep their labels in a facet; "
             f"got {_svg_texts(svg)}"
         )
-
-
-# =============================================================================
-# TestDualAxisValueLabelPhantomAxis — a value-label text sublayer must never
-# contribute its own y axis. A dual-axis layered chart emits
-# resolve.scale.y = "independent", under which every
-# sublayer's un-suppressed VL y channel earns its own axis — titled with a
-# raw field name nobody authored. The phantom-bearing channel is y whatever
-# its type: a vertical chart's label measure is quantitative y, a horizontal
-# bar's is its nominal *category* y (the measure sits on the shared x, which
-# must NOT be suppressed — an explicit null on a shared scale corrupts VL's
-# axis merge).
-# =============================================================================
-
-
-# ---------------------------------------------------------------------------
-# labels.field with a NULL value
-# ---------------------------------------------------------------------------
 
 
 # =============================================================================

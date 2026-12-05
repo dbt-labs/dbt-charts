@@ -1,4 +1,4 @@
-"""The geo families render in the engine and never reach Vega-Lite."""
+"""The geo families render in the engine."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.diagnostics.codes_render import (
     ERR_CHART_PAINTED_NO_MARKS,
     ERR_GEO_SOURCE_UNAVAILABLE,
+    ERR_MAP_LOOKUP_KEY_DUPLICATE,
     ERR_MAP_LOOKUP_KEY_MISMATCH,
     WARN_POINT_MAP_NEGATIVE_SIZE_VALUES,
     WARN_POINT_MAP_OUT_OF_PROJECTION,
@@ -78,7 +79,7 @@ def _render(queries: str, chart: str) -> RenderResult:
 
 
 @pytest.mark.parametrize("chart_type", sorted(_MAPS))
-def test_a_geo_chart_renders_in_the_engine_without_vega_lite(chart_type: str) -> None:
+def test_a_geo_chart_renders(chart_type: str) -> None:
     result = _render(*_MAPS[chart_type])
 
     assert not result.chart_errors
@@ -156,6 +157,26 @@ def test_lookup_keys_that_cannot_match_the_source_fail_the_chart() -> None:
     assert "world-countries" in error.message
     assert "code" in error.message
     assert "USA" in error.message
+
+
+def test_rows_sharing_a_lookup_key_fail_the_chart() -> None:
+    result = _render(
+        """
+  q:
+    type: values
+    rows:
+      - {state_code: "9", pop: 742}
+      - {state_code: "23", pop: 44}
+      - {state_code: "9", pop: 901}
+""",
+        "type: map\n    geo:\n      source: us-states\n"
+        "    lookup: state_code\n    value: pop",
+    )
+
+    (error,) = result.chart_errors
+    assert error.code == ERR_MAP_LOOKUP_KEY_DUPLICATE.code
+    assert "state_code" in error.message
+    assert "such as 9." in error.message
 
 
 def test_an_unreachable_geo_source_fails_the_chart() -> None:
@@ -251,8 +272,7 @@ _SHARED = {
         "type: point_map",
         "latitude: lat",
         "longitude: lng",
-        "basemap:",
-        "  source: us-states",
+        "geo_source: us-states",
     ],
 }
 
@@ -292,7 +312,7 @@ def test_maps_sharing_a_registered_source_draw_whether_or_not_they_author_a_proj
         pytest.param(
             _BIG_ISLAND,
             "type: point_map\n    latitude: lat\n    longitude: lng\n"
-            f"{_ZOOMED}    basemap:\n      source: us-states\n",
+            f"{_ZOOMED}    geo_source: us-states\n",
             0.1,
             id="placed-basemap",
         ),

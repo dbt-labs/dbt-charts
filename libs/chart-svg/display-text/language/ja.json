@@ -134,6 +134,37 @@
     "other": "{n} 系列"
   },
   "spark.item": "項目{n}",
+  "summary.all_equal": "すべてのカテゴリが{value}です。",
+  "summary.categories": {
+    "other": "{n}個のカテゴリ"
+  },
+  "summary.extremes": "最大値は{max}（{max_x}）、最小値は{min}（{min_x}）です。",
+  "summary.fell": "{measure}は{first}（{first_x}）から{last}（{last_x}）へ{percent}パーセント減少しました。",
+  "summary.fell_plain": "{measure}は{first}（{first_x}）から{last}（{last_x}）へ減少しました。",
+  "summary.flat": "{measure}は{first}（{first_x}）から{last}（{last_x}）までほぼ横ばいでした。",
+  "summary.largest": "{top}が{top_value}で最大で、合計{total}の{share}パーセントを占めます。{bottom}は{bottom_value}で最小です。",
+  "summary.largest_unshared": "{top}が{top_value}で最大、{bottom}が{bottom_value}で最小です。",
+  "summary.list_separator": "；",
+  "summary.other_item": "{name}は{value}",
+  "summary.others": "その他の値：{list}。",
+  "summary.points": {
+    "other": "{n}個のデータ点"
+  },
+  "summary.range_all": "値の範囲は{min}から{max}です。",
+  "summary.rose": "{measure}は{first}（{first_x}）から{last}（{last_x}）へ{percent}パーセント上昇しました。",
+  "summary.rose_plain": "{measure}は{first}（{first_x}）から{last}（{last_x}）へ上昇しました。",
+  "summary.scope_categories": "{type}、{count}。",
+  "summary.scope_series": "{type}、{series}、{points}。",
+  "summary.scope_time": "{type}、{count}、{first_x}から{last_x}。",
+  "summary.series": {
+    "other": "{n}個の系列"
+  },
+  "summary.series_end": "{top}が{top_value}で最も高く、{bottom}が{bottom_value}で最も低い値で終わります。",
+  "summary.series_total": "合計が最大なのは{top}（{top_value}）、最小なのは{bottom}（{bottom_value}）です。",
+  "summary.type_area": "面グラフ",
+  "summary.type_bar": "棒グラフ",
+  "summary.type_line": "折れ線グラフ",
+  "summary.type_pie": "円グラフ",
   "tab.title": "タブ {n}",
   "table.metric": "指標",
   "table.value": "値",
@@ -153,5 +184,7 @@
   "unit.hour": "時間",
   "unit.minute": "分",
   "unit.points": "ポイント",
-  "unit.second": "秒"
+  "unit.second": "秒",
+  "legend.size_scale_log": "対数スケール",
+  "legend.size_scale_sqrt": "平方根スケール"
 }

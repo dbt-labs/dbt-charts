@@ -200,7 +200,7 @@ def test_missing_csv_file_code_reaches_chart_error():
 def test_chart_render_error_isolated():
     """RenderError on one chart → inline block; board renders."""
     board = _TWO_CHART_YAML
-    bad_exc = RenderError("vl-convert crash")
+    bad_exc = RenderError("chart render crash")
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
     result = render_via(executor, board, format="json")

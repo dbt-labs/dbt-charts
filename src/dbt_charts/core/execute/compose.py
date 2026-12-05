@@ -29,7 +29,6 @@ from dbt_charts.core.execute.query_result import (
     handle_adapter_error,
     plain_error,
     resolve_effective_row_limit,
-    resolve_setup_sql,
 )
 from dbt_charts.core.execute.sql_literals import (
     INLINE_PLACEHOLDERS,
@@ -48,6 +47,7 @@ from dbt_charts.core.query.normalized import (
 from dbt_charts.core.query.sql_guard import validate_select_only, validate_setup_sql
 from dbt_charts.core.sources.models import SemanticSourceConfig, is_file_source
 from dbt_charts.core.template.parameterized import (
+    render_parameterized,
     render_parameterized_with_queries,
 )
 from dbt_charts.core.template.variables import VariableValues
@@ -218,10 +218,25 @@ def compose(
 
     setup_statements: tuple[str, ...] = ()
     if setup_sql:
-        resolved_setup = resolve_setup_sql(setup_sql, variables)
-        if isinstance(resolved_setup, QueryResult):
-            return resolved_setup
-        setup_statements = (resolved_setup,)
+        # DDL takes no bind parameters, so values are inlined as escaped
+        # literals: a variable is a value here too, never SQL text.
+        warehouse = get_dialect(dialect_name)
+        try:
+            setup = render_parameterized(
+                setup_sql,
+                dict(bound_variables),
+                dialect=INLINE_PLACEHOLDERS,
+                strict=strict,
+                warehouse=warehouse,
+                identifier_options=identifier_options,
+            )
+            setup_statements = (
+                inline_params_for_dialect(
+                    setup.sql, list(setup.params), INLINE_PLACEHOLDERS, warehouse
+                ),
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            return handle_adapter_error("setup_sql parameterization", exc)
 
     resolved = ResolvedQuery(
         sql=sql,

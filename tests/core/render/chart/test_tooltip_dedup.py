@@ -1,15 +1,10 @@
 """Regression tests: chart aria-labels must not list the same field twice.
 
-Root cause (PR #2308 follow-up): the color/theta channels had no ``title`` set,
-so vl-convert emitted raw ``field: value`` entries from the channel AND a titled
-``Title: value`` entry from the explicit ``encoding.tooltip`` array.  Different
-keys → vl-convert can't dedupe → both appeared in the aria-label → JS hover
-layer rendered "Kind / Kind", "Status / Status", "User count / User count".
+A mark's aria-label carries one titled ``Title: value`` entry per field. A
+duplicate (raw ``field: value`` beside the titled entry) made the JS hover layer
+render "Kind / Kind", "Status / Status", "User count / User count".
 
-Fix: channels carry their own titles (and format strings for quantitative fields);
-the redundant ``encoding.tooltip`` array is removed.
-
-Tests assert on the **rendered SVG aria-label**, not the spec dict.
+Tests assert on the **rendered SVG aria-label**.
 """
 
 from __future__ import annotations

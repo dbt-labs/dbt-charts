@@ -67,6 +67,17 @@ pub fn centered_legend_error(placed: &Placed<'_>, series: bool) -> Result<Option
         .then(|| diag::err_legend_align_unsupported(placed.public_id, "small multiples and endpoint-label rails have no single plot to align in").with_sink_param("source_path", format!("charts.{}", placed.public_id).into())))
 }
 
+/// A rail takes the plot's side, so a legend slid to the center of its edge or floated over the plot has nowhere to go beside it.
+pub fn rail_legend_error(placed: &Placed<'_>, series: bool) -> Result<Option<Diagnostic>, Diagnostic> {
+    let leaves = &placed.legend()?.position.leaves;
+    let reason = match (leaves.align == Engine::Value(LegendAlign::Center), leaves.overlay == Engine::Value(true)) {
+        (true, _) => "small multiples and endpoint-label rails have no single plot to align in",
+        (_, true) => "an endpoint-label rail leaves no plot for a floating legend to sit over",
+        _ => return Ok(None),
+    };
+    Ok((series && placed.key_visible()?).then(|| diag::err_legend_align_unsupported(placed.public_id, reason).with_sink_param("source_path", format!("charts.{}", placed.public_id).into())))
+}
+
 pub fn unsupported(message: String) -> Diagnostic {
     Diagnostic::refused(message)
 }
@@ -696,7 +707,7 @@ pub fn takes_ruler(format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[f6
 /// takes the precision its step needs (`decide_tick_label`) with its currency symbol on the anchor
 /// rung, any other format prints each rung as written, zero bare, and an anchored affix
 /// (`repeat: anchor`) wears the anchor rung alone. A ruler column returns before the mixed-depth
-/// check: the engine bakes a `decimal_pad_table` for it, and chart-renderer ignores that table too. A
+/// check: the engine bakes a `decimal_pad_table` for it. A
 /// non-ruler column of mixed decimal depths bakes a pad table, which layout measures (`Pad::Decimals`).
 pub fn rung_text(format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[f64], drawn: &[f64], top_baked: bool) -> Result<Vec<Spelling>, Diagnostic> {
     rung_text_decided(format, labeling, (ticks, drawn), ticks, drawn, top_baked)
@@ -863,7 +874,8 @@ pub fn close_open_domain(ladder: &AxisLadder<'_>, axis: domain::Axis, values: &[
         return Err(diag::err_domain_open_end_independent_scale(ladder.chart.as_str()));
     }
     let anchored = matches!(axis.zero, Zero::Anchored | Zero::Pinned(true));
-    let closed = close_open_ends(&ladder.chart, open, values, (anchored, axis.scale.is_log(), axis.headroom, axis.percent))?;
+    let values: Vec<f64> = values.iter().chain(&axis.include).copied().collect();
+    let closed = close_open_ends(&ladder.chart, open, &values, (anchored, axis.scale.is_log(), axis.headroom, axis.percent))?;
     Ok(domain::Axis { domain: closed, ..axis })
 }
 
@@ -878,6 +890,7 @@ fn linear_axis<'a>(ladder: &AxisLadder<'a>, zero: Zero, format: &ResolvedFormat,
         count: count(ladder)?,
         values: ladder.values()?,
         domain: ladder.domain(),
+        include: ladder.include().to_vec(),
         min_step: d3rs::numeral_scale::tick_min_step_for_format(&format.spec),
         independent: false,
         nice,
@@ -925,10 +938,9 @@ pub fn share_format() -> ResolvedFormat {
 }
 
 /// The rail label of `series` anchored at `anchor`: its ink is the dark companion of the series' paint, readable on the chart's canvas.
-/// A chart whose own palette is empty has no companion palette (`series_label` finds none), so its labels wear the series' own fill.
-pub fn rail_end(index: usize, series: &Series, anchor: f64, value: String, canvas: Rgba, own_fill: bool, board_ink: Option<&str>) -> Result<bound::RailEnd, Diagnostic> {
+pub fn rail_end(index: usize, series: &Series, anchor: f64, value: String, canvas: Rgba, board_ink: Option<&str>) -> Result<bound::RailEnd, Diagnostic> {
     let paint = series.paint.rgba();
-    let ink = if own_fill { hex(paint) } else { color::label_ink(&hex(paint), &hex(canvas), board_ink).map_err(diag::err_internal)? };
+    let ink = color::label_ink(&hex(paint), &hex(canvas), board_ink).map_err(diag::err_internal)?;
     Ok(bound::RailEnd { series: index, anchor, value, ink: color::parse_css_color(&ink).map_err(diag::err_internal)? })
 }
 
@@ -1469,6 +1481,7 @@ mod tests {
             count: Some(Count::Auto),
             values: None,
             domain: authored,
+            include: Vec::new(),
             min_step: None,
             independent: false,
             nice: None,

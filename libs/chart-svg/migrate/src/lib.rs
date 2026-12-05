@@ -19,7 +19,7 @@
 //! `Move` (a value rewrite, or a document-aware one that reads the whole
 //! document and owes notices and writes elsewhere), `Deletion`,
 //! `MapKeyDeletion` and `ConditionalMove`, with their gates. The crate is
-//! panic-free (clippy-denied). `dbt-charts/tests/core/board/test_migrate_text_fixtures.py`
+//! panic-free (clippy-denied). `tests/fixtures/text_recording.json`
 //! pins the bytes `dct migrate` writes from its edits, and [`rewrite_text`]
 //! is the writer that replays them on the text (`text.rs`).
 //!

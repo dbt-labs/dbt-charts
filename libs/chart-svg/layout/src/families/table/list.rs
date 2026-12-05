@@ -1,4 +1,4 @@
-//! A `list: true` column's law, the one copy the engine's table and `chart-renderer`'s both draw by. Each cell holds a list
+//! A `list: true` column's law, the one copy the table draws by. Each cell holds a list
 //! and paints one value per line, so a row opens to the most lines any of its lists holds: the table keeps a gutter left of
 //! its first column for each opening row's chevron. A host that ships the page runtime draws every list shut and publishes
 //! the height it opens to, for the runtime to open from the chevron; any other render draws them open.

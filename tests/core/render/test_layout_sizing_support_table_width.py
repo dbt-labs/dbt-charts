@@ -1,16 +1,8 @@
-"""Regression tests: support_table charts must not overflow width and must not inflate height.
+"""support_table width: a card's strip share warns before the plot hits its floor.
 
-Charts with support_table switch to autosize:pad so the strip renders below the plot
-without shrinking it. Under pad mode, spec.width is the *inner* plot — Vega-Lite
-adds axis-y label + padding + legend outside that, making the outer SVG wider than
-the allocated slot. The layout_sizing pass must compensate by pre-shrinking spec.width.
-
-The width-correction re-render must NOT pass the post-first-render height as the
-height argument, because under autosize:pad spec.height is the inner plot rect and
-Vega adds strips/axes on top, so the outer SVG grows to height + strip_height —
-inflating the cached layout height by ~1 strip + axis_pad on every re-render.
-
-These tests FAIL before the fix and PASS after.
+The plot keeps the width the strip leaves it: a narrow card warns
+(WARN-PLOT-WIDTH-BELOW-MINIMUM) while still rendering, a comfortable one is
+clean, and a row strip never trips the column block's width floor.
 """
 
 from __future__ import annotations

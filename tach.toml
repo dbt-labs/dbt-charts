@@ -98,12 +98,15 @@ exclude = [
     # (dbt-postgres), redshift_connector (dbt-redshift), snowflake
     # (dbt-snowflake), numpy (databricks-sql's nested cells), clickhouse_connect
     # (dbt-clickhouse; only its test builds the client's type objects). Tach resolves
-    # `psycopg2` and `snowflake` to their distributions, named here.
+    # `psycopg2` and `snowflake` to their distributions, named here. The dialects
+    # import these drivers, plus clickhouse_driver (dbt-clickhouse's native driver),
+    # for the error codes a statement timeout carries.
     "psycopg2_binary",
     "redshift_connector",
     "snowflake_connector_python",
     "numpy",
     "clickhouse_connect",
+    "clickhouse_driver",
     # `dbt-charts-super-schema` is the private profiler companion package —
     # NOT on PyPI, NOT declared as a dep. The boundary is probed once at
     # startup via `importlib.util.find_spec` in `cache_factory.py`; actual

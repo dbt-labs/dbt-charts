@@ -24,7 +24,7 @@ use crate::style::heatmap::HeatmapChartStyle;
 use crate::style::histogram::HistogramChartStyle;
 use crate::style::key::ChartsKeyStyle;
 use crate::style::kpi::KpiChartStyle;
-use crate::style::layout::ViewStyle;
+use crate::style::layout::PlotStyle;
 use crate::style::line::LineChartStyle;
 use crate::style::marks::GlobalMarksStyle;
 use crate::style::pie::PieChartStyle;
@@ -33,7 +33,7 @@ use crate::style::scatter::ScatterChartStyle;
 use crate::style::spark_bar::SparkBarChartStyle;
 use crate::style::table::{SupportTableStyle, TableChartStyle};
 use indexmap::IndexMap;
-use model_core::Patch;
+use model_core::{Patch, Shared};
 use model_derive::Model;
 
 /// Whether a chart visually answers "what am I pointing at", beyond the tooltip.
@@ -135,44 +135,44 @@ pub struct ChartsStyle {
     /// Band (category) axis style overrides applied after axis_x/axis_y. Unset fields fall back to style.charts.axis.
     #[model(local, default_empty)]
     pub axis_band: Patch<BandAxisStyle>,
-    /// Vega-Lite view dimensions and border.
-    pub view: ViewStyle,
+    /// Plot dimensions, border and fill: the databox inside the axes.
+    pub plot: PlotStyle,
     /// Global mark defaults (tier-1 of the marks cascade).
     pub marks: GlobalMarksStyle,
     /// Bar chart style; histogram has its own block.
-    pub bar: Box<BarChartStyle>,
+    pub bar: Shared<BarChartStyle>,
     /// Funnel recipe, applied over `bar`: a board's bar or funnel style reaches every funnel, and `funnel` styles funnels only.
     #[model(absent = "no funnel recipe: a funnel is the plain bar", local)]
-    pub funnel: Option<Patch<BarChartStyle>>,
+    pub funnel: Option<Patch<Shared<BarChartStyle>>>,
     /// Line chart style.
-    pub line: Box<LineChartStyle>,
+    pub line: Shared<LineChartStyle>,
     /// Area chart style.
-    pub area: Box<AreaChartStyle>,
+    pub area: Shared<AreaChartStyle>,
     /// Scatter chart style.
-    pub scatter: Box<ScatterChartStyle>,
+    pub scatter: Shared<ScatterChartStyle>,
     /// Histogram chart style.
-    pub histogram: Box<HistogramChartStyle>,
+    pub histogram: Shared<HistogramChartStyle>,
     /// Heatmap chart style.
-    pub heatmap: Box<HeatmapChartStyle>,
+    pub heatmap: Shared<HeatmapChartStyle>,
     /// Geoshape (choropleth) chart style.
-    pub geoshape: Box<GeoshapeChartStyle>,
+    pub geoshape: Shared<GeoshapeChartStyle>,
     /// Point map chart style.
-    pub point_map: Box<PointMapChartStyle>,
+    pub point_map: Shared<PointMapChartStyle>,
     /// Pie/donut chart style.
-    pub pie: Box<PieChartStyle>,
+    pub pie: Shared<PieChartStyle>,
     /// Donut overrides, applied over `pie`: a board's pie or donut style reaches every donut, and `donut` styles donuts only.
     #[model(absent = "no donut overrides: a donut is the plain pie", local)]
-    pub donut: Option<Patch<PieChartStyle>>,
+    pub donut: Option<Patch<Shared<PieChartStyle>>>,
     /// How every chart names its series.
     pub key: ChartsKeyStyle,
     /// KPI card chart style.
-    pub kpi: Box<KpiChartStyle>,
+    pub kpi: Shared<KpiChartStyle>,
     /// Table chart style.
-    pub table: Box<TableChartStyle>,
+    pub table: Shared<TableChartStyle>,
     /// Spark_bar (full-chart horizontal bar) style.
-    pub spark_bar: Box<SparkBarChartStyle>,
+    pub spark_bar: Shared<SparkBarChartStyle>,
     /// Attached support_table strip style.
     pub support_table: SupportTableStyle,
     /// Callout chart-family style for type:callout and runtime fallback cards.
-    pub callout: Box<CalloutChartStyle>,
+    pub callout: Shared<CalloutChartStyle>,
 }

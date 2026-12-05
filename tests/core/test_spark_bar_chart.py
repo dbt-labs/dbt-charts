@@ -111,10 +111,11 @@ class TestSparkBarBasic:
             {"type": "spark_bar", "x": "frequency", "y": "value"}, data, width=200
         )
 
-        # Label should be truncated
+        full = "This is a very long category name that should be truncated"
+        # The label paints cut; its full text rides only its hover title.
         assert "..." in svg
-        # Full label should not appear
-        assert "This is a very long category name that should be truncated" not in svg
+        assert svg.count(full) == 1
+        assert f"<title>{full}</title>" in svg
 
 
 class TestSparkBarSignedValues:

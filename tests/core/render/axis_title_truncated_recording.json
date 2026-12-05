@@ -1,0 +1,44 @@
+{
+ "a long x_label on a narrow bar": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Shorten the axis title, or widen the chart so the title has more room.",
+   "message": "Chart 'c': 'x_label' was truncated: the authored text 'Connections Timeline Count Connections Observed Across All Categories Over The Past Twelve Months' did not fit within two lines at the available extent.",
+   "path": "charts.c.x_label"
+  }
+ ],
+ "a long y_label on a line": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Shorten the axis title, or widen the chart so the title has more room.",
+   "message": "Chart 'c': 'y_label' was truncated: the authored text 'Connections Timeline Count Connections Observed Across All Categories Over The Past Twelve Months' did not fit within two lines at the available extent.",
+   "path": "charts.c.y_label"
+  }
+ ],
+ "a long y_label on a narrow bar": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Shorten the axis title, or widen the chart so the title has more room.",
+   "message": "Chart 'c': 'y_label' was truncated: the authored text 'Connections Timeline Count Connections Observed Across All Categories Over The Past Twelve Months' did not fit within two lines at the available extent.",
+   "path": "charts.c.y_label"
+  }
+ ],
+ "a long y_label on a wide bar": [],
+ "a short y_label": [],
+ "a title a tiny card hides": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Shorten the axis title, or widen the chart so the title has more room.",
+   "message": "Chart 'c': 'x_label' was truncated: the authored text 'Region' did not fit within two lines at the available extent.",
+   "path": "charts.c.x_label"
+  }
+ ]
+}

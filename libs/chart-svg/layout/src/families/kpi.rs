@@ -6,8 +6,7 @@
 //! in the affix face, each on its own baseline; the support row, when there is one, sits under the
 //! label's reserved slot.
 //!
-//! The rules are `chart-renderer/src/families/kpi.rs`'s (`vertical`, `card_height`,
-//! `wrap_label_lines`, `affix_baselines`, `support_runs`, `stacked`), cited at each constant; the
+//! The rules are cited at each constant; the
 //! card's `<svg>` is part of the DOM contract and is emitted here. The faces are read off the
 //! chart's total style ([`KpiFaces::of`]); everything else a width or the style does not decide is
 //! refused by name.
@@ -108,8 +107,8 @@ impl KpiFaces {
             decoration: (decoration != TextDecoration::None).then(|| decoration.as_str().to_string()),
             ..face
         };
-        let face = |font: &SingleLineFontStyle| slant(Face::of(font.family.as_str(), font.size, &font.weight, font.color.as_str()), font.style, font.decoration);
-        let support = |font: &KpiSupportFontStyle| slant(Face::of(font.family.as_str(), font.size, &font.weight, ""), font.style, font.decoration);
+        let face = |font: &SingleLineFontStyle| slant(Face::of(font.family.as_str(), &font.features, font.size, &font.weight, font.color.as_str()), font.style, font.decoration);
+        let support = |font: &KpiSupportFontStyle| slant(Face::of(font.family.as_str(), &font.features, font.size, &font.weight, ""), font.style, font.decoration);
         Self {
             value: face(&style.value.font),
             affix: face(&style.value.affix.font),
@@ -214,7 +213,7 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     let (mut label_lines, mut label_truncated) = (Vec::new(), false);
     if let (Some(text), true) = (&card.kpi.label, limit > 0) {
         // `wrap_label` measures at the label's weight in the upright face, whether or not it paints italic.
-        let measurer = face_measurer(book, label, false, false)?;
+        let measurer = face_measurer(book, label, false)?;
         let fitted = measure::fit::fit_with(text, limit as f64, label.size, &measurer, style.label.max_lines.max_lines());
         label_lines = fitted.lines;
         label_truncated = fitted.cut;
@@ -255,9 +254,9 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
         let runs = support_runs(card.faces, support);
         if let Some(((face, _, text), head)) = runs.split_last() {
             let room = available - runs_width(book, head)?;
-            if measure_text(book, face, text, false)? > room {
+            if measure_text(book, face, text)? > room {
                 let spacer = if text.starts_with(' ') { " " } else { "" };
-                let cut = measure::fit::truncate_label_by(text.trim_start(), room, |kept| measure_text(book, face, &format!("{spacer}{kept}"), false))?;
+                let cut = measure::fit::truncate_label_by(text.trim_start(), room, |kept| measure_text(book, face, &format!("{spacer}{kept}")))?;
                 let cut = format!("{spacer}{cut}");
                 support_cut = Some(cut);
             }
@@ -278,7 +277,7 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
             KpiVariant::Stacked => {
                 let mut label_widths = Vec::new();
                 for line in &label_lines {
-                    label_widths.push(measure_text(book, &faces.label, line, false)?);
+                    label_widths.push(measure_text(book, &faces.label, line)?);
                 }
                 let support_width = match &card.kpi.support {
                     Some(support) => runs_width(book, &fitted_support_runs(faces, support, &support_cut))?,
@@ -326,19 +325,19 @@ fn fitted_support_runs<'a>(faces: &'a KpiFaces, support: &'a KpiSupport, cut: &O
 }
 
 /// The measurer of `face` at its painted weight, in the file `weighted::font_file` names for it
-/// (`numeric` a tabular-figure run, `italic` the cut it paints in).
-fn face_measurer(book: &FontBook, face: &Face, italic: bool, numeric: bool) -> Result<Arc<FontMeasurer>, Diagnostic> {
-    let file = painted_file(font_file(&face.family, italic, numeric)).map_err(diag::err_internal)?;
+/// (`italic` the cut it paints in).
+fn face_measurer(book: &FontBook, face: &Face, italic: bool) -> Result<Arc<FontMeasurer>, Diagnostic> {
+    let file = painted_file(font_file(&face.family, italic)).map_err(diag::err_internal)?;
     Ok(book.file(file).map_err(diag::err_internal)?.measurer(0, css_weight_axis(&slot_weight(face))?))
 }
 
 /// kpi.rs:`SlotFont::measure`: `text` in `face` at its painted weight.
-fn measure_text(book: &FontBook, face: &Face, text: &str, numeric: bool) -> Result<f64, Diagnostic> {
-    Ok(face_measurer(book, face, face.italic, numeric)?.measure(text, face.size))
+fn measure_text(book: &FontBook, face: &Face, text: &str) -> Result<f64, Diagnostic> {
+    face_measurer(book, face, face.italic)?.measure_featured(text, face.size, &face.features).map_err(diag::err_internal)
 }
 
 fn runs_width(book: &FontBook, runs: &[(&Face, &str, String)]) -> Result<f64, Diagnostic> {
-    runs.iter().map(|(face, _, text)| measure_text(book, face, text, false)).sum()
+    runs.iter().map(|(face, _, text)| measure_text(book, face, text)).sum()
 }
 
 /// kpi.rs:`inline_run_width`: the value and one `INLINE_GAP` before each of the label and the support
@@ -346,7 +345,7 @@ fn runs_width(book: &FontBook, runs: &[(&Face, &str, String)]) -> Result<f64, Di
 fn inline_row_width(card: &KpiCard, book: &FontBook, value_run_width: f64) -> Result<f64, Diagnostic> {
     let mut row = value_run_width;
     if let Some(label) = &card.kpi.label {
-        row += INLINE_GAP + measure_text(book, &card.faces.label, label, false)?;
+        row += INLINE_GAP + measure_text(book, &card.faces.label, label)?;
     }
     if let Some(support) = &card.kpi.support {
         row += INLINE_GAP + runs_width(book, &support_runs(card.faces, support))?;
@@ -369,14 +368,14 @@ fn value_run_width(card: &KpiCard, book: &FontBook) -> Result<f64, Diagnostic> {
     let (kpi, faces) = (card.kpi, card.faces);
     let mut width = 0.0;
     if !kpi.glyph.is_empty() {
-        width += measure_text(book, glyph_face(card), &format!("{} ", kpi.glyph), false)?;
+        width += measure_text(book, glyph_face(card), &format!("{} ", kpi.glyph))?;
     }
     if !kpi.prefix.is_empty() {
-        width += measure_text(book, &faces.affix, &kpi.prefix, false)?;
+        width += measure_text(book, &faces.affix, &kpi.prefix)?;
     }
-    width += measure_text(book, &faces.value, &kpi.number, true)?;
+    width += measure_text(book, &faces.value, &kpi.number)?;
     if !kpi.suffix.is_empty() {
-        width += measure_text(book, &faces.affix, &kpi.suffix, false)? + suffix_kern(faces.affix.size, faces.value.size).unwrap_or(0.0);
+        width += measure_text(book, &faces.affix, &kpi.suffix)? + suffix_kern(faces.affix.size, faces.value.size).unwrap_or(0.0);
     }
     Ok(width)
 }
@@ -400,7 +399,7 @@ fn support_runs<'a>(faces: &'a KpiFaces, support: &'a KpiSupport) -> Vec<(&'a Fa
 }
 
 fn face_attrs(face: &Face) -> Attrs {
-    let mut attrs = Attrs::new().quick("font-family", face.family.as_str()).num("font-size", face.size).quick("font-weight", slot_weight(face));
+    let mut attrs = Attrs::new().quick("font-family", face.family.as_str()).font_features(&face.features).num("font-size", face.size).quick("font-weight", slot_weight(face));
     if face.italic {
         attrs = attrs.quick("font-style", "italic");
     }

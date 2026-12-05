@@ -311,6 +311,9 @@ class TestQueryResultCacheProtocol:
             def close(self):
                 pass
 
+            def fingerprint_key(self):
+                return b"k" * 32
+
             def supports_cache_refs(self):
                 return False
 

@@ -22,10 +22,10 @@ use crate::host::{self, RunFacts};
 pub const VERSION: u32 = 1;
 
 /// The authored chart fields a document carries, in reading order (the accepted chart surface of `core/AGENTS.md`).
-const CHART_FIELDS: [&str; 41] = [
+const CHART_FIELDS: [&str; 40] = [
     "type", "title", "subtitle", "label", "notes", "message", "link", "x", "y", "y_start", "color", "size", "shape", "theta", "format",
     "height", "x_label", "y_label", "field_labels", "tooltip", "geo", "geo_source", "lookup", "value", "support", "good", "glyph", "rows",
-    "values", "row_role", "total", "projection", "latitude", "longitude", "collapse", "basemap", "sort", "connect", "multiples",
+    "values", "row_role", "total", "projection", "latitude", "longitude", "collapse", "sort", "connect", "multiples",
     "support_table", "spanners",
 ];
 

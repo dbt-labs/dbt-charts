@@ -1,6 +1,6 @@
 //! A chart title as Vega draws it: the overflow wrap, the ink the
 //! fit reserves for it, the nodes it paints as, and the card's [`FrameTitle`]. It lives in
-//! `layout` so a family crate (`custom`) and chart-renderer share one copy.
+//! `layout` so a family crate (`custom`) shares one copy.
 
 use crate::chrome::font::{Font, RawWidth, TitleWidths};
 use crate::chrome::title_style::{effective_title_style, TitleStyle};
@@ -299,7 +299,7 @@ pub fn subtitle_lines_from(
         .map(|(i, sub)| {
             let ly = sy + i as f64 * (sub_fs + crate::title::TitleInk::LINE_ADVANCE_EXTRA);
             // Same one-group-not-one-per-line law as the title above.
-            Node::text(Role::Title, (x, ly), Attrs::new().set("class", "role-title-subtitle").vega("font-family", sub_family).num("font-size", sub_fs).quick_some("font-style", sf.and_then(|f| f.font.style.as_deref())).set("font-weight", sub_weight.clone()).set("fill", sub_color).set_if(i == 0, "data-authored-kind", "subtitle"), sub.as_str())
+            Node::text(Role::Title, (x, ly), Attrs::new().set("class", "role-title-subtitle").vega("font-family", sub_family).font_features(sf.map_or(&[][..], |f| &f.font.features)).num("font-size", sub_fs).quick_some("font-style", sf.and_then(|f| f.font.style.as_deref())).set("font-weight", sub_weight.clone()).set("fill", sub_color).set_if(i == 0, "data-authored-kind", "subtitle"), sub.as_str())
         })
         .collect()
 }
@@ -312,7 +312,7 @@ pub fn title_node(text: &str, style: Option<&TitleStyle>, x: f64, y: f64, stamp_
     let color = f.and_then(|f| f.color.as_deref()).unwrap_or("#1a1a1a");
     let weight = f.map(|f| f.weight_str()).unwrap_or_else(|| "600".into());
     let baseline = y + measure::baseline_shift("top", size);
-    Node::text(Role::Title, (x, baseline), Attrs::new().set("class", "role-title-text").vega("font-family", family).num("font-size", size).quick_some("font-style", f.and_then(|f| f.style.as_deref())).set("font-weight", weight).set("fill", color).set_if(stamp_kind, "data-authored-kind", "title"), text)
+    Node::text(Role::Title, (x, baseline), Attrs::new().set("class", "role-title-text").vega("font-family", family).font_features(f.map_or(&[][..], |f| &f.features)).num("font-size", size).quick_some("font-style", f.and_then(|f| f.style.as_deref())).set("font-weight", weight).set("fill", color).set_if(stamp_kind, "data-authored-kind", "title"), text)
 }
 
 /// A chart title after the overflow wrap, with the fit ink it

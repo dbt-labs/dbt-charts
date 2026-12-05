@@ -1337,6 +1337,9 @@ class _StringCoercingStubCache:
     def close(self) -> None:
         pass
 
+    def fingerprint_key(self) -> bytes:
+        return b"k" * 32
+
     def supports_cache_refs(self) -> bool:
         return True
 

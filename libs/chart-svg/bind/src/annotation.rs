@@ -455,8 +455,8 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
     Ok((baked, gaps))
 }
 
-/// `WARN-ANNOTATION-NOTHING-DRAWN` for annotation `index` of `chart_id`: the one finding the bake, the layout and chart-renderer's payload
-/// feed all raise. Its `path` is the chart, which the host anchors a relayed copy on.
+/// `WARN-ANNOTATION-NOTHING-DRAWN` for annotation `index` of `chart_id`: the one finding the bake and the layout
+/// all raise. Its `path` is the chart, which the host anchors a relayed copy on.
 pub fn nothing_drawn(chart_id: &str, index: usize, reason: impl Into<String>) -> Diagnostic {
     diag::warn_annotation_nothing_drawn(chart_id, index, reason.into()).with_sink_param("path", serde_json::Value::String(format!("charts.{chart_id}")))
 }
@@ -1517,6 +1517,7 @@ fn font(slot: &FontSlot, color: String) -> Result<AnnotationFont, Diagnostic> {
     };
     Ok(AnnotationFont {
         family: family.split(',').map(|entry| entry.trim().trim_matches(['\'', '"']).to_string()).collect(),
+        features: slot.features.iter().map(|tag| tag.as_ref().to_string()).collect(),
         size: slot.size,
         weight,
         style: match slot.style {

@@ -18,70 +18,11 @@ Included assets:
     the browser paints from the woff2 below.
   - Source: https://github.com/google/fonts/blob/main/ofl/inter/Inter-Italic%5Bopsz%2Cwght%5D.ttf
   - SHA-256: `acd98e64795781b2058f07b18475e0ecee2a0fe2b42a49e2f9e37d0d6bf66ce6`
-    (upstream). `just rebuild-weight-faces` renames the vendored copy from
-    `Inter` to `Inter Variable` (style `Italic`, PostScript
-    `InterVariable-Italic`) — the family `font_support` rewrites `Inter` to for
-    vl-convert. Under the upstream name no family held both faces, so every
-    italic Inter request rasterized upright. Run it after re-vendoring.
+    (upstream).
 - `InterVariable.woff2`, `InterVariable-Italic.woff2`
   - The served web fonts, subsetted to the shared text recipe (see "The subset
     recipe" below) and committed alongside the source TTFs. Rebuild both with
     `just rebuild-text-font-subsets`.
-- `InterVariable-Medium.ttf`, `InterVariable-SemiBold.ttf`, `InterVariable-Bold.ttf`
-  - Static wght=500/600/700 instances of `InterVariable.ttf`, renamed to their own
-    families. Same measurement-only role and mechanism as the Source Serif
-    Medium/SemiBold pair below — see "Select figure style by family". Built
-    with `just rebuild-weight-faces`.
-- `InterVariable-MediumItalic.ttf`, `InterVariable-SemiBoldItalic.ttf`,
-  `InterVariable-BoldItalic.ttf`, `SourceSerif4-MediumItalic.ttf`,
-  `SourceSerif4-SemiBoldItalic.ttf`
-  - Static wght=500/600 (Inter also 700) instances of the two vendored italics, named into the
-    same alias family as their upright sibling (`Inter Variable Medium` Italic,
-    `dbt Serif SemiBold` Italic, …). resvg never synthesizes an oblique, so
-    without them the weight rewrite drops `font-style: italic` on the floor.
-    Built with `just rebuild-weight-faces`.
-- `DBTSansTabular-Regular.ttf`
-  - In-house numeric companion font (derived from InterVariable) used for tabular figures and
-    chart value labels. Variable font with wght axis 100–900 (default 400),
-    so `font-weight` requests resolve to the correct master. The tabular
-    `tnum` substitution is baked across all masters so digits are
-    always tabular by default without any OpenType feature toggle.
-  - Rebuilt from `InterVariable.ttf` via
-    `design/experiments/chart-lab/tools/build_dbt_charts_sans_tabular.py`
-    (run `just rebuild-dbt-sans-tabular` to regenerate).
-- `DBTSansTabular-Regular.woff2`
-  - Served at `/static/fonts/DBTSansTabular-Regular.woff2` so quantitative axis
-    tick columns render in tabular figures (instead of falling back to
-    system-ui proportional digits) in the browser. Subsetted to the shared text
-    recipe below; rebuild with `just rebuild-text-font-subsets`.
-- `DBTSansTabular-Medium.ttf`, `DBTSansTabular-SemiBold.ttf`, `DBTSansTabular-Bold.ttf`
-  - Static wght=500/600/700 instances of `DBTSansTabular-Regular.ttf`, renamed to
-    their own families. Same measurement-only role and mechanism as the Source
-    Serif Medium/SemiBold pair above — see "Select figure style by family".
-    Built with `just rebuild-weight-faces`.
-- `DBTSerifOldstyleTabular-Regular.ttf`
-  - In-house serif companion with baked oldstyle figures that remain
-    tabular for aligned numeric surfaces.
-- `DBTSerifOldstyleTabular-Regular.woff2`
-  - The same font in a woff2 container, served at
-    `/static/fonts/DBTSerifOldstyleTabular-Regular.woff2` so a theme font stack
-    naming the family resolves in the browser.
-- `DBTSerifOldstyleProportional-Regular.ttf`
-  - In-house serif companion with baked proportional oldstyle figures
-    for editorial or narrative serif surfaces that want oldstyle numerals
-    without tabular alignment.
-- `DBTSerifOldstyleProportional-Regular.woff2`
-  - Browser-facing container for the proportional cut, same arrangement.
-  - Both oldstyle woff2 files are **lossless** conversions rather than recipe
-    subsets like `InterVariable.woff2` beside them: these are narrative faces set
-    in running prose, so the ~37 KB a subset would save is not worth dropping 513
-    of the TTF's 920 codepoints. `design/experiments/chart-lab/tools/build_text_font_subsets.py`
-    skips them by name
-    and `tests/core/render/test_font_registry.py` pins the full-coverage choice.
-    Rebuild either with `TTFont(ttf).flavor = "woff2"; save(...)`. Because the
-    glyph table is carried over untouched, advance widths are identical by
-    construction, which is what
-    `tests/core/render/test_font_metric_parity.py` checks.
 - `SourceSerif4Variable.ttf`
   - **Adobe Source Serif 4, tag `4.004R`, `VAR/SourceSerif4Variable-Roman.ttf`,
     instanced at `opsz=14` with the `wght` 200–900 axis kept.** Read for
@@ -100,7 +41,7 @@ Included assets:
   - Rebuild with `just rebuild-source-serif-roman`. That script pins the source
     tag and its SHA-256, and refuses to write a font that changes the family name
     (Adobe names this face `Source Serif 4 Variable`; the registry, the themes,
-    and vl-convert's family lookup all say `Source Serif 4`) or moves any shared
+    and the export renderer's family lookup all say `Source Serif 4`) or moves any shared
     codepoint's `hmtx` advance width.
   - **`hmtx` equality does not cover FreeType measures.** Wrap points and title
     columns come from summed `hmtx` advances (mdsvg), so a swap that keeps every
@@ -134,20 +75,6 @@ Included assets:
     run the same advance-width check the roman's build script performs.
   - Source: https://github.com/google/fonts/blob/main/ofl/sourceserif4/SourceSerif4-Italic%5Bopsz%2Cwght%5D.ttf
   - SHA-256: `15fbc7e4679489a501998c3669272637a6646388ef7e4bd77eebb5bf967a1f42`
-- `SourceSerif4-Medium.ttf`, `SourceSerif4-SemiBold.ttf`
-  - Static wght=500/600 instances of Adobe's original (unstripped) Source Serif 4
-    Variable Roman release, renamed to their own families (`dbt Serif Medium`,
-    `dbt Serif SemiBold` — not `Source Serif 4 …`, see the vl-convert prefix-collision
-    note below). measurement-only: PNG and PDF exports paint weights from the variable
-    file (patched usvg binds the `wght` axis), so only the measurer reads these. The browser never sees these names, since it correctly
-    interpolates the real weight from `SourceSerif4Variable.woff2`. See
-    "Select figure style by family" below. Built with
-    `design/experiments/chart-lab/tools/build_static_weight_instance.py`
-    (`just rebuild-weight-faces`) from Adobe's GitHub release, **not** from
-    `SourceSerif4Variable.ttf` beside them — that file is a reduced build (0 named
-    `fvar` instances, no `DSIG`/`MVAR`/`avar`) that resvg silently fails to
-    re-instance correctly; Adobe's full release does not have that problem.
-
 - `NotoEmoji-Regular.ttf`
   - Google Noto Emoji monochrome static font, read by the engine's PNG and PDF
     export.
@@ -277,7 +204,7 @@ Two things about applying it, both learned the expensive way:
   glyphs they reach. That is a second narrowing, unrelated to the codepoint recipe, and
   no cmap-based check can see it. It is also most of the file size: Inter subsets to
   109 KiB with features dropped and 147 KiB with them kept.
-- **The measured TTF stays wider than the served woff2, on purpose.** vl-convert paints
+- **The measured TTF stays wider than the served woff2, on purpose.** The export renderer paints
   static PNG and PDF exports from the TTF, so narrowing it to the recipe would cost
   export coverage to save nothing a browser downloads. The asymmetry is safe because
   `test_font_metric_parity.py` compares the shared cmap and
@@ -287,48 +214,18 @@ Two things about applying it, both learned the expensive way:
 Measured against Inter, against a strict-Latin baseline of 147.5 KiB: Greek +17.8 KiB,
 Mathematical Operators +3.9, Superscripts and Subscripts +0.1, Arrows +4.8.
 
-## Select figure style by family, never by OpenType feature
+## Figure style and weight are painted, not baked
 
-`font-feature-settings: "onum"` and `font-variant-numeric: oldstyle-nums` are both
-valid CSS, both work in a browser, and both are **silently dropped by the static
-export renderer**. vl-convert rasterizes through resvg, which does not apply OpenType
-feature settings; the exported PNG is byte-identical to one rendered with no feature
-request at all. A board selecting oldstyle that way looks correct on screen and
-reverts to lining figures in every exported PNG and PDF, with no warning at any layer.
+A font slot's `features` (`tnum`, `onum`, ...) paint as `font-feature-settings` on
+the text, and the PNG and PDF export renderer applies them (a patched usvg), so one
+file serves every figure style: `Inter Variable` with `tnum` is the tabular sans,
+`Source Serif 4` with `onum` the oldstyle serif. Measure applies the same features
+(GSUB single substitutions in the hmtx sum, the features list in the shaper), so a
+numeral is measured in the glyphs it paints.
 
-So figure style is selected by *naming the family* — `dbt Serif Oldstyle Tabular` or
-`dbt Serif Oldstyle Proportional`, whose oldstyle figures are baked into the glyph
-outlines and therefore survive any renderer. The same reasoning is why
-`dbt Sans Tabular` bakes `tnum` across its masters instead of asking for the feature.
-the engine's table family still emits `font-feature-settings: 'tnum'` beside its tabular
-family, which is fine: the family is doing the work and the declaration is inert
-decoration for renderers that would honor it.
-
-**Font weight** needs no family trick: PNG and PDF exports run a patched usvg that sets the
-variable font's `wght` axis from any numeric `font-weight`, so 450 and 700 paint from
-the variable files. The static weight instances above remain only so the measurer can
-read a weight's own advances.
-
-**A new family name sharing a string prefix with an already-registered family is not
-safe by default — verify it, don't assume it.** `Source Serif 4 Medium`/
-`Source Serif 4 SemiBold` looked like the obvious names and rendered *identically* to
-Regular — vl-convert silently redirected any query family beginning with the exact
-already-registered `Source Serif 4` string back to that file, regardless of the
-suffix, even a nonsense one (confirmed with a `Source Serif 4 XyzUnique` control).
-`dbt Sans Tabular Medium`/`SemiBold` and `Inter Variable Medium`/`SemiBold` share the
-same kind of prefix with their own base families and were confirmed, by the same
-byte-diff method, to **not** hit this — the collision is specific to `Source Serif 4`
-(most likely tied to its base file's reduced metadata, described above), not to prefix
-sharing in general. Source Serif's derived faces are named `dbt Serif Medium` /
-`dbt Serif SemiBold` — no shared prefix with `Source Serif 4` — specifically to
-sidestep it. Because "shares a prefix" is not a reliable predictor either way, verify
-any new weight-face family name empirically: render it isolated, then again alongside
-the base family's own file, and diff PNG bytes, not eyes.
-
-Serving both oldstyle faces is what makes the family route real. A registered family
-with no `@font-face` binds for measurement but not for painting, so prose wraps against
-oldstyle advance widths while the browser draws the fallback — measured one file,
-painted another, which is the defect `test_font_metric_parity.py` exists to catch.
+**Font weight** needs no family trick either: exports bind the variable font's `wght`
+axis from any numeric `font-weight`, and measure reads the weight's own advances from
+the variable file, so 450 and 700 paint and measure from `InterVariable.ttf`.
 
 ## This directory's stylesheet is generated, and cannot carry comments
 

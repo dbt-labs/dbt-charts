@@ -120,6 +120,7 @@ pub struct Late {
     anchored_only: bool,
     size: Size,
     family: String,
+    features: Vec<String>,
     font_size: f64,
     weight: String,
     slant: Option<&'static str>,
@@ -166,7 +167,7 @@ pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl
             }
             None => (site.text.clone(), site.digits),
         };
-        let measure = |text: &str| book.shaped_width(text, &labels.family, labels.size);
+        let measure = |text: &str| book.shaped_width(text, measure::Typeface { family: &labels.family, features: &labels.features }, labels.size);
         let width = measure(text.as_deref().unwrap_or("")).map_err(diag::err_internal)?;
         let shift = match (&text, digits) {
             (Some(text), Some(digits)) => numeral_shift(text, digits, width, measure).map_err(diag::err_internal)?,
@@ -195,6 +196,7 @@ pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl
         anchored_only: labels.anchored_only.is_some(),
         size,
         family: labels.family.clone(),
+        features: labels.features.clone(),
         font_size: labels.size,
         weight,
         slant: labels.slant.map(|slant| slant.as_str()),
@@ -393,7 +395,7 @@ impl Late {
         let priority = if line { priority_order(&series_ix, &values) } else { Priority::in_order(reqs.len()) };
         let placed = place_slid(&reqs, &priority, self.font_size, &mut field);
         let spots: Vec<Option<CaptionSpot>> = placed.iter().map(|p| p.map(slid_spot)).collect();
-        let face = LabelFace { family: &self.family, size: self.font_size, weight: &self.weight, slant: self.slant };
+        let face = LabelFace { family: &self.family, features: &self.features, size: self.font_size, weight: &self.weight, slant: self.slant };
         let mut nodes = Vec::new();
         let mut inks = Vec::new();
         let drawn: Vec<(f64, f64)> = kept.iter().zip(&spots).filter(|(_, spot)| spot.is_some()).map(|(site, _)| site.anchor).collect();
@@ -451,6 +453,7 @@ mod tests {
             anchored_only: false,
             size: Size { width: 200.0, height: 200.0 },
             family: "Inter".into(),
+            features: Vec::new(),
             font_size: 11.0,
             weight: "400".into(),
             slant: None,
@@ -477,9 +480,8 @@ mod tests {
         assert_eq!(drawn(late(&anchors, false)), 3, "an authored position labels every point");
     }
 
-    /// A scatter's label at the axis edge that reads the text of the tick level with it is dropped, and the tick takes no ink: chart-renderer's scatter
-    /// (`scatter/layout.rs`) filters such a label out and tells nothing, where a line's tick takes the label's series' ink.
-    /// The reference is chart-renderer's scatter/layout.rs:2395; no recorded board reaches the case, since a scatter's x scale insets its points by `point_x_padding`, so a point rarely sits within the filter's pixel of the axis edge.
+    /// A scatter's label at the axis edge that reads the text of the tick level with it is dropped, and the tick takes no ink: a scatter filters such a label out and tells nothing, where a line's tick takes the label's series' ink.
+    /// No recorded board reaches the case, since a scatter's x scale insets its points by `point_x_padding`, so a point rarely sits within the filter's pixel of the axis edge.
     #[test]
     fn a_scatter_label_that_repeats_a_tick_is_dropped_and_the_tick_takes_no_ink() {
         let mut labels = late(&[(0.0, 100.0)], true);

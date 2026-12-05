@@ -15,6 +15,7 @@ pub mod east_asian_width;
 pub mod font_files;
 pub mod fit;
 pub mod fonts;
+mod gsub;
 pub mod italic;
 pub mod reservation;
 pub mod weighted;
@@ -84,9 +85,11 @@ pub fn centered_baseline(ascent_em: f64, descent_em: f64, font_size: f64) -> f64
 /// codepoints it spans. A mapped glyph is its
 /// own advance; an emoji cluster or an unmapped codepoint books what
 /// `crate::fonts::FontMeasurer::measure` books, never an `Err` — Python
-/// does not fail a chart over one rare character.
+/// does not fail a chart over one rare character. `substitution` maps the mapped glyph first
+/// (the requested OpenType features), and the advance is the substituted glyph's.
 pub(crate) fn cluster_advance(
     face: &ttf_parser::Face<'_>,
+    substitution: &gsub::Substitution<'_>,
     codepoints: &[u32],
     i: usize,
 ) -> (f64, Option<u16>, usize) {
@@ -96,7 +99,8 @@ pub(crate) fn cluster_advance(
         return (upem * crate::fonts::EMOJI_ADVANCE_EM, None, cluster);
     }
     let ch = char::from_u32(codepoints[i]).expect("came from chars()");
-    match face.glyph_index(ch).and_then(|g| Some((g, face.glyph_hor_advance(g)?))) {
+    let glyph = face.glyph_index(ch).map(|g| substitution.apply(g));
+    match glyph.and_then(|g| Some((g, face.glyph_hor_advance(g)?))) {
         Some((g, advance)) => (advance as f64, Some(g.0), 1),
         None => (upem * crate::fonts::unmapped_advance_em(codepoints[i]), None, 1),
     }
@@ -137,15 +141,32 @@ pub struct FontBook {
     /// just the glyphs it measures, so no authored weight becomes a key in a
     /// book that lives for the process.
     parsed: Vec<OnceLock<ttf_parser::Face<'static>>>,
-    /// Keyed by closed enums and a face index, so bounded by the fonts.
-    plans:
-        Mutex<HashMap<(usize, rustybuzz::Direction, rustybuzz::Script), Arc<rustybuzz::ShapePlan>>>,
+    /// Keyed by the face, the run's direction and script, and the authored features the face carries
+    /// ([`gsub::carried`]): bounded by the fonts' own feature lists, never by what a board authors.
+    plans: Mutex<HashMap<ShapeKey, Arc<rustybuzz::ShapePlan>>>,
     /// (face index, units_per_em) resolved per normalized family key.
     cache: Mutex<HashMap<String, Option<usize>>>,
     /// Declared last: every parsed face above borrows these bytes, and
     /// fields drop in declaration order.
     faces: Vec<Face>,
 }
+
+/// A family stack with the OpenType features its font slot turns on: what a text measures and paints in.
+#[derive(Clone, Copy, Debug)]
+pub struct Typeface<'a> {
+    pub family: &'a str,
+    pub features: &'a [String],
+}
+
+impl<'a> Typeface<'a> {
+    /// `family` with no features: a slot that turns none on.
+    pub fn plain(family: &'a str) -> Self {
+        Self { family, features: &[] }
+    }
+}
+
+/// A shape plan's key: the face, the run's direction and script, and the features the face carries.
+type ShapeKey = (usize, rustybuzz::Direction, rustybuzz::Script, Vec<String>);
 
 /// The width usvg books for a zero-advance glyph cluster
 /// (`usvg-0.45.1/src/text/layout.rs` `convert_span`), in user-space px.
@@ -216,7 +237,7 @@ impl FontBook {
     }
 
     /// Pick a face for a CSS font-family list like
-    /// `'dbt Sans Tabular', 'Noto Emoji', Inter, system-ui, sans-serif`.
+    /// `'Inter Variable', 'Noto Emoji', Inter, system-ui, sans-serif`.
     ///
     /// Only the first entry names the face, and a primary that no shipped face
     /// matches — an unvendored family, a generic keyword, an authored string
@@ -280,6 +301,16 @@ impl FontBook {
         self.measure_at_weight(text, family_list, size, None)
     }
 
+    /// [`Self::measure`] with the slot's OpenType `features` turned on.
+    pub fn measure_featured(&self, text: &str, family_list: &str, features: &[String], size: f64) -> Result<f64, String> {
+        self.measure_at_weight_featured(text, family_list, features, size, None)
+    }
+
+    /// [`Self::measure_featured`] in `face`.
+    pub fn measure_in(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
+        self.measure_featured(text, face.family, face.features, size)
+    }
+
     /// The mdsvg measurer for the face `family_list` resolves to, so a law
     /// ported over `fonts` (truncation, baseline centering) runs on
     /// the face every other measurement here uses.
@@ -340,9 +371,21 @@ impl FontBook {
         size: f64,
         weight: Option<f32>,
     ) -> Result<f64, String> {
+        self.measure_at_weight_featured(text, family_list, &[], size, weight)
+    }
+
+    /// [`Self::measure_at_weight`] with the slot's OpenType `features` turned on.
+    pub fn measure_at_weight_featured(
+        &self,
+        text: &str,
+        family_list: &str,
+        features: &[String],
+        size: f64,
+        weight: Option<f32>,
+    ) -> Result<f64, String> {
         let mut widest = 0.0_f64;
         for line in text.split(LINE_SEP) {
-            widest = widest.max(self.measure_line_at_weight(line, family_list, size, weight)?);
+            widest = widest.max(self.measure_line_at_weight(line, family_list, features, size, weight)?);
         }
         Ok(widest)
     }
@@ -367,6 +410,7 @@ impl FontBook {
         &self,
         text: &str,
         family_list: &str,
+        features: &[String],
         size: f64,
         weight: Option<f32>,
     ) -> Result<f64, String> {
@@ -374,6 +418,7 @@ impl FontBook {
             .face_for(family_list)
             .ok_or_else(|| format!("text: no font face resolved for {family_list:?}"))?;
         let face = self.parsed_face(i);
+        let substitution = gsub::Substitution::of(face, features)?;
         let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
         let deltas = match weight {
             Some(w) => {
@@ -381,7 +426,7 @@ impl FontBook {
                 if !face.variation_axes().into_iter().any(|axis| axis.tag == wght) {
                     return Err(format!("text: {family_list:?} has no wght axis to instance at {w}"));
                 }
-                let glyphs = text.chars().filter_map(|c| face.glyph_index(c)).map(|g| g.0);
+                let glyphs = text.chars().filter_map(|c| face.glyph_index(c)).map(|g| substitution.apply(g).0);
                 Some(
                     fonts::weighted_advance_deltas(face, w, glyphs)
                         .map_err(|e| format!("text: {family_list:?}: {e}"))?,
@@ -392,7 +437,7 @@ impl FontBook {
         let mut units = 0.0_f64;
         let mut pos = 0;
         while pos < codepoints.len() {
-            let (advance, glyph, len) = cluster_advance(face, &codepoints, pos);
+            let (advance, glyph, len) = cluster_advance(face, &substitution, &codepoints, pos);
             // Two adds, not `advance + delta`: Python sums them as two
             // statements, and float addition is not associative.
             units += advance;
@@ -414,19 +459,24 @@ impl FontBook {
     /// advance sums (the raw sites still to classify are listed in
     /// `docs/laws-shared.md`, "Which measurer a width takes"): kerning
     /// moves a lettered label (the strip's stub row labels) and a
-    /// comma-grouped tabular one alike (`"50,000"` in `dbt Sans Tabular`
+    /// comma-grouped tabular one alike (`"50,000"` in `Inter Variable`
     /// kerns the digit-comma pairs 104 units, 0.5586px at 11px: 38.0596
     /// against the raw 38.6182), fractions of a pixel that cross Vega's
     /// canvas-ceil boundary and shift the fit's whole left margin.
     pub fn measure_shaped(&self, text: &str, family_list: &str, size: f64) -> Result<f64, String> {
+        self.measure_shaped_featured(text, family_list, &[], size)
+    }
+
+    /// [`Self::measure_shaped`] with the slot's OpenType `features` turned on, as the SVG paints them.
+    pub fn measure_shaped_featured(&self, text: &str, family_list: &str, features: &[String], size: f64) -> Result<f64, String> {
         let mut widest = 0.0_f64;
         for line in text.split(LINE_SEP) {
-            widest = widest.max(self.measure_shaped_line(line, family_list, size)?);
+            widest = widest.max(self.measure_shaped_line(line, family_list, features, size)?);
         }
         Ok(widest)
     }
 
-    fn measure_shaped_line(&self, text: &str, family_list: &str, size: f64) -> Result<f64, String> {
+    fn measure_shaped_line(&self, text: &str, family_list: &str, features: &[String], size: f64) -> Result<f64, String> {
         let i = self
             .face_for(family_list)
             .ok_or_else(|| format!("text: no font face resolved for {family_list:?}"))?;
@@ -442,7 +492,8 @@ impl FontBook {
         let mut buf = rustybuzz::UnicodeBuffer::new();
         buf.push_str(text);
         buf.guess_segment_properties();
-        let key = (i, buf.direction(), buf.script());
+        let carried = gsub::carried(face, features)?;
+        let key = (i, buf.direction(), buf.script(), carried);
         let plan = self
             .plans
             .lock()
@@ -455,7 +506,12 @@ impl FontBook {
                 // `script()` reads an unguessed script as UNKNOWN; the plan
                 // `rustybuzz::shape` builds takes it as `None`.
                 let script = Some(key.2).filter(|s| *s != rustybuzz::script::UNKNOWN);
-                let plan = Arc::new(rustybuzz::ShapePlan::new(face, key.1, script, None, &[]));
+                let parsed = key
+                    .3
+                    .iter()
+                    .map(|f| gsub::parse_tag(f).map(|tag| rustybuzz::Feature::new(tag, 1, ..)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let plan = Arc::new(rustybuzz::ShapePlan::new(face, key.1, script, None, &parsed));
                 self.plans
                     .lock()
                     .expect("plan cache poisoned")
@@ -540,6 +596,17 @@ mod tests {
             long
         );
         assert!(short < long);
+    }
+
+    #[test]
+    fn shape_plans_are_keyed_by_the_features_the_face_has_not_the_authored_list() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../src/dbt_charts/core/render/fonts");
+        let fonts = FontBook::load_dir(dir).expect("shipped fonts load");
+        let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        for list in [&["tnum"][..], &["tnum", "tnum"], &["tnum", "zzzz"], &["zzzz", "tnum"], &["zzzz"], &["abcd"], &[]] {
+            fonts.measure_shaped_featured("1,234", "Inter Variable", &tags(list), 11.0).unwrap();
+        }
+        assert_eq!(fonts.plans.lock().unwrap().len(), 2, "one plan with tnum, one without");
     }
 
     #[test]

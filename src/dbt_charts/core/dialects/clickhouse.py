@@ -8,21 +8,13 @@ ClickHouse uses:
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Sequence
 from typing import Any
 
-from dbt_charts.core.dialects.base import SQLDialect
+from dbt_charts.core.dialects.base import SQLDialect, error_chain
 
-# Error 159 is what the server raises when a statement runs past
-# max_execution_time. The HTTP interface spells it with the symbolic name
-# ("... (TIMEOUT_EXCEEDED)"); the native protocol carries the numeric code
-# ("Code: 159."). Both are matched so the classification does not depend on
-# which of dbt-clickhouse's two drivers a profile chose. The symbolic name is
-# anchored to its parentheses: ClickHouse echoes the offending query back in
-# several messages, so a bare substring would read a query that merely
-# mentions the word as a timeout.
-_TIMEOUT_EXCEEDED_RE = re.compile(r"\(TIMEOUT_EXCEEDED\)|\bCode: 159\b")
+# The server's error for a statement past max_execution_time.
+_TIMEOUT_EXCEEDED = 159
 
 
 def _profile_cap_seconds(
@@ -150,10 +142,20 @@ class ClickHouseDialect(SQLDialect):
     def is_statement_timeout_error(self, exc: Exception) -> bool:
         """Return True when ClickHouse canceled the statement for exceeding max_execution_time.
 
-        dbt-clickhouse wraps every driver error in a DbtRuntimeError that keeps
-        the server's message, so the text is what there is to read.
+        dbt-clickhouse runs on either of two drivers, and both carry the server's
+        numeric code: the HTTP one reads it from a response header, so it is set
+        even when the message detail is hidden.
         """
-        return _TIMEOUT_EXCEEDED_RE.search(str(exc)) is not None
+        from clickhouse_connect.driver.exceptions import Error as HttpError  # noqa: PLC0415 — optional extra
+
+        # clickhouse-driver ships no type information.
+        from clickhouse_driver.errors import Error as NativeError  # noqa: PLC0415 — optional extra  # pyright: ignore[reportMissingTypeStubs]
+
+        return any(
+            isinstance(error, (HttpError, NativeError))
+            and error.code == _TIMEOUT_EXCEEDED
+            for error in error_chain(exc)
+        )
 
     def bulk_schema_sql(self, scope: str = "") -> str:
         """Whole-server columns from ``system.columns``.

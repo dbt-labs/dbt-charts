@@ -2,7 +2,7 @@
 //! table under the page runtime does (`interactive_controls`). A scrolling table's page is a viewport of rows: one pager group
 //! per page, the one the body is scrolled to shown by `table_scroll.js` or the runtime; a paged table's pager is `controls`
 //! itself, drawn once per page, or, pooled, once per page in a group of its own beside a compact one the runtime relabels.
-//! The laws are `chart-renderer/src/families/table/layout.rs`'s: `emit_scroll_pagers`, `render_pagination_controls`,
+//! The laws are `emit_scroll_pagers`, `render_pagination_controls`,
 //! `range_label_attrs` and `paginator_window`.
 
 use board_model::style::table::PaginatorStyle;
@@ -50,11 +50,16 @@ pub(super) fn range_text(first: &str, last: &str, total: &str, cut: Option<Pager
     Ok(format!("{range} \u{b7} {}", display_text::language::tr(note_id, None, &[])?))
 }
 
+/// The pager paints `font-variant-numeric: tabular-nums`, which is `tnum`: it measures with it.
+fn tabular() -> [String; 1] {
+    ["tnum".to_string()]
+}
+
 /// The widths of a pager sequence's slots (measure/pager.rs:`page_slot`): `item_width` holds a two-digit label and each further
 /// digit widens the slot; a chevron or an ellipsis takes the aux slot.
 fn slot_widths(theme: &PaginatorStyle, family: &str, size: f64, book: &FontBook, roles: &[(&str, &str)]) -> Result<Vec<f64>, Diagnostic> {
     let family = measure::stand_in_family(family);
-    let advance = |text: &str| book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false }).map_err(diag::err_internal);
+    let advance = |text: &str| book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false, features: &tabular() }).map_err(diag::err_internal);
     let aux_slot = theme.item_width * PAGINATOR_AUX_SLOT_RATIO;
     roles
         .iter()
@@ -88,7 +93,7 @@ pub(super) fn cut_of(truncation: Option<Truncation>, theme: &PaginatorStyle, bod
     let first = ((total_pages - 1) * page_rows + 1).min(total_rows).to_string();
     let widest = PagerCut { reason, note_fits: true };
     let text = range_text(&first, &total_rows.to_string(), &total_rows.to_string(), Some(widest), true)?;
-    let width = book.raw_advance(&text, &Font { family: measure::stand_in_family(body_family), size, weight: Some(400.0), italic: false }).map_err(diag::err_internal)?;
+    let width = book.raw_advance(&text, &Font { family: measure::stand_in_family(body_family), size, weight: Some(400.0), italic: false, features: &tabular() }).map_err(diag::err_internal)?;
     Ok(Some(PagerCut { reason, note_fits: padding + width <= table_width - widest_sequence }))
 }
 
@@ -231,7 +236,7 @@ pub(super) fn controls(theme: &PaginatorStyle, body_family: &str, book: &FontBoo
     // The hit rect hugs the glyph tightly so the cursor matches the visible character: adjacent rects never touch.
     let (rect_w, rect_h, rect_y) = (size + 6.0, (size * 1.8).max(18.0), y + 4.0);
     let family = measure::stand_in_family(body_family);
-    let advance = |text: &str| book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false }).map_err(diag::err_internal);
+    let advance = |text: &str| book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false, features: &tabular() }).map_err(diag::err_internal);
     let roles: Vec<(&str, &str)> = sequence.iter().map(|item| (item.role, item.glyph.as_str())).collect();
     let slot_widths = slot_widths(theme, body_family, size, book, &roles)?;
     let sequence_left = width - slot_widths.iter().sum::<f64>();

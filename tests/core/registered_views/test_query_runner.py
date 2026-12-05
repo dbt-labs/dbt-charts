@@ -563,6 +563,9 @@ class _FakeCache:
                 )
         return None
 
+    def fingerprint_key(self) -> bytes:
+        return b"k" * 32
+
     def put(
         self,
         source_hash: str,

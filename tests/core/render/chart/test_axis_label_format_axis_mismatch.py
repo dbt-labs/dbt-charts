@@ -257,7 +257,7 @@ class TestNumberFormatOnCategoryYAxisRaises:
     def test_multi_measure_heatmap_axis_y_currency_raises(self) -> None:
         """A wide (list) y builds per-measure layer encodings with no axis
         dict and puts no y on the top encoding, so an authored format can
-        never reach Vega — it neither took effect nor refused, the one
+        never reach the axis — it neither took effect nor refused, the one
         surface the house rule missed."""
         data = [{"region": r, "2023": 1.0, "2024": 2.0} for r in "NSE"]
         chart = {

@@ -1,0 +1,54 @@
+{
+ "a bar over one row": [],
+ "a bar over zero rows": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Check the WHERE clause or date filter: it may be excluding all data for the current filter values.",
+   "message": "Chart 'c': query returned zero rows.",
+   "path": "charts.c.query"
+  }
+ ],
+ "a kpi over zero rows": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Check the WHERE clause or date filter: it may be excluding all data for the current filter values.",
+   "message": "Chart 'c': query returned zero rows.",
+   "path": "charts.c.query"
+  }
+ ],
+ "a line over zero rows": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Check the WHERE clause or date filter: it may be excluding all data for the current filter values.",
+   "message": "Chart 'c': query returned zero rows.",
+   "path": "charts.c.query"
+  }
+ ],
+ "a table over zero rows": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Check the WHERE clause or date filter: it may be excluding all data for the current filter values.",
+   "message": "Chart 'c': query returned zero rows.",
+   "path": "charts.c.query"
+  }
+ ],
+ "only the empty chart of two warns": [
+  {
+   "chart": "empty",
+   "field": null,
+   "fields": {},
+   "fix": "Check the WHERE clause or date filter: it may be excluding all data for the current filter values.",
+   "message": "Chart 'empty': query returned zero rows.",
+   "path": "charts.empty.query"
+  }
+ ],
+ "zero rows because the byte budget cut them all": []
+}

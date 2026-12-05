@@ -1,4 +1,4 @@
-//! The passes an area chart paints under its edge line, moved from chart-renderer's
+//! The passes an area chart paints under its edge line, from the
 //! `families/line/layout.rs`, which calls them back: the baseline the fills close on, the opaque
 //! canvas-colored backdrop and the series' translucent fill. The edge line is a line's
 //! ([`super::lines`]).

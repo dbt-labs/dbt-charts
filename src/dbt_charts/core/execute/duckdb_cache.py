@@ -28,7 +28,7 @@ import json
 from collections.abc import Collection
 from typing import Any
 
-from dbt_charts.core.execute.cache_keys import source_identity
+from dbt_charts.core.execute.cache_keys import FingerprintKey, source_identity
 from dbt_charts.core.execute.plan_sources import RawSource
 from dbt_charts.core.query.normalized import AnyQuery, is_sql_query
 from dbt_charts.core.sources.models import SourceConfig
@@ -56,14 +56,14 @@ def compute_variables_hash(variables: dict[str, Any]) -> str:
 def compute_source_hash(
     source: str | dict[str, Any] | SourceConfig | None,
     board_sources: dict[str, dict[str, Any]] | None = None,
+    fingerprint_key: FingerprintKey | None = None,
 ) -> str:
     """Compute a stable hash for a data source identity.
 
-    The hash distinguishes connections with different identities (host,
-    user, project, keyfile, ...) so two users pointing the same source
-    name at different credentials never share a cache entry. Secrets
-    (password, token, api_key, ...) are stripped before hashing — see
-    `cache_keys.SECRET_FIELDS`.
+    The hash covers only the identity fields in
+    `cache_keys.SOURCE_IDENTITY_FIELDS`, plus an HMAC fingerprint of any bearer
+    credential, so different users of one source name never share an entry and a
+    password rotation does not move the key.
 
     Args:
         source: Source identifier. May be:
@@ -78,13 +78,10 @@ def compute_source_hash(
     Returns:
         16-char hex string that is stable across calls for the same input.
     """
-    # Resolve named string references through the project sources map so
-    # different users with the same source name but different credentials
-    # produce different hashes.
     if isinstance(source, str) and board_sources and source in board_sources:
         source = board_sources[source]
 
-    identity = source_identity(source)
+    identity = source_identity(source, fingerprint_key)
 
     if identity is None:
         # No explicit source — default adapter (in-memory DuckDB, CSV, etc.)
@@ -124,6 +121,7 @@ def compute_cache_key(
     source_version: str = "",
     *,
     time_zone: TimeZoneName,
+    fingerprint_key: FingerprintKey | None = None,
 ) -> tuple[str, str, str]:
     """The content-addressed cache key ``(source_hash, query_hash, variables_hash)``.
 
@@ -150,6 +148,8 @@ def compute_cache_key(
             identity is fully captured by the config.
         time_zone: The session zone a SQL query runs in: the same SQL buckets
             differently per zone. A query no board owns passes UTC.
+        fingerprint_key: The cache's ``fingerprint_key``, read only when the
+            source's bearer credential must be fingerprinted into the key.
     """
     relevant = compute_relevant_variables(query, variables)
     if is_sql_query(query):
@@ -163,6 +163,7 @@ def compute_cache_key(
             board_sources,
             source_version,
             time_zone,
+            fingerprint_key,
         )
     return keyed_other(query.source_description, relevant)
 
@@ -177,6 +178,7 @@ def keyed(
     board_sources: dict[str, RawSource] | None,
     source_version: str,
     time_zone: TimeZoneName,
+    fingerprint_key: FingerprintKey | None = None,
 ) -> tuple[str, str, str]:
     """The key of a SQL query's fields: ``compute_cache_key``'s content rules."""
     content = sql
@@ -196,7 +198,9 @@ def keyed(
     # Folded only off UTC so existing entries keep their keys.
     if time_zone != UTC:
         content += f"\n__time_zone:{time_zone}"
-    source_hash = compute_source_hash(source, board_sources=board_sources)
+    source_hash = compute_source_hash(
+        source, board_sources=board_sources, fingerprint_key=fingerprint_key
+    )
     if source_version:
         source_hash = compute_query_hash(f"{source_hash}:{source_version}")
     return (

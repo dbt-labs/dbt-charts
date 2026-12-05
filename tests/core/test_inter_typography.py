@@ -33,9 +33,7 @@ def test_svg_exports_to_pdf_and_png_with_inter() -> None:
     assert pdf[:4] == b"%PDF", f"Expected PDF magic bytes, got {pdf[:4]!r}"
 
 
-def test_png_export_renders_visible_text_for_inter_via_vl_convert_boundary_fix() -> (
-    None
-):
+def test_png_export_renders_visible_text_for_inter() -> None:
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="60">'
         '<rect width="100%" height="100%" fill="white"/>'

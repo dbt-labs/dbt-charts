@@ -294,6 +294,8 @@ pub fn hoist_charts(
         )?,
         boards: BTreeMap::new(),
         query_owners: BTreeMap::new(),
+        imported_variables: &imports.variables,
+        imported_queries: BTreeSet::new(),
     };
     found
         .boards
@@ -410,6 +412,9 @@ pub fn hoist_charts(
     for (key, board) in std::mem::take(&mut elsewhere.owners) {
         found.query_owners.entry(key).or_insert(board);
     }
+    let mut imported_queries = std::mem::take(&mut found.imported_queries);
+    imported_queries.extend(elsewhere.gathered.iter().cloned());
+    imported_queries.extend(imported_inline_queries(patch, imports));
     refuse_cycles(file, &patch.body.queries, &elsewhere.scoped)?;
     patch
         .body
@@ -484,6 +489,7 @@ pub fn hoist_charts(
             variable_boards: std::mem::take(&mut found.variable_boards),
             boards: found.boards,
             query_owners: found.query_owners,
+            imported_queries,
             query_boards,
             text_queries: elsewhere.text_queries,
             query_refs: elsewhere.query_refs,
@@ -799,7 +805,13 @@ fn resolve_each(
                     diag::err_unresolved_reference(
                         r.r#ref.as_ref().map_or("", |p| AsRef::<str>::as_ref(p)),
                         context,
-                    ),
+                    )
+                    .at_path(diagnostic::ModelPath(
+                        chart_path(chart_name.as_str())
+                            .into_iter()
+                            .chain(["query".to_string(), "ref".to_string()])
+                            .collect(),
+                    )),
                 )));
             }
             if let Tri::Value(ChartQuery::Name(text)) = &*slot {
@@ -1032,6 +1044,31 @@ fn sql_query(text: &str) -> Result<<Query as Leaf>::Patch, HoistError> {
     }
 }
 
+/// The inline queries of the charts a ref brought in.
+fn imported_inline_queries(patch: &mut Patch, imports: &Imports) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for (name, chart) in patch.body.charts.iter_mut() {
+        let Some(chart) = chart.as_mut().filter(|_| imports.charts.contains_key(name)) else {
+            continue;
+        };
+        let mut ids = Vec::new();
+        if let Some(Tri::Value(ChartQuery::Hoisted(id))) = chart.query_mut() {
+            ids.push(id.clone());
+        }
+        for slot in chart.layer_queries_mut() {
+            if let Tri::Value(LayerQuery::Hoisted(id)) = slot {
+                ids.push(id.clone());
+            }
+        }
+        found.extend(
+            ids.iter()
+                .filter(|id| id.name().is_inline())
+                .map(|id| id.name().as_str().to_string()),
+        );
+    }
+    found
+}
+
 /// What the walk gathers: charts to add to the root's map, and the queries hoisted out of them.
 struct Found<'f> {
     /// Every chart name any board declares: Python's one registry, which each board's ids are
@@ -1070,9 +1107,20 @@ struct Found<'f> {
     boards: BTreeMap<ItemId, BoardScope>,
     /// The board each query of the root's map belongs to.
     query_owners: BTreeMap<String, ItemId>,
+    /// The `variables:` entries a ref stands in for.
+    imported_variables: &'f BTreeSet<String>,
+    /// [`BoardIndex::imported_queries`].
+    imported_queries: BTreeSet<String>,
 }
 
 impl Found<'_> {
+    fn own_variable_query(&mut self, var: &str, key: &str) {
+        self.own_query(key);
+        if self.imported_variables.contains(var) {
+            self.imported_queries.insert(key.to_string());
+        }
+    }
+
     fn own_query(&mut self, key: &str) {
         self.query_owners
             .insert(key.to_string(), self.board.clone());
@@ -1554,7 +1602,7 @@ fn hoist_variable_queries<'a, 'f>(
                 let mut query = sql_query(sql)?;
                 stamp(&mut query, found.scope.as_ref());
                 found.synthetic.insert(name.as_str().to_string());
-                found.own_query(name.as_str());
+                found.own_variable_query(var_name, name.as_str());
                 found.queries.push((name.as_str().to_string(), query));
                 *slot = Tri::Value(OptionsQuery::Name(name));
             }
@@ -1563,7 +1611,7 @@ fn hoist_variable_queries<'a, 'f>(
             let name = place(&["query"]);
             let mut query: <Query as Leaf>::Patch = (**inline).clone().into();
             stamp(&mut query, found.scope.as_ref());
-            found.own_query(name.as_str());
+            found.own_variable_query(var_name, name.as_str());
             found.queries.push((name.as_str().to_string(), query));
             *query_slot = Tri::Value(VariableQuery::Name(name));
         }
@@ -1637,7 +1685,7 @@ fn promote_column_query(
     ))?;
     stamp(&mut query, found.scope.as_ref());
     found.synthetic.insert(query_name.clone());
-    found.own_query(&query_name);
+    found.own_variable_query(var, &query_name);
     found.queries.push((query_name.clone(), query));
     QueryName::try_from(query_name.as_str())
         .map_err(|e| HoistError::QueryId(format!("{query_name}: {e}")))

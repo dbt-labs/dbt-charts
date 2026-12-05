@@ -1,12 +1,12 @@
-//! A gradient legend: Vega's color bar over a continuous scale, as `chart-renderer/src/families/color_scale.rs`
-//! lays and draws it (`GradientAt::with_ends`, `GradientAt::legend`, `VerticalGradient::nodes`,
-//! `continuous_gradient_def`) over `chart-renderer/src/families/legend.rs`'s `gradient_length`,
-//! `gradient_tick_count`, `gradient_labeled_values` and `gradient_legend_box`; cited by function, since a line number moves.
+//! A gradient legend: Vega's color bar over a continuous scale, laid and drawn by
+//! `GradientAt::with_ends`, `GradientAt::legend`, `VerticalGradient::nodes`,
+//! `continuous_gradient_def`, `gradient_length`,
+//! `gradient_tick_count`, `gradient_labeled_values` and `gradient_legend_box`.
 //!
 //! A title over a 16 px bar `gradientLength` long (the plot's height clamped to 64..200), the scale's lowest value at the
 //! bottom, each labeled value beside it at its position. The strip sits where a side legend does
 //! ([`legend::right_origin`]) and joins the plot's fit by its far edge alone. On the top or bottom edge the bar lies
-//! across (an authored `direction: vertical` stands it upright, as `over_ladder` draws it), as chart-renderer's `heatmap_facet.rs::GradientLegend` draws it, and so does one a side strip's
+//! across (an authored `direction: vertical` stands it upright, as `over_ladder` draws it), and so does one a side strip's
 //! `direction: horizontal` turns: [`horizontal_gradient_length`] long, the lowest
 //! value at the left and the labels in one row under it (an end label flush to its end, every other centered on its
 //! value), the box as wide as the labels reach ([`horizontal_reach`]).
@@ -401,11 +401,11 @@ mod tests {
     }
 
     fn face(family: &str, size: f64, color: &str) -> Ink {
-        Ink::of(&Face { family: family.into(), size, weight: FontWeightValue::Number(400.0), color: color.into(), italic: false }).unwrap()
+        Ink::of(&Face { family: family.into(), features: Vec::new(), size, weight: FontWeightValue::Number(400.0), color: color.into(), italic: false }).unwrap()
     }
 
     fn base() -> LegendStyleBase {
-        board_model::fixtures::resolved_style("clarity").unwrap().charts.key.legend.base
+        board_model::fixtures::resolved_style("clarity").unwrap().charts.key.legend.base.clone()
     }
 
     fn legend(scale: &ContinuousColor, ends: Option<&[f64]>, id: &str, title: Option<&str>, plot_height: f64) -> GradientLegend {
@@ -435,7 +435,7 @@ mod tests {
         }
     }
 
-    /// Oracle: `chart-renderer`'s `gradient_legend_markup_is_pinned` over the same scales and styles, its bars in the vertical
+    /// Oracle: the pinned gradient legend markup over the same scales and styles, its bars in the vertical
     /// orientation: a titled blues bar with characters that need escaping, a one-value domain, two labels too close to
     /// draw (`parity`) and a `NaN` label, which Vega draws at the bar's origin. The golden is
     /// recorded, each text also

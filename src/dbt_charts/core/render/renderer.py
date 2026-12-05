@@ -23,10 +23,12 @@ Dependencies:
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import logging
 import time
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from dbt_charts import _engine
@@ -39,6 +41,7 @@ from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.suppression import partition as _partition_warnings
 from dbt_charts.core.execute.cache_backend import ResultRows
 from dbt_charts.core.execute.column_formats import dbt_column_formats
+from dbt_charts.core.execute.linked_legend import read_linked_legends
 from dbt_charts.core.execute.lookup import Ledger, lookup_names
 from dbt_charts.core.execute.plan import ExecContext
 from dbt_charts.core.execute.plan_reader import (
@@ -50,13 +53,11 @@ from dbt_charts.core.execute.result_refs import result_refs
 from dbt_charts.core.execute.run import Failed, run_misses
 from dbt_charts.core.render.board_facts import BoardFacts
 from dbt_charts.core.render.board_variables import (
-    daterange_presets,
     dropped_variables,
 )
 from dbt_charts.core.render.boards import (
     engine_board_svg,
 )
-from dbt_charts.core.render.chart.automatic_link import with_link_schema
 from dbt_charts.core.render.chart.table_text_lines import collect_table_text_lines
 from dbt_charts.core.render.controls import (
     interactive_controls,
@@ -68,7 +69,6 @@ from dbt_charts.core.render.engine import query_truncations
 from dbt_charts.core.render.engine_cell import (
     EngineBoard,
     engine_board,
-    fk_table_links,
     note_derived_formats,
     note_format_errors,
 )
@@ -81,6 +81,7 @@ from dbt_charts.core.render.errors import (
     RenderError,
 )
 from dbt_charts.core.render.font_selection import collect_painted_italic_families
+from dbt_charts.core.render.link_facts import with_link_schema
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.rows_cap import NO_ROW_CAP
 from dbt_charts.core.render.svg_utils import strip_pagination_chrome
@@ -210,7 +211,6 @@ def render(
     facts = BoardFacts.of(ctx.compiled)
     with (
         facts.regional(),
-        daterange_presets(ctx.plan["variables"]["presets"]),
         dropped_variables(dropped),
         board_clock(plan_clock(ctx.plan)),
     ):
@@ -349,10 +349,12 @@ def _render(
     prefetch_query_names = frozenset(ctx.plan["prefetch"])
     query_names = set(ctx.plan["reads"])
     tab_variables = facts.tab_variables
+    # A variable on a hidden tab is absent from the plan with its options query,
+    # so its value is checked once its tab is open.
     choice_registry = {
         name: var
         for name, var in variable_registry.items()
-        if name not in tab_variables
+        if name not in tab_variables and name in ctx.plan["variable_queries"]
     }
     # An override of a variable is checked against its options, so the
     # query behind them is collected too.
@@ -388,9 +390,18 @@ def _render(
         if stale:
             return RenderResult(stale_variable=stale[-1])
     results = with_link_schema(results, ctx, facts, merged_variables)
-    default_view = _collect_default_view(
-        ctx, default_view_ctx, query_names, resolved_max_workers
-    )
+    # Neither read needs the other's rows, so they share one round trip.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        legends = pool.submit(
+            contextvars.copy_context().run,
+            read_linked_legends,
+            ctx,
+            resolved_max_workers,
+        )
+        default_view = _collect_default_view(
+            ctx, default_view_ctx, query_names, resolved_max_workers
+        )
+        linked_legends = legends.result()
     query_ms = (time.perf_counter() - query_started) * 1000
     # Option queries have run for the board's own controls, so their rows cost
     # nothing more to check a query-backed select against. A tab
@@ -406,9 +417,6 @@ def _render(
         )
 
     render_sinks = contextlib.ExitStack()
-    fk_column_links, fk_errors = fk_table_links(
-        ctx.plan, ctx.compiled, results, merged_variables
-    )
     engine = EngineBoard(
         ctx.compiled,
         ctx.plan,
@@ -426,9 +434,8 @@ def _render(
         only_charts=ctx.only_charts,
         item_focus=ctx.item_focus,
         routing_key=ctx.routing_key,
-        fk_column_links=fk_column_links,
-        fk_errors=fk_errors,
         default_view=default_view,
+        linked_legends=linked_legends,
     )
     if format in ("text", "text-data", "terminal"):
         engine.formats = [_ENGINE_DOCUMENTS[format](max_rows_per_query)]

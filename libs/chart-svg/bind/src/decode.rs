@@ -6,7 +6,8 @@
 //! A date or timestamp is read by the time axis's one parser; an aware timestamp's
 //! calendar date is read in the active board zone (`crate::time_zone`). Nested columns
 //! (`json`, `list`, `struct`) have no key: a law that asks for one is refused by name, except a
-//! `json` column whose every cell is a number, which decodes as the numbers it holds.
+//! `json` column whose every cell is a number, which decodes as the numbers it holds. An integer column holding a value
+//! past `i64` decodes as floats, as production's chart read it.
 
 use std::collections::HashMap;
 
@@ -52,7 +53,10 @@ pub fn decode(dataset: &Dataset) -> Result<Decoded, Diagnostic> {
     for (column, declared) in &dataset.schema.0 {
         let json_numbers = *declared == ColumnType::Json
             && dataset.rows.iter().filter_map(|row| row.get(column)).filter(|cell| !cell.is_null()).all(Value::is_number);
-        if json_numbers {
+        // One column keeps one key variant: a single cell past `i64` makes the whole column floats.
+        let huge_integers = *declared == ColumnType::Integer
+            && dataset.rows.iter().filter_map(|row| row.get(column)).any(|cell| cell.is_number() && cell.as_i64().is_none());
+        if json_numbers || huge_integers {
             let keys = dataset.rows.iter().map(|row| number_key(row.get(column))).collect();
             columns.insert(column.clone(), keys);
             continue;
@@ -71,7 +75,7 @@ pub fn decode(dataset: &Dataset) -> Result<Decoded, Diagnostic> {
     Ok(Decoded { columns, nested, no_rows: dataset.rows.is_empty() })
 }
 
-/// A cell of a json column of numbers, as a float column's cell reads.
+/// A cell of a json column of numbers or of an integer column past `i64`, as a float column's cell reads.
 fn number_key(cell: Option<&Value>) -> Key {
     match cell.and_then(Value::as_f64) {
         Some(value) => Key::Num { value, text: cell.map(Value::to_string).unwrap_or_default() },
@@ -89,10 +93,7 @@ fn key(row: &Map<String, Value>, column: &str, declared: &ColumnType, axis: &mut
             .into_diagnostic()
     };
     Ok(match (declared, cell) {
-        (ColumnType::Integer, Value::Number(n)) => match n.as_i64() {
-            Some(i) => Key::Int(i),
-            None => return Err(Diagnostic::refused(format!("integer {n} in column {column:?} exceeds the 64-bit signed range"))),
-        },
+        (ColumnType::Integer, Value::Number(n)) => Key::Int(n.as_i64().ok_or_else(mismatch)?),
         (ColumnType::Float | ColumnType::Decimal, Value::Number(n)) => {
             Key::Num { value: n.as_f64().ok_or_else(mismatch)?, text: n.to_string() }
         }
@@ -158,8 +159,15 @@ mod tests {
         let decoded = decode(&dataset(json!({"xs": list}), json!([{"xs": [1, 2]}]))).unwrap();
         assert!(decoded.keys("xs").unwrap_err().to_string().contains("list<integer>"));
         assert!(decoded.keys("ghost").is_err());
-        let huge = dataset(json!({"n": scalar("integer")}), json!([{"n": 18446744073709551615u64}]));
-        assert!(decode(&huge).unwrap_err().to_string().contains("exceeds the 64-bit signed range"));
+    }
+
+    /// An integer past `i64` (a `HUGEINT`) draws as the float production's chart read it, and so does every cell of its column.
+    #[test]
+    fn an_integer_column_past_64_bits_decodes_as_floats() {
+        let huge = dataset(json!({"n": scalar("integer")}), json!([{"n": 18446744073709551615u64}, {"n": 2}, {"n": null}]));
+        let decoded = decode(&huge).unwrap();
+        let n = decoded.keys("n").unwrap();
+        assert!(matches!(n, [Key::Num { value, text }, Key::Num { value: 2.0, .. }, Key::Null] if *value == 18446744073709551615u64 as f64 && text == "18446744073709551615"), "{n:?}");
     }
 
     #[test]

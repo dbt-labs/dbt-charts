@@ -15,9 +15,22 @@ encapsulates its own behavior.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import date, datetime, time
 from typing import Any
+
+
+def error_chain(exc: BaseException) -> Iterator[BaseException]:
+    """exc, then each exception it was raised from or while handling.
+
+    dbt adapters re-raise a driver's error as text alone; the driver's own error,
+    which carries the warehouse's error code, stays on the chain.
+    """
+    error: BaseException | None = exc
+    while error is not None:
+        yield error
+        error = error.__cause__ or error.__context__
+
 
 # Allowlist of valid SQL operators for filter() method
 # This prevents SQL injection via operator parameter
@@ -281,7 +294,8 @@ class SQLDialect(ABC):
 
         Used to distinguish a server-side statement cancellation from a generic
         driver error (dropped connection, auth failure, etc.) so the adapter can
-        raise a clean QueryDurationExceeded instead of a retryable error.
+        raise a clean QueryDurationExceeded instead of a retryable error. Decided
+        by the driver's error code (see :func:`error_chain`), never its text.
 
         The base implementation always returns False — only dialects with a known
         server-side timeout mechanism override this.

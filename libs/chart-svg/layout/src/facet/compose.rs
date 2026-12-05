@@ -97,7 +97,7 @@ use crate::vega_bounds::Bounds;
 /// axis is resolved once by its panel, and the composer draws the same axis again at the
 /// shared footer band's geometry.
 pub trait FacetXAxis {
-    /// The axis style [`FacetXAxis::nodes`] paints with: in chart-renderer, the payload axis the panel's x axis paints.
+    /// The axis style [`FacetXAxis::nodes`] paints with: the payload axis the panel's x axis paints.
     type Style;
     /// The book the axis measures its labels with.
     type Fonts: ShapedWidth;
@@ -263,6 +263,7 @@ pub struct GhostStyle {
     pub val_style: Option<String>,
     pub val_color: String,
     pub val_family: String,
+    pub val_features: Vec<String>,
 }
 
 /// A value axis's ARIA descriptions as the composer's copies draw it: titled as the primary for the
@@ -423,6 +424,7 @@ pub(crate) fn ghost_label(style: &GhostStyle, anchor: &str, at: (f64, f64), labe
         Attrs::new()
             .set("text-anchor", anchor)
             .vega("font-family", style.val_family.as_str())
+            .font_features(&style.val_features)
             .num("font-size", style.val_font_size)
             .quick_some("font-style", style.val_style.as_deref())
             .set("font-weight", style.val_weight.as_str())
@@ -471,6 +473,8 @@ pub struct FacetAxes<'a> {
     pub y_label_size: f64,
     /// The value labels sit above their gridlines.
     pub y_labels_above: bool,
+    /// An authored `labels.align: left` starts a left axis's above-gridline labels at the gutter's outer edge.
+    pub y_labels_start_outer: bool,
     /// The value axis's grid and tick style, which the mirror ghost and the shared row axis copy
     /// (`mirror_axis.py` keeps `ticks`/`tickSize`).
     pub y_grid: &'a AxisGrid,
@@ -488,6 +492,7 @@ impl<'a> FacetAxes<'a> {
             },
             y_label_size: y.labels.font.size_or(11.0),
             y_labels_above: y.labels_above(),
+            y_labels_start_outer: y.labels_start_outer(false),
             y_grid: &y.grid,
             y_ticks: &y.ticks,
         }
@@ -512,6 +517,8 @@ pub struct FacetSpec<'a, A: FacetXAxis> {
     pub row_axis_idx: Option<usize>,
     pub col_axis_idx: Option<usize>,
     pub has_mirror: bool,
+    /// The value axis stands on the left edge (`axis_y.position: left`), so the composer's left copy is that axis itself.
+    pub left_primary: bool,
     /// A left value axis that no mirror pairs: the composer paints the row's
     /// `row_header` copy and the panels paint no right axis.
     pub left_axis_only: bool,
@@ -708,7 +715,7 @@ fn compose_facet_at<A: FacetXAxis>(
     let row_labels = header_labels(spec.row_axis_idx, panel_rows_n)?;
     let row_label_widths: Vec<f64> = row_labels
         .iter()
-        .map(|l| fonts.shaped_width(l, header_font_family, HEADER_FONT_SIZE))
+        .map(|l| fonts.shaped_width(l, measure::Typeface::plain(header_font_family), HEADER_FONT_SIZE))
         .collect::<Result<Vec<f64>, String>>()
         .map_err(|e| format!("{}: {e}", spec.family))?;
     let max_row_label_w = row_label_widths.iter().copied().fold(0.0_f64, f64::max);
@@ -799,18 +806,20 @@ fn compose_facet_at<A: FacetXAxis>(
     // drops rungs as the panel shrinks, so the left edge is re-derived from the
     // final pass's labels (`left_edges`, below) once it renders.
     let above = spec.axis_facts.y_labels_above;
+    // A left ghost starts its above-gridline labels at the outer edge; a left axis does only when authored `align: left`, else it ends them where its beside labels end.
+    let left_starts = above && (!spec.left_primary || spec.axis_facts.y_labels_start_outer);
     let slides = |style: &GhostStyle, labels: &[&String]| -> Result<Vec<f64>, String> {
         let texts: Vec<&str> = labels.iter().map(|label| label.as_str()).collect();
-        crate::text_ink::decimal_shifts(&texts, &::bind::formats::locale::active_number_locale().locale, |part| fonts.shaped_width(part, &style.val_family, style.val_font_size))
+        crate::text_ink::decimal_shifts(&texts, &::bind::formats::locale::active_number_locale().locale, |part| fonts.shaped_width(part, measure::Typeface { family: &style.val_family, features: &style.val_features }, style.val_font_size))
     };
     // The widest of a ghost column's labels, each past its slide where the column starts at its x.
     let reach = |style: &GhostStyle, labels: &[&String], starts: bool| -> Result<f64, String> {
         let slid = if starts { slides(style, labels)? } else { vec![0.0; labels.len()] };
-        labels.iter().zip(slid).try_fold(0.0_f64, |acc, (label, slide)| fonts.shaped_width(label, &style.val_family, style.val_font_size).map(|w| acc.max(w + slide)))
+        labels.iter().zip(slid).try_fold(0.0_f64, |acc, (label, slide)| fonts.shaped_width(label, measure::Typeface { family: &style.val_family, features: &style.val_features }, style.val_font_size).map(|w| acc.max(w + slide)))
     };
     let widest_of = |g: &PanelGeometry<A>| -> Result<f64, String> {
         match &g.mirror_style {
-            Some(style) if ghost_left => reach(style, &ghost_texts(g), above),
+            Some(style) if ghost_left => reach(style, &ghost_texts(g), left_starts),
             _ => Ok(g.widest_val_tick_label_width),
         }
     };
@@ -1258,11 +1267,12 @@ fn compose_facet_at<A: FacetXAxis>(
                 .mirror_style
                 .as_ref()
                 .expect("has_mirror: true requires every panel to supply its own mirror_style");
-            let (anchor, label_x) = if above { ("start", ghost_x - widest_of(geom)?) } else { ("end", ghost_x) };
+            let outer_x = ghost_x - widest_of(geom)?;
+            let (anchor, label_x) = if left_starts { ("start", outer_x) } else { ("end", ghost_x) };
             let ys: Vec<f64> = geom.val_ticks.iter().map(|(abs_y, _)| canvas_y(dy, geom) + abs_y).collect();
             let rows = ghost_rows(ys.iter().copied(), style.val_font_size);
             let texts = ghost_texts(geom);
-            let slid = if above { slides(style, &texts)? } else { vec![0.0; texts.len()] };
+            let slid = if left_starts { slides(style, &texts)? } else { vec![0.0; texts.len()] };
             let mut ink: Vec<Node> = ys
                 .iter()
                 .zip(&rows)
@@ -1271,7 +1281,7 @@ fn compose_facet_at<A: FacetXAxis>(
                 .map(|(((&y, &row), label), slide)| ghost_label(style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label))
                 .collect();
             if above {
-                body.push(ghost_gridlines(spec.axis_facts.y_grid, &rows, plot_x(dx) + 0.5, label_x)?);
+                body.push(ghost_gridlines(spec.axis_facts.y_grid, &rows, plot_x(dx) + 0.5, outer_x)?);
             } else {
                 ink.extend(crate::chrome::axis_ticks::value_ticks(
                     spec.axis_facts.y_ticks,
@@ -1286,7 +1296,7 @@ fn compose_facet_at<A: FacetXAxis>(
                 ink.extend(crate::chrome::axis_title::axis_title_rotated(
                     text,
                     title_style,
-                    ghost_x - widest_of(geom)?,
+                    outer_x,
                     canvas_y(dy, geom) + geom.plot_top + child_height / 2.0,
                     -1.0,
                     None,

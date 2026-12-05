@@ -1,6 +1,6 @@
 //! A value cut into the lanes it draws in (`core/format_value.py`'s `format_kpi_parts`): the prefix, the
 //! number, and the suffix (the magnitude word, a percent sign, an authored suffix). The one copy of the lane
-//! law: the KPI, the table, the custom filters and the chart-renderer all paint through it.
+//! law: the KPI, the table and the custom filters all paint through it.
 
 use diagnostic::{codes, Diagnostic};
 

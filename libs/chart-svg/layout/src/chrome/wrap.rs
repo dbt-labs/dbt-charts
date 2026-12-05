@@ -1,5 +1,4 @@
-//! The axis title's wrap (`measure::fit` is the one law that fits text to a width and a line limit). Moved from
-//! chart-renderer (D-45); it imports it back.
+//! The axis title's wrap (`measure::fit` is the one law that fits text to a width and a line limit).
 
 use crate::plot::bars::CHROME_PX;
 

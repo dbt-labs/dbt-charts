@@ -429,9 +429,16 @@ mod tests {
     }
 
     fn axis(patch: serde_json::Value) -> AxisStyle {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../fixtures/line_single.json")).expect("fixture parses");
-        let mut axis = fixture["resolved"]["style"]["axis_y"].clone();
+        let mut axis = serde_json::json!({
+            "grid": {},
+            "ticks": {},
+            "labels": {"font": {}},
+            "title": {"font": {}, "visible": false},
+            "position": "right",
+            "fiscal_year_start_month": 1,
+            "is_quantitative": true,
+            "zero_anchored": false,
+        });
         axis.as_object_mut().expect("an axis object").extend(patch.as_object().expect("a patch object").clone());
         serde_json::from_value(axis).expect("axis_y")
     }

@@ -1,0 +1,3 @@
+kind: Features
+body: Size chart titles on their own with `style.fonts.chart_title.sizes`; growing the board headline or markdown headings no longer grows chart titles.
+time: 2026-12-02T15:30:14.974015-08:00

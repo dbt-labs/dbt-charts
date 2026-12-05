@@ -60,33 +60,18 @@ class VendoredFace:
     ``tests/core/render/test_font_metric_parity.py`` enforces it. They are two files
     rather than one only because browsers want woff2 compression and fontTools and
     the engine want an uncompressed table.
-
-    ``web_file`` is ``None`` for a family we measure but never serve — the client
-    paints those from its own font stack, so the widths we compute are an estimate we
-    cannot verify. That is a real gap, and it is recorded here rather than hidden;
-    ``test_font_registry.py`` pins the set so a new family cannot quietly join it.
     """
 
     family: str
     style: str
     measure_file: str
-    web_file: str | None
+    web_file: str
     weight_range: tuple[int, int] | None = None
     unicode_range: tuple[str, ...] = ()
-    # True only for a family whose digits render tabular (fixed-advance) by
-    # default, with no CSS feature toggle required — dbt Sans Tabular and its
-    # oldstyle sibling are built that way; every other vendored family
-    # (including InterVariable) is proportional by default. A column of
-    # numbers (a vertical ruler, a ledger) needs this guarantee: the
-    # suffix-field reservation (font_measure.compose_suffix_reservation) is
-    # composed from measured space characters to match the suffix's
-    # advance, and the column holds together only because every digit
-    # shares that one fixed advance.
-    tabular: bool = False
 
     @property
     def measure_path(self) -> Path:
-        """Absolute path to the file fontTools should read."""
+        """Absolute path to the file fontTools and the engine read."""
         return get_fonts_dir() / self.measure_file
 
 
@@ -187,37 +172,18 @@ TEXT_SUBSET_RANGES: tuple[tuple[int, int], ...] = (
 )
 
 INTER_VARIABLE_FONT_FAMILY = "Inter Variable"
-DBT_SANS_TABULAR_FONT_FAMILY = "dbt Sans Tabular"
-DBT_SERIF_OLDSTYLE_TABULAR_FONT_FAMILY = "dbt Serif Oldstyle Tabular"
-DBT_SERIF_OLDSTYLE_PROPORTIONAL_FONT_FAMILY = "dbt Serif Oldstyle Proportional"
 SOURCE_SERIF_4_FONT_FAMILY = "Source Serif 4"
 SOURCE_CODE_PRO_FONT_FAMILY = "Source Code Pro"
 NOTO_EMOJI_FONT_FAMILY = "Noto Emoji"
-
-# Static instances of the three vendored variable families, named by family so
-# measurement can read a weight's own advances. Exports and browsers paint the real
-# weight from the variable file, so these are never served (web_file=None below).
-DBT_SERIF_MEDIUM_FONT_FAMILY = "dbt Serif Medium"
-DBT_SERIF_SEMIBOLD_FONT_FAMILY = "dbt Serif SemiBold"
-DBT_SANS_TABULAR_MEDIUM_FONT_FAMILY = "dbt Sans Tabular Medium"
-DBT_SANS_TABULAR_SEMIBOLD_FONT_FAMILY = "dbt Sans Tabular SemiBold"
-DBT_SANS_TABULAR_BOLD_FONT_FAMILY = "dbt Sans Tabular Bold"
-INTER_VARIABLE_MEDIUM_FONT_FAMILY = "Inter Variable Medium"
-INTER_VARIABLE_SEMIBOLD_FONT_FAMILY = "Inter Variable SemiBold"
-INTER_VARIABLE_BOLD_FONT_FAMILY = "Inter Variable Bold"
 
 
 def offered_font_families() -> tuple[str, ...]:
     """The families an editor can offer for a `family:` value.
 
-    The browser-served vendored faces (``web_file`` set — the internal
-    static weight instances are measurement-only, never an offer), plus the
-    CSS generics. Shortcuts, not a closed set: any family or stack stays a
+    The vendored faces, plus the CSS generics. Shortcuts, not a closed set: any family or stack stays a
     legal value.
     """
-    vendored = dict.fromkeys(
-        face.family for face in FONT_REGISTRY if face.web_file is not None
-    )
+    vendored = dict.fromkeys(face.family for face in FONT_REGISTRY)
     return (*vendored, "system-ui", "sans-serif", "serif", "monospace")
 
 
@@ -237,14 +203,6 @@ FONT_REGISTRY: tuple[VendoredFace, ...] = (
         weight_range=(100, 900),
     ),
     VendoredFace(
-        family=DBT_SANS_TABULAR_FONT_FAMILY,
-        style="normal",
-        measure_file="DBTSansTabular-Regular.ttf",
-        web_file="DBTSansTabular-Regular.woff2",
-        weight_range=(100, 900),
-        tabular=True,
-    ),
-    VendoredFace(
         family=SOURCE_SERIF_4_FONT_FAMILY,
         style="normal",
         # Adobe's 4.004 release instanced at opsz=14 — the optical size, not the
@@ -262,87 +220,6 @@ FONT_REGISTRY: tuple[VendoredFace, ...] = (
         weight_range=(200, 900),
     ),
     VendoredFace(
-        family=DBT_SERIF_MEDIUM_FONT_FAMILY,
-        style="normal",
-        measure_file="SourceSerif4-Medium.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
-        family=DBT_SERIF_MEDIUM_FONT_FAMILY,
-        style="italic",
-        measure_file="SourceSerif4-MediumItalic.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
-        family=DBT_SERIF_SEMIBOLD_FONT_FAMILY,
-        style="normal",
-        measure_file="SourceSerif4-SemiBold.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
-        family=DBT_SERIF_SEMIBOLD_FONT_FAMILY,
-        style="italic",
-        measure_file="SourceSerif4-SemiBoldItalic.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
-        family=DBT_SANS_TABULAR_MEDIUM_FONT_FAMILY,
-        style="normal",
-        measure_file="DBTSansTabular-Medium.ttf",
-        web_file=None,
-        tabular=True,
-    ),
-    VendoredFace(
-        family=DBT_SANS_TABULAR_SEMIBOLD_FONT_FAMILY,
-        style="normal",
-        measure_file="DBTSansTabular-SemiBold.ttf",
-        web_file=None,
-        tabular=True,
-    ),
-    VendoredFace(
-        family=DBT_SANS_TABULAR_BOLD_FONT_FAMILY,
-        style="normal",
-        measure_file="DBTSansTabular-Bold.ttf",
-        web_file=None,
-        tabular=True,
-    ),
-    VendoredFace(
-        family=INTER_VARIABLE_MEDIUM_FONT_FAMILY,
-        style="normal",
-        measure_file="InterVariable-Medium.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
-        family=INTER_VARIABLE_MEDIUM_FONT_FAMILY,
-        style="italic",
-        measure_file="InterVariable-MediumItalic.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
-        family=INTER_VARIABLE_SEMIBOLD_FONT_FAMILY,
-        style="normal",
-        measure_file="InterVariable-SemiBold.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
-        family=INTER_VARIABLE_SEMIBOLD_FONT_FAMILY,
-        style="italic",
-        measure_file="InterVariable-SemiBoldItalic.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
-        family=INTER_VARIABLE_BOLD_FONT_FAMILY,
-        style="normal",
-        measure_file="InterVariable-Bold.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
-        family=INTER_VARIABLE_BOLD_FONT_FAMILY,
-        style="italic",
-        measure_file="InterVariable-BoldItalic.ttf",
-        web_file=None,
-    ),
-    VendoredFace(
         family=NOTO_EMOJI_FONT_FAMILY,
         style="normal",
         measure_file="NotoEmoji-Regular.ttf",
@@ -354,24 +231,6 @@ FONT_REGISTRY: tuple[VendoredFace, ...] = (
         style="normal",
         measure_file="SourceCodePro-Regular.ttf",
         web_file="SourceCodePro-Regular.woff2",
-    ),
-    VendoredFace(
-        family=DBT_SERIF_OLDSTYLE_TABULAR_FONT_FAMILY,
-        style="normal",
-        # No built-in theme emits either oldstyle face; both are reachable by naming
-        # them in a theme font stack. That is why they are served rather than
-        # measure-only — selecting oldstyle figures through `font-feature-settings`
-        # instead does not survive static export (see fonts/README.md), so the family
-        # is the only route, and a family the browser cannot download is not a route.
-        measure_file="DBTSerifOldstyleTabular-Regular.ttf",
-        web_file="DBTSerifOldstyleTabular-Regular.woff2",
-        tabular=True,
-    ),
-    VendoredFace(
-        family=DBT_SERIF_OLDSTYLE_PROPORTIONAL_FONT_FAMILY,
-        style="normal",
-        measure_file="DBTSerifOldstyleProportional-Regular.ttf",
-        web_file="DBTSerifOldstyleProportional-Regular.woff2",
     ),
 )
 
@@ -410,7 +269,7 @@ def get_face(font_family: str, style: str = "normal") -> VendoredFace:
     )
 
 
-def get_font_path(font_family: str | None = None, *, numeric: bool = False) -> str:
+def get_font_path(font_family: str | None = None) -> str:
     """Return the file to measure for a rendered font family.
 
     Falls back to the sans body face for any family we do not vendor: the browser will
@@ -421,9 +280,6 @@ def get_font_path(font_family: str | None = None, *, numeric: bool = False) -> s
     if font_family and registry_family(font_family) == SOURCE_SERIF_4_FONT_FAMILY:
         return str(get_face(SOURCE_SERIF_4_FONT_FAMILY).measure_path)
 
-    if numeric:
-        return str(get_face(DBT_SANS_TABULAR_FONT_FAMILY).measure_path)
-
     return str(get_face(INTER_VARIABLE_FONT_FAMILY).measure_path)
 
 
@@ -433,17 +289,6 @@ FONT_FACE_CSS_HEADER = (
 )
 
 
-def served_faces() -> tuple[VendoredFace, ...]:
-    """Every registry row a browser can download, in registry order.
-
-    The complement of the measure-only rows (``web_file`` is ``None``) — the mono
-    face and the static weight instances measurement reads. What
-    ``/static/fonts/_font_face.css`` declares, and the candidate set any narrower
-    per-board selection draws from.
-    """
-    return tuple(face for face in FONT_REGISTRY if face.web_file is not None)
-
-
 STATIC_FONT_URL_PREFIX = "/static/fonts"
 
 
@@ -451,8 +296,7 @@ STATIC_FONT_URL_PREFIX = "/static/fonts"
 def _served_font_bytes() -> tuple[tuple[str, bytes], ...]:
     return tuple(
         (face.web_file, (get_fonts_dir() / face.web_file).read_bytes())
-        for face in served_faces()
-        if face.web_file is not None
+        for face in FONT_REGISTRY
     )
 
 
@@ -467,7 +311,7 @@ def render_font_face_css(faces: Iterable[VendoredFace]) -> str:
     Generated from ``FONT_REGISTRY`` rather than hand-maintained, so the file the
     browser downloads cannot drift from the file we measured to place the text.
 
-    Pass ``served_faces()`` for the shared stylesheet, which is one file for every
+    Pass ``FONT_REGISTRY`` for the shared stylesheet, which is one file for every
     board and so declares everything. Narrowing it is cheap either way here — the
     browser fetches only the faces it resolves, so a spare declaration costs one
     text block and no download. ``render_embedded_font_face_css`` is where that
@@ -500,18 +344,10 @@ def render_embedded_font_face_css(faces: Iterable[VendoredFace]) -> str:
 def _embedded_src(face: VendoredFace) -> str:
     """The ``src`` value for a face carried inline: a ``data:`` URI of its bytes.
 
-    Container, MIME, and payload all come from one read of ``web_file``. They were
-    briefly two functions and the MIME won the evaluation race, turning a
-    measure-only face's clear refusal into a bare assertion — and a MIME that
-    disagrees with the ``format()`` token is silent besides: the browser discards
-    the face and paints the next in the stack.
+    Container, MIME, and payload all come from one read of ``web_file``: a MIME that
+    disagrees with the ``format()`` token is silent — the browser discards the face
+    and paints the next in the stack.
     """
-    if face.web_file is None:
-        raise ValueError(
-            f"{face.family} ({face.style}) is not served, so it has no bytes to "
-            "embed. Measure-only faces are painted from the client's own font "
-            "stack; see VendoredFace.web_file."
-        )
     # Cached because the answer cannot change: these are vendored package files,
     # read-only for the life of the process. Uncached, a board that exports 20 faces
     # re-read and re-encoded ~1.4 MiB twenty times — measured at ~660 ms the first
@@ -563,9 +399,5 @@ def _css_format(face: VendoredFace) -> str:
     than assumed, because getting this token wrong is silent — a `woff2` hint on a
     truetype file makes the browser discard the face and paint the next in the stack.
     """
-    if face.web_file is None:
-        raise ValueError(
-            f"{face.family} ({face.style}) is not served; it has no format"
-        )
     container = "woff2" if face.web_file.endswith(".woff2") else "truetype"
     return f"{container}-variations" if face.weight_range is not None else container

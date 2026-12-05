@@ -1092,3 +1092,15 @@ ERR_COLUMN_NOT_FOUND = REGISTRY.register(
         docs_topic="queries",
     )
 )
+
+ERR_CACHE_SOURCE_TYPE_UNKNOWN = REGISTRY.register(
+    ErrorCode(
+        code="ERR-CACHE-SOURCE-TYPE-UNKNOWN",
+        domain="execute",
+        title="Source type has no cache-identity allowlist",
+        message_template="Source type {source_type!r} has no cache-identity field list, so its cache key cannot be computed. Add the type to SOURCE_IDENTITY_FIELDS in dbt_charts/core/execute/cache_keys.py.",
+        doc="Fired when a source config reaches cache-key hashing with a `type` that `cache_keys.SOURCE_IDENTITY_FIELDS` does not list, or with no `type` at all. Cache keys hash only the fields that identify which warehouse, account, user and project a query runs against, so an unlisted type cannot be hashed safely.",
+        summary="Fired when a source type has no cache-identity field list, so its cache key cannot be computed.",
+        docs_topic="queries",
+    )
+)

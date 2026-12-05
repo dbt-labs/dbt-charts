@@ -381,10 +381,18 @@ def test_a_shorthand_chart_with_no_query_names_the_missing_query(
     assert [e.code for e in result.chart_errors] == [ERR_CHART_CHANNELS_NO_QUERY.code]
 
 
-def test_a_pie_with_no_rows_to_bind_from_fails_loudly() -> None:
-    result = render_board_svg_result(_board({"type": "pie"}, ["region", "revenue"], []))
-    assert [e.code for e in result.chart_errors] == [ERR_CHART_CHANNELS_UNBOUND.code]
-    assert "no rows" in result.chart_errors[0].message
+@pytest.mark.parametrize("chart_type", ["pie", "donut"])
+def test_a_radial_shorthand_with_no_rows_draws_the_named_empty_placeholder(
+    chart_type: str,
+) -> None:
+    columns = ["region", "revenue"]
+    shorthand = render_board_svg_result(_board({"type": chart_type}, columns, []))
+    named = render_board_svg_result(
+        _board({"type": chart_type, "theta": "revenue"}, columns, [])
+    )
+    assert shorthand.chart_errors == []
+    assert shorthand.warnings == named.warnings
+    assert shorthand.output == named.output
 
 
 def test_a_kpi_with_no_rows_draws_its_empty_state() -> None:

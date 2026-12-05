@@ -1,7 +1,6 @@
 //! What a table's conditional rules paint on a cell: `style.columns.<col>.conditional` (tested against the cell's own
 //! value) and `style.row.conditional` (tested against any column of the row, painting every cell of the row or
-//! the cells it names). `chart-renderer/src/families/table/bind.rs` (`resolve_conditional_styles`,
-//! `resolve_row_cell_style`, `resolve_cell_style`) decides the same facts: every matching rule applies, the later
+//! the cells it names). Every matching rule applies, the later
 //! winning per key, and a `default: true` rule applies only when no other rule matched. A cell's own rules sit
 //! over the row's, which sit over the column's static paint. A rule the table cannot paint
 //! (a glyph, a named font, a color or weight the engine drops, or a row rule the engine
@@ -331,8 +330,7 @@ impl ScaleTarget {
                 ScaleCell::Other => Ok(None),
                 // `resolve_palette_stops` and `interpolate_scale_color` raise as the first numeric cell paints, so a column with no
                 // number paints whatever palette it was given.
-                ScaleCell::Number(_) if self.stops.is_empty() => Err(diag::err_scale_palette_unresolved("is empty")),
-                ScaleCell::Number(number) => interpolate_scale_color(*number, lo, hi, &self.stops, hinge, &target.arm_mode).map(Some).map_err(Diagnostic::refused),
+                ScaleCell::Number(number) => interpolate_scale_color(*number, lo, hi, &self.stops, hinge, &target.arm_mode).map(Some),
             })
             .collect()
     }
@@ -493,6 +491,44 @@ mod tests {
         assert_eq!((plain.slant.as_deref(), plain.decoration.as_deref()), (Some("italic"), Some("underline")));
         let ruled = cell(json!([{"gt": 1, "font": {"decoration": "line-through"}}]));
         assert_eq!((ruled.slant.as_deref(), ruled.decoration.as_deref()), (Some("italic"), Some("line-through")));
+    }
+
+    /// A rule's `font` sets the ink, weight, slant and decoration of the cell; a weight is printed as a CSS weight.
+    #[test]
+    fn a_rule_font_sets_ink_weight_slant_and_decoration() {
+        let own = json!([{"gt": 0, "font": {"color": "#333333", "weight": 700, "style": "italic", "decoration": "underline"}}]);
+        let painted = paint(own, json!({}), json!(1));
+        assert_eq!((painted.ink.as_deref(), painted.weight.as_deref(), painted.slant.as_deref(), painted.decoration.as_deref()), (Some("#333333"), Some("700"), Some("italic"), Some("underline")));
+    }
+
+    /// A later rule that sets a glyph clears the color an earlier rule left; a rule's `tone` colors its glyph from the board's tones and an
+    /// explicit `glyph_color` beats the tone.
+    #[test]
+    fn a_glyph_rule_clears_an_earlier_glyph_color_and_a_tone_colors_its_glyph() {
+        let glyphed = |own: Value, cell: i64| {
+            let painted = paint(own, json!({}), json!(cell));
+            (painted.glyph, painted.glyph_color)
+        };
+        let popped = json!([{"gt": 0, "glyph": "a", "glyph_color": "#ff0000"}, {"gt": 10, "glyph": "b"}]);
+        assert_eq!(glyphed(popped.clone(), 20), (Some("b".to_string()), None));
+        assert_eq!(glyphed(popped, 5), (Some("a".to_string()), Some("#ff0000".to_string())));
+        assert_eq!(glyphed(json!([{"gt": 90, "glyph": "x", "tone": "warning"}]), 95), (Some("x".to_string()), Some("#ffaa00".to_string())));
+        assert_eq!(glyphed(json!([{"gt": 90, "glyph": "x", "glyph_color": "#abcdef", "tone": "warning"}]), 95), (Some("x".to_string()), Some("#abcdef".to_string())));
+    }
+
+    /// A row rule paints its row's cells; a cell it names in `columns` takes that patch, glyph included, over the row's paint; a row it
+    /// does not match is left to the column.
+    #[test]
+    fn a_row_rule_paints_the_row_and_a_named_cell_patch_beats_it() {
+        let rules = json!({"status": [{"eq": "open", "background": "#111111", "columns": {"score": {"background": "#222222", "glyph": "x"}}}]});
+        let named = paint(json!([]), rules.clone(), json!(1));
+        assert_eq!((named.background.as_deref(), named.glyph.as_deref()), (Some("#222222"), Some("x")));
+        let (row_rules, other) = (rules.as_object().unwrap().clone(), "other");
+        let rules: RowRules = board_model::fixtures::build(&Value::Object(row_rules)).unwrap();
+        let elsewhere = cell_paint(&CellPaint::default(), &tones(), &IndexMap::new(), other, &[], &rules, &row(json!(1))).unwrap();
+        assert_eq!((elsewhere.background.as_deref(), elsewhere.glyph), (Some("#111111"), None));
+        let calm = cell_paint(&CellPaint::default(), &tones(), &IndexMap::new(), "score", &[], &rules, &Map::from_iter([("status".to_string(), json!("closed")), ("score".to_string(), json!(1))])).unwrap();
+        assert_eq!(calm.background, None);
     }
 
     fn scale(config: Value, rows: &[Map<String, Value>]) -> ColumnScale {

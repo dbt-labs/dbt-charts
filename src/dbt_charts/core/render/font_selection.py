@@ -57,12 +57,12 @@ from collections.abc import Generator, Set
 from contextlib import contextmanager
 
 from dbt_charts.core.fonts import (
+    FONT_REGISTRY,
     NOTO_EMOJI_FONT_FAMILY,
     VendoredFace,
     registry_family,
     render_embedded_font_face_css,
     render_font_face_css,
-    served_faces,
 )
 
 _sinks: contextvars.ContextVar[tuple[set[str], ...]] = contextvars.ContextVar(
@@ -197,7 +197,7 @@ def board_font_faces(
     italic = frozenset(painted_italic_families) | italic_families_in(painted_markup)
     return tuple(
         face
-        for face in served_faces()
+        for face in FONT_REGISTRY
         if face.family in painted_markup
         and (face.style != "italic" or face.family in italic)
     )
@@ -229,7 +229,7 @@ def board_font_face_css(
         )
     return render_font_face_css(
         face
-        for face in served_faces()
+        for face in FONT_REGISTRY
         if face.family != NOTO_EMOJI_FONT_FAMILY or emoji_mode == "monochrome"
     )
 
@@ -244,7 +244,7 @@ def hoist_embedded_font_faces(fragments: list[str]) -> tuple[str, list[str]]:
     face, so nothing is parsed and a block it did not write is left alone.
     """
     css: list[str] = []
-    for face in served_faces():
+    for face in FONT_REGISTRY:
         block = render_embedded_font_face_css([face])
         if any(block in fragment for fragment in fragments):
             css.append(block)

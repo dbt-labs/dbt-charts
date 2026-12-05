@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
 
 _VALID_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _FIXED_POINT_BASES: frozenset[str] = frozenset({"NUMBER", "DECIMAL", "NUMERIC"})
@@ -93,35 +92,5 @@ def is_identity_keyable(db_type: str) -> bool:
     return False
 
 
-def is_string_key(db_type: str) -> bool:
-    """Whether an identity-key value needs URL percent-encoding."""
-    if is_complex_db_type(db_type):
-        return False
-    base = _extract_base_type(db_type)
-    return base in _STRING_KEY_TYPES or base in _UUID_TYPES
-
-
 def is_valid_column_identifier(name: str) -> bool:
     return bool(_VALID_ID_RE.match(name))
-
-
-def plan_link_keys(
-    rows: Sequence[Mapping[str, str]],
-) -> list[dict[str, str | bool]]:
-    """Pick the minimal row-identity key for an index-to-detail link."""
-    candidates = [
-        row
-        for row in rows
-        if is_valid_column_identifier(row["name"])
-        and is_identity_keyable(row["actual_type"])
-        and (row["name"] == "id" or row["name"].endswith("_id"))
-    ]
-    exact = [row for row in candidates if row["name"] == "id"]
-    chosen = exact if exact else candidates
-    return [
-        {
-            "name": row["name"],
-            "encode": is_string_key(row["actual_type"]),
-        }
-        for row in chosen
-    ]

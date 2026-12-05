@@ -1847,13 +1847,14 @@
     from the `numeral` slot (style.fonts.numeral), any other axis from the `label` slot (style.fonts.label);
     one of those slots, or an axis override (style.axis_y.labels.font.family on this chart,
     style.charts.axis_quantitative.labels.font.family on the board), carries this family.'
-  fix: Put the body typeface on `style.fonts.body` (and `style.fonts.heading`), and leave
-    `style.fonts.label` and `style.fonts.numeral` on a tabular family (e.g. 'dbt Sans Tabular').
-    To keep a different family on the axis itself, set a tabular one on `style.axis_y.labels.font.family`
-    for this chart, or on `style.charts.axis_quantitative.labels.font.family` to cover every
-    chart.
+  fix: "Put the body typeface on `style.fonts.body` (and `style.fonts.heading`), and leave
+    `style.fonts.label` and `style.fonts.numeral` on a tabular font, a vendored family with
+    `features: [tnum]`. To keep a different font on the axis itself, set a tabular one on
+    `style.axis_y.labels.font` for this chart, or on `style.charts.axis_quantitative.labels.font`
+    to cover every chart."
   doc: Fired at resolve when a column-forming quantitative axis (a vertical ruler) resolves
-    a shared magnitude scale but its label font is not vendor-registered as tabular. Ticks
+    a shared magnitude scale but its label font is not tabular (a vendored family, Inter
+    Variable or Source Serif 4, with `tnum` among its `features`). Ticks
     that carry no magnitude suffix are padded to the width of the one that does, so their
     digits stack under it; that column only holds when every digit shares a single advance,
     which is what a tabular board guarantees and a proportional one does not. A horizontal

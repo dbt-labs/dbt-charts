@@ -43,6 +43,9 @@ const FONT_FAMILY_PATTERN: &str = r##"^(?!auto$)[^;{}<>"\\*\x00-\x1f\x7f]*$"##;
 /// The same under an `Engine` that takes `auto` before the facet.
 const FONT_FAMILY_PATTERN_WITH_AUTO: &str = r##"^[^;{}<>"\\*\x00-\x1f\x7f]*$"##;
 
+/// One OpenType feature tag (`tnum`, `onum`, `ss01`): exactly four ASCII letters or digits.
+const FONT_FEATURE_PATTERN: &str = "^[A-Za-z0-9]{4}$";
+
 macro_rules! facet {
     (@owned $owned:path; $(#[$m:meta])* $name:ident = $facet:literal, $check:expr $(, $keywords:expr)?) => {
         facet!(@core $(#[$m])* $name = $facet, $check $(, $keywords)?);
@@ -273,6 +276,12 @@ facet!(
     model_core::Keywords::pattern(FONT_FAMILY_PATTERN)
         .in_engine(model_core::InEngine::Pattern(FONT_FAMILY_PATTERN_WITH_AUTO))
 );
+facet!(
+    /// An OpenType feature tag a font slot turns on.
+    FontFeature = "font_feature",
+    font_feature,
+    model_core::Keywords::pattern(FONT_FEATURE_PATTERN)
+);
 open_names!(
     /// A [`FormatName`] for a number or date slot: no `email` or `url`.
     NumberTimeFormatName = "format",
@@ -305,6 +314,18 @@ facet!(
     /// Prose written for a reader.
     DisplayText = "display_text",
     unchecked
+);
+fn non_blank_alt(v: &str) -> Result<String, String> {
+    if v.chars().all(char::is_whitespace) {
+        return Err(r"String should match pattern '\S'".to_string());
+    }
+    Ok(v.to_string())
+}
+facet!(
+    /// Prose a screen reader speaks for a chart, with a character other than whitespace.
+    AltText = "display_text",
+    non_blank_alt,
+    model_core::Keywords::pattern(r"\S")
 );
 facet!(
     /// The name of a column of the chart's query.
@@ -536,6 +557,13 @@ fn color(v: &str) -> Result<String, String> {
          or a color function such as rgb() or oklch()",
         repr(v)
     ))
+}
+
+fn font_feature(tag: &str) -> Result<String, String> {
+    if tag.len() == 4 && tag.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Ok(tag.to_string());
+    }
+    Err(format!("String should match pattern '{FONT_FEATURE_PATTERN}'"))
 }
 
 fn font_family(stack: &str) -> Result<String, String> {

@@ -27,6 +27,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType, TypedRows
@@ -1077,9 +1078,7 @@ class TestClickHouseQueryTimeout:
         )
 
         mock_adapter = _make_adapter_mock()
-        mock_adapter.execute.side_effect = RuntimeError(
-            "Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)"
-        )
+        mock_adapter.execute.side_effect = DatabaseError("Timeout exceeded", code=159)
         source = {**_CLICKHOUSE_SOURCE, "custom_settings": {"max_execution_time": 5}}
 
         with patch(_BUILD_ADAPTER, return_value=mock_adapter):
@@ -1126,10 +1125,7 @@ class TestClickHouseQueryTimeout:
 
         sa = _make_sql_adapter(tmp_path, local_project)
         mock_adapter = _make_adapter_mock()
-        mock_adapter.execute.side_effect = RuntimeError(
-            "ClickHouse exception:  Code: 159. DB::Exception: Timeout exceeded: "
-            "elapsed 30.0 seconds, maximum: 30. (TIMEOUT_EXCEEDED)"
-        )
+        mock_adapter.execute.side_effect = DatabaseError("Timeout exceeded", code=159)
 
         with patch(_BUILD_ADAPTER, return_value=mock_adapter) as build:
             pool = sa._get_source_pool(_CLICKHOUSE_SOURCE)
@@ -1191,7 +1187,9 @@ class TestSQLServerQueryTimeout:
 
         assert build.call_args.args[0]["query_timeout"] == expected
 
-    def test_a_timeout_is_classified_and_not_retried(self) -> None:
+    def test_a_timeout_is_classified_and_not_retried(
+        self, fake_pyodbc: type[Exception]
+    ) -> None:
         """HYT00 "Query timeout expired" is the driver cancelling the statement,
         not the session: the failed query must not run a second time."""
         from dbt_charts.core.execute.backends.dbt_core import (
@@ -1199,9 +1197,10 @@ class TestSQLServerQueryTimeout:
         )
 
         mock_adapter = _make_adapter_mock()
-        mock_adapter.execute.side_effect = RuntimeError(
-            "('HYT00', '[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]"
-            "Query timeout expired (0) (SQLExecDirectW)')"
+        mock_adapter.execute.side_effect = fake_pyodbc(
+            "HYT00",
+            "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout "
+            "expired (0) (SQLExecDirectW)",
         )
 
         with patch(_BUILD_ADAPTER, return_value=mock_adapter) as build:

@@ -110,7 +110,9 @@ def migrate_paths(
                 migration_notice_file(str(path)),
             ):
                 migration = migrate_board_yaml_text(
-                    original, locked_schema_version=project.locked_schema_version
+                    original,
+                    locked_schema_version=project.locked_schema_version,
+                    meta=board_path.is_meta,
                 )
             migrated = migration.text
             notes.extend(MigrateNote(path=path, message=n.message) for n in dropped)
@@ -159,7 +161,7 @@ def _migration_paths(
         return [
             path
             for path in project.iter_boards(under=CHARTS_SUBDIR)
-            if path.is_yaml and not path.is_private and not path.is_meta
+            if path.is_yaml and not path.is_private
         ]
     resolved: list[ProjectPath] = []
     for path in paths:
@@ -170,6 +172,6 @@ def _migration_paths(
         resolved.extend(
             child
             for child in project.iter_boards(under=selected.relpath)
-            if child.is_yaml and not child.is_private and not child.is_meta
+            if child.is_yaml and not child.is_private
         )
     return resolved

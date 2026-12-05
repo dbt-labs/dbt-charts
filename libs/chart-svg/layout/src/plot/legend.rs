@@ -1,6 +1,5 @@
 //! The side legend of a cartesian plot: Vega's symbol legend on a left or right strip,
-//! one column of entries under an optional title, as `chart-renderer/src/families/legend.rs`
-//! lays and draws it (`legend_grid`, `legend_from_widths`, `legend_edge_origin`,
+//! one column of entries under an optional title, as Vega lays and draws it (`legend_grid`, `legend_from_widths`, `legend_edge_origin`,
 //! `legend_fit_bounds`, `symbol_legend`, and the scatter fit and emission passes for the right strip;
 //! cited by function, since a line number moves).
 //!
@@ -869,7 +868,7 @@ fn entry_views(view: &LegendView, toggle: &Toggle) -> (Vec<Option<Press>>, Vec<O
 }
 
 pub(super) fn ink(font: &FontStyle) -> Result<Ink, Diagnostic> {
-    let face = Face { family: font.family.as_ref().to_string(), size: font.size, weight: font.weight.clone(), color: font.color.as_ref().to_string(), italic: font.style == FontSlant::Italic };
+    let face = Face { family: font.family.as_ref().to_string(), features: font.features.iter().map(|tag| tag.as_ref().to_string()).collect(), size: font.size, weight: font.weight.clone(), color: font.color.as_ref().to_string(), italic: font.style == FontSlant::Italic };
     Ink::of(&face)
 }
 
@@ -912,16 +911,17 @@ const CATEGORY_GUTTER_BREATHING_ROOM_PX: f64 = 4.0;
 /// past the category axis' gutter, collides with its neighbor where their half widths and a space exceed the distance between.
 fn rail_labels_collide(plot: &Plane, crowd: &bind::bound::RailCrowd, width: f64, env: &Env) -> Result<bool, Diagnostic> {
     let Some((lo, hi)) = crowd.span else { return Ok(true) };
-    let measure = |family: &str, size: f64, text: &str| env.book.run(text, &measure::shaped::Font { family, size, weight: None, italic: false }).map(|run| run.advance).map_err(diag::err_internal);
+    let measure = |family: &str, features: &[String], size: f64, text: &str| env.book.run(text, &measure::shaped::Font { family, size, weight: None, italic: false, features }).map(|run| run.advance).map_err(diag::err_internal);
     let narrow = matches!(WidthTier::of(width), WidthTier::Tiny | WidthTier::Narrow);
     let size = if narrow { crowd.font.compact_size } else { crowd.font.font.size };
     let family = crowd.font.font.family.as_ref();
-    let gap = measure(family, size, " ")?;
+    let features: Vec<String> = crowd.font.font.features.iter().map(|tag| tag.as_ref().to_string()).collect();
+    let gap = measure(family, &features, size, " ")?;
     let gutter = match &plot.axis_styles().x.labels {
         Some(labels) if !crowd.gutter.is_empty() => {
             let mut widest = 0.0f64;
             for text in &crowd.gutter {
-                widest = widest.max(measure(&labels.face.family, labels.face.size, text)?);
+                widest = widest.max(measure(&labels.face.family, &labels.face.features, labels.face.size, text)?);
             }
             let limit = match labels.max_width {
                 Engine::Value(limit) => limit,
@@ -934,7 +934,7 @@ fn rail_labels_collide(plot: &Plane, crowd: &bind::bound::RailCrowd, width: f64,
     let usable = (width - gutter).max(0.0);
     let mut spots = Vec::new();
     for mark in &crowd.marks {
-        spots.push(((mark.mid - lo) / (hi - lo) * usable, measure(family, size, &mark.text)?));
+        spots.push(((mark.mid - lo) / (hi - lo) * usable, measure(family, &features, size, &mark.text)?));
     }
     spots.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(spots.windows(2).any(|pair| (pair[0].1 + pair[1].1) / 2.0 + gap > pair[1].0 - pair[0].0))
@@ -1127,7 +1127,7 @@ pub fn tiny_top(placement: Placement, card_width: f64) -> Placement {
 fn painted_width(text: &str, font: &FontStyle, ink: &Ink, book: &FontBook) -> Result<f64, Diagnostic> {
     let axis = measure::fonts::css_weight_axis(&crate::families::failed::Weight::of(&font.weight).attr()).map_err(diag::err_internal)?;
     let family = measure::stand_in_family(font.family.as_ref());
-    book.painted_advance(text, family, ink.size, axis).map_err(diag::err_internal)
+    book.painted_advance(text, family, ink.size, axis, ink.features()).map_err(diag::err_internal)
 }
 
 /// The box a one-row legend of `labels` takes (`legend_from_widths` over default discs, `box_w`): what a key holding only the series a
@@ -1138,7 +1138,7 @@ pub fn key_row_width<S: AsRef<str>>(base: &LegendStyleBase, labels: &[S], book: 
     let font = &base.label.element.font;
     let face = ink(font)?;
     let limit = base.label.max_width.unwrap_or(LABEL_LIMIT);
-    let shaped = measure::shaped::Font { family: font.family.as_ref(), size: face.size, weight: None, italic: false };
+    let shaped = measure::shaped::Font { family: font.family.as_ref(), size: face.size, weight: None, italic: false, features: face.features() };
     let slots = labels.iter().map(|text| Ok((book.run(text.as_ref(), &shaped).map_err(diag::err_internal)?.advance.min(limit), Reach::stroked(base.symbol.size)))).collect::<Result<Vec<_>, Diagnostic>>()?;
     Ok(grid(face.size, base.label.element.padding, (base.entry_gap.get(), base.symbol.size), &slots, 0, None).width.ceil())
 }
@@ -1364,18 +1364,8 @@ impl SideLegend {
             return Err(Diagnostic::refused("a side legend with more entries than its symbol limit is not supported"));
         }
         let labels: Vec<&str> = legend.entries.iter().map(|entry| entry.label.as_str()).collect();
-        let domain: Vec<String> = legend.entries.iter().map(|entry| entry.label.clone()).collect();
-        let reserve = left_reserve(plot, base, book)?;
-        // A tiny card's compact top legend yields to the plot where its rows would squeeze a vertical stack's segments away
-        // (`drop_legend`): the plot takes the strip's room and the series go unnamed.
-        if let (LegendEdge::Top, WidthTier::Tiny, Some(height)) = (side, WidthTier::of(card.width), plot.mark_style().bars.as_ref().and_then(|bars| bars.height.as_ref())) {
-            let columns = wrap_columns(base, &domain, card.width - reserve, book)?;
-            if crate::plot::plot_height::yields(height, card.width, plot.orient() == Orient::Vertical, columns)? {
-                return Ok(None);
-            }
-        }
         let glyphs = glyphs_of(plot, legend)?;
-        let swatches = || {
+        let swatches = || -> Result<Vec<String>, Diagnostic> {
             let paints = crate::plot::patterns::series_paints(&crate::plot::patterns::plan(plot, chart_id)?, plot)?;
             legend
                 .entries
@@ -1412,7 +1402,7 @@ impl SideLegend {
             entry_flow(base, vertical, || if wraps { wrap_columns(base, &domain, card.width - left_reserve(plot, base, book)?, book) } else { Ok(None) })?
         };
         // The strip's row is asked against the card less what the plot's left axis reserves (`left_axis_reserve_px`).
-        let fitted = Size { width: card.width - left_reserve(plot, base, book)?, height: card.height };
+        let fitted = card.width - left_reserve(plot, base, book)?;
         let (swatch, swatch_stroke) = Swatch::of(plot, legend);
         let swatch = Swatch { collapses: plot.layer_gradients().iter().any(|gradient| gradient.unlisted_line), ..swatch };
         let cut = match plot.layers().first() {
@@ -1420,12 +1410,63 @@ impl SideLegend {
             Some(MarkLayer { mark: Mark::Bars | Mark::BarLayer(_), .. }) => Cut::Labels,
             _ => Cut::LabelsAndTitle,
         };
-        let strip = Self::build(Placement { edge: side, ..placement }, &labels, title, base, book, fitted, (swatch, swatch_stroke), glyphs, flow, cut, Note::None, clicks, legend.stamps_series, false, true, room, &blocks, swatches).map_err(Unfit::side)?;
-        // A bar chart whose link sets a variable from its color, with no view of it, links each entry as the series' own marks link.
-        let links = plot.mark_style().bars.as_ref().and_then(|bars| bars.link.as_ref()).filter(|_| legend.toggle.is_none()).map(|link| {
+        // `kept` entries and a swatchless "+N more" note standing for the rest (`fold_symbol_limit`), or every entry.
+        let built = |kept: Option<usize>| -> Result<Self, Unfit> {
+            let keep = kept.unwrap_or(labels.len());
+            let note = kept.map(|kept| bind::legend::more_note(labels.len() - kept));
+            let shown: Vec<&str> = labels[..keep].iter().copied().chain(note.as_deref()).collect();
+            let (mut glyphs, mut clicks) = (glyphs.clone(), clicks.clone());
+            if kept.is_some() {
+                if !glyphs.is_empty() {
+                    glyphs.truncate(keep);
+                    glyphs.push(None);
+                }
+                if !clicks.is_empty() {
+                    clicks.truncate(keep);
+                    clicks.push(None);
+                }
+            }
+            let fills = || {
+                let mut fills = swatches()?;
+                if kept.is_some() {
+                    fills.truncate(keep);
+                    fills.push("none".to_string());
+                }
+                Ok(fills)
+            };
+            Self::build(Placement { edge: side, ..placement }, &shown, title, base, book, fitted, (swatch.clone(), swatch_stroke.clone()), glyphs, flow, cut, if kept.is_some() { Note::Overflow } else { Note::None }, clicks, legend.stamps_series, false, true, room, &blocks, fills)
+        };
+        let mut strip = built(None).map_err(Unfit::side)?;
+        // A tiny card's compact top legend yields to the plot where its rows would squeeze a vertical stack's segments away
+        // (`drop_legend`): the plot takes the strip's room and the series go unnamed. The rows are those of the columns the strip
+        // is fitted to, which a refit to the plot's room can take more of than the card's width first wrapped.
+        if let (LegendEdge::Top, WidthTier::Tiny, Some(height)) = (side, WidthTier::of(card.width), plot.mark_style().bars.as_ref().and_then(|bars| bars.height.as_ref())) {
+            if crate::plot::plot_height::yields(height, card.width, plot.orient() == Orient::Vertical, Some(strip.grid.col_x.len()).filter(|columns| *columns > 0))? {
+                return Ok(None);
+            }
+        }
+        // A side legend taller than its card keeps the entries that fit and folds the rest into the note, which lists them for the hover.
+        let mut kept = legend.entries.len();
+        if strip.size().1 > card.height {
+            let folds = matches!(side, LegendEdge::Left | LegendEdge::Right) && !placement.overlay && blocks.is_empty();
+            let mut fitting = None;
+            for count in (1..kept.saturating_sub(1)).rev().filter(|_| folds) {
+                let folded = built(Some(count)).map_err(Unfit::side)?;
+                if folded.size().1 <= card.height {
+                    fitting = Some((count, folded));
+                    break;
+                }
+            }
+            let Some((count, folded)) = fitting else { return Err(Unfit::TooTall.side()) };
+            let inks = swatches()?;
+            let hidden = legend.entries[count..].iter().zip(&inks[count..]).map(|(entry, ink)| MoreSeries { name: entry.label.clone(), ink: ink.clone(), value: None }).collect();
+            (kept, strip) = (count, SideLegend { hidden, ..folded });
+        }
+        // A chart whose link sets a variable from its color, with no view of it, links each entry as the series' own marks link.
+        let links = plot.mark_style().link.as_ref().filter(|_| legend.toggle.is_none()).map(|link| {
             let selection = crate::plot::bars::link_selection(link);
             // An entry that is no series of the color (a layer's, a y title) never recedes and links nowhere.
-            legend.entries.iter().map(|entry| {
+            legend.entries[..kept].iter().map(|entry| {
                 let series = &plot.series()[entry.series];
                 let key = series.display.as_str();
                 selection.legend_link(key).filter(|_| matches!(series.key, SeriesKey::Value(_))).map(|entry_link| EntryLink { href: entry_link.href(), recede: selection.recede_of_series(key) })
@@ -1435,7 +1476,7 @@ impl SideLegend {
             Some(links) => strip.linked(links),
             None => strip,
         };
-        Ok(Some(Self { ahead_of_plot: bars_only(plot) || (bar_based(plot) && (side != LegendEdge::Top || forced_top(plot, card.width))), wrapped, recedes, view, line_styles: plot.line_palette().iter().map(Into::into).collect(), ..strip }))
+        Ok(Some(Self { ahead_of_plot: bars_only(plot) || (bar_based(plot) && (side != LegendEdge::Top || forced_top(plot, card.width))), wrapped, recedes: recedes.into_iter().take(kept).collect(), view, line_styles: plot.line_palette().iter().map(Into::into).collect(), ..strip }))
     }
 
     /// A strip over `labels` and their swatch fills (`swatches`, read once the texts are measured), under
@@ -1447,7 +1488,7 @@ impl SideLegend {
         title: Option<&str>,
         base: &LegendStyleBase,
         book: &FontBook,
-        card: Size,
+        card_width: f64,
         (swatch, stroke): (Swatch, Option<String>),
         glyphs: Vec<Option<Glyph>>,
         mut flow: Flow,
@@ -1538,7 +1579,7 @@ impl SideLegend {
             // keeps a heading's band so its entries stand on the others' line.
             let cell = whole(0);
             let gap = 2.0 * base.entry_gap.get();
-            let line = room.unwrap_or(card.width) - 2.0 * pad;
+            let line = room.unwrap_or(card_width) - 2.0 * pad;
             let (mut x, mut y, mut line_height, mut at, mut right) = (0.0, 0.0, 0.0f64, 0, 0.0f64);
             let (mut heads_at, mut spots) = (Vec::new(), Vec::new());
             for (&(_, len), head) in blocks.iter().zip(&heads) {
@@ -1582,12 +1623,9 @@ impl SideLegend {
         }
         let full: Vec<Option<String>> = measured_labels.iter().zip(labels).map(|((drawn, _), label)| (drawn != label).then(|| label.trim().to_string())).collect();
         let labels: Vec<&str> = measured_labels.iter().map(|(drawn, _)| drawn.as_str()).collect();
-        let (grid, width, height, band, spread) = laid(flow.columns, &measured_labels);
+        let (grid, width, _, band, spread) = laid(flow.columns, &measured_labels);
         let blocks = spread.zip(head_face).map(|((heads, spots), ink)| Blocks { ink, heads, spots });
         let entries = fills.into_iter().zip(labels).map(|(fill, label)| (fill, label.to_string())).collect();
-        if height > card.height {
-            return Err(Unfit::TooTall);
-        }
         Ok(Self { side, labels: ink_of, title, entries, clicks, recedes: Vec::new(), links: Vec::new(), stamps_series, vertical: flow.vertical, view: None, grid, order, note, hidden: Vec::new(), width, band, stroke, swatch, size: base.symbol.size, halo: base.label.halo.get(), pad, entry_gap: base.entry_gap.get(), backdrop: Backdrop::of(base, placement.overlay), glyphs, line_styles: Vec::new(), line_canvas: String::new(), ahead_of_plot: false, wrapped: None, placement, corners: vec![(placement.edge, placement.align)], full, blocks })
     }
 
@@ -1599,7 +1637,7 @@ impl SideLegend {
         let fills = || Ok(entries.iter().map(|(_, fill)| fill.clone()).collect());
         let note = if folded.is_empty() { Note::None } else { Note::Overflow };
         let hidden = folded.iter().map(|(name, ink)| MoreSeries { name: name.clone(), ink: ink.clone(), value: None }).collect();
-        Self::build(placement, &labels, title, base, book, Size { width: f64::INFINITY, height: f64::INFINITY }, (Swatch { bare: true, ..Swatch::DISC }, stroke.map(str::to_string)), Vec::new(), flow, Cut::Nothing, note, Vec::new(), false, plain, true, None, &[], fills).map(|legend| Self { hidden, ..legend })
+        Self::build(placement, &labels, title, base, book, f64::INFINITY, (Swatch { bare: true, ..Swatch::DISC }, stroke.map(str::to_string)), Vec::new(), flow, Cut::Nothing, note, Vec::new(), false, plain, true, None, &[], fills).map(|legend| Self { hidden, ..legend })
     }
 
     /// A heatmap's category legend (`heatmap/layout.rs`: `category_legend_entries` drawn as `LegendSymbol::FilledSquare`):
@@ -1620,7 +1658,7 @@ impl SideLegend {
     fn grid_of(placement: Placement, flow: Flow, entries: &[(String, String)], title: Option<&str>, base: &LegendStyleBase, swatch: Swatch, book: &FontBook) -> Result<Self, Unfit> {
         let labels: Vec<&str> = entries.iter().map(|(label, _)| label.as_str()).collect();
         let fills = || Ok(entries.iter().map(|(_, fill)| fill.clone()).collect());
-        Self::build(placement, &labels, title, base, book, Size { width: f64::INFINITY, height: f64::INFINITY }, (swatch, None), Vec::new(), flow, Cut::Nothing, Note::None, Vec::new(), false, false, true, None, &[], fills)
+        Self::build(placement, &labels, title, base, book, f64::INFINITY, (swatch, None), Vec::new(), flow, Cut::Nothing, Note::None, Vec::new(), false, false, true, None, &[], fills)
     }
 
     /// The edge the strip sits on.
@@ -1695,7 +1733,7 @@ impl SideLegend {
         let font = (self.labels.family(), self.labels.size, weight, self.labels.slant());
         let axis = measure::fonts::css_weight_axis(weight).map_err(diag::err_internal)?;
         let family = measure::stand_in_family(self.labels.family());
-        legend_clear(view, &boxed, &self.labels.color, font, origin, inset, |text, size| fonts.painted_advance(text, family, size, axis)).map_err(diag::err_internal)
+        legend_clear(view, &boxed, &self.labels.color, font, origin, inset, |text, size| fonts.painted_advance(text, family, size, axis, self.labels.features())).map_err(diag::err_internal)
     }
 
     /// This legend with each entry a button that sets the variable `presses` name, receded as `recedes` say.
@@ -2051,7 +2089,7 @@ impl ShapeLegend {
                 ShapeFill::Mark(dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2))
             }
         };
-        let face = |size: f64| Ink::of(&Face { family: scale.font.clone(), size, weight: FontWeightValue::Number(400.0), color: SHAPE_INK.to_string(), italic: false });
+        let face = |size: f64| Ink::of(&Face { family: scale.font.clone(), features: scale.font_features.clone(), size, weight: FontWeightValue::Number(400.0), color: SHAPE_INK.to_string(), italic: false });
         let (title_ink, labels_ink) = (face(SHAPE_TITLE_SIZE)?, face(SHAPE_LABEL_SIZE)?);
         let advance = |text: &str, ink: &Ink| book.run(text, &ink.font()).map(|run| run.advance).map_err(diag::err_internal);
         let entries: Vec<(VegaSymbol, String)> = scale.domain.iter().enumerate().map(|(index, label)| (scale.symbol(index), label.clone())).collect();
@@ -2110,6 +2148,32 @@ impl ShapeLegend {
 const SIZE_LABEL_OFFSET: f64 = 8.0;
 /// `SIZE_LEGEND_TICK_COUNT`: a size scale's legend lists d3's five ticks.
 const SIZE_TICK_COUNT: usize = 5;
+/// The gap between a size legend's last entry and the scale note under it.
+const SIZE_FOOTNOTE_GAP: f64 = 6.0;
+
+/// A non-proportional size scale's note under the rows: its face, text and measured width, and the y the rows end at.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SizeFootnote {
+    face: Ink,
+    text: String,
+    pub(crate) width: f64,
+    bottom: f64,
+}
+
+impl SizeFootnote {
+    pub(crate) fn lay_out(face: Ink, text: String, bottom: f64, advance: &impl Fn(&str, &Ink) -> Result<f64, Diagnostic>) -> Result<Self, Diagnostic> {
+        Ok(Self { width: advance(&text, &face)?, face, text, bottom })
+    }
+
+    /// The band the note adds under the rows, one label line past the gap.
+    pub(crate) fn band(label_size: f64) -> f64 {
+        SIZE_FOOTNOTE_GAP + label_size
+    }
+
+    pub(crate) fn node(&self, (x, y): (f64, f64)) -> Node {
+        Node::text(Role::Legend, (x, y + self.bottom + SIZE_FOOTNOTE_GAP + baseline_shift("top", self.face.size)), self.face.attrs(None), self.text.as_str())
+    }
+}
 
 /// How a size legend's circles are painted (`legend/encode.ts` `symbols()`, `SizePaint`): the mark's own constant
 /// fill at its opacity, black beside a color channel, or an unfilled mark's interior under its ring.
@@ -2129,6 +2193,8 @@ pub struct SizeLegend {
     labels: Ink,
     /// Per entry: its label, the symbol's area and its cell in the entries' frame.
     rows: Vec<SizeRow>,
+    /// A non-proportional scale's note under the entries: its face, text and the y their bottom stands at in the legend.
+    footnote: Option<SizeFootnote>,
     symbol: VegaSymbol,
     paint: SizePaint,
     opacity: f64,
@@ -2251,10 +2317,12 @@ impl SizeLegend {
             (cells, (laid.width, laid.height))
         };
         let (width, height, band) = boxed(laid, entries.is_empty(), title.as_ref().map(|(face, _)| (title_width, face.size)));
+        let footnote = scale.footnote.as_ref().map(|note| SizeFootnote::lay_out(labels.inked(&note.ink), note.text.clone(), height, &advance)).transpose()?;
+        let (width, height) = footnote.as_ref().map_or((width, height), |note| (width.max(note.width.ceil()), height + SizeFootnote::band(font)));
         let rows = entries.into_iter().zip(cells).map(|((label, area), cell)| SizeRow { label, area, cell }).collect();
         let floats = decided(authored, false).overlay;
         let pad = inset(base, floats);
-        Ok(Some(Self { title, labels, rows, symbol, paint, opacity: style.opacity, band, width: width + 2.0 * pad, height: height + 2.0 * pad, pad, backdrop: Backdrop::of(base, floats) }))
+        Ok(Some(Self { title, labels, rows, footnote, symbol, paint, opacity: style.opacity, band, width: width + 2.0 * pad, height: height + 2.0 * pad, pad, backdrop: Backdrop::of(base, floats) }))
     }
 
     /// The legend at `at`, as bare marks.
@@ -2283,6 +2351,7 @@ impl SizeLegend {
             let text = Node::text(Role::Legend, (at.0 + row.cell.label_x, y + c + baseline_shift("middle", self.labels.size)), self.labels.attrs(None), row.label.as_str());
             nodes.push(Node::group(Role::Legend, legend_label_attrs(None, false), vec![text]));
         }
+        nodes.extend(self.footnote.as_ref().map(|note| note.node(at)));
         nodes
     }
 }
@@ -2425,6 +2494,11 @@ pub fn symbol_limit(authored: &AuthoredLegend) -> Option<usize> {
 }
 
 impl Legends {
+    /// Whether the side legend keeps only the entries its card holds, folding the rest into its "+N more" note.
+    pub(crate) fn folded(&self) -> bool {
+        self.side.as_ref().is_some_and(|side| !side.hidden.is_empty())
+    }
+
     /// Each layer's color bar laid out beside a panel of `unit`, which a facet's strip measures it against.
     pub fn layers_beside(mut self, unit: Size, book: &FontBook) -> Result<Self, Diagnostic> {
         self.layers = self.layers.into_iter().map(|layer| layer.laid_beside(unit, book).and_then(|layer| layer.drawn_beside(unit, book))).collect::<Result<_, _>>()?;
@@ -2881,7 +2955,7 @@ mod tests {
     /// An entry group's top edge is its own origin, so a symbol's ink above it
     /// adds no height: the 338.7-size entry (r 9.202) of a size
     /// legend is `ceil(10 + 9.202 + 1.5) = 21` tall, probed on
-    /// `fixtures/boards/multiples-legend-layers/06`.
+    /// `engine/tests/it/boards/multiples-legend-layers/06-scatter-size-reach.yml`.
     #[test]
     #[allow(clippy::approx_constant)] // the board's own size value, not π
     fn a_size_legend_row_is_as_tall_as_its_lowest_entry_bottom() {
@@ -3007,7 +3081,7 @@ mod tests {
     }
 
     fn legend(side: LegendEdge, width: f64) -> SideLegend {
-        let ink = Ink::of(&Face { family: "x".into(), size: 11.0, weight: board_model::facet::FontWeightValue::Number(400.0), color: "#000".into(), italic: false }).unwrap();
+        let ink = Ink::of(&Face { family: "x".into(), features: Vec::new(), size: 11.0, weight: board_model::facet::FontWeightValue::Number(400.0), color: "#000".into(), italic: false }).unwrap();
         let theme = board_model::fixtures::resolved_style("clarity").unwrap();
         SideLegend { size: SQUARE, halo: 0.0, pad: 0.0, entry_gap: COLUMN_PADDING, backdrop: Backdrop::of(&theme.charts.key.legend.base, false), side, labels: ink, title: None, entries: vec![], clicks: vec![], recedes: vec![], links: vec![], stamps_series: false, vertical: false, view: None, grid: grid(11.0, 6.0, (COLUMN_PADDING, SQUARE), &[], 1, None), width, band: 0.0, stroke: None, order: Vec::new(), note: None, hidden: Vec::new(), swatch: Swatch::DISC, glyphs: Vec::new(), line_styles: Vec::new(), line_canvas: String::new(), ahead_of_plot: false, wrapped: None, full: Vec::new(), placement: Placement { edge: side, align: LegendAlign::Start, overlay: false }, corners: vec![(side, LegendAlign::Start)], blocks: None }
     }

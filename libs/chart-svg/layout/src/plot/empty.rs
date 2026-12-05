@@ -1,6 +1,6 @@
 //! A chart bound over no rows ([`bound::Cartesian::NoData`]): its marks background, its title band
-//! when it has a title or a subtitle (laid out as a plane's is), and the "No results" card
-//! (`chart-renderer/src/families/no_results.rs`, spec Q10): the headline centered in the plot box, which
+//! when it has a title or a subtitle (laid out as a plane's is), and the "No results" card:
+//! the headline centered in the plot box, which
 //! is the cell inside the card and chart padding and under the title's band, and under it the filters
 //! that reach the chart. There are no scales, so there are no axes, grids or marks to lay out.
 
@@ -31,10 +31,12 @@ pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Re
     let mut nodes = vec![line(&headline, center, text.as_str(), "no_results")];
     if let Some((face, filters)) = filters {
         let ink = ink(face)?;
-        let measured = Font { family: stand_in_family(face.family.as_ref()), size: face.size, weight: Some(400.0), italic: false };
+        let measured = Font { family: stand_in_family(face.family.as_ref()), size: face.size, weight: Some(400.0), italic: false, features: &[] };
         let fitted = measure::fit::truncate_label_by(filters, area.width, |text| book.raw_advance(text, &measured).map_err(diag::err_internal))?;
         let at = (center.0, center.1 + headline.size / 2.0 + LINE_GAP + ink.size / 2.0);
-        nodes.push(line(&ink, at, &fitted, "no_results_filters"));
+        let full = (fitted != filters).then_some(filters);
+        let attrs = ink.attrs(Some("middle")).set("data-authored-kind", "no_results_filters");
+        nodes.push(crate::text::text_revealing_full_name(Role::Label, (at.0, at.1 + baseline_shift("middle", ink.size)), attrs, &fitted, full));
     }
     Ok(nodes)
 }

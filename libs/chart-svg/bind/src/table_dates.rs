@@ -21,7 +21,8 @@ const COMPOSITE_ROUNDS: usize = 8;
 
 /// Why a regex-accepted timestamp does not parse: `Invalid` is what
 /// the engine's `fromisoformat` rejects with a `ValueError` (its message is
-/// the text); `Unported` is a shape the engine fails on in some other way.
+/// the text); `Unported` is a spec or an instant the painter cannot print (a modifier on a directive that takes none, a trailing
+/// `%`, an instant outside years 1 to 9999 in UTC), reported as an invalid format with the same reason.
 #[derive(Debug)]
 pub enum TemporalError {
     Invalid(String),
@@ -39,7 +40,7 @@ pub const NUMERIC_REMEDY: &str =
 /// parsed cell painted inside the format's affixes, `Ok(None)` for a cell that
 /// holds no date (printed verbatim). `Invalid` is the engine's
 /// `ERR_*_TEMPORAL_FORMAT_INVALID` reason (the spec's directive, then the parse);
-/// `Unported` a timestamp shape or directive the port does not reach. Each caller
+/// `Unported` a spec or an instant that cannot be printed. Each caller
 /// owns the kind check before it and the codes it raises.
 pub fn paint_cell(
     parsed: Result<Option<Moment>, TemporalError>,
@@ -706,26 +707,20 @@ mod tests {
             .unwrap_or_else(|| panic!("{s} is not temporal"))
     }
 
-    /// `format_temporal_value(input, spec)` run through the engine module
-    /// over every directive, each padding modifier, the ISO-week edge dates and
-    /// the offset shapes.
+    /// `tests/it/table_dates_recording.json` holds each timestamp and strftime spec with the text
+    /// `en_strftime` prints, over every directive, each padding modifier, the ISO-week edge dates
+    /// and the offset shapes.
     #[test]
-    fn strftime_matches_the_golden_table() {
-        let golden = include_str!("table_dates_golden.jsonl");
-        assert!(golden.lines().count() > 700);
-        for line in golden.lines() {
-            let [input, spec, expected]: [String; 3] = serde_json::from_str(line).unwrap();
-            assert_eq!(
-                en_strftime(moment(&input), &spec).unwrap(),
-                expected,
-                "{spec} of {input}"
-            );
-        }
+    fn strftime_prints_the_recorded_table() {
+        crate::recording::replay("tests/it/table_dates_recording.json", "cases", |case| {
+            let (input, spec) = (case["input"].as_str().unwrap(), case["spec"].as_str().unwrap());
+            serde_json::json!({ "expected": en_strftime(moment(input), spec).unwrap() })
+        });
     }
 
     #[test]
-    fn a_directive_the_recording_rejects_refuses() {
-        // `PYTHON_STRFTIME_DIRECTIVES` holds no `t`, `E` or `O`.
+    fn a_directive_outside_the_strftime_set_refuses() {
+        // The directive set holds no `t`, `E` or `O`.
         for spec in ["%t", "%E", "%Oe"] {
             assert!(en_strftime(moment("2024-03-05"), spec).is_err(), "{spec}");
         }

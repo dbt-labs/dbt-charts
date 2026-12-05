@@ -4,9 +4,7 @@
 //! ([`cartesian::plan_panel`]), drawn without its x axis; the composer paints that axis once below the grid through
 //! [`PanelX`].
 //!
-//! The per-panel law is chart-renderer's `ScatterPanelOpts` arm of `scatter/layout.rs::fit` (the
-//! `PanelGeometry` literal) and `scatter.rs::render_facet`, and for a bar `bar/vertical.rs`
-//! (`render_vertical_panel` under `BarFacetPanelOpts`) and `bar/facet.rs::render_facet`: the panel's fit is
+//! The per-panel law: the panel's fit is
 //! the plot, the value axis's gutter and the marks' ink (`pad_plot`; a bar's reach is the cell's ink alone,
 //! its own outline counted once there), and its canvas starts at its plot's top edge and keeps
 //! only the left ink as a margin. The last column of a row paints the shared value axis, and a single
@@ -84,8 +82,7 @@ impl FacetXAxis for PanelX<'_> {
     type Style = ();
     type Fonts = FontBook;
 
-    /// A scatter's linear or a bar's band axis reaches none, nor a line's time axis (chart-renderer counts the left
-    /// reach of a point scale's or a tilted column's labels alone, `PlainXAxis::sized_for`); a line's number or text axis,
+    /// A scatter's linear or a bar's band axis reaches none, nor a line's time axis; a line's number or text axis,
     /// how far its labels' ink hangs left of the plot (`LineXAxis::label_left_reach`); a scatter's
     /// time axis, how far its first label's ink hangs left of the plot (`TemporalXAxis::label_left_reach`); a
     /// horizontal bar's value axis, both ends' (`HorizontalValueAxis`).
@@ -109,7 +106,7 @@ impl FacetXAxis for PanelX<'_> {
         let reaches: Vec<f64> = match &plan.x {
             XPlanned::Value(planned) if planned.angle != 0.0 => planned.placement.rungs.iter().filter(|rung| !rung.text.is_empty()).map(|rung| rung.space.y2 - size.height).collect(),
             // A date axis's ink is measured below the axis line (`PlacedLabel`), which hangs `top_offset` below the plot; the
-            // composer reads the reach from the plot, as chart-renderer's `reach_of` does (`ink.y2 - ph`, or `-ink.y1` over a top
+            // composer reads the reach from the plot (`ink.y2 - ph`, or `-ink.y1` over a top
             // axis), whose axis hangs by the same `PanelXAxis::top_offset`.
             XPlanned::Time(planned) => planned
                 .placement
@@ -604,6 +601,7 @@ impl<'a> Facet<'a> {
                 val_style: Some(y_labels.slant().to_string()),
                 val_color: y_labels.color.clone(),
                 val_family: y_labels.family().to_string(),
+                val_features: y_labels.features().to_vec(),
             })
         });
         Ok(PanelGeometry {
@@ -745,6 +743,7 @@ impl<'a> Facet<'a> {
                 val_style: Some(labels.slant().to_string()),
                 val_color: labels.color.clone(),
                 val_family: labels.family().to_string(),
+                val_features: labels.features().to_vec(),
             }),
             axis: PanelX { chart: self.chart, plot: self.plot, env: self.env, marks: None, index, height, decision_width: self.decision_width, title_extent: self.title_extent, x_title_extent: self.x_title_extent, left_primary: false, reach: (reach_left, reach_right) },
             top_axis_overhang: 0.0,
@@ -1059,6 +1058,7 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         row_axis_idx: grid.rows().map(|_| 0),
         col_axis_idx: grid.cols().map(|_| usize::from(grid.rows().is_some())),
         has_mirror: grid.mirror(),
+        left_primary,
         left_axis_only: left_primary && !grid.mirror(),
         left_title: left_primary.then_some((left_title_text.as_str(), &left_title_style)),
         mirror_in_panel: horizontal,
@@ -1073,6 +1073,7 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
             x_labels: x_labels.map_or(XLabels::Hidden { tick_width: along.tick_look.line.width }, |labels| XLabels::Shown { size: labels.face.size }),
             y_label_size: y_labels.face.size,
             y_labels_above: styles.y[0].labels_above,
+            y_labels_start_outer: styles.y[0].side == Edge::Left && styles.y[0].labels.as_ref().is_some_and(|labels| matches!(&labels.align, model_core::Engine::Value(board_model::style::axis::TextAlign::Left))),
             y_grid: &y_grid,
             y_ticks: &y_ticks,
         },

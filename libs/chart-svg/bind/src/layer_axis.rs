@@ -1,4 +1,4 @@
-//! A layer's own value axis (`axis_y`), shared by every base a layer stands on (chart-renderer's
+//! A layer's own value axis (`axis_y`), shared by every base a layer stands on
 //! `YSides`, `ScaledLayer::axis`, `DualAxisTitles`).
 //!
 //! Once any layer pins `axis_y.position`, every layer owns a scale and an axis (`resolve.scale.y: independent`): a pinned one on
@@ -20,14 +20,15 @@ use board_model::style::axis::YAxisPosition;
 use diagnostic::{diag, py_str_repr, Diagnostic};
 use model_core::{Engine, Tri};
 
-use crate::bound::{Authored, Extent, AxisStyle, AxisStyles, Line, Scale, Side as Edge, Title, ValueDomain, ValueScale, Zero};
+use crate::bound::{Authored, Extent, AxisStyle, AxisStyles, Line, Scale, Side as Edge, Ladder, Title, ValueDomain, ValueScale, Zero};
 use crate::plot::domain::effective_domain;
 use crate::derived::Placed;
 use crate::families::cartesian::{self, Prelude};
 use crate::formats::{authored_over, column_format, AuthoredFormat, Formats, Kind, ResolvedFormat, Tiers};
 use crate::kpi::declared_column_format;
 use crate::layers::{self, Layer};
-use crate::plot::domain::Count;
+use crate::plot::domain::{self, Count};
+use crate::plot::zero;
 
 /// One layer as its axis reads it: its authored `axis_y`, its name and the reach of its marks on its own scale (its values, or its
 /// bar and area piles' ends).
@@ -339,11 +340,41 @@ pub fn own_axes(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), (s
         base_style.moved = base_style.side == Edge::Left;
     }
     base_style.side = base_side;
-    layers.iter().zip(&sides).enumerate().map(|(index, (own, side))| own_axis(p, family, base, &template, &title, shown.grid.as_ref(), placed, canvas, (own, index), *side)).collect()
+    layers.iter().zip(&sides).enumerate().map(|(index, (own, side))| own_axis(p, family, base, &template, &title, shown.grid.as_ref(), placed, canvas, (own, index), *side, nominal_base)).collect()
+}
+
+/// A layer over a category y stands alone on its scale, which fits and rounds as the shared one of a numeric y does: the smart-zero verdict
+/// over the layer's own values, a rung ladder at its count, the bounds the shared law leaves.
+fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, count): (&Own<'_>, usize), side: Edge, placed: &Placed<'_>) -> Result<((f64, f64), Vec<f64>), Diagnostic> {
+    let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, format, true, Some(side))?;
+    let axis = domain::Axis {
+        scale: ValueScale::Linear,
+        zero: cartesian::zero_on(ValueScale::Linear, zero::verdict(zero::Family::Scatter, p.y_ladder.zero_setting(), &own.values)),
+        headroom: p.y_ladder.headroom().unwrap_or(0.0),
+        percent: format.spec.contains('%'),
+        count: Some(Count::N(count)),
+        values: None,
+        domain: None,
+        include: Vec::new(),
+        min_step: d3rs::numeral_scale::tick_min_step_for_format(&format.spec),
+        independent: false,
+        nice: Some(true),
+        authored_nice: p.y_ladder.nice(),
+        floor: None,
+        empty_base: false,
+        mark: domain::Mark::Points,
+    };
+    let shared = cartesian::linear_domain(&axis, &own.values, format, &labeling, "layer y domain")?;
+    let bounds = shared.bounds.extent;
+    let rungs = match &shared.ladder {
+        Ladder::Fixed(fixed) => fixed.rungs().iter().map(|rung| rung.value).filter(|value| (bounds.lo()..=bounds.hi()).contains(value)).collect(),
+        _ => return Err(diag::err_internal("a counted layer ladder is fixed")),
+    };
+    Ok(((bounds.lo(), bounds.hi()), rungs))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), template: &AxisStyle, title: &Title, theme_grid: Option<&Line>, placed: &Placed<'_>, canvas: &str, (own, index): (&Own<'_>, usize), side: Edge) -> Result<(Scale, AxisStyle), Diagnostic> {
+fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), template: &AxisStyle, title: &Title, theme_grid: Option<&Line>, placed: &Placed<'_>, canvas: &str, (own, index): (&Own<'_>, usize), side: Edge, nominal_base: bool) -> Result<(Scale, AxisStyle), Diagnostic> {
     let (base_format, base_composed) = base;
     let authored = own.layer.base().axis_y.as_ref();
     let extent = own.values.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), value| (lo.min(*value), hi.max(*value)));
@@ -361,6 +392,10 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
             let extent = Extent::new(sorted.0, sorted.1).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
             // A descending pair keeps its direction: its ladder runs from the authored start (d3's ticks of a reversed pair).
             (sorted, d3rs::ticks::d3_ticks(lo, hi, count), Some(Authored { extent, reversed: lo > hi }))
+        }
+        None if nominal_base => {
+            let (bounds, ticks) = shared_law(p, family, base_format, (own, count), side, placed)?;
+            (bounds, ticks, None)
         }
         None => {
             let (bounds, ticks) = layers::own_ticks(extent, count);
@@ -441,7 +476,7 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
 /// theme grid's contrast against the canvas unless one is authored, and the tick labels and title in the color made readable on it.
 fn paint(style: &mut AxisStyle, color: &Engine<board_model::facet::Color, Auto>, own: &Own<'_>, own_grid: bool, own_opacity: bool, theme_grid: Option<&Line>, (canvas, scope, board_ink): (&str, &board_model::style::style::Style, Option<&str>)) -> Result<(), Diagnostic> {
     let color = match color {
-        Engine::Value(color) => crate::derived::resolve_color_token(scope, color.as_str(), "a layer `axis_y.color`", true)?,
+        Engine::Value(color) => crate::derived::resolve_color_token(scope, color.as_str(), "a layer `axis_y.color`")?,
         Engine::Rule(_) => own.ink.ok_or_else(|| diag::err_internal("an `auto` axis color over a layer with no one ink is `ERR-AXIS-COLOR-AUTO-NO-INK`, raised by `layer_checks`"))?.to_string(),
     };
     if let Some(line) = style.grid.as_mut().filter(|_| !own_grid) {

@@ -395,7 +395,6 @@ def test_render_reads_its_clock_from_the_executor() -> None:
     from dbt_charts.core.execute.env import build_exec_env
 
     from .._run import Run
-    from .._svg_normalize import normalize_same_run_svg
     from ._svg_render import SAMPLE_BOARD_YAML
 
     pinned = datetime(2001, 2, 3, 4, 5, 6, tzinfo=UTC)
@@ -410,4 +409,4 @@ def test_render_reads_its_clock_from_the_executor() -> None:
     svg = render_once()
     assert 'data-rendered-at="2001-02-03T04:05:06Z"' in svg
     assert _render_timestamp_element(svg).text == "Data as of 04:05 UTC on 3 Feb 2001"
-    assert normalize_same_run_svg(render_once()) == normalize_same_run_svg(svg)
+    assert render_once() == svg

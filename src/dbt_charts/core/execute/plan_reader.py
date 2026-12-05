@@ -10,7 +10,7 @@ Purpose: What every stage that holds a plan asks of it, kept below the stages
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from typing import Any
 
@@ -127,6 +127,22 @@ def unset_plan(plan: QueryPlan) -> QueryPlan:
                 for name, wire in wires.items()
             },
             "presets": {},
+        },
+    }
+
+
+def cleared_plan(plan: QueryPlan, variable: str) -> QueryPlan:
+    """*plan* with only the variable *variable* unset, every other value as is. A copy."""
+    return {
+        **plan,
+        "variables": {
+            **plan["variables"],
+            "query": {**plan["variables"]["query"], variable: _UNSET},
+            "presets": {
+                name: preset
+                for name, preset in plan["variables"]["presets"].items()
+                if name != variable
+            },
         },
     }
 
@@ -336,6 +352,39 @@ def replaced_sql(plan: QueryPlan, name: str, sql: str) -> QueryPlan:
 def embedded_queries(sql: str) -> list[str]:
     """The names of the queries *sql* embeds, as ``{{ queries.X }}`` or ``{{ queries.X.cache }}``."""
     return list(dict.fromkeys(_REF.findall(sql)))
+
+
+def with_derived_query(
+    plan: QueryPlan, name: str, base: str, select: Callable[[str], str]
+) -> QueryPlan:
+    """*plan* plus the SQL query *name*, selecting over the query *base*: *select*
+    gets *base*'s expanded SQL (its `{{ queries.X }}` inlined) and returns the
+    text that runs, the setup_sql chain, source, dialect and variable
+    dependencies those carry over, cached as *base* is but never prefetched. A copy.
+
+    Raises:
+        ValueError: *name* is already a query of the plan, or *base* is no SQL query.
+    """
+    if name in plan["queries"]:
+        raise ValueError(f"the plan already holds a query named {name!r}")
+    entry = plan["queries"][base]
+    if entry["type"] != "sql":
+        raise ValueError(f"the query {base!r} is not a SQL query")
+    sql = select(expanded_sql(plan, base))
+    derived: PlannedSqlQuery = {
+        **entry,
+        "cache": {**entry["cache"], "prefetch": False},
+        "formats": {},
+        "depends_on": [],
+        "sql": sql,
+        "setup_sql": setup_sql_chain(reachable(plan, base), base),
+        "variable_dependencies": sorted(
+            set(entry["variable_dependencies"])
+            | extract_sql_variable_dependencies(sql, None)
+        ),
+        "incremental": None,
+    }
+    return {**plan, "queries": {**plan["queries"], name: derived}}
 
 
 def with_adhoc_query(

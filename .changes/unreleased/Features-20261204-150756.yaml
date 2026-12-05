@@ -1,0 +1,3 @@
+kind: Features
+body: Conditional line, area and pattern styles now draw on basis curves, `connect:` lines and patterned fills.
+time: 2026-12-04T15:07:56.858457749Z

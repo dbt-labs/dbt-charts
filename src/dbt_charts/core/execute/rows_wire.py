@@ -28,11 +28,14 @@ def json_default(obj: CellValue) -> str | float:
 
 
 def encode_cells(value: _JsonValue) -> _JsonValue:
-    """`value` with every Decimal and non-finite float tagged, since JSON has
-    neither: a finite Decimal as `{"decimal": str(value)}`, a non-finite float or
-    Decimal as `{"non_finite": "nan" | "inf" | "-inf", "text": str(value)}`. The
-    engine decodes both once, when it loads the rows; `text` labels a pivot
-    dimension."""
+    """`value` with every Decimal, non-finite float and int past 64 bits tagged,
+    since the engine reads JSON numbers as 64-bit: a finite Decimal as
+    `{"decimal": str(value)}`, a non-finite float or Decimal as
+    `{"non_finite": "nan" | "inf" | "-inf", "text": str(value)}` and an int as
+    `{"int": str(value)}`. The engine decodes each once, when it loads the rows;
+    `text` labels a pivot dimension."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value if -(2**63) <= value < 2**64 else {"int": str(value)}
     if isinstance(value, float | decimal.Decimal):
         if not math.isfinite(value):
             kind = "nan" if math.isnan(value) else ("inf" if value > 0 else "-inf")

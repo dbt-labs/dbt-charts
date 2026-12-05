@@ -311,7 +311,7 @@ fn scaffold_rows(dataset: &Dataset, x_field: &str, x_ladder: &AxisLadder<'_>, (d
             schema = schema.with(column.clone(), column_types::ColumnType::Float);
         }
     }
-    Ok(Some(Dataset { truncation: None, rows: rows.into(), schema, cell_text: Vec::new(), lost: Vec::new() }))
+    Ok(Some(Dataset { truncation: None, rows: rows.into(), schema, cell_text: Vec::new() }))
 }
 
 
@@ -338,7 +338,7 @@ pub fn rekey_to_enclosing_buckets(dataset: &Dataset, x_field: &str, family: &str
     }
     let fiscal = x_ladder.fiscal_start().map_or(1, Month::get);
     let rows = crate::temporal::rekey_rows(&dataset.rows, x_field, unit, fiscal, Some(crate::wide::RAW_X));
-    Ok(rows.map(|rows| Dataset { truncation: dataset.truncation, rows: rows.into(), schema: dataset.schema.clone(), cell_text: dataset.cell_text.clone(), lost: dataset.lost.clone() }))
+    Ok(rows.map(|rows| Dataset { truncation: dataset.truncation, rows: rows.into(), schema: dataset.schema.clone(), cell_text: dataset.cell_text.clone() }))
 }
 
 /// A dated band x: each row's bucket (its band's key) and hover header, and the domain of every calendar bucket
@@ -438,7 +438,7 @@ pub fn date_bands(chart_id: &str, family: &str, x_field: &str, texts: &[String],
 type Rewritten<'a> = (Cow<'a, [Map<String, Value>]>, HashMap<String, String>);
 
 /// A forced `nominal` x keeps its rows as written: the engine normalizes labeled buckets only otherwise.
-fn rewritten_rows<'a>(dataset: &'a Dataset, x_field: &str, x_ladder: &AxisLadder<'_>) -> Result<Rewritten<'a>, Diagnostic> {
+pub(crate) fn rewritten_rows<'a>(dataset: &'a Dataset, x_field: &str, x_ladder: &AxisLadder<'_>) -> Result<Rewritten<'a>, Diagnostic> {
     if x_ladder.x_type() == Some("nominal") {
         return Ok((Cow::Borrowed(&dataset.rows[..]), HashMap::new()));
     }

@@ -385,7 +385,7 @@ impl PatternPlan {
     pub fn category(&self, slot: usize, rung: usize, count: usize, hue: &str) -> Result<Paint, String> {
         match &self.spec {
             Some(spec) if spec.scale == PatternKind::Categorical => {
-                let (ink, ground, outline) = self.inks(spec, Some(slot), hue)?;
+                let (ink, ground, outline) = self.inks(spec, Some(slot), hue, false)?;
                 let paint = match &spec.ladder {
                     Some(name) => self.ladder_paint(name, rung, count, &ink, &ground, &outline)?,
                     None => self.motif_paint(&spec.motifs[slot % spec.motifs.len()], &ink, &ground, &outline, spec.inverse)?,
@@ -397,13 +397,29 @@ impl PatternPlan {
         }
     }
 
+    /// [`Self::category`] in `color`, which replaces the pattern's own authored color: a rule that colors a stretch of a patterned fill
+    /// keeps the series' motif and draws it in that color.
+    pub fn recolored(&self, slot: usize, rung: usize, count: usize, color: &str) -> Result<Paint, String> {
+        match &self.spec {
+            Some(spec) if spec.scale == PatternKind::Categorical => {
+                let (ink, ground, outline) = self.inks(spec, Some(slot), color, true)?;
+                let paint = match &spec.ladder {
+                    Some(name) => self.ladder_paint(name, rung, count, &ink, &ground, &outline)?,
+                    None => self.motif_paint(&spec.motifs[slot % spec.motifs.len()], &ink, &ground, &outline, spec.inverse)?,
+                };
+                Ok(paint.in_series(slot))
+            }
+            _ => self.category(slot, rung, count, color),
+        }
+    }
+
     /// The motif ink, ground, and outline of a series: `slot` is its palette slot, `None` for a
     /// ramp step, which has no series to take a ground from. The motif ink flips light or dark
     /// to stay readable on its ground; the outline stays the pattern color (the flipped ink on
     /// an `inverse` ground, where the marks are the ground). `tint` is a pale tint of the color
     /// under a darker shade of it.
-    fn inks(&self, spec: &ResolvedPattern, slot: Option<usize>, hue: &str) -> Result<(String, String, String), String> {
-        let base = spec.color.as_deref().unwrap_or(hue);
+    fn inks(&self, spec: &ResolvedPattern, slot: Option<usize>, hue: &str, forced: bool) -> Result<(String, String, String), String> {
+        let base = if forced { hue } else { spec.color.as_deref().unwrap_or(hue) };
         let (ink, ground) = match &spec.ground {
             Ground::Named(name) if name == "background" => return Ok((base.to_string(), self.ground.clone(), base.to_string())),
             Ground::Named(name) if name == "tint" => (mix(base, "#000000", 0.45)?, mix(base, "#ffffff", 0.80)?),
@@ -456,7 +472,7 @@ impl PatternPlan {
     pub fn step(&self, index: usize, hue: &str) -> Result<Paint, String> {
         let (spec, steps) = self.ramp()?;
         let step = steps.get(index).ok_or_else(|| format!("pattern: ramp step {index} out of {}", steps.len()))?;
-        let (ink, ground, outline) = self.inks(spec, None, hue)?;
+        let (ink, ground, outline) = self.inks(spec, None, hue, false)?;
         let name = spec.ramp.as_deref().unwrap_or_default();
         let key = format!("{name}{}-{index}", steps.len());
         // The tint's ink share is what the step's measured L* implies on a black-on-white ground,
@@ -1221,7 +1237,7 @@ mod tests {
         let ink = "#1f3a68";
         let motif = |board_ink: Option<&str>| {
             let spec = ResolvedPattern { color: Some(ink.into()), ink: board_ink.map(String::from), ..category(&["hatch-45"], Ground::Named("#161616".into()), false) };
-            plan(Some(spec.clone())).inks(&spec, Some(0), "#000000").unwrap().0
+            plan(Some(spec.clone())).inks(&spec, Some(0), "#000000", false).unwrap().0
         };
         assert!(dbt_charts_color::wcag_contrast(ink, "#161616").unwrap() < PATTERN_INK_MIN_CONTRAST);
         assert_eq!(motif(Some(ink)), ink);

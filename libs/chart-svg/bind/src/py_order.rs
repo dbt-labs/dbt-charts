@@ -2,8 +2,9 @@
 //! values of any two kinds without complaint; jinja2 runs Python's `<`, which raises a
 //! `TypeError` across kinds, and its `~` joins `str(operand)`s where minijinja prints its own text.
 //! [`with_python_operators`] rewrites each ordering comparison (a chain included) to call
-//! [`ORDER`], which a caller registers over [`order`] and words its errors, and each `~` operand
-//! to pass through [`STR`], which a caller registers over [`py_str`].
+//! [`ORDER`], each `~` operand to pass through [`STR`] and each arithmetic operation to call
+//! [`ARITH`]; each slice calls [`SLICE`], as minijinja's slice keeps no list's or tuple's type. A caller registers each and words
+//! its errors.
 
 use std::cmp::Ordering::{Equal, Greater, Less};
 
@@ -18,12 +19,16 @@ pub const STR: &str = "__dct_str";
 /// The function an arithmetic operation is rewritten to call: Python's `+ - * / // % **`.
 pub const ARITH: &str = "__dct_arith";
 
+/// The function a slice is rewritten to call: `base`, then `start`, `stop` and `step`, each `none` when left out.
+pub const SLICE: &str = "__dct_slice";
+
 /// What a rewritten site is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Site {
     Ordering,
     Concat,
     Arithmetic,
+    Slice,
 }
 
 /// Why a comparison could not be rewritten.
@@ -32,15 +37,6 @@ pub enum Unrewritable {
     /// The parser's span lies outside the text: a bug, not an authored shape.
     Span,
     Parenthesized,
-}
-
-/// Why Python cannot order two values.
-#[derive(Debug, PartialEq)]
-pub enum Unordered {
-    /// `None` on either side.
-    Null,
-    /// Any other pair of kinds Python does not order.
-    Kinds,
 }
 
 /// `source` with each ordering comparison calling [`ORDER`], each `~` operand passing through
@@ -52,12 +48,28 @@ pub fn with_python_operators(
     orderings: &[template::OperatorSite],
     concats: &[template::OperatorSite],
     arithmetics: &[template::OperatorSite],
+    slices: &[template::OperatorSite],
 ) -> Result<String, Unrewritable> {
+    // A part left out sits where the part before it ends, which widening may have moved.
+    let slices: Vec<template::OperatorSite> = slices
+        .iter()
+        .map(|site| {
+            let mut operands = site.operands.clone();
+            // The last operand is the closing `]`.
+            for i in 1..operands.len() - 1 {
+                if operands[i].0 == operands[i].1 {
+                    operands[i] = (operands[i - 1].1, operands[i - 1].1);
+                }
+            }
+            template::OperatorSite { operands, ops: site.ops.clone() }
+        })
+        .collect();
     let mut sites: Vec<(&template::OperatorSite, Site)> = orderings
         .iter()
         .map(|s| (s, Site::Ordering))
         .chain(concats.iter().map(|s| (s, Site::Concat)))
         .chain(arithmetics.iter().map(|s| (s, Site::Arithmetic)))
+        .chain(slices.iter().map(|s| (s, Site::Slice)))
         .collect();
     // Outer before inner: by start, then the longer first.
     sites.sort_by_key(|(site, _)| (site.operands[0].0, std::cmp::Reverse(site.operands[site.operands.len() - 1].1)));
@@ -116,27 +128,39 @@ fn rewrite(source: &str, range: (u32, u32), sites: &[(&template::OperatorSite, S
             negations.push(*op == "not in" || apart);
         }
         let mut operands = Vec::with_capacity(site.operands.len());
+        let mut gaps = Vec::with_capacity(site.ops.len());
         for (i, &operand) in site.operands.iter().enumerate() {
             // Only the operator and whitespace may sit between operands, and each operand's
-            // text must balance: a parenthesized operand is not rewritten.
+            // text must balance: a parenthesized operand is not rewritten. A `~` run keeps its gaps,
+            // which may hold the parentheses of a run the parser flattened into it.
             let text = span(operand)?;
             let gap = match site.operands.get(i + 1) {
                 Some(next) => span((operand.1, next.0))?,
                 None => "",
             };
-            if !balanced(text) || (i < site.ops.len() && gap.trim() != site.ops[i] && !spelled_apart[i]) {
+            let misplaced = match kind {
+                Site::Concat => false,
+                Site::Slice => gap.contains(|c: char| !"[:]".contains(c) && !c.is_whitespace()),
+                _ => i < site.ops.len() && gap.trim() != site.ops[i] && !spelled_apart[i],
+            };
+            if !balanced(text) || misplaced {
                 return Err(Unrewritable::Parenthesized);
             }
             let within: Vec<_> = nested.iter().filter(|(inner, _)| inner.operands[0].0 >= operand.0 && inner.operands[inner.operands.len() - 1].1 <= operand.1).copied().collect();
             operands.push(rewrite(source, operand, &within)?);
+            gaps.push(gap);
         }
         out.push_str(span((at, start))?);
         out.push_str(&match kind {
             Site::Ordering => chain(&site.ops, &operands, &negations),
-            Site::Concat => join(&operands),
+            Site::Concat => join(&operands, &gaps),
             // A site with no left operand is a unary minus.
             Site::Arithmetic if operands[0].is_empty() => format!("{ARITH}(none, \"neg\", ({}))", operands[1]),
             Site::Arithmetic => format!("{ARITH}(({}), {:?}, ({}))", operands[0], site.ops[0], operands[1]),
+            Site::Slice => {
+                let part = |text: &String| if text.is_empty() { "none".to_string() } else { format!("({text})") };
+                format!("{SLICE}(({}), {}, {}, {})", operands[0], part(&operands[1]), part(&operands[2]), part(&operands[3]))
+            }
         });
         at = end;
         rest = outer;
@@ -159,9 +183,9 @@ fn chain(ops: &[&str], operands: &[String], negations: &[bool]) -> String {
     if links.len() == 1 { links.concat() } else { format!("({})", links.join(" and ")) }
 }
 
-fn join(operands: &[String]) -> String {
-    let printed: Vec<_> = operands.iter().map(|operand| format!("{STR}(({operand}))")).collect();
-    format!("({})", printed.join(" ~ "))
+fn join(operands: &[String], gaps: &[&str]) -> String {
+    let printed: String = operands.iter().zip(gaps).map(|(operand, gap)| format!("{STR}(({operand})){gap}")).collect();
+    format!("({printed})")
 }
 
 /// Whether every bracket in `text` closes, outside string literals.
@@ -195,10 +219,10 @@ fn brackets(text: &str) -> Option<i64> {
 }
 
 /// Python's ordering of two scalars: numbers (a bool among them) by value, strings by
-/// code point; NaN is in no order. The caller refuses the kinds it does not model first.
-pub fn order(left: &Value, op: &str, right: &Value) -> Result<bool, Unordered> {
+/// code point; NaN is in no order. `None` for a pair Python does not order, `None` itself included.
+pub fn order(left: &Value, op: &str, right: &Value) -> Option<bool> {
     if left.is_none() || right.is_none() {
-        return Err(Unordered::Null);
+        return None;
     }
     let numeric = |v: &Value| matches!(v.kind(), ValueKind::Number | ValueKind::Bool);
     let ordering = match (left.as_str(), right.as_str()) {
@@ -210,13 +234,13 @@ pub fn order(left: &Value, op: &str, right: &Value) -> Result<bool, Unordered> {
             };
             let nan = |v: &Value| f64::try_from(v.clone()).is_ok_and(f64::is_nan);
             if nan(left) || nan(right) {
-                return Ok(false);
+                return Some(false);
             }
             number(left).partial_cmp(&number(right)).unwrap_or(Equal)
         }
-        _ => return Err(Unordered::Kinds),
+        _ => return None,
     };
-    Ok(match op {
+    Some(match op {
         "<" => ordering == Less,
         "<=" => ordering != Greater,
         ">" => ordering == Greater,

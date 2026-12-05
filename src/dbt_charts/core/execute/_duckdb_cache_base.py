@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import secrets
 import threading
 import time
 import traceback as tb_mod
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TID251 — DuckDB cache file (DCT_CACHE_PATH)
@@ -62,7 +64,10 @@ from dbt_charts.core.execute.cache_backend import (
     CacheUser,
     CacheVariables,
 )
-from dbt_charts.core.execute.cache_keys import stored_query_hash
+from dbt_charts.core.execute.cache_keys import (
+    ephemeral_fingerprint_key,
+    stored_query_hash,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +154,29 @@ class _Slots:
 _Slots.EMPTY = _Slots(
     rows_written_at=None, payload=None, error=None, truncated_reason=None
 )
+
+
+def _file_fingerprint_key(path: Path) -> bytes:
+    """The key stored at *path*, created on first use.
+
+    Hard-linked into place so processes racing to create it all read one winner's key.
+    """
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        pass
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try:
+            os.write(fd, secrets.token_bytes(32))
+        finally:
+            os.close(fd)
+        with suppress(FileExistsError):
+            os.link(tmp, path)
+    finally:
+        tmp.unlink()
+    return path.read_bytes()
 
 
 class _DuckDBResultCacheBase:
@@ -524,6 +552,14 @@ class _DuckDBResultCacheBase:
     # Composition runs in an isolated in-process DuckDB fed the upstream rows by
     # the executor (dbt_charts.core.execute.cache_composition); this backend only
     # advertises the capability.
+
+    def fingerprint_key(self) -> bytes:
+        """The key file beside the cache file; per-process for an in-memory cache."""
+        if self.db_path is None:
+            return ephemeral_fingerprint_key()
+        return _file_fingerprint_key(
+            self.db_path.with_name(f"{self.db_path.name}.fingerprint-key")
+        )
 
     def supports_cache_refs(self) -> bool:
         """DuckDB-backed cache always supports cache-ref composition."""

@@ -1,12 +1,9 @@
-"""End-to-end: WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE Each case's warning, or silence, is the Python
-detector's recorded output (normalize_percent_format_reads_raw_value_main.json): its path, field, message and fix. Where main's message
-printed the format as the repr of its ResolvedFormat object (a production bug), the expected message names the quoted spec and the
-file keeps main's text beside it as `main_verbatim`, not asserted."""
+"""End-to-end: WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE. Each case's warning (path, field, message and fix),
+or silence, is held to `normalize_percent_format_reads_raw_value_recording.json`; the message names the format by
+its quoted spec."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +14,7 @@ from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
+from ._warning_recording import assert_recorded
 
 _CODE = "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE"
 _Case = tuple[dict[str, Any], list[dict[str, Any]]]
@@ -260,12 +258,6 @@ _CASES["an area under the query's formats door"] = (
     _counts(),
 )
 
-_ORACLE = json.loads(
-    (
-        Path(__file__).parent / "normalize_percent_format_reads_raw_value_main.json"
-    ).read_text()
-)
-
 
 def _warnings(case: str) -> list[Diagnostic]:
     fields, rows = _CASES[case]
@@ -287,7 +279,7 @@ def _warnings(case: str) -> list[Diagnostic]:
 
 
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+def test_the_warning_matches_its_recording(case: str) -> None:
     warnings = _warnings(case)
     found = [
         {
@@ -299,5 +291,4 @@ def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
         }
         for w in warnings
     ]
-    expected = {k: v for k, v in (_ORACLE[case] or {}).items() if k != "main_verbatim"}
-    assert found == ([expected] if expected else [])
+    assert_recorded("normalize_percent_format_reads_raw_value", case, found)

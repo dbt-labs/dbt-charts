@@ -1,0 +1,44 @@
+{
+ "a horizontal bar, axis position on the chart itself": [],
+ "a horizontal bar, board axis_x position top": [
+  {
+   "chart": "c",
+   "field": "axis_x.position",
+   "fields": {},
+   "fix": "On a horizontal bar `axis_x.position` (left or right) places the category names and `axis_y.position` (top or bottom) the value axis. Set the one you mean, on the board, the theme or this chart.",
+   "message": "Chart 'c' is a horizontal bar, so the `axis_x.position: top` set on its board or theme does not apply to it. On a horizontal bar `axis_y.position: top` places that edge.",
+   "path": "charts.c"
+  }
+ ],
+ "a horizontal bar, board axis_y position right": [
+  {
+   "chart": "c",
+   "field": "axis_y.position",
+   "fields": {},
+   "fix": "On a horizontal bar `axis_x.position` (left or right) places the category names and `axis_y.position` (top or bottom) the value axis. Set the one you mean, on the board, the theme or this chart.",
+   "message": "Chart 'c' is a horizontal bar, so the `axis_y.position: right` set on its board or theme does not apply to it. On a horizontal bar `axis_x.position: right` places that edge.",
+   "path": "charts.c"
+  }
+ ],
+ "a horizontal bar, both axes positioned": [
+  {
+   "chart": "c",
+   "field": "axis_x.position",
+   "fields": {},
+   "fix": "On a horizontal bar `axis_x.position` (left or right) places the category names and `axis_y.position` (top or bottom) the value axis. Set the one you mean, on the board, the theme or this chart.",
+   "message": "Chart 'c' is a horizontal bar, so the `axis_x.position: top` set on its board or theme does not apply to it. On a horizontal bar `axis_y.position: top` places that edge.",
+   "path": "charts.c"
+  },
+  {
+   "chart": "c",
+   "field": "axis_y.position",
+   "fields": {},
+   "fix": "On a horizontal bar `axis_x.position` (left or right) places the category names and `axis_y.position` (top or bottom) the value axis. Set the one you mean, on the board, the theme or this chart.",
+   "message": "Chart 'c' is a horizontal bar, so the `axis_y.position: right` set on its board or theme does not apply to it. On a horizontal bar `axis_x.position: right` places that edge.",
+   "path": "charts.c"
+  }
+ ],
+ "a horizontal bar, no position": [],
+ "a horizontal line, board axis_y position right": [],
+ "a vertical bar, board axis_y position right": []
+}

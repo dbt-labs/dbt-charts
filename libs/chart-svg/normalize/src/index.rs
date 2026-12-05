@@ -59,6 +59,9 @@ pub struct BoardIndex {
     /// The board each query of the root's map belongs to, by key: every hoisted query, the root's
     /// included (cache and incremental resolve through it).
     pub query_owners: BTreeMap<String, ItemId>,
+    /// The queries written in another file, by key: no board's `incremental:` reaches them, while
+    /// their owner's `cache:` does.
+    pub imported_queries: BTreeSet<String>,
     /// The nested board's position (`@rows[1]`) that declared each query under its own `queries:`:
     /// a query of the root has no entry.
     pub query_boards: BTreeMap<String, String>,

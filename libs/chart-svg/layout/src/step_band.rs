@@ -1,5 +1,5 @@
 //! The drawing law of a literal `curve: step` over a band x (`step_band`): each row stands on its band's two
-//! edges and a null row breaks the path. One law for the engine's plateau lines and chart-renderer's line.
+//! edges and a null row breaks the path. One law for the engine's plateau lines.
 
 
 /// Where a band-step row's two vertices sit across its band: the whole band,

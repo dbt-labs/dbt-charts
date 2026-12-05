@@ -1,0 +1,3 @@
+kind: Features
+body: "`scale.include` keeps listed values in view while the axis still grows to fit the data, and `axis_y.scale.y_reverse` runs a line, area, bar or scatter value axis from its high end."
+time: 2026-12-01T13:55:00.000000-08:00

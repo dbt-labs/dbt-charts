@@ -37,7 +37,6 @@ board-model = { path = "../board-model", features = ["fixtures"] }
 bind = { path = "../bind", features = ["test-support"] }
 yaml = { path = "../yaml" }
 roxmltree = "0.20"
-chart-renderer = { path = "../chart-renderer" }
 diagnostic = { path = "../diagnostic", features = ["test-support"] }
 
 [lints.clippy]

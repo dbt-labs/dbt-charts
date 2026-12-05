@@ -52,12 +52,12 @@ pub enum Val {
 }
 
 impl Val {
-    fn from_json(name: &str, v: &Value) -> Result<Val, String> {
+    fn from_json(name: &str, v: &Value) -> Result<Val, TemplateError> {
         Ok(match v {
             Value::Null => Val::Null,
             Value::Bool(b) => Val::Bool(*b),
             Value::Number(n) if n.is_u64() && n.as_i64().is_none() => {
-                return Err(format!("pie: slice-label template value '{name}' exceeds the integer range"))
+                return Err(TemplateError::Unmodeled(format!("value '{name}' exceeds the integer range")))
             }
             Value::Number(n) => match n.as_i64() {
                 Some(i) => Val::Int(i),
@@ -65,16 +65,26 @@ impl Val {
             },
             Value::String(s) => Val::Str(s.clone()),
             Value::Array(_) | Value::Object(_) => {
-                return Err(format!("pie: slice-label template value '{name}' is not a scalar"))
+                return Err(TemplateError::Unmodeled(format!("value '{name}' is not a scalar")))
             }
         })
     }
 
-    fn as_f64(&self, name: &str) -> Result<f64, String> {
+    fn as_f64(&self, name: &str) -> Result<f64, TemplateError> {
         match self {
             Val::Int(i) => Ok(*i as f64),
             Val::Float(f) if f.is_finite() => Ok(*f),
-            other => Err(format!("pie: slice-label template '{name}' is not a finite number: {other:?}")),
+            other => Err(other.not_a_number(name)),
+        }
+    }
+
+    /// Why `float()` (or a numeric format spec) fails on this value: Python raises on a NULL and on a string `float`
+    /// cannot read; any other is a value this evaluator does not model.
+    fn not_a_number(&self, name: &str) -> TemplateError {
+        match self {
+            Val::Null => TemplateError::Raised(format!("'{name}' is null, not a number")),
+            Val::Str(s) if crate::display_text::python_float(s).is_none() => TemplateError::Raised(format!("'{name}' is the string {s:?}, not a number")),
+            other => TemplateError::Unmodeled(format!("'{name}' is not a finite number: {other:?}")),
         }
     }
 
@@ -104,7 +114,7 @@ impl Scope<'_> {
     /// The scope `prepare_pie_label_data` gives a `where`: the row's cells ([`typed_scope`]), then
     /// `percent`, `value`, `total`, `color`, `index`, `is_first` and `is_last` over same-named cells.
     pub fn where_scope(&self, dataset: &Dataset, index: usize, count: usize) -> IndexMap<String, JinjaValue> {
-        let mut scope = typed_scope(self.row, &dataset.schema, dataset.cell_text.get(index), dataset.lost.get(index));
+        let mut scope = typed_scope(self.row, &dataset.schema, dataset.cell_text.get(index));
         let cell = |field: &str| scope.get(field).cloned().unwrap_or_else(|| JinjaValue::from(()));
         let (value, color) = (cell(self.theta_field), self.color_field.map_or(JinjaValue::from(()), cell));
         scope.insert("percent".into(), self.percent.into());
@@ -121,9 +131,9 @@ impl Scope<'_> {
 /// A row's cells as the engine's `where` context holds them: the values `result_codec` restores by
 /// declared type ([`py_cell::cell_value`], from the wire and its `tags`). A cell the wire cannot
 /// carry faithfully is an [`Unreadable`] that [`Where::holds`] refuses when the expression reads it.
-pub fn typed_scope(row: &Map<String, Value>, schema: &ColumnTypes, tags: Option<&CellRow>, lost: Option<&std::collections::BTreeSet<String>>) -> IndexMap<String, JinjaValue> {
+pub fn typed_scope(row: &Map<String, Value>, schema: &ColumnTypes, tags: Option<&CellRow>) -> IndexMap<String, JinjaValue> {
     let cell = |column: &str, cell: &Value| match schema.get(column) {
-        Ok(declared) => py_cell::cell_value(cell, declared, (tags.and_then(|t| t.get(column)), lost.is_some_and(|set| set.contains(column)))),
+        Ok(declared) => py_cell::cell_value(cell, declared, tags.and_then(|t| t.get(column))),
         Err(why) => JinjaValue::from_object(Unreadable(why)),
     };
     row.iter().map(|(column, value)| (column.clone(), cell(column, value))).collect()
@@ -131,7 +141,23 @@ pub fn typed_scope(row: &Map<String, Value>, schema: &ColumnTypes, tags: Option<
 
 /// What a template name resolves to.
 pub trait Lookup {
-    fn get(&self, name: &str) -> Result<Val, String>;
+    fn get(&self, name: &str) -> Result<Val, TemplateError>;
+}
+
+/// Why a template does not fill for a row: what the label environment raises, or a shape this evaluator does not
+/// model. Its text is the reason alone.
+#[derive(Debug, PartialEq)]
+pub enum TemplateError {
+    Raised(String),
+    Unmodeled(String),
+}
+
+impl From<TemplateError> for String {
+    fn from(error: TemplateError) -> String {
+        match error {
+            TemplateError::Raised(why) | TemplateError::Unmodeled(why) => format!("pie: slice-label template {why}"),
+        }
+    }
 }
 
 /// A bar's or ribbon's template scope: the row's columns, with the engine's
@@ -144,25 +170,25 @@ pub struct RowScope<'a> {
 }
 
 impl Lookup for RowScope<'_> {
-    fn get(&self, name: &str) -> Result<Val, String> {
+    fn get(&self, name: &str) -> Result<Val, TemplateError> {
         if let Some((_, x)) = self.names.iter().find(|(n, _)| *n == name) {
             return Ok(Val::Float(*x));
         }
         match self.row.get(name) {
             Some(v) => Val::from_json(name, v),
-            None => Err(format!("pie: slice-label template variable '{name}' is undefined")),
+            None => Err(TemplateError::Raised(format!("variable '{name}' is undefined"))),
         }
     }
 }
 
 /// Rewrites a template error's owner, which the evaluator words for the pie it
 /// was written for.
-pub fn owned_by(owner: &str, error: String) -> String {
-    error.replacen("pie: slice-label template", &format!("{owner}: label template"), 1)
+pub fn owned_by(owner: &str, error: impl Into<String>) -> String {
+    error.into().replacen("pie: slice-label template", &format!("{owner}: label template"), 1)
 }
 
 impl Lookup for Scope<'_> {
-    fn get(&self, name: &str) -> Result<Val, String> {
+    fn get(&self, name: &str) -> Result<Val, TemplateError> {
         let cell = |field: &str| self.row.get(field).map_or(Ok(Val::Null), |v| Val::from_json(field, v));
         match name {
             "percent" => Ok(Val::Float(self.percent)),
@@ -170,16 +196,16 @@ impl Lookup for Scope<'_> {
             // Coercing would turn a numeric string into its number, but
             // the wheel itself reads only JSON numbers as slice sizes.
             "value" => match cell(self.theta_field)? {
-                Val::Str(s) => Err(format!("pie: slice-label template value is the string {s:?}, not a number")),
+                Val::Str(s) => Err(TemplateError::Raised(format!("value is the string {s:?}, not a number"))),
                 v => Ok(v),
             },
             "color" => self.color_field.map_or(Ok(Val::Null), cell),
             "index" | "is_first" | "is_last" => {
-                Err(format!("pie: slice-label template variable not modeled: {name}"))
+                Err(TemplateError::Unmodeled(format!("variable not modeled: {name}")))
             }
             column => match self.row.get(column) {
                 Some(v) => Val::from_json(column, v),
-                None => Err(format!("pie: slice-label template variable '{name}' is undefined")),
+                None => Err(TemplateError::Raised(format!("variable '{name}' is undefined"))),
             },
         }
     }
@@ -219,7 +245,7 @@ enum Part {
 pub struct Template(Vec<Part>);
 
 fn unsupported(what: &str) -> String {
-    format!("pie: slice-label template shape not supported: {what}")
+    format!("shape not supported: {what}")
 }
 
 #[derive(Debug, PartialEq)]
@@ -368,7 +394,7 @@ impl Where {
         if let Some(construct) = info.unanalyzed {
             return Err(construct.to_string());
         }
-        let source = py_order::with_python_operators(clause, &py_order::widened(clause, &[info.orderings.as_slice(), info.equalities.as_slice()].concat()), &py_order::widened(clause, &info.concats), &[]).map_err(|why| match why {
+        let source = py_order::with_python_operators(clause, &py_order::widened(clause, &[info.orderings.as_slice(), info.equalities.as_slice()].concat()), &py_order::widened(clause, &info.concats), &[], &[]).map_err(|why| match why {
             Unrewritable::Span => format!("an operator's span lies outside its text: {clause}"),
             Unrewritable::Parenthesized => format!("a parenthesized operand of a comparison or `~`: {clause}"),
         })?;
@@ -482,10 +508,8 @@ fn where_format(value: &JinjaValue, spec: &str) -> Result<String, WhereFormat> {
         return Ok(NULL_DISPLAY.to_string());
     }
     let predefined = d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&spec);
-    if !spec.is_empty() && !predefined {
-        if let Err(error) = d3rs::format_spec::parse(spec) {
-            return Err(WhereFormat::Raised(format!("D3FormatError: {}", error.message(spec, diagnostic::py_str_repr))));
-        }
+    if let Some(error) = spec_error(spec).filter(|_| !spec.is_empty()) {
+        return Err(WhereFormat::Raised(format!("D3FormatError: {error}")));
     }
     if value.is_undefined() {
         return Err(WhereFormat::Undefined);
@@ -508,7 +532,7 @@ fn where_format(value: &JinjaValue, spec: &str) -> Result<String, WhereFormat> {
         ValueKind::Number => f64::try_from(value.clone()).map_err(|_| unmodeled("a number out of range"))?,
         ValueKind::String => {
             let text = value.as_str().unwrap_or_default();
-            if predefined || !matches!(crate::display_text::python_float(text), Ok(None)) {
+            if predefined || crate::display_text::python_float(text).is_some() {
                 return Err(unmodeled("a string"));
             }
             return Err(WhereFormat::Raised(format!("ValueError: could not convert string to float: {}", diagnostic::py_str_repr(text))));
@@ -522,7 +546,11 @@ impl Template {
     /// Parse `source`, dropping the one trailing newline Jinja's default
     /// `keep_trailing_newline=False` drops (a YAML `|` block scalar ends in
     /// one).
-    pub fn parse(source: &str) -> Result<Template, String> {
+    pub fn parse(source: &str) -> Result<Template, TemplateError> {
+        Self::parse_parts(source).map_err(TemplateError::Unmodeled)
+    }
+
+    fn parse_parts(source: &str) -> Result<Template, String> {
         let source = source.strip_suffix('\n').unwrap_or(source);
         let mut parts = Vec::new();
         let mut rest = source;
@@ -550,7 +578,7 @@ impl Template {
     }
 
     /// The byte length of each piece Jinja draws against the template output budget for one slice: a literal run, then each expression.
-    pub fn chunks(&self, scope: &impl Lookup) -> Result<Vec<usize>, String> {
+    pub fn chunks(&self, scope: &impl Lookup) -> Result<Vec<usize>, TemplateError> {
         self.0
             .iter()
             .map(|part| match part {
@@ -561,7 +589,7 @@ impl Template {
     }
 
     /// The template's rendered lines for one slice.
-    pub fn render(&self, scope: &impl Lookup) -> Result<Vec<String>, String> {
+    pub fn render(&self, scope: &impl Lookup) -> Result<Vec<String>, TemplateError> {
         let mut text = String::new();
         for part in &self.0 {
             match part {
@@ -574,7 +602,7 @@ impl Template {
 }
 
 impl Expr {
-    fn eval(&self, scope: &impl Lookup) -> Result<String, String> {
+    fn eval(&self, scope: &impl Lookup) -> Result<String, TemplateError> {
         match self {
             Expr::Var(name) => Ok(scope.get(name)?.py_str()),
             Expr::PyFormat { prefix, spec, suffix, arg } => {
@@ -587,28 +615,42 @@ impl Expr {
                 };
                 let val = scope.get(name)?;
                 // `format_d3`: a NULL prints the house dash; a divided NULL is
-                // Python's TypeError.
+                // Python's TypeError. Jinja divides before the filter runs, and the filter parses the spec before
+                // `float(value)` reads the value.
                 if val == Val::Null && divisor.is_none() {
                     return Ok(NULL_DISPLAY.to_string());
                 }
-                let x = val.as_f64(name)?;
-                let x = divisor.map_or(x, |d| x / d);
-                format_number(spec, x).map_err(|e| format!("pie: slice-label template format '{spec}': {e}"))
+                let divided = divisor.map(|d| val.as_f64(name).map(|x| x / d)).transpose()?;
+                if let Some(error) = spec_error(spec) {
+                    return Err(TemplateError::Raised(format!("format '{spec}': {error}")));
+                }
+                let x = match divided {
+                    Some(x) => x,
+                    None => val.as_f64(name)?,
+                };
+                format_number(spec, x).map_err(|e| TemplateError::Unmodeled(format!("format '{spec}': {e}")))
             }
         }
     }
 }
 
+/// The `D3FormatError` message the `format` filter raises on a spec d3-format rejects; a predefined member is not
+/// parsed.
+fn spec_error(spec: &str) -> Option<String> {
+    if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&spec) {
+        return None;
+    }
+    d3rs::format_spec::parse(spec).err().map(|error| error.message(spec, diagnostic::py_str_repr))
+}
+
 /// Python's `format(value, spec)` for the `PySpec` subset. Rust's `{:.N}` is
 /// the same exact-value, ties-to-even rounding as Python's `f`; `%` scales by
 /// 100 in floating point first, as CPython does.
-fn py_format(spec: &PySpec, val: &Val, name: &str) -> Result<String, String> {
+fn py_format(spec: &PySpec, val: &Val, name: &str) -> Result<String, TemplateError> {
     let (negative, digits) = match (spec.kind, val) {
         (None, Val::Int(i)) => (*i < 0, i.unsigned_abs().to_string()),
         (None, Val::Float(f)) => (f.is_sign_negative(), float_repr(f.abs())),
-        (None, other) => {
-            return Err(format!("pie: slice-label template '{name}' is not a number: {other:?}"))
-        }
+        (None, other) => return Err(other.not_a_number(name)),
         (Some(kind), val) => {
             let x = val.as_f64(name)?;
             let scaled = if kind == '%' { x.abs() * 100.0 } else { x.abs() };
@@ -680,5 +722,24 @@ mod where_tests {
         for source in ["{{ a }} and {{ b }}", "value >"] {
             assert!(Where::parse(source).is_err(), "{source}");
         }
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    fn render(source: &str, row: &str) -> Result<Vec<String>, TemplateError> {
+        let row: Map<String, Value> = serde_json::from_str(row).unwrap();
+        Template::parse(source).unwrap().render(&RowScope { row: &row, names: &[] })
+    }
+
+    #[test]
+    fn a_template_raises_what_the_label_environment_raises_and_names_what_it_does_not_model() {
+        let raised = |why: &str| Err(TemplateError::Raised(why.to_string()));
+        assert_eq!(render("{{ (x / 100) | format(',.0f') }}", r#"{"x": null}"#), raised("'x' is null, not a number"));
+        assert_eq!(render("{{ '{:,}'.format(x) }}", r#"{"x": null}"#), raised("'x' is null, not a number"));
+        assert!(matches!(render("{{ x | format('nonsense') }}", r#"{"x": 1}"#), Err(TemplateError::Raised(why)) if why.starts_with("format 'nonsense': ")), "a spec d3-format rejects");
+        assert!(matches!(render("{{ x | format(',.0f') }}", r#"{"x": true}"#), Err(TemplateError::Unmodeled(_))), "a bool");
     }
 }

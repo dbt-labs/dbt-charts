@@ -30,10 +30,11 @@ from dbt_charts.core.diagnostics.codes_render import (
     ERR_IMAGE_REF_UNRESOLVED,
 )
 from dbt_charts.core.engine.document import DocumentLayout
-from dbt_charts.core.engine.host_facts import HostBoard, HostChart, HostVariable
+from dbt_charts.core.engine.host_facts import HostBoard, HostVariable
 from dbt_charts.core.execute.cache_backend import ResultRows
 from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
 from dbt_charts.core.execute.date_range_axis import x_date_ranges
+from dbt_charts.core.execute.linked_legend import legend_engine, legend_wire
 from dbt_charts.core.execute.result_refs import ResultRef
 from dbt_charts.core.execute.rows_wire import JsonDict, dumps_rows, json_default
 from dbt_charts.core.fonts import served_font_files
@@ -41,9 +42,6 @@ from dbt_charts.core.render.board_facts import BoardFacts
 from dbt_charts.core.render.board_variables import (
     LEGEND_VIEW_PREFIX,
     current_dropped_variables,
-)
-from dbt_charts.core.render.chart.automatic_link import (
-    automatic_link_candidate,
 )
 from dbt_charts.core.render.chart.table_text_lines import record_table_text_lines
 from dbt_charts.core.render.chart_diagnostics import stamp_chart_diagnostic
@@ -70,11 +68,6 @@ from dbt_charts.core.render.engine_warnings import record_engine_warnings
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.geo.sources import geo_wire
 from dbt_charts.core.render.host_checks import callout_images, image_dir
-from dbt_charts.core.render.variables_resolve import empty_filters
-from dbt_charts.core.template.daterange import (
-    current_board_clock,
-    parse_daterange_preset,
-)
 from dbt_charts.core.template.listings import (
     extract_listing_calls,
     listing_pattern_error,
@@ -111,8 +104,8 @@ class RunVariablesFacts(TypedDict):
 
 
 class HostFacts(TypedDict):
-    """Every keyword of `_engine.RunFacts` but the rows (`datasets`, `default_view`), in
-    JSON-native values: the one place a run's host measurements are built, whether the
+    """Every keyword of `_engine.RunFacts` but the rows (`datasets`, `default_view`) and the linked legends' answers
+    (inline), in JSON-native values: the one place a run's host measurements are built, whether the
     engine draws them here or a browser's engine takes them as JSON."""
 
     truncations: dict[str, JsonDict]
@@ -120,10 +113,8 @@ class HostFacts(TypedDict):
     chart_errors: dict[str, JsonDict]
     query_errors: dict[str, str]
     listings: dict[str, JsonDict]
-    empty_filters: dict[str, list[tuple[str, str]]]
-    automatic_links: dict[str, str]
+    link_facts: Mapping[str, JsonDict]
     x_date_ranges: dict[str, dict[str, tuple[str, str]]]
-    fk_column_links: Mapping[str, Mapping[str, str]]
     variables: RunVariablesFacts
     clock: ClockFacts
     link_context: LinkFacts | None
@@ -132,8 +123,8 @@ class HostFacts(TypedDict):
     image_failures: dict[str, str]
     builtins: JsonDict
     derived_formats: dict[str, dict[str, str]]
-    preset_windows: dict[str, list[str]]
     geo: str
+    linked_legends: dict[str, JsonDict]
 
 
 @dataclass(frozen=True)
@@ -668,10 +659,8 @@ def _run_facts(
         chart_errors=host["chart_errors"],
         query_errors=host["query_errors"],
         listings=host["listings"],
-        empty_filters=host["empty_filters"],
-        automatic_links=host["automatic_links"],
+        link_facts=host["link_facts"],
         x_date_ranges=host["x_date_ranges"],
-        fk_column_links=host["fk_column_links"],
         variables=_engine.RunVariables(**host["variables"]),
         clock=_engine.Clock(
             rendered_at=clock["rendered_at"],
@@ -687,9 +676,12 @@ def _run_facts(
         image_failures=host["image_failures"],
         builtins=host["builtins"],
         derived_formats=host["derived_formats"],
-        preset_windows=host["preset_windows"],
         geo=host["geo"],
         default_view=engine.default_view,
+        linked_legends={
+            chart: legend_engine(answer)
+            for chart, answer in engine.linked_legends.items()
+        },
     )
 
 
@@ -712,16 +704,7 @@ def host_facts(
     alone instead of raising."""
     render_values = engine.plan["variables"]["render"]
     defs = facts.variables
-    dependencies = {
-        chart_id: chart["variable_dependencies"]
-        for chart_id, chart in facts.document_charts.items()
-    }
     drawn = facts.drawn(engine.plan)
-    filters = {
-        chart_id: found
-        for chart_id in drawn
-        if (found := empty_filters(dependencies[chart_id], defs, values))
-    }
     images: dict[str, str] = {}
     chart_errors = engine.bind_chart_errors if bind_only else engine.chart_errors
     for chart_id, chart in drawn.items():
@@ -738,9 +721,6 @@ def host_facts(
         ]
     )
     images.update(text_images)
-    link_failures: dict[str, JsonDict] = {}
-    links = _links(facts, drawn, results, values, link_failures)
-    chart_errors = {**chart_errors, **link_failures}
     geo, geo_failures = (
         ("{}", {})
         if bind_only
@@ -767,8 +747,7 @@ def host_facts(
             facts.boards if engine.formats else _drawn_boards(facts, values, False),
             results,
         ),
-        empty_filters=filters,
-        automatic_links=links,
+        link_facts=results.link_facts,
         x_date_ranges={
             key: {
                 column: (start.isoformat(), end.isoformat())
@@ -776,7 +755,6 @@ def host_facts(
             }
             for key, columns in x_date_ranges(results, values).items()
         },
-        fk_column_links=engine.fk_column_links,
         variables=RunVariablesFacts(
             values={
                 **{
@@ -816,8 +794,8 @@ def host_facts(
             )
         ),
         derived_formats=engine.derived_formats,
-        preset_windows=_preset_windows(facts, defs, engine),
         geo=geo,
+        linked_legends=legend_wire(engine.linked_legends),
     )
 
 
@@ -830,62 +808,3 @@ def _truncations(engine: EngineBoard, facts: BoardFacts) -> dict[str, str]:
         if cut is not None and key is not None:
             cuts[key] = str(cut["reason"])
     return cuts
-
-
-def _links(
-    facts: BoardFacts,
-    drawn: Mapping[str, HostChart],
-    results: ResolveDataProvider,
-    values: VariableValues,
-    failed: dict[str, JsonDict],
-) -> dict[str, str]:
-    """Each drawn chart's link as resolve gives it: its own `link:` (`false` opts out),
-    else the auto-link the board's `links.auto` synthesizes from its data. A link that cannot
-    be built fails that chart alone, into `failed`."""
-    links: dict[str, str] = {}
-    for chart_id, chart in drawn.items():
-        link = chart["link"]
-        if chart["type"] == "callout" or link is False:
-            continue
-        if link is None:
-            try:
-                rows = (
-                    results.execute_query(chart["query"], values)
-                    if chart["query"]
-                    else []
-                )
-            except DbtChartsError:
-                # A chart whose query failed resolved to its error card, which carries no link.
-                continue
-            try:
-                link = automatic_link_candidate(chart_id, facts, rows, results)
-            except DbtChartsError as error:
-                failed[chart_id] = _chart_failure(error)
-                continue
-        if isinstance(link, str) and link:
-            links[chart_id] = link
-    return links
-
-
-def _preset_windows(
-    facts: BoardFacts, defs: Mapping[str, HostVariable], engine: EngineBoard
-) -> dict[str, list[str]]:
-    """Each daterange preset a live menu lists, or a range holds, with the window it
-    resolves to today: the date math a runtime does not do."""
-    if not controls_are_interactive():
-        return {}
-    clock = current_board_clock()
-    names: set[str] = set(engine.plan["variables"]["presets"].values())
-    for variable in defs.values():
-        names.update(
-            facts.document["variable_presets"]
-            if variable["presets"] is None
-            else variable["presets"]
-        )
-    return {
-        name: [
-            "" if end is None else end.isoformat()
-            for end in parse_daterange_preset(name).window(clock)
-        ]
-        for name in sorted(names)
-    }

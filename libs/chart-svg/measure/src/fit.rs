@@ -88,7 +88,8 @@ fn fit_infallible(text: &str, width: f64, measure: &dyn Fn(&str) -> f64, max_lin
     let space_width = measure(" ");
     let mut pieces: Vec<WrapPiece> = Vec::new();
     for (word_index, word) in text.split(' ').enumerate() {
-        for (chunk_index, chunk) in split_token_precise(word, width, measure).into_iter().enumerate() {
+        let chunks = crate::word_floor::break_units(word).into_iter().flat_map(|unit| split_token_precise(unit, width, measure));
+        for (chunk_index, chunk) in chunks.enumerate() {
             let spaced = word_index > 0 && chunk_index == 0;
             pieces.push(WrapPiece {
                 width: measure(&chunk),

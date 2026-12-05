@@ -142,6 +142,40 @@
     "other": "{n} reeksen"
   },
   "spark.item": "Item {n}",
+  "summary.all_equal": "Elke categorie staat op {value}.",
+  "summary.categories": {
+    "one": "{n} categorie",
+    "other": "{n} categorieën"
+  },
+  "summary.extremes": "Het hoogste punt was {max} in {max_x} en het laagste {min} in {min_x}.",
+  "summary.fell": "{measure} daalde met {percent} procent, van {first} in {first_x} naar {last} in {last_x}.",
+  "summary.fell_plain": "{measure} daalde van {first} in {first_x} naar {last} in {last_x}.",
+  "summary.flat": "{measure} bleef vrijwel gelijk, van {first} in {first_x} naar {last} in {last_x}.",
+  "summary.largest": "{top} is het grootst met {top_value}, {share} procent van het totaal van {total}; {bottom} is het kleinst met {bottom_value}.",
+  "summary.largest_unshared": "{top} is het grootst met {top_value}; {bottom} is het kleinst met {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "De overige waarden: {list}.",
+  "summary.points": {
+    "one": "{n} punt",
+    "other": "{n} punten"
+  },
+  "summary.range_all": "De waarden lopen van {min} tot {max}.",
+  "summary.rose": "{measure} steeg met {percent} procent, van {first} in {first_x} naar {last} in {last_x}.",
+  "summary.rose_plain": "{measure} steeg van {first} in {first_x} naar {last} in {last_x}.",
+  "summary.scope_categories": "{type} met {count}.",
+  "summary.scope_series": "{type} met {series} over {points}.",
+  "summary.scope_time": "{type} met {count}, {first_x} tot {last_x}.",
+  "summary.series": {
+    "one": "{n} reeks",
+    "other": "{n} reeksen"
+  },
+  "summary.series_end": "{top} eindigt het hoogst met {top_value}; {bottom} eindigt het laagst met {bottom_value}.",
+  "summary.series_total": "{top} heeft het grootste totaal met {top_value}; {bottom} het kleinste met {bottom_value}.",
+  "summary.type_area": "Vlakdiagram",
+  "summary.type_bar": "Staafdiagram",
+  "summary.type_line": "Lijndiagram",
+  "summary.type_pie": "Cirkeldiagram",
   "tab.title": "Tabblad {n}",
   "table.metric": "Maatstaf",
   "table.value": "Waarde",
@@ -161,5 +195,7 @@
   "unit.hour": "u",
   "unit.minute": "min",
   "unit.points": "pnt.",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Logaritmische schaal",
+  "legend.size_scale_sqrt": "Vierkantswortelschaal"
 }

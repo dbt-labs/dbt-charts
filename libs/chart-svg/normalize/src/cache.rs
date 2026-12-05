@@ -1,6 +1,7 @@
 //! What each query's cache policy and incremental watermark resolve to: Python's
 //! `normalize_query` cascade, project root, source, board, query, with the board scope the
-//! query's owning board gives ([`BoardIndex::query_owners`]).
+//! query's owning board gives ([`BoardIndex::query_owners`]); a query of another file takes no
+//! board's `incremental` ([`BoardIndex::imported_queries`]).
 
 use crate::compile::{CompileError, Patch};
 use crate::index::BoardIndex;
@@ -14,7 +15,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryPolicy {
     pub cache: CachePolicy,
-    /// The watermark column: the query's own, else its board's; SQL queries only.
+    /// The watermark column: the query's own, else its board's unless the query is another
+    /// file's; SQL queries only.
     pub incremental: Option<String>,
 }
 
@@ -68,6 +70,7 @@ pub fn policies(
         let incremental = match (is_sql, own_incremental) {
             (false, _) => None,
             (true, Tri::Value(i)) => Some(i),
+            (true, _) if index.imported_queries.contains(key) => None,
             (true, _) => scope.incremental.as_ref(),
         }
         .and_then(|i| match i {

@@ -1,7 +1,7 @@
 //! The font slots of `models/primitives.py`: `FontStyle` (with leading) and
 //! `SingleLineFontStyle` (a one-line slot, KPI), and `SymbolShape`.
 
-use crate::facet::{Color, FontFamily, FontWeightValue};
+use crate::facet::{Color, FontFamily, FontFeature, FontWeightValue};
 use crate::string_enum;
 use model_derive::Model;
 
@@ -55,6 +55,8 @@ pub struct FontStyle {
     pub extends: Option<String>,
     /// Font family or CSS stack; single-quote multiword names: "'Source Serif 4', serif".
     pub family: FontFamily,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    pub features: Vec<FontFeature>,
     /// Text color as a CSS color string.
     pub color: Color,
     /// Font size in pixels.
@@ -82,6 +84,8 @@ pub struct SingleLineFontStyle {
     pub extends: Option<String>,
     /// Font family or CSS stack; single-quote multiword names: "'Source Serif 4', serif".
     pub family: FontFamily,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    pub features: Vec<FontFeature>,
     /// Text color as a CSS color string.
     pub color: Color,
     /// Font size in pixels.
@@ -102,7 +106,11 @@ pub struct SingleLineFontStyle {
 /// the entry's set fields over its own cascade. A copy of `FontStyle` plus `sizes`: a flatten
 /// cannot carry the bare-name shorthand.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(shorthand = "extends", constraint(range(size, gt = 0)))]
+#[model(
+    shorthand = "extends",
+    font_registry = "family, features, color, size, weight, style, decoration, case, line_height",
+    constraint(range(size, gt = 0))
+)]
 pub struct NamedFont {
     /// Name of a `style.fonts` entry this slot starts from; the fields set beside it override that entry.
     #[model(absent = "no named font")]
@@ -110,6 +118,9 @@ pub struct NamedFont {
     /// Font family or CSS stack; single-quote multiword names: "'Source Serif 4', serif".
     #[model(absent = "the extending slot's family")]
     pub family: Option<FontFamily>,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    #[model(absent = "the extending slot's features")]
+    pub features: Option<Vec<FontFeature>>,
     /// Text color as a CSS color string.
     #[model(absent = "the extending slot's color")]
     pub color: Option<Color>,
@@ -131,7 +142,7 @@ pub struct NamedFont {
     /// Line height as a unitless multiple of font size.
     #[model(absent = "the extending slot's line height")]
     pub line_height: Option<f64>,
-    /// A heading ramp: H1–H6 on `heading`, H2–H6 section titles on `section`. Valid only on those two fonts.
+    /// A size ramp: H1–H6 on `heading` (board headline and markdown headings), H2–H6 section titles on `section`, and chart titles on `chart_title`, six sizes by title level. Valid only on those three fonts.
     #[model(absent = "no ramp")]
     pub sizes: Option<Vec<f64>>,
 }
@@ -188,8 +199,8 @@ pub mod hook {
         family.replacen(&format!(", '{emoji}'"), "", 1)
     }
 
-    /// Python's `_RAMP_LEVELS`: these two entries take a `sizes` ramp, never a `size`.
-    const RAMPS: [(&str, &str); 2] = [("heading", "H1-H6"), ("section", "H2-H6")];
+    /// Python's `_RAMP_LEVELS`: these entries take a `sizes` ramp, never a `size`.
+    const RAMPS: [(&str, &str); 3] = [("heading", "H1-H6"), ("section", "H2-H6"), ("chart_title", "H1-H6")];
 
     /// `extended` is each entry that named a parent, with that parent's name.
     pub fn registry(

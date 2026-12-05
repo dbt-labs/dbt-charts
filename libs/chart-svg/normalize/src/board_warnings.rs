@@ -484,6 +484,14 @@ fn family<'a>(style: &[&'a Value], slot: &str) -> Option<&'a str> {
         .or_else(|| at(&format!("fonts.{}.family", at(&format!("{slot}.extends"))?)))
 }
 
+/// The OpenType tags a style slot turns on: its own `features`, else its `extends:` font's.
+fn features<'a>(style: &[&'a Value], slot: &str) -> Option<Vec<&'a str>> {
+    let at = |path: &str| style.iter().find_map(|s| dig(s, path));
+    let found = at(&format!("{slot}.features"))
+        .or_else(|| at(&format!("fonts.{}.features", at(&format!("{slot}.extends"))?.as_str()?)))?;
+    Some(found.as_array()?.iter().filter_map(Value::as_str).collect())
+}
+
 /// An authored `axis_y.labels.align` a house-format alias discards: the alias forces
 /// `align: right` on a right-edge quantitative axis whose font has tabular figures. Line, area and
 /// scatter only (a bar's orientation, and so its axis, is decided by its data). A chart that
@@ -503,10 +511,20 @@ pub fn axis_align_discarded(
         .or_else(|| board("charts.axis.labels.format"))
         .and_then(format_spec)
         .map(|f| if f == "auto" { "number" } else { f });
-    let ctx_font = ["charts.axis_quantitative", "charts.axis_y", "charts.axis"]
+    // Bind's `ruler_face` resolves each leaf from the most specific tier that sets it.
+    let slots = ["charts.axis_quantitative", "charts.axis_y", "charts.axis"].map(|slot| format!("{slot}.labels.font"));
+    let ctx_font = slots
         .iter()
-        .find_map(|slot| family(&styles, &format!("{slot}.labels.font")))
-        .or_else(|| board("font.family")?.as_str());
+        .find_map(|slot| family(&styles, slot))
+        .or_else(|| board("font.family").and_then(Value::as_str));
+    let ctx_features = slots
+        .iter()
+        .find_map(|slot| features(&styles, slot))
+        .or_else(|| {
+            let tags = board("font.features")?.as_array()?;
+            Some(tags.iter().filter_map(Value::as_str).collect())
+        })
+        .unwrap_or_default();
     let mut out = Vec::new();
     for (id, chart) in &patch.body.charts {
         let Some(ChartAuthored::Line(_) | ChartAuthored::Area(_) | ChartAuthored::Scatter(_)) =
@@ -527,10 +545,15 @@ pub fn axis_align_discarded(
         let Some(align) = at("labels.align") else {
             continue;
         };
+        let own_features: Option<Vec<&str>> = at("labels.font.features")
+            .and_then(Value::as_array)
+            .map(|tags| tags.iter().filter_map(Value::as_str).collect());
         let tabular = at("labels.font.family")
             .and_then(Value::as_str)
             .or(ctx_font)
-            .is_some_and(display_text::font::family_is_tabular);
+            .is_some_and(|f| {
+                display_text::font::font_is_tabular(f, own_features.as_ref().unwrap_or(&ctx_features))
+            });
         let alias = at("labels.format").and_then(format_spec).or(ctx_format);
         if let Some(alias) = alias.filter(|a| tabular && is_house_format(a)) {
             out.push(diag::warn_axis_align_discarded(

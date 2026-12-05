@@ -25,7 +25,7 @@ Data files (`.csv`, `.json`, `.parquet`) in the project root and `data/` need no
 | `dct query SOURCE` | With no SQL, a source (duckdb, sqlite, csv, parquet, json; a file path such as ./shop.csv works too) prints a data profile: per table the row count; per column type, nulls, values or range; 3 sample rows. --table NAME (repeatable) profiles those tables in full. |
 | `dct query SOURCE 'SQL'` | In `sh -c`, wrap SQL that has string literals in double quotes, as in "SELECT n FROM t WHERE kind = 'new'" (or use --file). Results print as CSV under the same byte budget as the MCP execute_sql tool; use SQL LIMIT to bound rows. |
 | `dct render BOARDS --format text` | Output format: svg, html, png, pdf, thumbnail (an abstracted SVG preview with no readable text), terminal, json, text, text-data (text plus every query's rows, grouped by query, row-capped), yaml, data, or md (a markdown page with each `charts` fence swapped for an SVG file and an image link) |
-| `dct serve --detach --port 8080` | Serve in the background, check every board, print each board's URL and status, and return. A server already running this project on the port is reused; one for another project is replaced. Stop it with --stop. |
+| `dct serve --detach --port 8080` | Serve in the background, print each board's URL, and return. Renders nothing: check boards with dct render. A server already running this project on the port is reused; one for another project is replaced. Stop it with --stop. |
 | `dct serve --stop --port 8080` | Stop the server --detach left on --port. |{{/if_surface}}{{#if_surface tool}}| Tool | What it does |
 |---|---|
 | `execute_sql(source=SOURCE, sql=SQL)` | Run SQL on a source; CSV under a byte budget, so use LIMIT. |
@@ -66,7 +66,8 @@ Also exist: `tags`, `aliases`, `chart_focus`, `links`, `regional`, `notes`, `htm
 - `source`: Source name reference, or an inline file path (e.g. `./data/sales.csv`)
 - `notes`: What this query returns; handed to tooling with its results, never drawn
 - `formats` (map of name|text): A column's format, set once on its query, only where the default would misread (currency, percent, a unit); counts and plain numbers need none. Every chart showing the column follows it; a chart sets its own only to differ. A d3 spec needs a `style.formats` name. No entry leaves the column on the default for its kind
-Also exist: `ignore`, `cache`, `incremental`, `setup_sql`, `dialect`, `type`.
+- `setup_sql`: Statements run before `sql` on the same connection: `CREATE TEMP TABLE`, `VIEW` or `FUNCTION`, or a DuckDB `CREATE MACRO`. Port procedural or multi-statement SQL by building each step as a temp table here and selecting from the last one in `sql`. Variables in it are values, never SQL text
+Also exist: `ignore`, `cache`, `incremental`, `dialect`, `type`.
 Other query types: `values` (inline data: rows as mappings, or `columns` plus positional `values`), `schema` (dbt source schema query).
 
 Jinja helpers in query SQL:
@@ -92,7 +93,7 @@ Jinja helpers in query SQL:
 - `width` (int|number): Chart width in pixels
 - `height` (int|number): Explicit chart height in pixels
 - `style` (mapping): Appearance overrides for this chart alone
-Also exist: `tooltip`, `id`, `notes`, `link`, `visible`, `warnings_ignore`, `support_table`, `pattern`, `y_start`, `group`, `annotations`, `type`.
+Also exist: `tooltip`, `id`, `notes`, `alt`, `link`, `visible`, `warnings_ignore`, `support_table`, `pattern`, `y_start`, `group`, `annotations`, `type`.
 
 Name the SQL column as it should read (`AS weight_lbs` reads "Weight (lb)", in the axis unit) or rename it with `field_labels`. Bar, line and area draw an axis title only from `x_label` or `y_label`; `style.axis_y.title.visible`: `false` hides a drawn one.
 
@@ -252,6 +253,6 @@ For a first build and for every change request alike:
 1. Write all boards first (dark variants, and any notes or run file asked for).{{#if_surface tool}}{{#if_tool write_file}} To copy a board, read it then write the copy (there is no copy verb), and change only what the user explicitly asked for. Editing a package board (`dbt_packages/<pkg>/charts/<path>`) saves your own copy at `charts/<pkg>/<path>`, which replaces the package's board; the result's `path` says where it landed.{{/if_tool}}{{/if_surface}}
 2. {{ s_check_step }} Fix each warning with the edit it names, unless you deliberately want what it flags; then add its code to that chart's `warnings_ignore`. An edit that applied needs no re-read; the check reports problems by line.
 3. A card under about 250px wide (a many-column slot) draws no marks: `ERR-CHART-PAINTED-NO-MARKS`; widen the slot or use fewer columns. `WARN-TABLE-HEADER-EXTRA-WRAP` (a header needs over two lines) and `WARN-TABLE-CONTENT-TALLER-THAN-WIDE` (text wrapped into a tower) name the column: shorten the text or give that column more `width:`.
-4. A board with no errors is done: no curl, no reopening a board, no re-running queries, no edits, notes included.{{#if_surface cli}} Stop the server unless a link was asked for.{{/if_surface}}
+4. A board with no errors is done: no curl, no reopening a board, no re-running queries, no edits, notes included.
 
 {{ s_finish_reply }}

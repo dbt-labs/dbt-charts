@@ -2,12 +2,12 @@
 
 Hover emphasis itself is decided entirely in the runtime; render's job is to
 make sure the facts the runtime needs are present in the SVG. Some of those
-facts Vega-Lite already writes on its own: which marks are big painted shapes
+facts the engine already writes on its own: which marks are big painted shapes
 worth receding (``aria-roledescription="bar"`` or ``"rect mark"`` -- bars and
 heatmap cells, the two families whose hover emphasis has been reviewed).
-Others render must stamp on explicitly, since no VL attribute says them
+Others render must stamp on explicitly, since no Vega-style attribute says them
 directly: ``data-dbt-chart-canvas`` is the color receded marks blend toward
-(Vega paints no ground rect for a chart transparent over its board),
+(the engine paints no ground rect for a chart transparent over its board),
 ``data-dbt-magnitude-colored`` answers "is rewriting this chart's color safe",
 and ``data-dbt-value-label`` groups a mark's own printed values. If any of these stopped arriving, hovering would
 silently do nothing (or worse, recede a gradient chart's color) -- so these
@@ -56,21 +56,19 @@ rows:
 
 
 @pytest.mark.parametrize(("name", "case"), _CASES.items())
-def test_vega_lite_names_bar_marks_and_nothing_else_bar(
-    name: str, case: tuple[str, bool]
-) -> None:
+def test_only_bar_marks_are_described_as_bar(name: str, case: tuple[str, bool]) -> None:
     """A heatmap's cells are rect marks too; only the bar family carries "bar"."""
     body, is_bar = case
     svg = _render(body)
 
     assert ('aria-roledescription="bar"' in svg) is is_bar, (
-        f"{name}: Vega-Lite's bar marker disagrees with the family"
+        f"{name}: the bar marker disagrees with the family"
     )
 
 
 def test_a_heatmaps_cells_are_named_rect_mark() -> None:
     """The other half of the geometry gate: RECEDE_ROLES admits "rect mark"
-    (a heatmap's cells) alongside "bar" -- this pins that Vega-Lite actually
+    (a heatmap's cells) alongside "bar" -- this pins that the engine
     writes that string onto a heatmap's cells, the fact the runtime's
     isRecedableMark() depends on."""
     svg = _render("type: heatmap\n    x: cat\n    y: series\n    color: series")
@@ -104,9 +102,9 @@ rows:
 def test_a_faceted_chart_emits_one_shared_cell_with_unclassed_panel_children() -> None:
     """chart_interactivity.js's panelScope() walks up from a hovered mark to
     the direct child of `.role-scope.cell` that contains it, and treats that
-    child as the panel. That walk only works if Vega-Lite emits exactly one
+    child as the panel. That walk only works if the engine emits exactly one
     shared cell wrapper with plain, unclassed `<g>` panels as its direct
-    children -- this pins that structural fact so a Vega-Lite upgrade that
+    children -- this pins that structural fact so an engine change that
     changes it fails here, not silently in the runtime.
     """
     svg = _render(
@@ -149,9 +147,9 @@ def test_value_label_marks_a_bars_label_but_not_a_donuts_outside_or_center() -> 
 
 
 def test_value_label_marks_every_facet_panels_own_value() -> None:
-    """vl_convert names a faceted panel's mark groups ``child_layer_N_marks``,
-    not the bare ``layer_N_marks`` a plain unit spec gets -- and repeats that
-    same class once per panel. The stamp must land on every panel's group,
+    """A faceted panel's mark groups are named ``child_layer_N_marks``, not the
+    bare ``layer_N_marks`` a plain chart gets -- and that same class repeats
+    once per panel. The stamp must land on every panel's group,
     not just the first one ``str.find`` would have hit.
     """
     svg = render_board_to_svg(f"""
@@ -227,7 +225,7 @@ def test_magnitude_colored_attribute_on_heatmap_tracks_the_color_fields_own_data
 
 
 _MAGNITUDE_CASES: dict[str, tuple[str, bool]] = {
-    # A bare `color: <field>` never sets mode to "gradient" -- VL still
+    # A bare `color: <field>` never sets mode to "gradient" -- the engine still
     # renders a continuous gradient legend for a numeric field, regardless
     # of chart family. The gate must catch this for every cartesian family,
     # not just heatmap.
@@ -265,7 +263,7 @@ _MAGNITUDE_CASES: dict[str, tuple[str, bool]] = {
 def test_magnitude_colored_attribute_across_cartesian_families(
     name: str, case: tuple[str, bool]
 ) -> None:
-    """A bare numeric ``color:`` field resolves to Vega-Lite's continuous
+    """A bare numeric ``color:`` field resolves to a continuous
     scale (a gradient legend) the same way for every cartesian family --
     not just heatmap. Regression pin for the bug where a bar or scatter
     colored by a bare numeric field rendered a gradient legend but carried

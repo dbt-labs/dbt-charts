@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from dbt_charts.core.dialects.base import error_chain
 from dbt_charts.core.dialects.postgres import PostgresDialect
 
 # The server's cancel and its error packet must arrive before the client's read timer fires.
@@ -32,6 +33,23 @@ class RedshiftDialect(PostgresDialect):
         """Redshift's Postgres fork predates ``DISCARD`` and never gained it, so the
         pool drops the connection to clear session-scoped temp objects instead."""
         return ()
+
+    def is_statement_timeout_error(self, exc: Exception) -> bool:
+        """Return True when Redshift cancelled the statement (SQLSTATE 57014).
+
+        Redshift words its statement timeout as "cancelled on user's request", so
+        only the state tells it from other errors. A server error carries its
+        fields as a dict in ``args[0]``, the state under ``C``.
+        """
+        from redshift_connector import Error  # noqa: PLC0415 — optional extra
+
+        return any(
+            isinstance(error, Error)
+            and bool(error.args)
+            and isinstance(error.args[0], dict)
+            and error.args[0]["C"] == "57014"
+            for error in error_chain(exc)
+        )
 
     def statement_timeout_sql(self, seconds: int) -> str:
         """Redshift's ``statement_timeout`` takes an integer of milliseconds, not

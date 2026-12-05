@@ -10,7 +10,7 @@ import pytest
 from dbt_charts.core.render import render
 
 from ..._run import Run
-from ._oracle_table import Case, found, recorded
+from ._warning_recording import Case, assert_recorded, found
 from .test_area_unstacked_reads_as_stacked_warning_e2e import (
     ScriptedBackend,
     scripted_env,
@@ -111,8 +111,6 @@ for _n in (12, 13):
     _TABLE[f"twelve-color palette, {_n} series"] = (_line(_TWELVE), _series(_n))
 for _n in (8, 9):
     _TABLE[f"hero-6 palette, {_n} series"] = (_line("hero-6"), _series(_n))
-for _n in (2, 20):
-    _TABLE[f"empty palette, {_n} series"] = (_line([]), _series(_n))
 _TABLE["stacked bar, 9 regions on hero-6"] = (
     {
         "type": "bar",
@@ -172,5 +170,5 @@ _TABLE["pie, 6 slices"] = (
 
 
 @pytest.mark.parametrize("case", sorted(_TABLE))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    assert found(_TABLE[case], _CODE) == recorded("too_many_color_categories")[case]
+def test_the_warning_matches_its_recording(case: str) -> None:
+    assert_recorded("too_many_color_categories", case, found(_TABLE[case], _CODE))

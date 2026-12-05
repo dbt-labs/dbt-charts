@@ -209,6 +209,10 @@ athena = [
 
 clickhouse = [
     "dbt-clickhouse>=1.10,<2.0",
+    # Its two drivers, imported to read a statement timeout's error code; the
+    # HTTP driver's errors carry `code` from 1.3.
+    "clickhouse-connect>=1.3",
+    "clickhouse-driver>=0.2.10",
 ]
 
 # dbt-sqlserver 1.12 made its drivers extras, and its default backend is

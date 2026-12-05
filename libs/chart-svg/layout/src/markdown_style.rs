@@ -1,8 +1,6 @@
 //! The theme's markdown style and the faces board prose and titles draw in: the port of
 //! Python's markdown style (`compact_style_kwargs`, `title_renderer`,
 //! `prose_measure`, `max_chars_to_px`, `readable_measure`) and `board_title_spec`.
-//! `chart-renderer/src/prose.rs` (`prose_char_ratio`, `readable_measure`) and `title.rs` hold the
-//! same laws for the old composer; the cutover deletes those copies.
 //!
 //! Compile-time sizing measures prose and titles with this style and render paints with it, so both
 //! ask here. [`compact_style`], [`font_slots`], the root title's size and weight, [`char_ratio`] and
@@ -20,7 +18,7 @@ use measure::fonts::{css_weight_axis, FontSlot, FontSlots};
 use measure::shaped::FontBook;
 use model_core::Engine;
 
-use crate::families::failed::{code_family, Weight};
+use crate::families::failed::{code_family, code_features, Weight};
 
 /// One sentence of ordinary English prose that calibrates a face's character width.
 const PROSE_SAMPLE: &str = "North America's primary issue is insufficient MQL supply, not a regional Stage 0 target miss or a broad loss of selling capacity.";
@@ -171,6 +169,7 @@ pub fn case_words(spans: &mut [Span], case: &LetterCase) -> Result<(), Diagnosti
 /// for the size), which mdsvg reads as the surrounding text's.
 struct Axes {
     family: String,
+    features: Vec<String>,
     weight: String,
     style: String,
     size: f64,
@@ -187,6 +186,7 @@ impl Axes {
         let Some(font) = font else {
             return Ok(Axes {
                 family: String::new(),
+                features: Vec::new(),
                 weight: String::new(),
                 style: String::new(),
                 size: 0.0,
@@ -204,6 +204,7 @@ impl Axes {
             }
         };
         Ok(Axes {
+            features: font.features.iter().flatten().map(|tag| tag.as_ref().to_string()).collect(),
             family: font
                 .family
                 .as_ref()
@@ -289,7 +290,10 @@ pub fn compact_style(style: &Style, overrides: &Overrides) -> Result<MdsvgStyle,
             .font_family
             .clone()
             .unwrap_or_else(|| text.font.family.as_str().to_string()),
+        font_features: tags(&text.font.features),
+        mono_font_features: tags(&text.font.features),
         heading_font_family: style.title.font.family.as_str().to_string(),
+        heading_font_features: tags(&style.title.font.features),
         base_font_size: body_size,
         font_weight,
         line_height: body_line,
@@ -312,12 +316,14 @@ pub fn compact_style(style: &Style, overrides: &Overrides) -> Result<MdsvgStyle,
         code_highlight: style.text.code.highlight,
         code_theme: style.text.code.theme.as_str().to_string(),
         code_font_family: code_family(style)?,
+        code_font_features: code_features(style)?,
         code_font_weight: code_axes.weight,
         code_font_style: code_axes.style,
         code_font_size: code_axes.size,
         code_font_decoration: code_axes.decoration,
         code_font_case: code_axes.case,
         blockquote_font_family: quote_axes.family,
+        blockquote_font_features: quote_axes.features,
         blockquote_font_weight: quote_axes.weight,
         blockquote_font_style: quote_axes.style,
         blockquote_font_size: quote_axes.size,
@@ -443,4 +449,9 @@ pub fn mdsvg_error(error: String) -> Diagnostic {
         Some(gap) if gap.contains("not supported") => Diagnostic::refused(refuse!("{gap}")),
         _ => diag::err_internal(error),
     }
+}
+
+/// A slot's OpenType tags as mdsvg's style carries them.
+fn tags(features: &[board_model::facet::FontFeature]) -> Vec<String> {
+    features.iter().map(|tag| tag.as_ref().to_string()).collect()
 }

@@ -805,6 +805,7 @@ All chart types accept the channels and style fields below — but each type rej
 | `sort` | object | `{by, order}` — categorical sort. Horizontal bar charts default to value-descending order when omitted. |
 | `link` | string \| false | Click-through URL template for drill-down links: `{{ x }}`, `{{ y }}`, `{{ color }}`, `{{ theta }}` read the plotted channel, any other `{{ name }}` the clicked row's column; `false` suppresses the chart's automatic link when the board sets `links.auto: true` (table column links are unaffected). A board link is the target board's slug (`/orders?id={{ id }}`); validation warns about a link to a board that does not exist |
 | `multiples` | object | Partition into small multiples: `{rows, columns, scale}` — cartesian charts (`bar`/`line`/`area`/`scatter`/`heatmap`) only (see [Small multiples](#small-multiples-multiples)) |
+| `alt` | string | What a screen reader says for this chart, in place of the description dbt Charts generates from its data (the subtitle, then a few sentences on the trend or ranking, the extremes and the scope). Write the finding a sighted reader takes from the chart, not what it looks like. It cannot be empty |
 | `warnings_ignore` | list[string] | Render-warning codes to suppress for this chart only (e.g. `[WARN-AXIS-TITLE-TRUNCATED]`; unknown codes are rejected — every code is listed at https://docs.dbtcharts.com/reference/warnings/) |
 | `layers` | list | Overlay layers on cartesian charts (`bar`/`line`/`area`/`scatter`) — see [Combo charts](#combo-charts-barlinearea-with-layers) |
 | `annotations` | list | Rules, bands, notes and trends drawn in data coordinates on `bar`/`line`/`area`/`scatter`; see [Annotations](#annotations) |
@@ -957,7 +958,7 @@ board (`date_month: "%b '%y"` reads `Jan '26`). An axis's own
 
 KPI content sits at the chart root (`value`, `label`, `glyph`, `support`); everything about how it looks sits under `style:`. `tone` at chart root is rejected: it lives only on `style.support.tone`, since the support row is the block it paints (the headline value stays neutral). Each slot paints with its own `font` (`style.value.font`, `style.value.affix.font`, `style.value.glyph.font`, `style.label.font`, `style.support.font`, `style.support.glyph.font`); `style.font` is the font they all start from. KPI fonts take no `line_height`: every slot is one line.
 
-Top-level chart fields shared by all types: `id`, `query`, `type`, `title`, `subtitle`, `notes`, `height`, `aspect_ratio`, `style`, `link`, `warnings_ignore`.
+Top-level chart fields shared by all types: `id`, `query`, `type`, `title`, `subtitle`, `notes`, `alt`, `height`, `aspect_ratio`, `style`, `link`, `warnings_ignore`.
 
 ### Chart-type cheatsheet
 
@@ -1117,10 +1118,11 @@ value: revenue
 type: point_map
 latitude: lat
 longitude: lng
-basemap:                # Optional styled background layer (point_map + bubble_map)
-  source: us-states     # named boundary source
-  fill: dbt-grays.2
-  stroke: dbt-grays.4
+geo_source: us-states   # Optional regions drawn behind the points
+style:
+  basemap:              # their colors (also style.charts.point_map.basemap)
+    fill: dbt-grays.2
+    stroke: dbt-grays.4
 
 type: bubble_map
 latitude: lat

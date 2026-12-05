@@ -1,7 +1,7 @@
 //! A point map: circles at longitude and latitude over an optional basemap, under the chart's title, in the box the size
 //! stage gives the card.
 //!
-//! The rules are `chart-renderer/src/families/geo/point_map.rs`'s `layout` (`render`), on the clean fit (quirk class Q2a),
+//! The rules are the map layout's, on the clean fit (quirk class Q2a),
 //! as [`super::geoshape`] lays a base map: the plot is the fixed point of `plot = area - ink(plot)`, where the ink is the
 //! basemap's fitted bounds grown by its stroke and the legends' far edge. Vega-Lite fits the projection to the basemap, then
 //! the points; a projection the author placed (`scale` or `translate`) is not fitted, so its basemap draws clipped to

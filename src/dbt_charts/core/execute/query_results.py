@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.cache_backend import CacheRows, ResultRows
-from dbt_charts.core.execute.link_schema import LinkSchema, UnplannedLinkSchemaError
 from dbt_charts.core.execute.lookup import Ledger, Lookup, cache_hit_ats, lookup_names
 from dbt_charts.core.execute.plan import (
     ExecContext,
@@ -50,6 +49,7 @@ if TYPE_CHECKING:
     from dbt_charts.core.execute.cache_backend import TruncationInfo
     from dbt_charts.core.execute.query_plan import QueryPlan
     from dbt_charts.core.execute.query_result import ResolvedRelation
+    from dbt_charts.core.execute.rows_wire import JsonDict
     from dbt_charts.core.template.listings import ListingCall, TextListings
     from dbt_charts.core.template.parameterized import DateRangeFilter
     from dbt_charts.core.template.variables import VariableValues
@@ -68,8 +68,8 @@ class UncollectedQueryError(ExecutionError):
 class QueryResults:
     """What one render knows about its queries. Implements ``ChartDataProvider``.
 
-    ``link_schema`` and ``base_formats`` are resolve-time context: the auto-link
-    pass reads the schema and foreign keys planned for it, and column-format
+    ``link_facts`` and ``base_formats`` are resolve-time context: the facts the engine
+    decides automatic links from, and column-format
     lineage starts from the dbt columns' formats. They are not collected query data.
     """
 
@@ -86,8 +86,9 @@ class QueryResults:
     plan: QueryPlan
     #: The plan key of each query by the name the board's document stores it under.
     keys: Mapping[str, str]
-    # None until ``with_link_schema`` plans it; reading it then is an error.
-    planned_links: LinkSchema | None
+    # What the engine decides each chart's automatic link from, by chart id; empty until
+    # ``with_link_schema`` gathers it.
+    link_facts: Mapping[str, JsonDict]
     base_formats: Callable[[str | None], RawTableFormats]
     # Shared with the render's ledger and written during resolve: the lineage
     # failure of a query's dbt column formats, raised where a chart reading it
@@ -155,15 +156,6 @@ class QueryResults:
             )
         return self.range_filters(self.key_of(query_name))
 
-    @property
-    def link_schema(self) -> LinkSchema:
-        if self.planned_links is None:
-            raise UnplannedLinkSchemaError(
-                "Automatic links were not planned for these results; "
-                "call with_link_schema before resolving a board with links.auto."
-            )
-        return self.planned_links
-
     def base_column_formats(self, source: str | None) -> RawTableFormats:
         """The dbt columns' ``meta.format`` behind the source *source* names."""
         return self.base_formats(source)
@@ -214,7 +206,7 @@ def collect(
         partial(text_listings, ctx),
         ctx.plan,
         keys,
-        None,
+        {},
         partial(base_column_formats, ctx),
         ledger.column_format_errors,
         partial(render_with_range_filters, ctx),

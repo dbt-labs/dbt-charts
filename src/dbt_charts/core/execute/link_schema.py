@@ -2,29 +2,25 @@
 
 Stage: EXECUTE (planned beside the render's queries)
 Purpose: Render never asks the warehouse a question. Before it resolves anything,
-    the render replays the link pass's lookups against a ``LinkProbe``, which
-    runs each one (a ``SchemaQuery`` through ``run_query``, uncached, and the
-    foreign keys from the dbt manifest and super-schema) and records the answer.
-    ``LinkSchema`` is that record; the link pass reads from it and a lookup the
-    replay never made is an error, not a lazy fetch.
+    the render gathers the link facts against a ``LinkProbe``, which runs each
+    lookup (a ``SchemaQuery`` through ``run_query``, uncached, and the foreign
+    keys from the dbt manifest and super-schema) once and remembers the answer or
+    the ``DbtChartsError`` it raised.
 
 Spelling: relations (schema, table) are in the catalog's spelling, columns are
 board names (``dialects.identifier.result_column_name``), so the link pass
 compares them against bound chart columns as they are.
 
 Entry Points:
-    - LinkProbe(ctx).freeze() -> LinkSchema
-    - LinkSchema.columns_of(loc) / fk_edges_of(source, table) / dialect_of(source)
+    - LinkProbe(ctx).columns_of(loc) / fk_edges_of(source, table) / dialect_of(source)
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any, Protocol, TypeVar
 
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.dialects.identifier import result_column_name
 from dbt_charts.core.execute.plan import ExecContext
 from dbt_charts.core.execute.run import run_query
@@ -45,11 +41,6 @@ _K = TypeVar("_K", Loc, FkKey, str)
 _V = TypeVar("_V")
 
 
-class UnplannedLinkSchemaError(ExecutionError):
-    """The link pass asked for schema nobody planned: a gap between the replay and
-    the resolve, never an empty answer."""
-
-
 class LinkSchemaReader(Protocol):
     def columns_of(self, loc: Loc) -> ColumnRows:
         """Column rows of the table at *loc*; raises when the schema query failed."""
@@ -63,48 +54,6 @@ class LinkSchemaReader(Protocol):
         """The sqlglot dialect *source* runs on; None when the dbt fallback picks
         the connection."""
         ...
-
-
-@dataclass(frozen=True)
-class LinkSchema:
-    """``errors`` holds a lookup that failed, by the key it was asked under: the
-    chart that reads it raises it at resolve, as one chart's failure."""
-
-    columns: Mapping[Loc, ColumnRows]
-    fk_edges: Mapping[FkKey, FkEdges]
-    dialects: Mapping[str, str | None]
-    errors: Mapping[Loc | FkKey | str, DbtChartsError]
-
-    def columns_of(self, loc: Loc) -> ColumnRows:
-        if loc in self.errors:
-            raise self.errors[loc]
-        if loc not in self.columns:
-            raise UnplannedLinkSchemaError(
-                f"Schema of {'.'.join(loc)} was not planned before render "
-                f"(planned: {sorted('.'.join(k) for k in self.columns)})."
-            )
-        return self.columns[loc]
-
-    def fk_edges_of(self, source: str, table: str) -> FkEdges:
-        key = (source, table)
-        if key in self.errors:
-            raise self.errors[key]
-        if key not in self.fk_edges:
-            raise UnplannedLinkSchemaError(
-                f"Foreign keys of {source}.{table} were not planned before render "
-                f"(planned: {sorted(self.fk_edges)})."
-            )
-        return self.fk_edges[key]
-
-    def dialect_of(self, source: str) -> str | None:
-        if source in self.errors:
-            raise self.errors[source]
-        if source not in self.dialects:
-            raise UnplannedLinkSchemaError(
-                f"Dialect of source {source!r} was not planned before render "
-                f"(planned: {sorted(self.dialects)})."
-            )
-        return self.dialects[source]
 
 
 class LinkProbe:
@@ -170,11 +119,3 @@ class LinkProbe:
             return sqlglot_dialect(engine_dialect(resolved.type, resolved))
 
         return self._answer(self._dialects, source, ask)
-
-    def freeze(self) -> LinkSchema:
-        return LinkSchema(
-            dict(self._columns),
-            dict(self._fk_edges),
-            dict(self._dialects),
-            dict(self._errors),
-        )

@@ -1,6 +1,5 @@
 //! A KPI card's data: the headline cell of its one row, cut into the lanes it draws in (glyph, prefix,
-//! number, suffix), its label and its support row. `chart-renderer/src/families/kpi.rs::bind`
-//! decides the same facts; what this slice does not model is refused by name.
+//! number, suffix), its label and its support row. What this slice does not model is refused by name.
 //!
 //! The headline's format is the chart's own `style.value.format` over the placement's (`kpi_format_native`
 //! decides whether d3's raw magnitude letter stays). The support value is one string with its affix
@@ -176,7 +175,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
     if let Some(name) = &text_format {
         let reads_as_number = match cell {
             Value::Number(_) => true,
-            Value::String(text) => crate::display_text::python_float(text)?.is_some_and(f64::is_finite),
+            Value::String(text) => crate::display_text::python_float(text).is_some_and(f64::is_finite),
             _ => false,
         };
         if reads_as_number {
@@ -206,8 +205,8 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         Headline::Text(text) => {
             // The engine's `good` raises a bare `ValueError` on a cell `coerce_numeric_cell`
             // reads no finite number from, which its renderer reports as `ERR-INTERNAL` on this chart. A
-            // numeric-text cell passes, and its sign rules match no text (chart-renderer
-            // `coerce_numeric_cell`), so it draws with no glyph or tone. A null here is a NaN or infinity
+            // numeric-text cell passes, and its sign rules match no text,
+            // so it draws with no glyph or tone. A null here is a NaN or infinity
             // the wire tagged (an untagged null is the empty card), named as Python's `repr` names it.
             if chart.good.is_some() {
                 let declared = dataset.schema.get(column).map_err(Diagnostic::from)?;
@@ -304,7 +303,7 @@ fn kpi_text(cell: &Value) -> Option<String> {
     (!cell.is_null()).then(|| diagnostic::py_str(cell))
 }
 
-/// `cell_to_display` (chart-renderer): a cell that reads as no number prints as plain text, a list or an
+/// `cell_to_display`: a cell that reads as no number prints as plain text, a list or an
 /// object as the compact JSON the host serialized it to.
 pub fn cell_to_display(cell: &Value) -> String {
     match cell {
@@ -322,7 +321,7 @@ fn rejected_by_good(cell: &Value, declared: &ColumnType, tag: Option<&CellTag>) 
     Ok(match cell {
         Value::Number(_) => None,
         Value::Null => non_finite_repr(tag, declared),
-        Value::String(text) if crate::display_text::python_float(text)?.is_some_and(f64::is_finite) => None,
+        Value::String(text) if crate::display_text::python_float(text).is_some_and(f64::is_finite) => None,
         _ => Some(cell_repr(cell, declared)?),
     })
 }
@@ -357,7 +356,7 @@ fn non_finite_repr(tag: Option<&CellTag>, declared: &ColumnType) -> Option<Strin
     Some(if *declared == ColumnType::Decimal { format!("Decimal('{}')", tag.text) } else { tag.text.clone() })
 }
 
-/// `resolve_support_row` (`chart-renderer/src/families/kpi.rs`): the support value as one string
+/// `resolve_support_row`: the support value as one string
 /// (affix gaps kept), its glyph, the explainer and the inks each paints in. `None` when all three
 /// are empty.
 fn bind_support(id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, style: &Style, row: &serde_json::Map<String, Value>, dataset: &Dataset, (column, column_tier, formats, explainer): (Option<&str>, Option<&AuthoredFormat>, Formats<'_>, String)) -> Result<Option<KpiSupport>, Diagnostic> {
@@ -586,7 +585,7 @@ fn cased(text: &str, case: LetterCase) -> Result<String, Diagnostic> {
     display_text::case::apply_case(text, case.as_str()).map_err(diag::err_internal)
 }
 
-/// `bind` with no row, or a NULL value cell (`chart-renderer/src/families/kpi.rs`): the value slot draws a muted
+/// `bind` with no row, or a NULL value cell: the value slot draws a muted
 /// dash and the support row the one "No results" line, with the filters that reach the chart. The glyph, the
 /// authored support row and the value rules stand down: none has a cell to read; the one row's conditional weights and label color still apply. A gradient still paints its `null_color` over a NULL cell.
 fn empty_card(chart: &KpiChart, placed: &Placed, (painted, patch): (Painted, CardPatch), (title, null_value): (Option<String>, Option<String>), board: &Board, run: &RunResult) -> Result<Family, Diagnostic> {
@@ -643,7 +642,7 @@ fn no_results_line(public_id: &str, run: &RunResult) -> Result<String, Diagnosti
 /// What the value slot shows when there is no value to draw.
 const EMPTY_VALUE: &str = "\u{2014}";
 
-/// `scale_color` (`chart-renderer/src/families/kpi.rs`): the color a `{column, scale}` background gives
+/// `scale_color`: the color a `{column, scale}` background gives
 /// this card. The domain is the one row's own value unless the scale bounds it, so an unbounded scale
 /// reads the middle of its palette. A cell that is not a finite number takes `null_color`, else the card
 /// keeps its own fill.
@@ -669,12 +668,12 @@ fn gradient_fill(kpi: &KpiChartStyle, column: Option<&str>, row: &serde_json::Ma
     });
     validate_palette_type(kpi)?;
     let number = row.get(column).and_then(Value::as_f64).filter(|n| n.is_finite());
-    // The channel is read with no number format, so a percent column's pivot at 1 does not count here.
+    let format = Some(value_spec).filter(|spec| !spec.is_empty()).map(|spec| d3rs::format::predefined_spec(spec).map_or(spec, |predefined| predefined.d3));
     let hinge_mismatch = color_scale::hinge_problem(
         palette,
         hinge.as_ref(),
         (min.or(number), max.or(number)),
-        None,
+        format,
     )
     .map(|problem| (column.to_string(), problem));
     // `scale_color` hands `null_color` back as authored and `resolve_colors` paints it unsanitized.
@@ -683,10 +682,9 @@ fn gradient_fill(kpi: &KpiChartStyle, column: Option<&str>, row: &serde_json::Ma
         Some(number) => {
             let raw = color_scale::scale_domain([number], min, max);
             let (lo, hi) = color_scale::nice_domain(min, max, first_set([scale.nice.as_ref()]).copied().unwrap_or(false), raw);
-            let format = Some(value_spec).filter(|spec| !spec.is_empty()).map(|spec| d3rs::format::predefined_spec(spec).map_or(spec, |predefined| predefined.d3));
             let hinge = color_scale::resolve_hinge(hinge.as_ref(), raw.0, raw.1, format);
             let stops = scale_stops(palette)?;
-            Some(color_scale::interpolate_scale_color(number, lo, hi, &stops, hinge, scale.arm_mode.map_or("asymmetric", |mode| mode.as_str())).map_err(Diagnostic::refused)?)
+            Some(color_scale::interpolate_scale_color(number, lo, hi, &stops, hinge, scale.arm_mode.map_or("asymmetric", |mode| mode.as_str()))?)
         }
     };
     Ok(Painted { fill, hinge_mismatch })
@@ -704,15 +702,17 @@ fn stops_palette_error() -> Diagnostic {
     Diagnostic::raised_by_resolve("ValueError: Channel 'background' expects a color palette (list of strings), got numeric values. Use strings like '#ffffff'.")
 }
 
-/// `resolve_palette_stops` over what `bake_scale_target_stops` leaves: a color list passes through, a shipped
-/// palette name resolves to its stops, and a Vega scheme name bakes none, which the engine's render raises on.
+/// A color list passes through, a shipped palette name resolves to its stops, and a continuous Vega scheme to its
+/// control colors; a categorical scheme has no ramp to interpolate.
 fn scale_stops(palette: &ScalePalette) -> Result<Vec<String>, Diagnostic> {
     match palette {
-        ScalePalette::Colors(colors) if colors.is_empty() => Err(diag::err_scale_palette_unresolved("is empty")),
         ScalePalette::Colors(colors) => Ok(colors.iter().map(|color| color.as_str().to_string()).collect()),
         ScalePalette::Stops(_) => Err(stops_palette_error()),
-        ScalePalette::Name(name) if d3rs::vega_schemes::scheme(name.as_str()).is_some() => Err(diag::err_scale_palette_unresolved(format!("names the Vega scheme {name:?}, which resolves to no stops", name = name.as_str()))),
-        ScalePalette::Name(name) => board_model::palette::palette_stops(name.as_str()).map_err(|raised| diag::err_internal(raised.to_string())),
+        ScalePalette::Name(name) => match d3rs::vega_schemes::scheme(name.as_str()) {
+            Some(scheme) if scheme.continuous => Ok(scheme.colors.iter().map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}")).collect()),
+            Some(_) => Err(diag::err_scale_palette_unresolved(format!("names the categorical Vega scheme {name:?}, which has no ramp to interpolate", name = name.as_str()))),
+            None => board_model::palette::palette_stops(name.as_str()).map_err(|raised| diag::err_internal(raised.to_string())),
+        },
     }
 }
 
@@ -789,7 +789,7 @@ fn paint_date(id: &ChartId, parsed: Result<Option<table_dates::Moment>, table_da
     match table_dates::paint_cell(parsed, &dated.spec, &dated.prefix, &dated.suffix) {
         Ok(Some(painted)) => Ok(painted),
         Ok(None) => Err(diag::err_internal(format!("the date {text:?} holds no date"))),
-        Err(table_dates::TemporalError::Invalid(reason)) => Err(diag::err_kpi_temporal_format_invalid(id.as_str(), text, dated.spec.as_str(), reason)),
-        Err(table_dates::TemporalError::Unported(why)) => Err(Diagnostic::refused(refuse!("a KPI timestamp or strftime directive the painter does not reach is not supported: {why}"))),
+        // A modifier on a directive that takes none, a trailing `%`, or an instant outside years 1 to 9999 in UTC has no date to print.
+        Err(table_dates::TemporalError::Invalid(reason) | table_dates::TemporalError::Unported(reason)) => Err(diag::err_kpi_temporal_format_invalid(id.as_str(), text, dated.spec.as_str(), reason)),
     }
 }

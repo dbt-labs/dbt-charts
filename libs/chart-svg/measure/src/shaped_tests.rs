@@ -17,6 +17,7 @@ fn font(family: &str, size: f64, weight: f32) -> Font<'_> {
         size,
         weight: Some(weight),
         italic: false,
+        features: &[],
     }
 }
 
@@ -61,11 +62,11 @@ fn a_run_is_kerned() {
     close(
         b.run(
             "50,000",
-            &font("'dbt Sans Tabular', Inter, sans-serif", 11.0, 400.0),
+            &font("'Inter Variable', Inter, sans-serif", 11.0, 400.0),
         )
         .unwrap()
         .advance,
-        38.0595703125,
+        37.05517578125,
     );
     close(
         b.run("AVATAR", &font(INTER, 20.0, 400.0)).unwrap().advance,
@@ -85,6 +86,7 @@ fn a_run_measures_in_its_own_face_not_inter() {
         size: 12.0,
         weight: Some(600.0),
         italic: true,
+        features: &[],
     };
     kerned(b.run("Revenue", &serif).unwrap().advance, 43.3136044921875);
     close(
@@ -123,7 +125,7 @@ fn a_character_the_primary_lacks_is_set_in_the_next_face_that_maps_it() {
 #[test]
 fn a_family_with_no_italic_face_paints_its_upright() {
     let b = book();
-    let upright = font("'dbt Sans Tabular'", 11.0, 400.0);
+    let upright = font("'Source Code Pro'", 11.0, 400.0);
     let slanted = Font {
         italic: true,
         ..upright
@@ -244,8 +246,8 @@ fn a_verdict_resolves_the_face_as_the_python_measurer_sums_in() {
     // The ranks: a stem prefix followed by "regular" or "variable" beats any other prefix, and a
     // generic keyword is no family while a fragment of a stem is (containment).
     assert_eq!(
-        advance("DBT Sans Tabular"),
-        advance("DBTSansTabular-Regular")
+        advance("INTER VARIABLE"),
+        advance("InterVariable")
     );
     assert_eq!(advance("Source Serif 4"), advance("SourceSerif4Variable"));
     assert_eq!(advance("serif4"), advance("SourceSerif4-Italic"));
@@ -255,14 +257,12 @@ fn a_verdict_resolves_the_face_as_the_python_measurer_sums_in() {
 
 #[test]
 fn a_weighted_verdict_on_a_face_without_a_weight_axis_fails_as_python_does() {
-    // Python run, `axis_x.labels.font.family: Source Serif 4 Medium` on a daily line board:
-    // `render error: text: "'Source Serif 4 Medium'" has no wght axis to instance at 400`. The
-    // static Medium file has no `fvar`; the unweighted sum the parity pass takes reads it as is.
+    // A static face (Source Code Pro) has no `fvar`; the unweighted sum the parity pass takes reads it as is.
     let book = book();
-    let medium = font("'Source Serif 4 Medium'", 10.0, 400.0);
+    let medium = font("'Source Code Pro'", 10.0, 400.0);
     assert_eq!(
         book.weighted_advance("Wednesday 18", &medium),
-        Err("text: \"'Source Serif 4 Medium'\" has no wght axis to instance at 400".to_string())
+        Err("text: \"'Source Code Pro'\" has no wght axis to instance at 400".to_string())
     );
     assert!(book.raw_advance("Wednesday 18", &medium).unwrap() > 0.0);
     let inter = font("Inter", 10.0, 600.0);
@@ -274,17 +274,17 @@ fn a_weight_naming_no_axis_value_measures_at_the_default_instance_as_python_does
     let book = book();
     let inter = font("Inter", 14.0, 600.0);
     let default = book.weighted_advance("Wednesday 18", &font("Inter", 14.0, 400.0)).unwrap();
-    assert_eq!(book.painted_advance("Wednesday 18", "Inter", 14.0, None), Ok(default));
-    assert_eq!(book.painted_advance("Wednesday 18", "Inter", 14.0, Some(600.0)), book.weighted_advance("Wednesday 18", &inter));
-    assert_ne!(book.painted_advance("Wednesday 18", "Inter", 14.0, Some(600.0)), Ok(default));
-    let medium = font("'Source Serif 4 Medium'", 10.0, 400.0);
-    assert!(book.painted_advance("Wednesday 18", medium.family, 10.0, None).unwrap() > 0.0);
+    assert_eq!(book.painted_advance("Wednesday 18", "Inter", 14.0, None, &[]), Ok(default));
+    assert_eq!(book.painted_advance("Wednesday 18", "Inter", 14.0, Some(600.0), &[]), book.weighted_advance("Wednesday 18", &inter));
+    assert_ne!(book.painted_advance("Wednesday 18", "Inter", 14.0, Some(600.0), &[]), Ok(default));
+    let medium = font("'Source Code Pro'", 10.0, 400.0);
+    assert!(book.painted_advance("Wednesday 18", medium.family, 10.0, None, &[]).unwrap() > 0.0);
 }
 
 #[test]
 fn a_shipped_face_beyond_the_painted_ones_resolves_to_the_same_bytes_each_time() {
     let book = book();
-    let medium = font("'Source Serif 4 Medium'", 10.0, 400.0);
+    let medium = font("'Source Code Pro'", 10.0, 400.0);
     let first = book.stack_file(medium.family).bytes();
     let second = book.stack_file(medium.family).bytes();
     assert!(std::ptr::eq(first, second));
@@ -318,9 +318,9 @@ fn a_book_built_from_bytes_measures_as_the_directory_book_does() {
 /// A painted face the host did not hand over is an error naming it, never a book that falls back.
 #[test]
 fn a_book_missing_a_painted_face_is_an_error_naming_it() {
-    let files: Vec<_> = font_files().into_iter().filter(|(name, _)| name != "DBTSansTabular-Regular.ttf").collect();
+    let files: Vec<_> = font_files().into_iter().filter(|(name, _)| name != "SourceCodePro-Regular.ttf").collect();
     let err = FontBook::from_files(files).err().unwrap();
-    assert!(err.contains("DBTSansTabular-Regular.ttf"), "{err}");
+    assert!(err.contains("SourceCodePro-Regular.ttf"), "{err}");
 }
 
 /// A painted face that is not a font is an error too.
@@ -337,15 +337,15 @@ fn a_book_with_a_painted_face_that_does_not_parse_is_an_error() {
 #[test]
 fn a_face_named_by_the_weighted_law_is_served_by_one_file() {
     use crate::weighted::font_file;
-    for (family, italic, numeric, file) in [
-        ("Inter Variable", false, false, "InterVariable.ttf"),
-        ("Inter Variable", true, false, "InterVariable-Italic.ttf"),
-        ("Inter, sans-serif", true, false, "InterVariable.ttf"),
-        ("Source Serif 4", false, true, "SourceSerif4Variable.ttf"),
-        ("Source Serif 4", true, false, "SourceSerif4-Italic.ttf"),
-        ("Georgia", false, true, "DBTSansTabular-Regular.ttf"),
+    for (family, italic, file) in [
+        ("Inter Variable", false, "InterVariable.ttf"),
+        ("Inter Variable", true, "InterVariable-Italic.ttf"),
+        ("Inter, sans-serif", true, "InterVariable.ttf"),
+        ("Source Serif 4", false, "SourceSerif4Variable.ttf"),
+        ("Source Serif 4", true, "SourceSerif4-Italic.ttf"),
+        ("Georgia", false, "InterVariable.ttf"),
     ] {
-        assert_eq!(painted_file(font_file(family, italic, numeric)).unwrap(), file, "{family} {italic} {numeric}");
+        assert_eq!(painted_file(font_file(family, italic)).unwrap(), file, "{family} {italic}");
     }
     assert!(painted_file("Comic Sans").is_err());
 }
@@ -402,7 +402,7 @@ fn a_memoized_run_equals_shaping_it_afresh_for_every_field_of_font() {
         for size in [0.0, -0.0, 11.5, 12.0] {
             for weight in [None, Some(300.0), Some(400.0), Some(700.0)] {
                 for italic in [false, true] {
-                    let font = Font { family, size, weight, italic };
+                    let font = Font { family, size, weight, italic, features: &[] };
                     for text in ["", "Jan 2024", "fi office", "日本語 αβγ", "😀 e\u{301}"] {
                         let bits = |run: Run| (run.advance.to_bits(), run.ascent.to_bits(), run.descent.to_bits());
                         let fresh = bits(book.shape(text, &font).unwrap());
@@ -413,6 +413,17 @@ fn a_memoized_run_equals_shaping_it_afresh_for_every_field_of_font() {
             }
         }
     }
+}
+
+#[test]
+fn shape_plans_are_keyed_by_the_features_the_face_has_not_the_authored_list() {
+    let book = book();
+    let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    for list in [&["tnum"][..], &["tnum", "tnum"], &["tnum", "zzzz"], &["zzzz", "tnum"], &["zzzz"], &["abcd"], &[]] {
+        let features = tags(list);
+        book.run("1,234", &Font { features: &features, ..font(INTER, 11.0, 400.0) }).unwrap();
+    }
+    assert_eq!(book.plan_count(), 2, "one plan with tnum, one without");
 }
 
 #[test]
@@ -440,10 +451,10 @@ fn a_memoized_sum_equals_summing_it_afresh_for_every_input() {
                 for instanced in [false, true] {
                     for text in ["", "Jan 2024", "fi office", "日本語 αβγ", "😀 e\u{301}"] {
                         let bits = |sum: Result<f64, String>| sum.map(f64::to_bits);
-                        let fresh = bits(book.sum_afresh(text, family, size, instanced, weight));
+                        let fresh = bits(book.sum_afresh(text, family, size, instanced, weight, &[]));
                         let at = format!("{family} {size} {weight:?} {instanced} {text:?}");
-                        assert_eq!(bits(book.raw_sum(text, family, size, instanced, weight)), fresh, "{at}");
-                        assert_eq!(bits(book.raw_sum(text, family, size, instanced, weight)), fresh, "{at} (hit)");
+                        assert_eq!(bits(book.raw_sum(text, family, size, instanced, weight, &[])), fresh, "{at}");
+                        assert_eq!(bits(book.raw_sum(text, family, size, instanced, weight, &[])), fresh, "{at} (hit)");
                     }
                 }
             }

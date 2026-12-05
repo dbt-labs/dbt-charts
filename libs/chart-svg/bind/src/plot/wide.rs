@@ -1,6 +1,6 @@
 //! The wide y fold's series: `y: [a, b]` draws one series per measure, or per (dimension value,
 //! measure) with a `color:` dimension. The rows themselves are `crate::wide::fold_wide`'s, the one fold
-//! chart-renderer's bar and scatter import too; this names the series they fall into and raises the engine's
+//! this names the series they fall into and raises the engine's
 //! errors over the authored list.
 
 use std::collections::HashMap;

@@ -1,5 +1,0 @@
-//! The geo families, `geoshape` and `point_map`, and the projection setup map families draw through.
-
-pub mod geoshape;
-mod js_cell;
-pub mod point_map;

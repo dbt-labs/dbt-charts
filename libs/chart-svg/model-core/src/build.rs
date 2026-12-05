@@ -212,18 +212,25 @@ pub fn or_fill<T>(
 }
 
 /// Build an `Option<T>` field with `absent`: null is `None`, a value is built. Unset is `None` too:
-/// the layers never set it, and `absent` names what that means.
+/// the layers never set it, and `absent` names what that means. A block of unset leaves (`{}`) that
+/// no layer completes reads as unset; one that builds stays `Some`.
 pub fn build_nullable<T: Build>(
     slot: Tri<<T::Patch as Lift>::Value>,
     at: &At<'_>,
     unset: &mut Vec<String>,
 ) -> Option<Option<T>>
 where
-    T::Patch: Lift,
+    T::Patch: Lift + Empty,
 {
     match slot {
         Tri::Unset | Tri::Null => Some(None),
-        Tri::Value(v) => build_field::<T>(<T::Patch as Lift>::put(v), at, unset).map(Some),
+        Tri::Value(v) => {
+            let patch = <T::Patch as Lift>::put(v);
+            if !patch.is_empty() {
+                return build_field::<T>(patch, at, unset).map(Some);
+            }
+            Some(build_field::<T>(patch, at, &mut Vec::new()))
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 //! The text an axis paints: the resolved label slice, its `labels.expr` and case, and Vega's
-//! `labelLimit` truncation. Moved from chart-renderer (D-45); it imports them back.
+//! `labelLimit` truncation.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -189,7 +189,7 @@ pub fn truncate_label(
     shaped: bool,
 ) -> Result<String, String> {
     truncate_label_with(text, limit, |s| {
-        if shaped { fonts.shaped_width(s, family, size) } else { fonts.raw_width(s, family, size) }
+        if shaped { fonts.shaped_width(s, measure::Typeface::plain(family), size) } else { fonts.raw_width(s, family, size) }
     })
 }
 

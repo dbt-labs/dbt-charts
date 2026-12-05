@@ -1,6 +1,5 @@
 //! How a value axis spells its ticks: the ruler and non-compacting `tick_label` a resolved axis
-//! carries, the ladder that is labeled with them, and the ghost axis `mirror` asks for. Moved from
-//! chart-renderer (D-45); it imports them back.
+//! carries, the ladder that is labeled with them, and the ghost axis `mirror` asks for.
 
 use serde::Deserialize;
 
@@ -264,6 +263,7 @@ impl AxisStyle {
                     &*fonts.measurer(family)?,
                     &suffix_at_register(choice.exponent, rescaled.analytic()?)?,
                     family,
+                    &self.labels.font.features,
                 )?;
             }
             return Ok(Labeling { ruler: Some(rescaled), tick_label: None });
@@ -277,7 +277,7 @@ impl AxisStyle {
             return Ok(Labeling { ruler: None, tick_label: self.tick_label.clone() });
         };
         let pad_table = match choice.precision {
-            Some(precision) if choice.pad_decimals => decimal_pad_table(&choice.digit_spec, precision, ticks, family, fonts)?,
+            Some(precision) if choice.pad_decimals => decimal_pad_table(&choice.digit_spec, precision, ticks, (family, &self.labels.font.features), fonts)?,
             _ => Vec::new(),
         };
         Ok(Labeling {
@@ -297,11 +297,11 @@ impl AxisStyle {
 
 /// The pad table that aligns the decimals of `values` printed with `digit_spec`; empty when every
 /// value carries the same number of decimals.
-fn decimal_pad_table(digit_spec: &str, precision: usize, values: &[f64], family: &str, fonts: &FontBook) -> Result<Vec<String>, String> {
+fn decimal_pad_table(digit_spec: &str, precision: usize, values: &[f64], (family, features): (&str, &[String]), fonts: &FontBook) -> Result<Vec<String>, String> {
     if !::bind::formats::locale::mixed_fraction_depths(digit_spec, values)? {
         return Ok(Vec::new());
     }
-    let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&*fonts.measurer(family)?, family)?;
+    let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&*fonts.measurer(family)?, family, features)?;
     Ok(d3rs::numeral_pad::build_decimal_pad_table(precision, &digit_unit, &dot_unit))
 }
 

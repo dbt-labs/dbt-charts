@@ -51,6 +51,7 @@ mod law;
 mod leaf;
 mod parse;
 pub mod schema;
+mod shared;
 mod table;
 mod tri;
 
@@ -83,6 +84,7 @@ pub use parse::{
     Seg, SourceMap, Walk,
 };
 pub use serde_json;
+pub use shared::{Share, Shared};
 pub use table::{
     Attrs, Bounds, Condition, Constraint, ConstraintKind, Field, InEngine, Keywords, Merge,
     ModelInfo, ModelKind, Scalar, TypeExpr, Value,

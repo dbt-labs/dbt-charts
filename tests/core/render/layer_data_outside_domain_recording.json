@@ -1,0 +1,120 @@
+{
+ "a bar base with a clipped line layer": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  }
+ ],
+ "a clipped line layer cut by its domain": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  }
+ ],
+ "a colored line with a clipped layer": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  }
+ ],
+ "a descending domain": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  }
+ ],
+ "a layer left by its own domain on the left": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  }
+ ],
+ "a line base with a clipped bar layer": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  }
+ ],
+ "a line base with a clipped scatter layer": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  }
+ ],
+ "a scatter base with a clipped line layer": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  }
+ ],
+ "an area base with a clipped line layer": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  }
+ ],
+ "an unpinned layer beside a pinned sibling": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.1.axis_y.scale.domain"
+  }
+ ],
+ "silent: a layer on the shared scale": [],
+ "silent: an unclipped layer": [],
+ "silent: data inside the domain": [],
+ "the base's own pinned domain cutting its data": [
+  {
+   "field": "revenue",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'revenue' has values from 5.0 to 6.0, but the pinned y domain spans [5.2, 5.8], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.style.axis_y.scale.continuous.domain"
+  }
+ ],
+ "two layers on one column under two domains": [
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [230, 290], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.0.axis_y.scale.domain"
+  },
+  {
+   "field": "temp",
+   "fields": {},
+   "fix": "Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+   "message": "Chart 'c': 'temp' has values from 167.0 to 280.0, but the pinned y domain spans [200, 270], so the marks outside it are cut at the plot edge or not drawn.",
+   "path": "charts.c.layers.1.axis_y.scale.domain"
+  }
+ ]
+}

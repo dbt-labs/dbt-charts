@@ -1,7 +1,7 @@
 //! A heatmap of facet panels (`multiples:`): one cell grid per panel on the chart's shared bands and color
-//! scale, composed by the facet composer ([`crate::facet::compose`])
-//! (`chart-renderer/src/families/heatmap_facet.rs::render_facet`). A panel's cells, its y axis and its right-hand
-//! axis are drawn by [`panel`], which chart-renderer calls too, over a [`PanelPlan`] it builds from its payload.
+//! scale, composed by the facet composer ([`crate::facet::compose`]).
+//! A panel's cells, its y axis and its right-hand
+//! axis are drawn by [`panel`], over a [`PanelPlan`].
 //!
 //! What the composite draws: the x band axis once per column under the last row ([`PanelX`], the single
 //! heatmap's own band axis planned on the panel's width), the shared y axis once per row at the grid's left
@@ -41,7 +41,7 @@ use crate::geom::{Insets, Rect, Size};
 use crate::knockout::placed_scope;
 use crate::plot::band_axis::BandPlan;
 use crate::plot::band_axis::CRISP;
-use crate::plot::cartesian::{AuthoredAngle, axis_group, x_baseline, band_axis, discrete_description, marks_background, parts, plot_height, Bands, Env, Heading, Parts};
+use crate::plot::cartesian::{AuthoredAngle, axis_group, x_baseline, band_axis, databox_rect, discrete_description, marks_background, parts, plot_height, Bands, Env, Heading, Parts};
 use crate::plot::facet::{grid_style, heading_title, partition, ticks_style, title_chrome, warn_title_cut};
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::key::Key;
@@ -138,6 +138,7 @@ pub struct RowStyle {
     pub style: Option<String>,
     pub color: String,
     pub family: String,
+    pub features: Vec<String>,
     /// `ticks.length` of a visible tick mark, else 0.
     pub tick_len: f64,
     pub ticks: AxisTicks,
@@ -204,7 +205,7 @@ pub struct PanelPlan<'a, X> {
 impl RowStyle {
     /// The face a y axis's labels are painted in.
     fn face(&self, caption: Option<GhostCaption>) -> GhostStyle {
-        GhostStyle { caption, val_font_size: self.size, val_weight: self.weight.clone(), val_style: self.style.clone(), val_color: self.color.clone(), val_family: self.family.clone() }
+        GhostStyle { caption, val_font_size: self.size, val_weight: self.weight.clone(), val_style: self.style.clone(), val_color: self.color.clone(), val_family: self.family.clone(), val_features: self.features.clone() }
     }
 
     fn on_right(&self) -> bool {
@@ -351,6 +352,8 @@ struct Shared<'a> {
     paints: &'a [PatternPaint],
     book: &'a FontBook,
     canvas: &'a str,
+    /// `style.charts.plot.background`: each panel's databox fill.
+    plot_fill: Option<&'a str>,
 }
 
 impl<'a> Shared<'a> {
@@ -369,11 +372,13 @@ impl<'a> Shared<'a> {
             titled: axis_description("Y", heat.y.title.as_deref(), "discrete", &described),
             untitled: axis_description("Y", None, "discrete", &described),
         });
-        let bands = y_domain
-            .iter()
-            .map(|band| Ok(RowBand { shown: band.clone(), ghost: band.clone(), width: self.y_parts.widest_label(std::slice::from_ref(band), self.book)?.min(self.y_parts.limit) }))
+        let bands = self
+            .y_parts
+            .band_texts("y", y_domain)?
+            .into_iter()
+            .map(|text| Ok(RowBand { width: self.y_parts.widest_label(std::slice::from_ref(&text), self.book)?.min(self.y_parts.limit), ghost: text.clone(), shown: text }))
             .collect::<Result<Vec<_>, Diagnostic>>()?;
-        let plan = PanelPlan { size, cells: cell_nodes(heat, (x_domain, y_domain), cells, size, self.marks, self.y.mirror, (self.canvas, self.book))?, bands, caption, axis, cell_x, right };
+        let plan = PanelPlan { size, cells: self.plot_fill.map(|fill| databox_rect(fill, size.width, size.height)).into_iter().chain(cell_nodes(heat, (x_domain, y_domain), cells, size, self.marks, self.y.mirror, (self.canvas, self.book))?).collect(), bands, caption, axis, cell_x, right };
         panel(self.y, plan)
     }
 }
@@ -397,12 +402,12 @@ pub(super) fn wrapped_title(text: &str, face: &crate::plot::cartesian::Ink, (ext
     Ok(lines.join("\n"))
 }
 
-/// The widest y label, capped at the label limit: what an extra y axis costs a panel beyond its chrome
+/// The widest y label as painted (cased, at its weight), capped at the label limit: what an extra y axis costs a panel beyond its chrome
 /// (`facet_extra_axis_width_px`).
 fn y_parts_for_budget(heat: &bind::bound::Heatmap, style: &bind::bound::AxisStyle, book: &FontBook) -> Result<f64, Diagnostic> {
     let parts = parts(style, true, heat.y.title.as_deref(), AuthoredAngle::Ignored)?;
     let font = parts.labels.font();
-    let widest = heat.y.domain.iter().try_fold(0.0_f64, |widest, text| book.weighted_advance(text, &font).map(|advance| widest.max(advance))).map_err(diag::err_internal)?;
+    let widest = parts.band_texts("y", &heat.y.domain)?.iter().try_fold(0.0_f64, |widest, text| book.weighted_advance(text, &font).map(|advance| widest.max(advance))).map_err(diag::err_internal)?;
     Ok(widest.min(parts.limit))
 }
 
@@ -491,7 +496,7 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
     let panel_w_guess = if declared_panel_w > 0.0 {
         declared_panel_w
     } else {
-        card.placed.charts.view.discrete_width.ok_or_else(|| diag::err_internal("a card with no width needs board_style.discrete_width"))?
+        card.placed.charts.plot.discrete_width.ok_or_else(|| diag::err_internal("a card with no width needs board_style.discrete_width"))?
     };
     let (axes, panels) = partition(grid)?;
 
@@ -506,8 +511,13 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
     } else if let Some(warning) = crate::plot::cartesian::hidden_title_warning(&heat.axes.x, "x_label", x_box, env)? {
         diagnostic::warn(warning);
     }
-    let x_texts: Vec<&[String]> = if narrow_x { heat.narrowing.x.iter().map(Vec::as_slice).collect() } else { vec![heat.x.domain.as_slice()] };
-    let x_axes = x_texts.iter().map(|text| band_axis(Bands::Grid { text, grain: heat.x_grain, fiscal: heat.x_fiscal, frozen: None, format: heat.x_format.as_deref(), within: None, pad_over: None }, &heat.axes.x, &x_parts, if x_parts.edge == Edge::Top { Side::Top } else { Side::Bottom }, (crowd_w, crowd_w), false, env)).collect::<Result<Vec<_>, _>>()?;
+    // The calendar ladder is read once over the chart's own bands; a narrowed panel draws what it gave the bands the panel holds.
+    let x_held: Vec<Option<Vec<usize>>> = if narrow_x {
+        heat.narrowing.x.iter().map(|text| text.iter().map(|band| heat.x.domain.iter().position(|own| own == band).ok_or_else(|| diag::err_internal("a narrowed panel holds a band the chart's x lacks"))).collect::<Result<_, _>>().map(Some)).collect::<Result<_, _>>()?
+    } else {
+        vec![None]
+    };
+    let x_axes = x_held.iter().map(|within| band_axis(Bands::Grid { text: heat.x.domain.as_slice(), grain: heat.x_grain, fiscal: heat.x_fiscal, frozen: None, format: heat.x_format.as_deref(), within: within.as_deref(), pad_over: None }, &heat.axes.x, &x_parts, if x_parts.edge == Edge::Top { Side::Top } else { Side::Bottom }, (crowd_w, crowd_w), false, env)).collect::<Result<Vec<_>, _>>()?;
 
     let widest = y_parts.widest_label(&heat.y.domain, book)?.min(y_parts.limit);
     let own_side = y_parts.labels_own_side(&y_labels.align, false);
@@ -536,6 +546,7 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
         style: Some(y_parts.labels.slant().to_string()),
         color: y_parts.labels.color.clone(),
         family: y_parts.labels.family().to_string(),
+        features: y_parts.labels.features().to_vec(),
         tick_len: stub_len,
         ticks: AxisTicks { color: Some(stub_stroke.color.clone()), width: Some(stub_stroke.width), length: Some(stub_len), ..ticks_style(None) },
         pad: label_pad,
@@ -571,6 +582,7 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
         col_axis_idx: grid.cols().map(|_| usize::from(grid.rows().is_some())),
         has_mirror: mirror,
         left_axis_only: false,
+        left_primary: false,
         left_title: None,
         mirror_in_panel: true,
         own_value_axes: independent,
@@ -578,7 +590,7 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
         cell_x_axis: narrow_x,
         extra_axis_px,
         x_style: &(),
-        axis_facts: FacetAxes { x_top: x_parts.edge == Edge::Top, x_labels: XLabels::Shown { size: x_size }, y_label_size: y_face.size, y_labels_above: false, y_grid: &y_grid, y_ticks: &y_ticks },
+        axis_facts: FacetAxes { x_top: x_parts.edge == Edge::Top, x_labels: XLabels::Shown { size: x_size }, y_label_size: y_face.size, y_labels_above: false, y_labels_start_outer: false, y_grid: &y_grid, y_ticks: &y_ticks },
         header_font_family: &header_font_family,
         background: &marks_background(card.frame),
         panel_w_guess,
@@ -641,7 +653,7 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
     let x_plans: &[BandPlan<'_>] = &x_axes;
     let missing = bind::multiples::empty_leading_cells(panels.len(), rows, cols).map_err(diag::err_internal)?;
     let (_, paints) = super::heatmap::paints(heat, card.id)?;
-    let shared = Shared { heat, x: x_plans, x_parts: &x_parts, y_parts: &y_parts, marks: &marks, y: &y_face, narrow_x, narrow_y, paints: &paints, book, canvas: &canvas };
+    let shared = Shared { heat, x: x_plans, x_parts: &x_parts, y_parts: &y_parts, marks: &marks, y: &y_face, narrow_x, narrow_y, paints: &paints, book, canvas: &canvas, plot_fill: card.frame.plot_fill.as_deref() };
     let render_pass = |plot_w: f64, plot_h: f64, stand_off: f64| -> Result<Vec<PanelGeometry<PanelX<'_>>>, Diagnostic> {
         let size = Size { width: plot_w, height: plot_h };
         (0..grid.panel_count()).map(|index| shared.panel(index, size, RightAxis { paint: (missing + index) % cols == cols - 1, fold: cols == 1, overhang: stand_off })).collect()
@@ -674,6 +686,7 @@ mod tests {
             style: None,
             color: "#626366".to_string(),
             family: "'Inter Variable', Inter".to_string(),
+            features: Vec::new(),
             tick_len: 6.0,
             ticks,
             pad: 0.0,

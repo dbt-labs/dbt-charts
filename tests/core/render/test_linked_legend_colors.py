@@ -1,21 +1,25 @@
-"""A linked legend keeps every option and each series' color after a filter.
+"""A linked legend lists the options its chart can draw and keeps each series' color after a filter.
 
-A chart whose ``link: "?metric={{ color }}"`` sets a choice variable lists every
-option of that variable in its legend, and a filter must not recolor a series.
-Colors come from the board's category-color plan when the field binds (two
-charts encode it, or the author pins it), so the plan must hold a slot for every
-option in option order, not only for the values the filtered query returned.
+A chart whose ``link: "?metric={{ color }}"`` sets a choice variable lists the
+options its own query returns with that variable cleared, and a filter must not
+recolor a series. An option no row can draw (``__none__``, first in option order)
+takes no entry and no color slot of its own for the others.
 """
 
 from __future__ import annotations
 
 import re
 import tempfile
+import threading
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import RenderResult, render
+from dbt_charts.core.render import RenderResult, render, renderer
 
 from ..._run import Run
 
@@ -32,16 +36,17 @@ variables:
   metric:
     input: select
     options:
-      static: [strict, loose, lenient]
+      static: [__none__, strict, loose, lenient]
 queries:
   rates:
     source: mem
     sql: >
       SELECT * FROM (VALUES
         ('ac', 'strict', 0.3), ('ac', 'loose', 0.5), ('ac', 'lenient', 0.7),
-        ('bd', 'strict', 0.4), ('bd', 'loose', 0.6), ('bd', 'lenient', 0.8)
+        ('bd', 'strict', 0.4), ('bd', 'loose', 0.6), ('bd', 'lenient', 0.8),
+        ('bd', '__none__', 0.0)
       ) AS t(arm, metric, rate)
-      WHERE metric = '{{ metric }}'
+      WHERE rate <> 0 {% if metric %}AND metric = '{{ metric }}'{% endif %}
 """
 
 _TWO_CHARTS = """
@@ -137,6 +142,7 @@ def _assert_filter_keeps_every_option_and_color(
     lenient = _legends(_svg(yaml_content, "lenient"))
     options = len(_OPTIONS)
     assert [label for label, _ in strict[:options]] == _OPTIONS
+    assert "__none__" not in [label for label, _ in strict + lenient]
     assert lenient[:options] == strict[:options]
     assert len({fill for _, fill in strict[:options]}) == options
     return strict, lenient
@@ -191,3 +197,53 @@ rows:
     assert rendered.output is None
     assert rendered.board_error is not None
     assert rendered.board_error.code == "ERR-VARIABLE-OPTIONS-FAILED"
+
+
+def test_a_legend_over_the_cap_is_dropped_with_a_warning() -> None:
+    yaml_content = """
+variables:
+  metric:
+    input: select
+    options:
+      static: [v0, v1]
+queries:
+  rates:
+    source: mem
+    sql: >
+      SELECT 'ac' AS arm, 'v' || CAST(i AS VARCHAR) AS metric, 1.0 AS rate
+      FROM range(60) AS t(i)
+      WHERE true {% if metric %}AND 'v' || CAST(i AS VARCHAR) = '{{ metric }}'{% endif %}
+charts:
+  by_metric:
+    query: rates
+    type: bar
+    x: arm
+    y: rate
+    color: metric
+    link: "?metric={{ color }}"
+rows:
+  - by_metric
+"""
+    rendered = _render(yaml_content, "v0")
+    assert rendered.board_error is None, rendered.board_error
+    codes = [warning.code for warning in rendered.warnings]
+    assert "WARN-LINKED-LEGEND-DROPPED" in codes, codes
+
+
+def test_the_legend_read_runs_beside_the_default_view_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each read waits for the other: run one after the other, the barrier breaks.
+    both = threading.Barrier(2, timeout=10)
+
+    def meeting(read: Callable[..., Any]) -> Callable[..., Any]:
+        def met(*args: Any) -> Any:
+            both.wait()
+            return read(*args)
+
+        return met
+
+    for name in ("read_linked_legends", "_collect_default_view"):
+        monkeypatch.setattr(renderer, name, meeting(getattr(renderer, name)))
+
+    assert _legends(_svg(_HEAD + _ONE_CHART, "strict"))

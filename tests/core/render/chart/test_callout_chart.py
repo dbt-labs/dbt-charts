@@ -280,7 +280,7 @@ def test_callout_without_code_has_no_doc_link() -> None:
 
 def test_error_tile_with_code_badge_converts_to_png() -> None:
     """The badge's <a> must use plain SVG2 href — xlink:href without an
-    xmlns:xlink declaration crashes vl_convert's PNG rasterization."""
+    xmlns:xlink declaration crashes the PNG rasterizer."""
     from dbt_charts.core.render.converters.png import to_png
 
     png_bytes = to_png(_failed_tile_svg("revenu"))

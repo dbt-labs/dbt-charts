@@ -4,21 +4,21 @@
 
 use bind::bound::{FillBetween, FillBetweenInk};
 use d3rs::shape::{stacked_area_path, Curve};
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use scene::{Attrs, Node, Role};
 
 use crate::contract::connected_group;
 use crate::scene_path::scene_path;
 
 /// A drawn line as polylines, one per subpath, its curves sampled: the fill is cut and painted on the line as drawn,
-/// not on the chords between its samples. A line that steps or doubles back in x has no single height at an x, so it is
-/// refused by name.
-pub fn drawn(line: &scene::PathData) -> Result<Vec<Vec<(f64, f64)>>, Diagnostic> {
+/// not on the chords between its samples. A step's risers stand at one x, so a line may jump there; a line that doubles
+/// back in x has no height at an x to shade between, and is the chart's own error.
+pub fn drawn(line: &scene::PathData, chart_id: &str) -> Result<Vec<Vec<(f64, f64)>>, Diagnostic> {
     let mut runs = crate::plot::annotation::geometry::flatten(line, &scene::Affine::IDENTITY)?;
     // A lone sample draws as `M x,y Z`, which comes back as its point twice.
     runs.iter_mut().for_each(|run| run.dedup());
-    if runs.iter().any(|run| run.windows(2).any(|pair| pair[1].0 <= pair[0].0)) {
-        return Err(Diagnostic::refused(refuse!("style.fill_between over a line that steps or turns back in x is not supported")));
+    if runs.iter().any(|run| run.windows(2).any(|pair| pair[1].0 < pair[0].0)) {
+        return Err(diag::err_fill_between_line_turns_back(chart_id));
     }
     Ok(runs)
 }
@@ -31,20 +31,25 @@ struct Cursor<'a> {
 }
 
 impl Cursor<'_> {
-    /// The line's height at `x`, with the run it falls in; `x` never decreases between calls.
-    fn at(&mut self, x: f64) -> Option<(usize, f64)> {
+    /// The line's heights at `x` in drawing order, with the run they fall in: one, or every point of a riser that stands at `x`.
+    /// `x` never decreases between calls.
+    fn at(&mut self, x: f64) -> Option<(usize, Vec<f64>)> {
         while let Some(run) = self.runs.get(self.run) {
             match run.as_slice() {
                 [] => {}
-                [only] if only.0 == x => return Some((self.run, only.1)),
-                [first, .., last] if first.0 <= x && x <= last.0 => {
-                    while run[self.segment + 1].0 < x {
+                [first, ..] if x < first.0 => return None,
+                [.., last] if x <= last.0 => {
+                    // Points that share an x sit side by side, so the walk resumes at the segment it stopped on.
+                    while self.segment + 1 < run.len() && run[self.segment + 1].0 < x {
                         self.segment += 1;
                     }
+                    let here: Vec<f64> = run[self.segment..].iter().take_while(|point| point.0 <= x).filter(|point| point.0 == x).map(|point| point.1).collect();
+                    if !here.is_empty() {
+                        return Some((self.run, here));
+                    }
                     let ((x0, y0), (x1, y1)) = (run[self.segment], run[self.segment + 1]);
-                    return Some((self.run, y0 + (x - x0) / (x1 - x0) * (y1 - y0)));
+                    return Some((self.run, vec![y0 + (x - x0) / (x1 - x0) * (y1 - y0)]));
                 }
-                [first, ..] if x < first.0 => return None,
                 _ => {}
             }
             self.run += 1;
@@ -70,7 +75,10 @@ pub fn paired(a: &[Vec<(f64, f64)>], b: &[Vec<(f64, f64)>]) -> Vec<Vec<(f64, f64
                     runs.push(Vec::new());
                     last = Some((run_a, run_b));
                 }
-                runs.last_mut().into_iter().for_each(|run| run.push((x, ya, yb)));
+                // A line that jumps at `x` holds each height in turn, the other line's at the same step of its own jump, or its last.
+                for step in 0..ya.len().max(yb.len()) {
+                    runs.last_mut().into_iter().for_each(|run| run.push((x, ya[step.min(ya.len() - 1)], yb[step.min(yb.len() - 1)])));
+                }
             }
             _ => last = None,
         }
@@ -84,6 +92,10 @@ pub fn paired(a: &[Vec<(f64, f64)>], b: &[Vec<(f64, f64)>]) -> Vec<Vec<(f64, f64
 pub fn stretches(runs: &[Vec<(f64, f64, f64)>]) -> Vec<(Vec<(f64, f64, f64)>, bool)> {
     let mut out = Vec::new();
     let mut close = |piece: Vec<(f64, f64, f64)>| {
+        // A stretch with no width (a jump's own crossing) shades nothing.
+        if piece.first().map(|point| point.0) == piece.last().map(|point| point.0) {
+            return;
+        }
         if let Some(a_on_top) = piece.iter().find(|(_, a, b)| a != b).map(|(_, a, b)| a < b) {
             out.push((piece, a_on_top));
         }
@@ -163,13 +175,27 @@ mod tests {
     #[test]
     fn a_lone_sample_is_one_point() {
         let line = scene::PathData::default().move_to(0.0, 0.0).line_to(10.0, 5.0).move_to(20.0, 3.0).close();
-        assert_eq!(super::drawn(&line).unwrap(), vec![vec![(0.0, 0.0), (10.0, 5.0)], vec![(20.0, 3.0)]]);
+        assert_eq!(super::drawn(&line, "c").unwrap(), vec![vec![(0.0, 0.0), (10.0, 5.0)], vec![(20.0, 3.0)]]);
     }
 
     #[test]
-    fn a_line_that_turns_back_in_x_is_refused() {
-        let line = scene::PathData::default().move_to(0.0, 0.0).line_to(10.0, 5.0).line_to(10.0, 9.0);
-        assert!(super::drawn(&line).is_err());
+    fn a_line_that_turns_back_in_x_is_the_charts_error_and_a_riser_is_not() {
+        let back = scene::PathData::default().move_to(0.0, 0.0).line_to(10.0, 5.0).line_to(4.0, 9.0);
+        assert_eq!(super::drawn(&back, "c").unwrap_err().code, "ERR-FILL-BETWEEN-LINE-TURNS-BACK");
+        let riser = scene::PathData::default().move_to(0.0, 0.0).line_to(10.0, 0.0).line_to(10.0, 9.0).line_to(20.0, 9.0);
+        assert_eq!(super::drawn(&riser, "c").unwrap(), vec![vec![(0.0, 0.0), (10.0, 0.0), (10.0, 9.0), (20.0, 9.0)]]);
+    }
+
+    #[test]
+    fn a_step_that_jumps_is_shaded_between_its_flats() {
+        // a steps from 0 to 9 at x = 10; b stays at 5: the fill crosses b at the jump and holds each side's own ink.
+        let a = vec![vec![(0.0, 0.0), (10.0, 0.0), (10.0, 9.0), (20.0, 9.0)]];
+        let b = vec![vec![(0.0, 5.0), (20.0, 5.0)]];
+        let pairs = paired(&a, &b);
+        assert_eq!(pairs, vec![vec![(0.0, 0.0, 5.0), (10.0, 0.0, 5.0), (10.0, 9.0, 5.0), (20.0, 9.0, 5.0)]]);
+        let cut = stretches(&pairs);
+        assert_eq!(cut.iter().map(|(_, top)| *top).collect::<Vec<_>>(), vec![true, false], "{cut:?}");
+        assert!(cut.iter().all(|(piece, _)| piece.first().map(|p| p.0) != piece.last().map(|p| p.0)));
     }
 
     #[test]

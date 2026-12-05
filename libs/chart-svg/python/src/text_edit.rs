@@ -54,7 +54,7 @@ fn set_board_values(py: Python<'_>, text: &str, updates: Vec<(Vec<String>, Bound
     py.detach(|| patch::set_values(text, &updates)).map_err(refused)
 }
 
-/// `migrate_yaml_text(text, stop_target, file)` -> `("current",)`,
+/// `migrate_yaml_text(text, stop_target, file, meta)` -> `("current",)`,
 /// `("written", text, changes, notices)` or `(error_kind, message)` with
 /// `error_kind` one of `unsupported`, `incomplete`, `conflict`, `migration`
 /// (the text cannot be rewritten safely) or `value` (the line writer refused).
@@ -65,8 +65,9 @@ fn migrate_yaml_text<'py>(
     text: &str,
     stop_target: Option<&str>,
     file: Option<&str>,
+    meta: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let outcome = py.detach(|| migrate::rewrite_text(text, stop_target, file));
+    let outcome = py.detach(|| migrate::rewrite_text(text, stop_target, file, meta));
     let tuple = match outcome {
         Ok(migrate::TextRewrite::Current) => ("current",).into_pyobject(py)?.into_any(),
         Ok(migrate::TextRewrite::Written { text, changes, notices }) => {

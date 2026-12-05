@@ -19,7 +19,7 @@
 //! where its container is set and the leaf is not; `Tables.fill`) and then write every font stack
 //! as it paints (`Tables.resolve_families`), so a reader of a family takes it as it stands.
 
-use crate::{Build, Empty, Leaf, Lift, Refused, SetLeaves, Slot, Tri, Unset};
+use crate::{Build, Empty, Leaf, Lift, Refused, SetLeaves, Share, Slot, Tri, Unset};
 use std::fmt;
 use std::sync::Arc;
 
@@ -159,8 +159,9 @@ fn rebinds(path: &str) -> bool {
 const MAX_PENDING: usize = 8;
 
 /// A resolved style with the patches it came from. Shared: a style patch is tens of kilobytes, and
-/// a compile holds a scope's style for every chart in it, so a clone is four reference counts, and
-/// `apply` copies the four patches it changes.
+/// a compile holds a scope's style for every chart in it, so a clone is four reference counts, and a
+/// style derived from another ([`Resolved::apply`], [`Resolved::on_canvas`]) holds its own copy only
+/// of the [`crate::Shared`] subtrees it changes.
 pub struct Resolved<T: Leaf + 'static> {
     tables: &'static Tables<T>,
     /// What the cascade's layers set; inherit's record of which leaves were set anywhere.
@@ -316,8 +317,8 @@ where
 
 impl<T: Leaf + 'static> PartialEq for Resolved<T>
 where
-    T: PartialEq + Build + Clone,
-    T::Patch: PartialEq + Clone + Slot + SetLeaves + Empty,
+    T: PartialEq + Build + Clone + Share,
+    T::Patch: PartialEq + Clone + Slot + SetLeaves + Empty + Share,
 {
     fn eq(&self, other: &Self) -> bool {
         self.folded == other.folded
@@ -343,8 +344,8 @@ where
 
 impl<T: Leaf + 'static> Resolved<T>
 where
-    T: Build + Clone,
-    T::Patch: Clone + Slot + SetLeaves + Empty,
+    T: Build + Clone + Share,
+    T::Patch: Clone + Slot + SetLeaves + Empty + Share,
 {
     /// Resolve a folded patch from scratch: the full pass. Its color tokens resolve in the context
     /// of the folded patch itself.
@@ -386,6 +387,21 @@ where
             canvas: None,
             colors: Arc::default(),
         })
+    }
+
+    /// This style with every subtree equal to `old`'s taken from `old`: a style's passes write whole trees, so a
+    /// style derived from another copies every subtree, changed or not, and one built beside it (the same scope
+    /// on another canvas) holds equal ones.
+    pub fn shared_with(mut self, old: &Self) -> Self {
+        for (new, old) in [(&mut self.folded, &old.folded), (&mut self.inherited, &old.inherited)] {
+            if let Some(new) = Arc::get_mut(new) {
+                new.share(old);
+            }
+        }
+        if let Some(total) = Arc::get_mut(&mut self.total) {
+            total.share(&old.total);
+        }
+        self
     }
 
     /// `folded` inherited and filled as [`Resolved::base`] does, through only the links `link`
@@ -443,7 +459,8 @@ where
             total: Arc::new(total),
             canvas: Some(canvas.into()),
             colors: self.colors.clone(),
-        })
+        }
+        .shared_with(self))
     }
 
     /// This style, which still holds its canvas tokens, with those of the leaves below any of `unders` on `own` and every other
@@ -472,7 +489,8 @@ where
             total: Arc::new(total),
             canvas: Some(canvas.into()),
             colors: self.colors.clone(),
-        })
+        }
+        .shared_with(self))
     }
 
     /// `layer` with its canvas tokens replaced by `canvas` and its other tokens left as written.
@@ -609,7 +627,8 @@ where
             return match &self.canvas {
                 Some(own) => rebuilt.on_canvas(own),
                 None => Ok(rebuilt),
-            };
+            }
+            .map(|rebuilt| rebuilt.shared_with(self));
         }
         let authored = upper;
         // A layer deferred in `pending` is one whose color context is `raw`'s; one that sets what the context reads
@@ -711,7 +730,8 @@ where
             total: Arc::new(total),
             canvas: self.canvas.clone(),
             colors,
-        })
+        }
+        .shared_with(self))
     }
 }
 
@@ -722,7 +742,7 @@ pub fn rebuild_nullable<T: Build>(
     out: &mut Option<T>,
     unset: &mut Vec<String>,
 ) where
-    T::Patch: Lift,
+    T::Patch: Lift + crate::Empty,
     <T::Patch as Lift>::Value: Clone,
 {
     if let Some(v) = crate::build_nullable::<T>(slot.clone(), &crate::At::of(at), unset) {

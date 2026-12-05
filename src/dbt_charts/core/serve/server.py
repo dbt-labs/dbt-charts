@@ -1309,8 +1309,8 @@ def create_server(
         return response
 
     # Mount the bundled webfonts at /static/fonts so the @font-face URLs
-    # injected into rendered HTML/SVG (Inter Variable, dbt Sans Tabular,
-    # Source Serif 4, Noto Emoji) resolve in the browser. Register before the
+    # injected into rendered HTML/SVG (Inter Variable, Source Serif 4,
+    # Noto Emoji) resolve in the browser. Register before the
     # `/{path:path}` catch-all — Starlette matches routes in insertion order.
     app.mount(
         "/static/fonts",

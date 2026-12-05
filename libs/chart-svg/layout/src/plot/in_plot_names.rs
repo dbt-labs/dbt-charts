@@ -17,6 +17,7 @@ struct Label {
     text: String,
     ink: String,
     band: Option<BandFill>,
+    recede: Option<crate::selected::Recede>,
 }
 
 /// The names of a plot's series, ready to place: each name measured, set against its line's runs.
@@ -64,6 +65,8 @@ pub struct Named {
     pub prefer_x: Option<f64>,
     /// What fills the band the name is set in; a line has none.
     pub band: Option<BandFill>,
+    /// How far the name recedes under the variable the chart's link sets, once its ink reads against the band.
+    pub recede: Option<crate::selected::Recede>,
 }
 
 impl Names {
@@ -88,7 +91,7 @@ impl Names {
             let measure = |text: &str| book.painted(text, &family, size, &weight);
             let edges = named.text.char_indices().map(|(at, _)| at).chain([named.text.len()]).map(|at| measure(&named.text[..at])).collect::<Result<Vec<f64>, String>>().map_err(diag::err_internal)?;
             names.push(Name { owner, size: (edges[edges.len() - 1], size), text: named.text.clone(), edges, geometry: named.geometry, prefer_x: named.prefer_x });
-            labels.push(Label { text: named.text, ink: named.ink, band: named.band });
+            labels.push(Label { text: named.text, ink: named.ink, band: named.band, recede: named.recede });
         }
         Ok(Names { names, labels, family, size, weight, slant, annotations, plot, canvas: canvas.to_string(), neutral: neutral.to_string(), ordered, through_points, unnamed, forced: forced.map(str::to_string), view: None })
     }
@@ -138,6 +141,7 @@ impl Names {
                 }
                 _ => label.ink.clone(),
             };
+            let ink = crate::selected::ink(label.recede, &ink);
             let attrs = Attrs::new().set("text-anchor", "start").vega("font-family", self.family.as_str()).num("font-size", self.size).set("font-weight", self.weight.as_str()).set("font-style", self.slant).set("fill", ink.as_str()).set(crate::contract::SERIES_KEY, label.text.as_str());
             let attrs = crate::legend_view::direct_label(self.view.as_ref(), attrs, &label.text);
             nodes.push(match &spot.glyphs {

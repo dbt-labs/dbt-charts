@@ -100,6 +100,7 @@ fn text_style(text: &AnnotationText, maps: &Maps) -> Result<TextStyle, Diagnosti
     let mut style = TextStyle {
         font: Font {
             family: font.family.clone(),
+            features: font.features.clone(),
             size: font.size,
             weight: font.weight,
             style: named("font style", font.style, &[("normal", FontStyle::Normal), ("italic", FontStyle::Italic)])?,
@@ -307,7 +308,7 @@ pub fn overhang(maps: &Maps, baked: &[bound::Annotation]) -> Result<(Insets, f64
 }
 
 fn overhang_of(maps: &Maps, ctx: &AnnotationCtx) -> Insets {
-    // The top margin is whole pixels (`top_margin`'s `ceil`), as the chart-renderer's line fit makes it.
+    // The top margin is whole pixels (`top_margin`'s `ceil`).
     bounds(ctx).map_or(Insets::ZERO, |ink| {
         let past = Reach::past(&ink, maps.size.width, maps.size.height).insets();
         Insets { top: past.top.ceil(), ..past }

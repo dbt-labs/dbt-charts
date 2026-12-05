@@ -1,6 +1,5 @@
-"""End-to-end: WARN-REDUNDANT-ENCODING surfaces from render() on the engine exactly as main's Python
-detector gave it: one field bound to two channels of one chart, bar x==color and a facet beside a
-legend channel excepted."""
+"""End-to-end: WARN-REDUNDANT-ENCODING surfaces from render(): one field bound to two channels of one chart,
+bar x==color and a facet beside a legend channel excepted."""
 
 from __future__ import annotations
 
@@ -8,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from ._oracle_table import Case, found, recorded
+from ._warning_recording import Case, assert_recorded, found
 
 _CODE = "WARN-REDUNDANT-ENCODING"
 
@@ -69,5 +68,5 @@ _TABLE: dict[str, Case] = {
 
 
 @pytest.mark.parametrize("case", sorted(_TABLE))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    assert found(_TABLE[case], _CODE) == recorded("redundant_encoding")[case]
+def test_the_warning_matches_its_recording(case: str) -> None:
+    assert_recorded("redundant_encoding", case, found(_TABLE[case], _CODE))

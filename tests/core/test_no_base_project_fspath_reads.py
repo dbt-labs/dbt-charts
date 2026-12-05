@@ -77,7 +77,7 @@ ALLOWED: dict[tuple[str, int], str] = {
         "isinstance(project, FilesystemProject)-guarded linked_dbt_path computation "
         "(project.dbt_project.exists, same narrow as the line above)"
     ),
-    ("core/execute/plan.py", 492): (
+    ("core/execute/plan.py", 493): (
         "isinstance(project, FilesystemProject)-guarded database_file_stat_version: "
         "roots a relative DuckDB/SQLite path where the adapters root it"
     ),
@@ -103,7 +103,7 @@ ALLOWED: dict[tuple[str, int], str] = {
     ),
     (
         "agent_api/pack.py",
-        173,
+        168,
     ): "propose_pack(project: FilesystemProject) — already FS-typed",
     (
         "agent_api/pack.py",
@@ -142,7 +142,7 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("core/serve/server.py", 1329): (
         "health: create_server's FilesystemProject parameter, closed over"
     ),
-    ("agent_api/serve.py", 496): (
+    ("agent_api/serve.py", 405): (
         "start_detached(project: FilesystemProject) — already FS-typed"
     ),
     ("agent_api/serve.py", 173): (

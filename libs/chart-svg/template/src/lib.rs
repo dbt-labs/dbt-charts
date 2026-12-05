@@ -81,6 +81,8 @@ pub struct TemplateInfo {
     pub arithmetics: Vec<OperatorSite>,
     /// Each `~` join (a run of `~` is one), with its operands' byte ranges.
     pub concats: Vec<OperatorSite>,
+    /// Each slice: its base, its three parts (an empty range for one left out) and the empty range at its closing `]`.
+    pub slices: Vec<OperatorSite>,
     /// Each comparison with an ordering operator (a chain is one), with its operands' byte ranges.
     pub orderings: Vec<OperatorSite>,
     /// Each `==`, `!=` or `in` comparison that is no ordering (a chain of `==`/`!=` is one).
@@ -250,6 +252,7 @@ pub fn parse(source: &str, kind: Kind) -> Result<TemplateInfo, Vec<Diagnostic>> 
         format: d.format,
         arithmetics: d.arithmetics,
         concats: d.concats,
+        slices: d.slices,
         orderings: d.orderings,
         equalities: d.equalities,
         underscore_attrs: d.underscore_attrs,

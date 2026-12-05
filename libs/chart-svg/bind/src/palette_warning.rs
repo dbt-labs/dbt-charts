@@ -59,7 +59,7 @@ pub(crate) fn of(placed: &Placed, at: &ItemId) -> Vec<Diagnostic> {
     let authored = match placed.styles.own_palette_names.get(at) {
         Some(name) => name.clone(),
         None => match &placed.scope.raw().charts.color.categorical {
-            Tri::Value(board) => [board.palette.as_ref(), board.single_series_palette.as_ref().map(|ink| &ink.0)].into_iter().flatten().find_map(name_of).map(str::to_string),
+            Tri::Value(board) => [board.palette.as_ref(), board.single_series_palette.as_ref()].into_iter().flatten().find_map(name_of).map(str::to_string),
             Tri::Unset | Tri::Null => None,
         },
     };

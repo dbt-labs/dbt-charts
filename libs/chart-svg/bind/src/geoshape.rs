@@ -1,9 +1,8 @@
 //! A geoshape's base map: its decoded features and the neutral fill and stroke they draw with, over
-//! the geo source the host sent (`RunResult.geo`). `chart-renderer/src/families/geo/geoshape.rs`
-//! (`bind`) decides the same facts; anything this slice does not model is refused by name.
+//! the geo source the host sent (`RunResult.geo`). Anything this slice does not model is refused by name.
 //!
 //! The chart's source is the name its `geo:` (or `geo_source:`) holds; the host sends each one's
-//! descriptor and document keyed by it, and a source it did not send is refused naming the source.
+//! descriptor and document keyed by it, and a source it did not send is the host's bug, named by its source.
 
 use std::collections::HashMap;
 
@@ -45,14 +44,14 @@ fn unmodeled(what: &str) -> Diagnostic {
 /// The source a chart's `geo:` or `geo_source:` names, and the `feature` and `key` an inline `geo:` mapping
 /// overrides it with (the mapping's `source` wins over `geo_source:`, and its other keys are ignored).
 fn source(chart: &GeoshapeChart) -> Result<(&str, Option<&str>, Option<&str>), Diagnostic> {
-    match (&chart.geo.geo, &chart.geo.geo_source) {
+    match (&chart.geo, &chart.map.geo_source) {
         // `geo_source or geo`: the named `geo_source:` wins over a named `geo:`.
         (Some(GeoSource::Name(_)), Some(name)) | (Some(GeoSource::Name(name)), None) | (None, Some(name)) => Ok((name, None, None)),
         (Some(GeoSource::Inline(mapping)), fallback) => {
             let text = |key: &str| match mapping.get(key) {
                 None => Ok(None),
                 Some(Value::String(text)) => Ok(Some(text.as_str())),
-                Some(_) => Err(unmodeled(&format!("an inline `geo:` mapping whose `{key}` is not text"))),
+                Some(_) => Err(diag::err_geoshape_mapping_value_not_text(key)),
             };
             let name = match mapping.get("source") {
                 Some(_) => text("source")?,
@@ -101,15 +100,15 @@ pub(crate) fn unknown_field_labels(id: &ChartId, geo: &GeoChartFields, run: &Run
 /// Binds `chart`, a base map with no data encoding, at the placement `placed`.
 pub fn bind_geoshape(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &RunResult, placed: &Placed, scales: &[CategoryColorScale]) -> Result<Result<Family, Failure>, Diagnostic> {
     let style = &placed.style.charts.geoshape;
-    let geo = &chart.geo;
-    if let Some(failure) = unknown_field_labels(id, &chart.geo, run, placed)? {
+    let geo = &chart.map;
+    if let Some(failure) = unknown_field_labels(id, &chart.map, run, placed)? {
         return Ok(Err(failure));
     }
     let (name, feature, key) = source(chart)?;
     let sent = run
         .geo
         .get(name)
-        .ok_or_else(|| Diagnostic::refused(refuse!("a geoshape over a geo source the host did not send is not supported")).with_sink_param("geo_source", serde_json::json!(name)))?;
+        .ok_or_else(|| diag::err_internal(format!("the host sent no geo source {name:?} for the geoshape")))?;
     let input = &with_overrides(sent, feature, key);
     // The registry's projection is read only for a chart that authors none.
     // A chart with neither never compiles there (`ERR-GEO-PROJECTION-REQUIRED`), so the
@@ -195,7 +194,7 @@ fn bind_tints(id: &ChartId, chart: &GeoshapeChart, run: &RunResult, placed: &Pla
         }
         return Ok(None);
     };
-    let pattern = tint_pattern(id, run, placed, crate::hoisted(chart.geo.shared.base.query.as_ref())?, tints, (shading_column(&chart.geo), "value"), canvas)?;
+    let pattern = tint_pattern(id, run, placed, crate::hoisted(chart.map.shared.base.query.as_ref())?, tints, (shading_column(chart), "value"), canvas)?;
     let no_data_dash = style.no_data_dash.as_ref().map(|dash| dash.iter().map(|d| d3rs::js_math::js_number_string(*d)).collect::<Vec<_>>().join(" "));
     Ok(Some(Tints { pattern, no_data_dash }))
 }
@@ -213,13 +212,13 @@ pub(crate) fn datum_label_format(board: &Board, query: Option<&board_model::ids:
 }
 
 /// The chart's link as the base map's layer carries it. The engine builds it for either map but a choropleth's lookup layers drop
-/// it, still raising on a template channel the chart lacks: a geoshape has only a `color` encoding, and only a choropleth with a `color:` column has it.
+/// it, still raising on a template channel the chart lacks: a geoshape fills only `color`, and only a choropleth with a `color:` column has it.
 fn base_link(chart: &GeoshapeChart, board: &Board, run: &RunResult, placed: &Placed, choropleth: bool) -> Result<(Option<Href>, LinkOpen), Diagnostic> {
-    let Some((template, open)) = crate::links::chart_link(chart.geo.shared.base.link.as_ref(), crate::links::automatic(run, placed.public_id), board)? else { return Ok((None, LinkOpen::Page)) };
+    let Some((template, open)) = crate::links::chart_link(chart.map.shared.base.link.as_ref(), crate::links::automatic(run, placed.public_id), board)? else { return Ok((None, LinkOpen::Page)) };
     let raw = crate::links::expand_channels(template, |channel| match channel {
-        "color" if choropleth && chart.geo.color.is_some() => Ok(String::new()),
-        "x" | "y" | "color" | "theta" => Err(diag::err_link_channel_not_encoded(placed.public_id, channel)),
-        other => Err(Diagnostic::refused(format!("link template references channel '{{{{ {other} }}}}' but a geoshape has no '{other}' encoding"))),
+        "color" if choropleth && chart.map.color.is_some() => Ok(String::new()),
+        "color" => Err(diag::err_link_channel_not_encoded(placed.public_id, channel)),
+        _ => Err(diag::err_geoshape_link_placeholder(placed.public_id, channel)),
     })?;
     let href = if choropleth { None } else { Some(crate::links::resolve(&raw, run)?) };
     Ok((href, open))
@@ -234,7 +233,7 @@ fn check_conditional(id: &ChartId, chart: &GeoshapeChart, run: &RunResult, condi
         }
         None => Vec::new(),
     };
-    crate::conditional::check_mark_rules(id, chart.geo.shared.base.query.as_ref(), run, conditional, |rule| &mut rule.predicate, properties, unmodeled)
+    crate::conditional::check_mark_rules(id, chart.map.shared.base.query.as_ref(), run, conditional, |rule| &mut rule.predicate, properties, unmodeled)
 }
 
 /// What `style.conditional` sets on the region drawn for `row`: its fill, and its stroke where a rule sets one. A region
@@ -266,8 +265,8 @@ fn region_patch(conditional: &IndexMap<String, Vec<GeoshapeChartStyleConditional
 /// The chart's `color:` channel is a quantitative column. The engine never applies
 /// `style.color.gradient` to a geo chart's channels (`normalize_chart_channels`), so only the column's type decides.
 fn magnitude_colored(id: &ChartId, chart: &GeoshapeChart, run: &RunResult) -> Result<bool, Diagnostic> {
-    let Some(color) = &chart.geo.color else { return Ok(false) };
-    let dataset = run.rows_of(crate::hoisted(chart.geo.shared.base.query.as_ref())?, id)?;
+    let Some(color) = &chart.map.color else { return Ok(false) };
+    let dataset = run.rows_of(crate::hoisted(chart.map.shared.base.query.as_ref())?, id)?;
     // `vega_infers_quantitative` over no rows is False: no rows paint no magnitude.
     if dataset.rows.is_empty() {
         return Ok(false);
@@ -287,8 +286,8 @@ pub(crate) fn palette(scope: &board_model::style::style::Style) -> Result<Vec<St
 }
 
 /// The column that shades a choropleth: its `value:`, else its `color:`.
-fn shading_column(geo: &GeoChartFields) -> Option<&str> {
-    geo.value.as_ref().map(|value| value.as_str()).or_else(|| geo.color.as_ref().map(|color| color.as_str()))
+fn shading_column(chart: &GeoshapeChart) -> Option<&str> {
+    chart.value.as_ref().map(|value| value.as_str()).or_else(|| chart.map.color.as_ref().map(|color| color.as_str()))
 }
 
 /// A categorical choropleth's color domain: the text cells of `value_field` in first-seen order. The engine's domain holds the
@@ -308,8 +307,7 @@ fn text_domain(rows: &[Map<String, Value>], value_field: &str) -> Vec<String> {
 /// `legend_values_unresolved` for a choropleth the engine refuses to draw, whose bind therefore built no legend: the categorical
 /// `value:` column's text cells against the authored `legend.values`, from the builder the drawn bind raises it through.
 pub(crate) fn refused_legend_values(placed: &Placed, chart: &GeoshapeChart, dataset: &column_types::Dataset) -> Result<Option<Diagnostic>, Diagnostic> {
-    let geo = &chart.geo;
-    let (Some(_), Some(value_field)) = (&geo.lookup, shading_column(geo)) else { return Ok(None) };
+    let (Some(_), Some(value_field)) = (&chart.lookup, shading_column(chart)) else { return Ok(None) };
     let rows: Vec<Map<String, Value>> = dataset.rows.as_slice().iter().map(normalized).collect();
     if rows.is_empty() || crate::temporal::infer_vega_type(&dataset.schema, &rows, value_field).map_err(diag::err_internal)? == crate::temporal::VegaType::Quantitative || !placed.key_visible()? {
         return Ok(None);
@@ -319,15 +317,15 @@ pub(crate) fn refused_legend_values(placed: &Placed, chart: &GeoshapeChart, data
     Ok(crate::legend::unresolved_warning(placed.public_id, geoshape_legend(placed)?.values.as_deref(), &names, None, Some(value_field)))
 }
 
-/// The features a `lookup:` column's rows match and what each is painted (`bind_choropleth` in chart-renderer's
+/// The features a `lookup:` column's rows match and what each is painted
 /// `families/geo/geoshape.rs`, for a categorical or quantitative `value:` or `color:`). A chart with a `lookup:` and no shading column, or a
 /// query with no row, is a base map. A shading column with no `lookup:` never compiles in the engine
 /// (`ERR-GEOSHAPE-SHADING-WITHOUT-LOOKUP`), so it is the host's bug.
 #[allow(clippy::too_many_arguments)]
 fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &RunResult, placed: &Placed, scales: &[CategoryColorScale], input: &GeoInput, decoded: &Decoded, stroke: Option<&GeoStroke>, conditional: &IndexMap<String, Vec<GeoshapeChartStyleConditional>>, tints: Option<&Tints>) -> Result<Result<Option<Choropleth>, Failure>, Diagnostic> {
-    let geo = &chart.geo;
+    let geo = &chart.map;
     // The `value:` column shades the regions, else the `color:` column.
-    let (lookup, value_field) = match (&geo.lookup, shading_column(geo)) {
+    let (lookup, value_field) = match (&chart.lookup, shading_column(chart)) {
         (Some(lookup), Some(value)) => (lookup.as_str(), value),
         (_, None) => return Ok(Ok(None)),
         (None, Some(value)) => {
@@ -351,10 +349,19 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
     let quantitative = crate::temporal::infer_vega_type(&dataset.schema, rows, value_field).map_err(diag::err_internal)? == crate::temporal::VegaType::Quantitative;
     let keys = join_keys(input, decoded, &input.join_key)?;
     // Vega's lookup index is a JS object: keys are their string coercion (a null key is `"null"`, so a null row joins a
-    // feature whose key is null) and the last row of a key wins.
+    // feature whose key is null). A key two rows share has no row to pick, so the chart fails.
     let mut index: HashMap<String, &Map<String, Value>> = HashMap::new();
+    let mut duplicates: Vec<String> = Vec::new();
     for row in rows {
-        index.insert(js_string(row.get(lookup))?, row);
+        let key = js_string(row.get(lookup))?;
+        if index.insert(key.clone(), row).is_some() && !duplicates.contains(&key) {
+            duplicates.push(key);
+        }
+    }
+    if !duplicates.is_empty() {
+        let samples = duplicates.iter().take(3).map(String::as_str).collect::<Vec<_>>();
+        let diagnostic = diag::err_map_lookup_key_duplicate(placed.public_id, lookup, samples.join(", ")).with_sink_param("source_path", serde_json::json!(format!("charts.{}", placed.public_id)));
+        return Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }));
     }
     let row_of = |feature: usize| index.get(&keys[feature]).copied();
     let case = placed.style.charts.key.legend.base.title.element.font.case.as_str();
@@ -462,7 +469,7 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
     // A field the board's plan seats (shared by charts, or pinned) paints each category its board slot (`category_scale_for`).
     // The plan seats a choropleth's `color:` channel; one with a `value:` fills from that measure, so it takes palette positions.
     let palette = palette(placed.style)?;
-    let scale = if geo.value.is_none() { scale_for(scales, value_field, &palette) } else { None };
+    let scale = if chart.value.is_none() { scale_for(scales, value_field, &palette) } else { None };
     let fills = series_colors(&domain, &palette, scale)?;
     let mut regions = Vec::with_capacity(keys.len());
     for feature in 0..keys.len() {

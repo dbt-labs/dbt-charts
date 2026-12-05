@@ -1,7 +1,7 @@
 """Regression tests for the dct serve font cascade.
 
 Server-emitted SVG `font-family` attributes reference 'Inter Variable',
-'dbt Sans Tabular', 'Source Serif 4', and 'Noto Emoji' (all defined by the
+'Source Serif 4', and 'Noto Emoji' (all defined by the
 default and editorial themes). Each font referenced in those cascades MUST
 have a matching `@font-face` rule in the served CSS, AND the corresponding
 webfont must resolve over `/static/fonts/`.
@@ -54,12 +54,6 @@ _REQUIRED_WEBFONTS: tuple[dict[str, str | None], ...] = (
         "format": "woff2-variations",
     },
     {
-        "family": "dbt Sans Tabular",
-        "style": "normal",
-        "weight": "100 900",
-        "format": "woff2-variations",
-    },
-    {
         "family": "Source Serif 4",
         "style": "normal",
         "weight": "200 900",
@@ -78,7 +72,6 @@ _REQUIRED_WEBFONTS: tuple[dict[str, str | None], ...] = (
 _REQUIRED_WOFF2_PATHS = (
     "/static/fonts/InterVariable.woff2",
     "/static/fonts/InterVariable-Italic.woff2",
-    "/static/fonts/DBTSansTabular-Regular.woff2",
     "/static/fonts/SourceSerif4Variable.woff2",
     "/static/fonts/SourceSerif4-Italic.woff2",
     "/static/fonts/NotoEmoji-Regular.woff2",

@@ -1,4 +1,4 @@
-"""The six cartesian families render in the engine and never reach Vega-Lite."""
+"""The six cartesian families render in the engine."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ _CHARTS = {
 
 
 @pytest.mark.parametrize("chart_type", sorted(_CHARTS))
-def test_a_cartesian_chart_renders_in_the_engine_without_vega_lite(
+def test_a_cartesian_chart_renders(
     chart_type: str,
 ) -> None:
     svg = render_chart_svg(_chart(chart_type, **_CHARTS[chart_type]), _ROWS, width=600)

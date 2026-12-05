@@ -58,15 +58,20 @@ def test_variables_stay_bindings() -> None:
     assert resolved.inline("postgres") == "SELECT * FROM t WHERE region = 'North'"
 
 
-def test_setup_sql_is_rendered_with_variables() -> None:
+def test_setup_sql_binds_variables_as_escaped_literals() -> None:
     resolved = _compose(
-        SqlQuery(sql="SELECT 1", setup_sql="CREATE MACRO {{ name }}(x) AS x + 1"),
+        SqlQuery(
+            sql="SELECT * FROM tmp_v",
+            setup_sql="CREATE TEMP TABLE tmp_v AS SELECT '{{ g }}' AS g",
+        ),
         _refs(),
-        variables={"name": "inc"},
+        variables={"g": "x' AS g UNION ALL SELECT 'injected"},
         dialect_name="duckdb",
     )
 
-    assert resolved.setup_sql == ("CREATE MACRO inc(x) AS x + 1",)
+    assert resolved.setup_sql == (
+        "CREATE TEMP TABLE tmp_v AS SELECT 'x'' AS g UNION ALL SELECT ''injected' AS g",
+    )
 
 
 def test_limit_rides_along() -> None:

@@ -91,7 +91,7 @@ pub mod table;
 pub mod tooltip;
 
 use crate::board::Visible;
-use crate::facet::{Channel, Color, DisplayText};
+use crate::facet::{AltText, Channel, DisplayText};
 use crate::names::ChartWarningCode;
 use crate::primitives::LinkSpec;
 use crate::string_enum;
@@ -168,8 +168,8 @@ impl ChartAuthored {
             Self::Pie(c) | Self::Donut(c) => &mut c.radial.shared.base.query,
             Self::SparkBar(c) => &mut c.shared.base.query,
             Self::Table(c) => &mut c.shared.base.query,
-            Self::Geoshape(c) | Self::Map(c) => &mut c.geo.shared.base.query,
-            Self::PointMap(c) | Self::BubbleMap(c) => &mut c.geo.shared.base.query,
+            Self::Geoshape(c) | Self::Map(c) => &mut c.map.shared.base.query,
+            Self::PointMap(c) | Self::BubbleMap(c) => &mut c.map.shared.base.query,
             Self::Custom(c) => &mut c.shared.base.query,
             Self::Callout(_) => return None,
         })
@@ -190,8 +190,8 @@ impl ChartAuthored {
             Self::Pie(c) | Self::Donut(c) => &c.radial.shared.title,
             Self::SparkBar(c) => &c.shared.title,
             Self::Table(c) => &c.shared.title,
-            Self::Geoshape(c) | Self::Map(c) => &c.geo.shared.title,
-            Self::PointMap(c) | Self::BubbleMap(c) => &c.geo.shared.title,
+            Self::Geoshape(c) | Self::Map(c) => &c.map.shared.title,
+            Self::PointMap(c) | Self::BubbleMap(c) => &c.map.shared.title,
             Self::Custom(c) => &c.shared.title,
             Self::Callout(c) => &c.title,
         }
@@ -261,8 +261,8 @@ impl Chart {
             Self::Pie(c) | Self::Donut(c) => &c.radial.shared.base,
             Self::SparkBar(c) => &c.shared.base,
             Self::Table(c) => &c.shared.base,
-            Self::Geoshape(c) | Self::Map(c) => &c.geo.shared.base,
-            Self::PointMap(c) | Self::BubbleMap(c) => &c.geo.shared.base,
+            Self::Geoshape(c) | Self::Map(c) => &c.map.shared.base,
+            Self::PointMap(c) | Self::BubbleMap(c) => &c.map.shared.base,
             Self::Custom(c) => &c.shared.base,
             Self::Callout(_) => return None,
         })
@@ -282,8 +282,8 @@ impl ChartAuthored {
             Self::Pie(c) | Self::Donut(c) => &c.radial.shared.base,
             Self::SparkBar(c) => &c.shared.base,
             Self::Table(c) => &c.shared.base,
-            Self::Geoshape(c) | Self::Map(c) => &c.geo.shared.base,
-            Self::PointMap(c) | Self::BubbleMap(c) => &c.geo.shared.base,
+            Self::Geoshape(c) | Self::Map(c) => &c.map.shared.base,
+            Self::PointMap(c) | Self::BubbleMap(c) => &c.map.shared.base,
             Self::Custom(c) => &c.shared.base,
             Self::Callout(_) => return None,
         })
@@ -365,8 +365,8 @@ impl ChartAuthored {
             Self::Pie(c) | Self::Donut(c) => &c.radial.shared,
             Self::SparkBar(c) => &c.shared,
             Self::Table(c) => &c.shared,
-            Self::Geoshape(c) | Self::Map(c) => &c.geo.shared,
-            Self::PointMap(c) | Self::BubbleMap(c) => &c.geo.shared,
+            Self::Geoshape(c) | Self::Map(c) => &c.map.shared,
+            Self::PointMap(c) | Self::BubbleMap(c) => &c.map.shared,
             Self::Custom(c) => &c.shared,
             Self::Kpi(_) | Self::Callout(_) => return None,
         })
@@ -384,11 +384,11 @@ impl ChartAuthored {
             Self::Area(c) => &c.cartesian.color,
             Self::Heatmap(c) => &c.cartesian.color,
             Self::Pie(c) | Self::Donut(c) => &c.radial.color,
-            Self::Geoshape(c) | Self::Map(c) => match &c.geo.value {
+            Self::Geoshape(c) | Self::Map(c) => match &c.value {
                 Tri::Value(value) if !value.as_str().is_empty() => return None,
-                _ => &c.geo.color,
+                _ => &c.map.color,
             },
-            Self::PointMap(c) | Self::BubbleMap(c) => &c.geo.color,
+            Self::PointMap(c) | Self::BubbleMap(c) => &c.map.color,
             _ => return None,
         };
         match color {
@@ -472,9 +472,9 @@ macro_rules! family_slots {
                             return None;
                         }
                         let mut charts = <ChartsStyle as Leaf>::Patch::default();
-                        charts.$slot = Box::new(own);
+                        charts.$slot = model_core::Shared::new(own);
                         let mut layer = <Style as Leaf>::Patch::default();
-                        layer.charts = Box::new(charts);
+                        layer.charts = model_core::Shared::new(charts);
                         Some(layer)
                     })*
                     Self::Custom(_) => None,
@@ -589,6 +589,9 @@ pub struct ChartBase {
     /// Human-readable notes used by AI search. Emitted into the SVG DOM as a data-chart-notes attribute; never painted as visible pixels.
     #[model(absent = "no notes")]
     pub notes: Option<DisplayText>,
+    /// What a screen reader says for this chart, in place of the description generated from its data: write the finding a sighted reader takes from it, not what it looks like. It cannot be empty.
+    #[model(absent = "a screen reader hears the generated description of the chart's data")]
+    pub alt: Option<AltText>,
     /// Where this chart reads its data: a query name or SQL text, an inline query block, or a cross-file `{ref: ..}`.
     #[model(absent = "the chart reads no query of its own")]
     pub query: Option<ChartQuery>,
@@ -740,20 +743,6 @@ impl CartesianChartFields {
     }
 }
 
-/// Basemap geometry for point-map charts: a styled geographic background layer.
-#[derive(Debug, Clone, PartialEq, Model)]
-pub struct BasemapConfig {
-    /// Named geographic boundary source (e.g. 'us-states') for overlay rendering.
-    #[model(absent = "no basemap source")]
-    pub source: Option<String>,
-    /// Fill color for geographic boundary overlay.
-    #[model(absent = "the theme's basemap fill")]
-    pub fill: Option<Color>,
-    /// Stroke color for geographic boundary overlay.
-    #[model(absent = "the theme's basemap stroke")]
-    pub stroke: Option<Color>,
-}
-
 /// A geometry source: a named boundary set, or inline GeoJSON.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GeoSource {
@@ -800,18 +789,9 @@ pub struct GeoChartFields {
     /// Column carried on the color channel: fill for geoshape regions, hue for point-map points. Bare column name only; a literal color goes on `style.marks.geoshape.fill` (geoshape) or `style.marks.point.color` (point map).
     #[model(absent = "no color encoding")]
     pub color: Option<ColorColumn>,
-    /// Named GeoJSON boundary source, or inline GeoJSON spec, for geoshape charts.
-    #[model(absent = "no boundary source")]
-    pub geo: Option<GeoSource>,
-    /// Named geographic data source for loading GeoJSON boundaries.
-    #[model(absent = "no named data source")]
+    /// Named geographic boundary source (e.g. `us-states`): the regions a geoshape fills, or the basemap a point map draws its points on.
+    #[model(absent = "no named boundary source")]
     pub geo_source: Option<String>,
-    /// Data column to join against geographic data (map join key).
-    #[model(absent = "no join column")]
-    pub lookup: Option<Channel>,
-    /// Data column mapped to the fill color on geoshape, taking precedence over `color:` when both are set. Ignored on point_map and bubble_map.
-    #[model(absent = "no value encoding: the fill uses the static color")]
-    pub value: Option<Channel>,
     /// Explicit chart height in pixels. Positive number only.
     #[model(absent = "sized by the theme cascade")]
     pub height: Option<crate::unit::Number>,

@@ -5,7 +5,7 @@ use syn::ext::IdentExt;
 use syn::{Data, DeriveInput, Error, Fields, GenericArgument, Ident, PathArguments, Result, Type};
 
 /// The fields a named font gives a slot (`NamedFont`): the ones an upper layer's `extends` replaces on the lower layer's slot.
-const FONT_FIELDS: [&str; 9] = ["case", "color", "decoration", "extends", "family", "line_height", "size", "style", "weight"];
+const FONT_FIELDS: [&str; 10] = ["case", "color", "decoration", "extends", "family", "features", "line_height", "size", "style", "weight"];
 
 /// Type arguments of the last path segment.
 fn args(t: &Type) -> Option<(String, Vec<&Type>)> {
@@ -280,7 +280,7 @@ fn slot_of(
         opt_str(&a.inherit),
         opt_str(&a.inherit_slot),
     );
-    let (fill, role) = (opt_str(&a.fill), opt_str(&a.role));
+    let (filled, role) = (a.fill_empty || a.filled, opt_str(&a.role));
     let fill_value = match &a.fill_value {
         Some(v) => quote!(Some(#v)),
         None => quote!(None),
@@ -298,7 +298,7 @@ fn slot_of(
     let fills_at = a.fills_at.iter().map(|(t, v)| quote!((#t, #v)));
     let wrapped = args(ty)
         .is_some_and(|(n, _)| matches!(n.as_str(), "Patch" | "Option" | "Vec" | "IndexMap"));
-    let filled_list = a.fill.is_some() && args(ty).is_some_and(|(n, _)| n == "Vec");
+    let filled_list = filled && args(ty).is_some_and(|(n, _)| n == "Vec");
     if a.min_items.is_some() && !filled_list {
         return Err(Error::new_spanned(
             ty,
@@ -341,7 +341,7 @@ fn slot_of(
             attrs: ::model_core::Attrs {
                 absent: #absent, omit: #omit, default_empty: #default_empty, inherit: #inherit, inherit_slot: #inherit_slot,
                 links: &[#(#links),*], links_at: &[#(#links_at),*], fills_at: &[#(#fills_at),*], local: #local, cascade: #cascade, nested_drop: #nested_drop, nullable: #null_empty,
-                fill: #fill, fill_value: #fill_value, accept: #accept, directive: #directive, keys: #keys,
+                filled: #filled, fill_value: #fill_value, accept: #accept, directive: #directive, keys: #keys,
                 flatten: #flatten, role: #role, arm_pattern: #arm_pattern, min_items: #min_items, color_keywords: #color_keywords, color_keywords_at: &[#(#color_keywords_at),*],
             },
         }
@@ -449,6 +449,12 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
         .as_deref()
         .map(|list| list.split(',').map(str::trim).collect())
         .unwrap_or_default();
+    let listed = |list: &Option<String>| -> Vec<String> {
+        list.as_deref()
+            .map(|list| list.split(',').map(|n| n.trim().to_string()).collect())
+            .unwrap_or_default()
+    };
+    let (font_registry, palettes) = (listed(&container.font_registry), listed(&container.palettes));
     let info = |fields: &[Slot]| {
         let f = fields.iter().map(|s| &s.field);
         let asserts = fields.iter().flat_map(|s| &s.asserts);
@@ -456,7 +462,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
             fn info() -> &'static ::model_core::ModelInfo {
                 #(#asserts)*
                 const INFO: ::model_core::ModelInfo = ::model_core::ModelInfo {
-                    name: #name_s, doc: #doc, kind: #kind, fields: &[#(#f),*], constraints: &[#(#cons),*], shorthand: #shorthand, string_pattern: #string_pattern, shorthand_items: #shorthand_items, complete: #complete, bare_number: #bare_number, read_under: #read_under, tag_inferred: #tag_inferred, tag_explicit: &[#(#tag_explicit),*],
+                    name: #name_s, doc: #doc, kind: #kind, fields: &[#(#f),*], constraints: &[#(#cons),*], shorthand: #shorthand, string_pattern: #string_pattern, shorthand_items: #shorthand_items, complete: #complete, bare_number: #bare_number, read_under: #read_under, tag_inferred: #tag_inferred, tag_explicit: &[#(#tag_explicit),*], font_registry: &[#(#font_registry),*], palettes: &[#(#palettes),*],
                 };
                 &INFO
             }
@@ -582,6 +588,14 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
             let info = info(&slots);
             let build = build_impl(name, &authored, &patch, &reads);
             let path_ops = path_ops(&reads);
+            for (attr, names) in [("font_registry", &font_registry), ("palettes", &palettes)] {
+                if let Some(n) = names.iter().find(|n| !reads.iter().any(|r| r.key == **n)) {
+                    return Err(Error::new_spanned(
+                        name,
+                        format!("`{attr}` names `{n}`, which is no field of this struct"),
+                    ));
+                }
+            }
             if let Some(k) = container.shorthand.as_deref() {
                 if !reads.iter().any(|r| r.key == k || r.fa.flatten) {
                     return Err(Error::new_spanned(
@@ -614,7 +628,18 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 (None, None) => quote!(),
             };
             let from_node = struct_from_node(name, &authored, &patch, &reads, widen);
+            let shared: Vec<&Ident> = reads
+                .iter()
+                .filter(|r| args(&r.ty).is_some_and(|(n, _)| n == "Shared"))
+                .map(|r| &r.id)
+                .collect();
             Ok(quote! {
+                impl ::model_core::Share for #name {
+                    fn share(&mut self, _old: &Self) { #(::model_core::Share::share(&mut self.#shared, &_old.#shared);)* }
+                }
+                impl ::model_core::Share for #patch {
+                    fn share(&mut self, _old: &Self) { #(::model_core::Share::share(&mut self.#shared, &_old.#shared);)* }
+                }
                 #from_node
                 #[derive(Debug, Clone, PartialEq, Default)]
                 #vis struct #authored { #(pub #id: #a),* }
@@ -749,6 +774,12 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
             }
             if let Some(e) = errs {
                 return Err(e);
+            }
+            if !font_registry.is_empty() || !palettes.is_empty() {
+                return Err(Error::new_spanned(
+                    name,
+                    "`font_registry` and `palettes` are for a struct",
+                ));
             }
             let info = info(&slots);
             let from_node = enum_from_node(name, &authored, &arms, &container);
@@ -1056,7 +1087,7 @@ fn build_impl(name: &Ident, authored: &Ident, patch: &Ident, reads: &[Read]) -> 
                     quote!(let #v = ::model_core::build_whole::<#ty>(p.#id, #at, &mut unset);)
                 }
                 // A declared `fill` is what a total value holds where nothing set it.
-                _ if r.fa.fill_value.is_some() || r.fa.fill.as_deref() == Some("fill_empty") => {
+                _ if r.fa.fill_value.is_some() || r.fa.fill_empty => {
                     let fill = match &r.fa.fill_value {
                         Some(value) => quote!(|| ::model_core::fill_literal::<#ty>(#value)),
                         None => quote!(|| Some(<#ty as Default>::default())),

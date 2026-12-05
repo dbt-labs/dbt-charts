@@ -149,9 +149,10 @@ pub(crate) fn resolve(structure: &Structure, failed: impl Fn(&str) -> bool, them
         let family = chart.family_slot().filter(|_| !own.is_empty()).map(|slot| format!("charts.{slot}."));
         let unders: Vec<&str> = std::iter::once("charts.key.legend.background").chain(family.as_deref()).collect();
         let board = ground.ground(theme_background)?;
-        let scope_on = tokens.on_canvases((&unders, &canvas), &board).map_err(|e| refused(&format!("the scope of the chart at {pos}, on its own canvas"), e))?;
+        // Off the chart's own canvas the scope is the one placed on the board's: share what it holds.
+        let scope_on = tokens.on_canvases((&unders, &canvas), &board).map_err(|e| refused(&format!("the scope of the chart at {pos}, on its own canvas"), e))?.shared_with(scope);
         let on = match family {
-            Some(_) => tokens.apply(own).and_then(|chart| chart.on_canvases((&unders, &canvas), &board)).map_err(own_refused)?,
+            Some(_) => tokens.apply(own).and_then(|chart| chart.on_canvases((&unders, &canvas), &board)).map_err(own_refused)?.shared_with(&scope_on),
             None => scope_on.apply_on(&own_on, None).map_err(own_refused)?,
         };
         Ok((on, own_on, Some(scope_on)))

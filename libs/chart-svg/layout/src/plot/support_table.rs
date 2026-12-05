@@ -32,36 +32,36 @@ use bind::temporal::TimeUnit;
 use diagnostic::{codes, Diagnostic};
 use display_text::slug_to_display;
 use measure::shaped::Font as ShapedFont;
-use measure::FontBook;
+use measure::{FontBook, Typeface};
 use scene::{Attrs, Node, Role};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
 /// What the strip measures with: the spine's measurer, a shaped run's advance (an unweighted, default-instance
-/// face, as `measure_shaped` is), or chart-renderer's own book.
+/// face, as `measure_shaped` is).
 pub trait StripFonts {
     /// The sum of the glyphs' advances.
-    fn measure(&self, text: &str, family: &str, size: f64) -> Result<f64, String>;
+    fn measure(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String>;
     /// The shaped width, kerning included.
-    fn measure_shaped(&self, text: &str, family: &str, size: f64) -> Result<f64, String>;
+    fn measure_shaped(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String>;
 }
 
 impl StripFonts for FontBook {
-    fn measure(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        FontBook::measure(self, text, family, size)
+    fn measure(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
+        self.measure_in(text, face, size)
     }
-    fn measure_shaped(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        FontBook::measure_shaped(self, text, family, size)
+    fn measure_shaped(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
+        FontBook::measure_shaped_featured(self, text, face.family, face.features, size)
     }
 }
 
 impl StripFonts for measure::shaped::FontBook {
-    fn measure(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        self.raw_advance(text, &ShapedFont { family, size, weight: None, italic: false })
+    fn measure(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
+        self.raw_advance(text, &ShapedFont { family: face.family, size, weight: None, italic: false, features: face.features })
     }
-    fn measure_shaped(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        Ok(self.run(text, &ShapedFont { family, size, weight: None, italic: false })?.advance)
+    fn measure_shaped(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
+        Ok(self.run(text, &ShapedFont { family: face.family, size, weight: None, italic: false, features: face.features })?.advance)
     }
 }
 
@@ -344,7 +344,7 @@ pub(crate) fn build_cells(
     numerals: &Option<StripNumerals>,
     spec: Option<&str>,
     fonts: &impl StripFonts,
-    font_family: &str,
+    face: Typeface,
     font_size: f64,
 ) -> Result<(Vec<ComposedCell>, f64), String> {
     let mut width = 0.0_f64;
@@ -355,9 +355,9 @@ pub(crate) fn build_cells(
             _ => format_cell(v.as_ref(), spec)?,
         };
         if matches!(v, Some(CellValue::Num(_))) {
-            width = width.max(fonts.measure(&text, font_family, font_size)?);
+            width = width.max(fonts.measure(&text, face, font_size)?);
         }
-        let w = fonts.measure_shaped(&text, font_family, font_size)?;
+        let w = fonts.measure_shaped(&text, face, font_size)?;
         cells.push(ComposedCell { x, text, w, align_dx: 0.0, aria: String::new(), href: None });
     }
     Ok((cells, width))
@@ -391,14 +391,14 @@ pub fn strip_rows(
         return Err("support_table: domain/columns length mismatch".into());
     }
     let x_positions: Vec<f64> = columns.iter().map(|column| column.x).collect();
-    let (font_family, font_size) = cell_font(style)?;
-    let (label_family, label_size) = label_font_resolved(style);
+    let (face, font_size) = cell_font(style)?;
+    let (label_face, label_size) = label_font_resolved(style);
 
     let mut out: Vec<ComposedRow> = Vec::new();
     let mut width = 0.0_f64;
     for StripEntry { entry, lines: resolved } in &strip.entries {
-        let series_labels = series_order.iter().map(|name| stub(&resolved.numerals, fonts, label_family, label_size, name)).collect::<Result<Vec<_>, _>>()?;
-        let row_label = if entry.per_series.is_some() { String::new() } else { stub(&resolved.numerals, fonts, label_family, label_size, &entry_label(entry)?)? };
+        let series_labels = series_order.iter().map(|name| stub(&resolved.numerals, fonts, label_face, label_size, name)).collect::<Result<Vec<_>, _>>()?;
+        let row_label = if entry.per_series.is_some() { String::new() } else { stub(&resolved.numerals, fonts, label_face, label_size, &entry_label(entry)?)? };
         let EntryLines { spec, lines, numerals, .. } = resolved;
         let spec = spec.as_deref();
         if entry.per_series.is_some() {
@@ -414,7 +414,7 @@ pub fn strip_rows(
             let mut cells_by_series: Vec<Vec<ComposedCell>> = Vec::with_capacity(lines.len());
             for values in lines {
                 let (mut cells, row_width) =
-                    build_cells(values, &x_positions, numerals, spec, fonts, font_family, font_size)?;
+                    build_cells(values, &x_positions, numerals, spec, fonts, face, font_size)?;
                 link_cells(&mut cells, entry, domain, links);
                 width = width.max(row_width);
                 cells_by_series.push(cells);
@@ -423,7 +423,7 @@ pub fn strip_rows(
                 // A per_series row is always headed by the series name
                 // (a `by_measure` entry reads as a `source` one).
                 let label = series_labels[i].clone();
-                let label_w = fonts.measure_shaped(&label, label_family, label_size)?;
+                let label_w = fonts.measure_shaped(&label, label_face, label_size)?;
                 out.push(ComposedRow {
                     label,
                     label_w,
@@ -439,11 +439,11 @@ pub fn strip_rows(
         }
 
         let (mut cells, entry_width) =
-            build_cells(&lines[0], &x_positions, numerals, spec, fonts, font_family, font_size)?;
+            build_cells(&lines[0], &x_positions, numerals, spec, fonts, face, font_size)?;
         width = width.max(entry_width);
         link_cells(&mut cells, entry, domain, links);
         let label = row_label;
-        let label_w = fonts.measure_shaped(&label, label_family, label_size)?;
+        let label_w = fonts.measure_shaped(&label, label_face, label_size)?;
         out.push(ComposedRow {
             label,
             label_w,
@@ -487,8 +487,8 @@ pub fn build_rows_composed(
 
 /// The row label as the strip paints it: the name cut to `LABEL_STUB_LIMIT_PX`, then the unit
 /// it is missing, which is never cut (`Accessories…, $K`).
-pub(crate) fn stub(numerals: &Option<StripNumerals>, fonts: &impl StripFonts, family: &str, size: f64, name: &str) -> Result<String, String> {
-    let kept = truncate_label(fonts, family, size, name, true)?;
+pub(crate) fn stub(numerals: &Option<StripNumerals>, fonts: &impl StripFonts, face: Typeface, size: f64, name: &str) -> Result<String, String> {
+    let kept = truncate_label(fonts, face, size, name, true)?;
     let suffix = numerals.as_ref().map_or_else(String::new, |n| n.unit_suffix(&kept));
     Ok(format!("{kept}{suffix}"))
 }
@@ -515,28 +515,28 @@ pub fn widest_stub(
     fonts: &impl StripFonts,
     style: &SupportTableStyle,
 ) -> Result<f64, Diagnostic> {
-    let (family, size) = label_font_resolved(style);
+    let (face, size) = label_font_resolved(style);
     let rows = config.source_rows(rows);
     let mut widest = 0.0_f64;
     for entry in &config.entries {
         let lines = entry_lines(entry, rows, x_field, domain, color_field, series_order, false)?;
         let labels = if entry.per_series.is_some() {
-            series_order.iter().map(|name| stub(&lines.numerals, fonts, family, size, name)).collect::<Result<Vec<_>, _>>()?
+            series_order.iter().map(|name| stub(&lines.numerals, fonts, face, size, name)).collect::<Result<Vec<_>, _>>()?
         } else {
-            vec![stub(&lines.numerals, fonts, family, size, &entry_label(entry)?)?]
+            vec![stub(&lines.numerals, fonts, face, size, &entry_label(entry)?)?]
         };
         for label in labels {
-            widest = widest.max(fonts.measure_shaped(&label, family, size)?);
+            widest = widest.max(fonts.measure_shaped(&label, face, size)?);
         }
     }
     Ok(widest)
 }
 
 /// The typeface a strip cell is measured and painted in.
-fn cell_font(style: &SupportTableStyle) -> Result<(&str, f64), String> {
+fn cell_font(style: &SupportTableStyle) -> Result<(Typeface<'_>, f64), String> {
     let family = style.font.family.as_deref().ok_or("support_table: font.family absent")?;
     let size = style.font.size.ok_or("support_table: font.size absent")?;
-    Ok((family, size))
+    Ok((Typeface { family, features: &style.font.features }, size))
 }
 
 /// The strip's fit verdict, its formats already compact (settled at resolve).
@@ -912,7 +912,7 @@ pub fn composed_rows_nodes(
     let font_size = style.font.size_or(11.0);
     let font_color = style.font.color.as_deref().unwrap_or("#333");
     let font_weight = style.font.weight_str();
-    let (label_family, label_size) = label_font_resolved(style);
+    let (label_face, label_size) = label_font_resolved(style);
     let label_color = style.label.font.color.as_deref().unwrap_or(font_color);
     let label_weight = style.label.font.weight_str();
     let baseline = measure::baseline_shift("middle", font_size);
@@ -937,7 +937,7 @@ pub fn composed_rows_nodes(
                 (origin_x + cell.x + row.dx + copy_dx, row_y),
                 crate::contract::cell_label_attrs(&cell.aria)?
                     .set("text-anchor", "end")
-                    .vega("font-family", font_family)
+                    .vega("font-family", font_family).font_features(&style.font.features)
                     .num("font-size", font_size).quick_some("font-style", style.font.style.as_deref())
                     .set("font-weight", font_weight.clone())
                     .set("fill", font_color),
@@ -947,7 +947,7 @@ pub fn composed_rows_nodes(
         }
         out.push(crate::contract::mark_group("text", "strip", cells)?);
         let row_label_color = row.label_color.as_deref().unwrap_or(label_color);
-        let stub = Node::text(Role::Label, (stub_x + row.stub_dx, row_y), Attrs::new().set("text-anchor", stub_anchor).vega("font-family", label_family).num("font-size", label_size).quick_some("font-style", style.label.font.style.as_deref()).set("font-weight", label_weight.clone()).set("fill", row_label_color), row.label.as_str());
+        let stub = Node::text(Role::Label, (stub_x + row.stub_dx, row_y), Attrs::new().set("text-anchor", stub_anchor).vega("font-family", label_face.family).font_features(label_face.features).num("font-size", label_size).quick_some("font-style", style.label.font.style.as_deref()).set("font-weight", label_weight.clone()).set("fill", row_label_color), row.label.as_str());
         out.push(link(undefined, stub));
         if style.row.divider.visible && i + 1 < rows.len() {
             let y = origin_y + inter_row_y_base(i, style, axis_offset);
@@ -962,11 +962,11 @@ pub fn composed_rows_nodes(
 /// diverge (measuring against one fallback family while painting another
 /// would truncate to the wrong pixel width, or worse, measure a family
 /// `face_for` can't find and error the whole render).
-pub(crate) fn label_font_resolved(style: &SupportTableStyle) -> (&str, f64) {
-    let body_family = style.font.family_or("sans-serif");
-    let family = style.label.font.family.as_deref().unwrap_or(body_family);
+pub(crate) fn label_font_resolved(style: &SupportTableStyle) -> (Typeface<'_>, f64) {
+    let own = style.label.font.family.as_deref().map(|family| Typeface { family, features: &style.label.font.features });
+    let face = own.unwrap_or(Typeface { family: style.font.family_or("sans-serif"), features: &style.font.features });
     let size = style.label.font.size_or(style.font.size_or(11.0));
-    (family, size)
+    (face, size)
 }
 
 /// Truncate `text` with a trailing ellipsis so it fits `LABEL_STUB_LIMIT_PX`
@@ -977,13 +977,13 @@ pub(crate) fn label_font_resolved(style: &SupportTableStyle) -> (&str, f64) {
 /// keeps raw advance sums (its pre-existing approximation).
 fn truncate_label(
     fonts: &impl StripFonts,
-    family: &str,
+    face: Typeface,
     size: f64,
     text: &str,
     shaped: bool,
 ) -> Result<String, String> {
     let measure = |t: &str| -> Result<f64, String> {
-        if shaped { fonts.measure_shaped(t, family, size) } else { fonts.measure(t, family, size) }
+        if shaped { fonts.measure_shaped(t, face, size) } else { fonts.measure(t, face, size) }
     };
     if measure(text)? <= LABEL_STUB_LIMIT_PX {
         return Ok(text.to_string());
@@ -1004,7 +1004,10 @@ mod tests {
     use bind::constants::SUPPORT_TABLE_MAX_X_TICKS;
     use bind::formats::ResolvedFormat;
     use bind::support_table::{parse_config, visual_row_count};
-    use chart_renderer::common::predefined_number_spec;
+
+    fn predefined_number_spec(name: &str) -> Option<&'static str> {
+        d3rs::format::predefined_spec(name).map(|spec| spec.d3)
+    }
 
     /// A divider payload: a zero width stands for "not visible" here, since the
     /// engine now gates on `visible` and every theme carries a positive width.
@@ -1110,7 +1113,7 @@ mod tests {
             nums: Vec::new(),
             ribbons: Vec::new(),
         };
-        let stub = stub(&lines.numerals, &test_fonts(), TEST_FONT, 11.0, "Pipeline value across every region in $").unwrap();
+        let stub = stub(&lines.numerals, &test_fonts(), measure::Typeface::plain(TEST_FONT), 11.0, "Pipeline value across every region in $").unwrap();
         assert!(stub.contains('\u{2026}') && stub.ends_with(", $K"), "{stub}");
     }
 

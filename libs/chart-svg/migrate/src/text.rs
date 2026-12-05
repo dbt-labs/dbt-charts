@@ -64,10 +64,16 @@ fn message(error: &RewriteError) -> String {
 }
 
 /// Rewrites `text` to the grammar `stop_target` names (the current one when
-/// `None`). `file` names the document in a refusal about an anchor.
-pub fn rewrite(text: &str, stop_target: Option<&str>, file: Option<&str>) -> R<TextRewrite> {
+/// `None`). `file` names the document in a refusal about an anchor. A `meta`
+/// file's `lint:` is no part of the board grammar: it is planned without, and
+/// stays as written.
+pub fn rewrite(text: &str, stop_target: Option<&str>, file: Option<&str>, meta: bool) -> R<TextRewrite> {
     let root = yaml::parse_node(text).map_err(RewriteError::Parse)?;
-    let (staged, edits, notices) = match plan_text(&root, stop_target).map_err(RewriteError::Plan)? {
+    let mut board = root.clone();
+    if let (true, yaml::Kind::Map(map)) = (meta, &mut board.kind) {
+        map.shift_remove("lint");
+    }
+    let (staged, edits, notices) = match plan_text(&board, stop_target).map_err(RewriteError::Plan)? {
         TextPlan::Current => return Ok(TextRewrite::Current),
         TextPlan::Planned {
             node,
@@ -80,11 +86,14 @@ pub fn rewrite(text: &str, stop_target: Option<&str>, file: Option<&str>) -> R<T
     // file is never rewritten for the stamp alone, and never to add a key the
     // frozen grammar it names does not declare.
     let stamp = stop_target.filter(|target| {
-        !json_eq(&staged, &root.to_json())
+        !json_eq(&staged, &board.to_json())
             && should_stamp(staged.get("_schema_version"), target)
     });
     if let (Some(stamp), Some(map)) = (stamp, staged.as_object_mut()) {
         map.insert("_schema_version".into(), Json::String(stamp.into()));
+    }
+    if let (true, Some(lint), Some(map)) = (meta, root.to_json().get("lint"), staged.as_object_mut()) {
+        map.insert("lint".into(), lint.clone());
     }
     let outcome = replay(text, &edits, stamp).and_then(|written| {
         let reread = yaml::parse_node(&written)

@@ -75,7 +75,7 @@ pub fn authored_color<'a>(own: Option<&'a Patch<AxisYStyle>>, scope: &'a board_m
 pub fn bake_axis_color(style: &mut AxisStyle, own: Option<&Patch<AxisYStyle>>, ink: &AxisInk, (canvas, theme_grid): (&str, &str), chart_id: &str, (scope, board_ink): (&board_model::style::style::Style, Option<&str>)) -> Result<(), Diagnostic> {
     let Some(color) = authored_color(own, scope) else { return Ok(()) };
     let color = match color {
-        Engine::Value(color) => crate::derived::resolve_color_token(scope, color.as_str(), &format!("charts.{chart_id}.style.axis_y.color"), true)?,
+        Engine::Value(color) => crate::derived::resolve_color_token(scope, color.as_str(), &format!("charts.{chart_id}.style.axis_y.color"))?,
         Engine::Rule(_) => match ink {
             Ok(ink) => ink.clone(),
             Err(reason) => return Err(diag::err_axis_color_auto_no_ink(format!("charts.{chart_id}.style.axis_y.color"), *reason)),

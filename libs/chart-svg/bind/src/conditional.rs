@@ -82,7 +82,7 @@ fn orders_dates(p: &Predicate) -> bool {
     [&p.lt, &p.lte, &p.gt, &p.gte].into_iter().flatten().any(date) || p.between.as_ref().is_some_and(|b| b.0.iter().any(date))
 }
 
-/// `match_predicate` (chart-renderer `conditional.rs`). `value` is the cell as the caller reads it:
+/// `match_predicate`. `value` is the cell as the caller reads it:
 /// a KPI passes `None` for a null cell, a mark family the row's own `row.get(column)`.
 fn matches(p: &Predicate, column: &str, value: Option<&Value>, family: &str) -> Result<bool, Diagnostic> {
     if p.default.is_some() {
@@ -130,7 +130,7 @@ fn matches(p: &Predicate, column: &str, value: Option<&Value>, family: &str) -> 
 
 /// `matching`: the rules to apply for `value`, in order: every non-default rule that matches, or,
 /// when none did, the `default: true` rule.
-/// `family` words an `in` list's non-scalar candidate as chart-renderer's `match_predicate` does under that family's name.
+/// `family` words an `in` list's non-scalar candidate under that family's name.
 pub fn matching<'a, R>(rules: &'a [R], predicate: impl Fn(&R) -> &Predicate, column: &str, value: Option<&Value>, family: &str) -> Result<Vec<&'a R>, Diagnostic> {
     let (mut hits, mut default_rule) = (Vec::new(), None);
     for rule in rules {
@@ -367,7 +367,7 @@ fn key(bound: &Bound) -> Result<f64, Diagnostic> {
     }
 }
 
-/// A rule's color as chart-renderer `kpi.rs`'s `explicit_color` reads it (`sanitized_color`): a hex
+/// A rule's color (`sanitized_color`): a hex
 /// color as written, a CSS color name as its hex, `transparent` or `none` as `transparent`. The engine errors on any other text too.
 fn rule_color(color: &str) -> Result<String, Diagnostic> {
     crate::kpi::sanitized_color(color)
@@ -472,7 +472,7 @@ pub fn card_patch(conditional: &IndexMap<String, Vec<KpiChartStyleConditional>>,
 /// The sign rules `good` stands for on `cell`, as the outputs they give it. A positive
 /// value takes the `up` glyph and a negative one the `down` glyph, each in the tone of its direction
 /// (`good: up` makes up positive), and zero the `neutral` glyph alone. A null cell matches none.
-/// `cell` is a number or none: a cell that reads as no number draws no sign, as chart-renderer's strict `as_f64`
+/// `cell` is a number or none: a cell that reads as no number draws no sign, as a strict `as_f64`
 /// does, and the engine's resolve rejects the rest.
 pub fn good_overrides(good: Good, glyphs: &KpiGlyphSet, tones: &KpiTonesStyle, cell: Option<&Value>) -> Result<Signed, Diagnostic> {
     let mut out = Signed::default();
@@ -539,6 +539,64 @@ mod tests {
         assert!(!matches(&gte.predicate, "year", Some(&json!(2025)), "bar").unwrap());
         let err = matches(&gte.predicate, "year", Some(&json!(12)), "bar").unwrap_err();
         assert!(err.starts_with("ERR-CONDITIONAL-NOT-A-DATE"), "{err}");
+    }
+
+    /// An `in` list holding a list or object matches no cell, and the rule is refused naming its family.
+    #[test]
+    fn an_in_rule_with_a_non_scalar_candidate_is_refused_and_a_scalar_list_matches() {
+        let nested: Predicate = board_model::fixtures::build(&json!({"in": [["nested"]]})).unwrap();
+        let err = matches(&nested, "c", Some(&json!("nested")), "table").unwrap_err();
+        assert!(err.contains("`in:` holds a list or object candidate") && err.contains("table"), "{err}");
+        let scalars: Predicate = board_model::fixtures::build(&json!({"in": ["a", 2]})).unwrap();
+        assert!(matches(&scalars, "c", Some(&json!(2)), "table").unwrap());
+        assert!(!matches(&scalars, "c", Some(&json!("b")), "table").unwrap());
+    }
+
+    fn predicate(authored: Value) -> Predicate {
+        board_model::fixtures::build(&authored).unwrap()
+    }
+
+    fn hit(authored: Value, cell: Option<Value>) -> bool {
+        matches(&predicate(authored), "c", cell.as_ref(), "table").unwrap()
+    }
+
+    /// `eq` and `ne` never equate a boolean with a number (`1 == True` in Python): a cross-type pair fails `eq` and satisfies `ne`.
+    #[test]
+    fn eq_and_ne_hold_a_boolean_apart_from_a_number() {
+        assert!(hit(json!({"eq": "urgent"}), Some(json!("urgent"))));
+        assert!(!hit(json!({"eq": "urgent"}), Some(json!("normal"))));
+        assert!(!hit(json!({"eq": true}), Some(json!(1))));
+        assert!(hit(json!({"eq": true}), Some(json!(true))));
+        assert!(hit(json!({"ne": true}), Some(json!(1))));
+        assert!(!hit(json!({"ne": true}), Some(json!(true))));
+    }
+
+    /// An ordering rule never reads a numeric string, text or a missing cell as a number; its bounds are inclusive where it says so.
+    #[test]
+    fn an_ordering_rule_reads_numbers_only() {
+        assert!(!hit(json!({"lte": 30}), Some(json!("29.5"))));
+        assert!(hit(json!({"lte": 30}), Some(json!(30))));
+        assert!(hit(json!({"gt": 90}), Some(json!(91))));
+        assert!(!hit(json!({"gt": 90}), Some(json!(90))));
+        assert!(hit(json!({"between": [10, 20]}), Some(json!(15))));
+        assert!(hit(json!({"between": [10, 20]}), Some(json!(20))));
+        assert!(!hit(json!({"between": [10, 20]}), Some(json!(21))));
+        assert!(!hit(json!({"gt": 1}), Some(json!("Zed"))));
+        assert!(!hit(json!({"gt": 1}), None));
+    }
+
+    #[test]
+    fn is_null_matches_a_missing_cell_only_and_in_matches_any_scalar_candidate() {
+        assert!(hit(json!({"is_null": true}), None));
+        assert!(!hit(json!({"is_null": true}), Some(json!(5))));
+        assert!(hit(json!({"in": ["a", "b"]}), Some(json!("b"))));
+        assert!(!hit(json!({"in": ["a", "b"]}), Some(json!("c"))));
+    }
+
+    #[test]
+    fn a_predicate_naming_no_operator_is_an_internal_error() {
+        let err = matches(&unset(), "c", Some(&json!(1)), "table").unwrap_err();
+        assert_eq!(err.code, "ERR-INTERNAL");
     }
 
     fn rules(rule: Value) -> IndexMap<String, Vec<KpiChartStyleConditional>> {

@@ -1,0 +1,3 @@
+kind: Fixes
+body: The chart skill checks boards with `dct render <board>... --format text`, so fixing one board no longer runs every board's queries; `dct serve --detach` now only starts the server and prints board URLs, and `--describe` is removed.
+time: 2026-12-04T12:55:03.82824-08:00

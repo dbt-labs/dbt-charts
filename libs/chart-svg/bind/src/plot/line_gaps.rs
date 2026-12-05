@@ -17,7 +17,7 @@ const PERIOD_TOLERANCE: f64 = 1.15;
 /// count when x is a date (a number x has none, and every skipped period counts). Either a step far
 /// wider than the series' 90th-percentile step (and than a fiftieth of the plot) breaks the run, or,
 /// in evenly spaced data, a gap of one and a half periods that spans over 15% of the plot and skips
-/// a weekday when the data holds weekdays only. The one copy of the law: layout and chart-renderer's
+/// a weekday when the data holds weekdays only. The one copy of the law: layout's
 /// `line/gaps.rs` import it.
 pub fn split_at_large_gaps<T: Copy>(runs: Vec<Vec<T>>, at: impl Fn(T) -> usize, x: impl Fn(usize) -> f64, days: Option<&[f64]>, plot_w: f64) -> Vec<Vec<T>> {
     let step = |a: T, b: T| x(at(b)) - x(at(a));

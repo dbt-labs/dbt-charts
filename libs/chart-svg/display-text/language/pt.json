@@ -150,6 +150,43 @@
     "other": "{n} séries"
   },
   "spark.item": "Item {n}",
+  "summary.all_equal": "Todas as categorias estão em {value}.",
+  "summary.categories": {
+    "one": "{n} categoria",
+    "many": "{n} categorias",
+    "other": "{n} categorias"
+  },
+  "summary.extremes": "O máximo foi {max} em {max_x} e o mínimo, {min} em {min_x}.",
+  "summary.fell": "{measure} diminuiu {percent} por cento, de {first} em {first_x} para {last} em {last_x}.",
+  "summary.fell_plain": "{measure} diminuiu, de {first} em {first_x} para {last} em {last_x}.",
+  "summary.flat": "{measure} ficou estável, de {first} em {first_x} para {last} em {last_x}.",
+  "summary.largest": "{top} é o maior com {top_value}, {share} por cento do total de {total}; {bottom} é o menor com {bottom_value}.",
+  "summary.largest_unshared": "{top} é o maior com {top_value}; {bottom} é o menor com {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Os demais valores: {list}.",
+  "summary.points": {
+    "one": "{n} ponto",
+    "many": "{n} pontos",
+    "other": "{n} pontos"
+  },
+  "summary.range_all": "Os valores vão de {min} a {max}.",
+  "summary.rose": "{measure} aumentou {percent} por cento, de {first} em {first_x} para {last} em {last_x}.",
+  "summary.rose_plain": "{measure} aumentou, de {first} em {first_x} para {last} em {last_x}.",
+  "summary.scope_categories": "{type} de {count}.",
+  "summary.scope_series": "{type} de {series} em {points}.",
+  "summary.scope_time": "{type} de {count}, de {first_x} a {last_x}.",
+  "summary.series": {
+    "one": "{n} série",
+    "many": "{n} séries",
+    "other": "{n} séries"
+  },
+  "summary.series_end": "{top} termina mais alto com {top_value}; {bottom} termina mais baixo com {bottom_value}.",
+  "summary.series_total": "{top} tem o maior total com {top_value}; {bottom} o menor com {bottom_value}.",
+  "summary.type_area": "Gráfico de áreas",
+  "summary.type_bar": "Gráfico de barras",
+  "summary.type_line": "Gráfico de linhas",
+  "summary.type_pie": "Gráfico de setores",
   "tab.title": "Guia {n}",
   "table.metric": "Métrica",
   "table.value": "Valor",
@@ -169,5 +206,7 @@
   "unit.hour": "h",
   "unit.minute": "min",
   "unit.points": "pts",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Escala logarítmica",
+  "legend.size_scale_sqrt": "Escala de raiz quadrada"
 }

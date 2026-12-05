@@ -159,16 +159,16 @@ pub fn board_family_reaches_fonts(own: &mut StylePatch, theme: &StylePatch) {
 /// and a board's bar the theme's funnel recipe.
 pub fn family_reaches_recipe(patch: &mut StylePatch) {
     if !model_core::Empty::is_empty(&patch.charts.pie) {
-        let mut donut = (*patch.charts.pie).clone();
+        let mut donut = patch.charts.pie.clone();
         if let Tri::Value(own) = std::mem::replace(&mut patch.charts.donut, Tri::Unset) {
-            donut.merge(own);
+            model_core::Slot::merge(&mut donut, own);
         }
         patch.charts.donut = Tri::Value(donut);
     }
     if !model_core::Empty::is_empty(&patch.charts.bar) {
-        let mut funnel = (*patch.charts.bar).clone();
+        let mut funnel = patch.charts.bar.clone();
         if let Tri::Value(own) = std::mem::replace(&mut patch.charts.funnel, Tri::Unset) {
-            funnel.merge(own);
+            model_core::Slot::merge(&mut funnel, own);
         }
         patch.charts.funnel = Tri::Value(funnel);
     }

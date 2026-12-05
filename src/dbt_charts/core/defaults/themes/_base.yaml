@@ -70,6 +70,9 @@ style:
 
   font:
     family: &font_sans '''Inter Variable'', Inter, system-ui, sans-serif'
+    # Every font that sets a family also sets its features: they cascade like
+    # the family, and a slot that extends one must not inherit another's.
+    features: []
     # Chrome floor 11px. Anchored — the `subtitle` named font below reads it.
     # Body prose is NOT one of them; it has its own size on the `body` font.
     size:   &size_body 11
@@ -89,15 +92,28 @@ style:
   # fields written on it, so a slot bound to one still inherits everything
   # else from its parent slot.
   fonts:
-    # The H1–H6 ramp, indexed by heading level - 1. Only `heading` and
-    # `section` take sizes, and neither takes `size`.
+    # The H1–H6 ramp, indexed by heading level - 1. Only `heading`,
+    # `section` and `chart_title` take sizes, and none takes `size`.
     heading:
       family: *font_sans
+      features: []
       weight: 500
       # Tight headline leading. Convention: larger type wants tighter line-height.
       # At ~24px the body 1.25 multiplier reads loose between wrapped title lines;
       # 1.1 sits in the standard display-headline range.
       line_height: 1.1
+      sizes:
+        - 24
+        - 18
+        - 14
+        - 14
+        - 11
+        - 11
+    # Chart titles, indexed by title level - 1. A chart title sits at level 2
+    # plus its card width's offset (`style.title.width_offsets`), so a theme
+    # resizes chart titles here without moving the headline or markdown
+    # headings, which read `heading`. Takes sizes, not `size`.
+    chart_title:
       sizes:
         - 24
         - 18
@@ -116,6 +132,7 @@ style:
         - 11
     subtitle:
       family: *font_sans
+      features: []
       size: *size_body
       weight: 400
     # Body prose: sized and led independently of `style.font.*` (the 11-unit
@@ -124,6 +141,7 @@ style:
     # for prose, so it is led at 1.4.
     body:
       family: *font_sans
+      features: []
       size: 14
       line_height: 1.4
     label:
@@ -138,10 +156,12 @@ style:
       size: 11
       color: chrome[7]
     numeral:
-      family: '''dbt Sans Tabular'', Inter, system-ui, sans-serif'
+      family: *font_sans
+      features: [tnum]
     # No size: mdsvg's code_font_scale keeps code proportional to the text it sits in.
     code:
       family: '''Source Code Pro'', ''ui-monospace'', ''SFMono-Regular'', Menlo, Consolas, monospace'
+      features: []
 
   border:
     width: 0.0
@@ -580,7 +600,7 @@ style:
             weight: *weight_bold
           padding: 0.0
 
-    view:
+    plot:
       continuous_width: 360
       continuous_height: 300
       discrete_width: 360
@@ -1405,6 +1425,7 @@ style:
       gap: 20.0
     tabs:
       position: top
+      shape: folder
       bar_height: 40.0
       active_weight: '600'
       inactive_weight: '400'

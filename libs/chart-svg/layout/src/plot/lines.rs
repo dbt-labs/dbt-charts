@@ -22,7 +22,7 @@ use bind::bound::{self, x_edge_pad, Datum, EdgeInk, LineStyle, Mark, Orient, Pos
 use d3rs::shape::{area_path, area_segments, line_path, line_segments, stacked_area_path, stacked_area_path_horizontal};
 use d3rs::scale::Band;
 use d3rs::vega_symbol::VegaSymbol;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 
 use crate::facet::budget::facet_panel_width;
 use crate::plot::annotation::axis_map::band_edge;
@@ -47,7 +47,7 @@ use crate::vega_bounds::Bounds;
 use crate::scene_path::scene_path;
 
 /// The clamp of the stroke, a point's diameter as a multiple of it, and the pixels per distinct x a
-/// point needs to show: the one copy engine-side of chart-renderer's generated
+/// point needs to show: the engine's copy of the generated
 /// `constants/marks.rs` (`STROKE_MIN_WIDTH`, `STROKE_MAX_WIDTH`, `POINT_DIAMETER_RATIO`,
 /// `POINT_MIN_PX_PER_POINT`), which the engine may not import.
 const STROKE_MIN_WIDTH: f64 = 1.5;
@@ -63,7 +63,6 @@ pub const HALO_POINT_STROKE_W: f64 = 2.0;
 /// How far a point marker's ink reaches from its datum: its halo symbol plus that stroke, or the bare point
 /// where the halo is smaller. A halo is absent at a multiplier of 0 or a line stroke of 0 (no halo
 /// sublayer is drawn), and then the reach is the bare point's. The one copy:
-/// chart-renderer's line imports it (`line.rs`: `point_mark_reach`).
 pub fn point_mark_reach(size: f64, halo_multiplier: f64, stroke_width: f64) -> f64 {
     let bare = VegaSymbol::radius(size);
     if halo_multiplier == 0.0 || stroke_width == 0.0 {
@@ -284,7 +283,7 @@ fn edge_of(mark: &Mark) -> Result<(&LineStyle, Option<&bound::AreaStyle>), Diagn
 
 /// How far a mark of `reach` px passes the plot edge when its datum sits `pad` px inside it (`line/layout.rs`:
 /// `x_overhang`). A point scale seats its end datums on the edge (`pad` 0), so the whole reach hangs out.
-/// The one copy: chart-renderer's line imports it.
+/// The one copy.
 pub fn x_overhang(reach: f64, pad: f64) -> f64 {
     (reach - pad).max(0.0)
 }
@@ -889,14 +888,17 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     }
     // A fill between series lies over the halo and under the main lines, as an area's fill does.
     if let Some(fill_between) = &style.fill_between {
-        // A band-step x draws `StepAfter` (checked above), so this also refuses a plateau.
-        let stepped = matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter);
-        if order.len() != 2 || stepped || !matches!(plot.panels(), bound::Panels::Single) {
-            return Err(Diagnostic::refused(refuse!("style.fill_between on other than two series over a continuous x, a step curve or small multiples is not supported")));
+        // The base's series: a layer's come after them and shade nothing.
+        let base_series = plot.series().iter().filter(|series| !matches!(series.key, bind::bound::SeriesKey::Layer(_))).count();
+        if base_series != 2 {
+            return Err(diag::err_fill_between_needs_two_series(chart_id, base_series));
         }
-        let (first, second) = crate::plot::fill_between::inks(fill_between, (&colors[order[0]], &colors[order[1]]), canvas)?;
-        let runs = crate::plot::fill_between::paired(&crate::plot::fill_between::drawn(&paths[0])?, &crate::plot::fill_between::drawn(&paths[1])?);
-        marks.push(crate::plot::fill_between::fill(&runs, (&first, &second), fill_between.opacity));
+        // A panel (or a held legend view) that holds one of the two has no pair to shade.
+        if order.len() == 2 {
+            let (first, second) = crate::plot::fill_between::inks(fill_between, (&colors[order[0]], &colors[order[1]]), canvas)?;
+            let runs = crate::plot::fill_between::paired(&crate::plot::fill_between::drawn(&paths[0], chart_id)?, &crate::plot::fill_between::drawn(&paths[1], chart_id)?);
+            marks.push(crate::plot::fill_between::fill(&runs, (&first, &second), fill_between.opacity));
+        }
     }
     if let (Some(area), Some(floor)) = (area, floor) {
         if stacked {
@@ -907,6 +909,10 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
             // The patterned bands' outlines draw over every fill once all are laid down.
             let mut band_rules: Vec<areas::BandRule> = Vec::new();
             for series in 0..colors.len() {
+                // A series a held legend view hides holds no datum.
+                if bands[series].is_empty() {
+                    continue;
+                }
                 let role = Role::Mark {
                     layer: 0,
                     series: named(series),
@@ -935,17 +941,15 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                     Vec::new()
                 };
                 if fills.is_some() || !edges.is_empty() {
-                    if mark.ink.is_some() && (!edges.is_empty() || fills.iter().flatten().any(|(_, _, run)| run.color.is_some())) {
-                        return Err(Diagnostic::refused(refuse!("area: a conditional area color or edge style on a patterned fill is not supported")));
-                    }
                     let fills = fills.unwrap_or_else(|| vec![(d.clone(), band_datums[series][0].href.as_ref(), segments::AreaStyle::default())]);
                     let mut group: Vec<Node> = fills
                         .into_iter()
                         .map(|(piece, href, run)| {
-                            let fill = areas::fill_attrs(run.color.as_deref().unwrap_or(&mark.fill), run.opacity.unwrap_or(area.opacity), mark.ink.as_deref());
-                            linked(href, style.link_open, Node::path(role.clone(), piece, keyed(series, fill)))
+                            let (color, ink) = run_fill(&patterns, plot, series, (&mark, thickest, (&stroke, metrics.stroke)), run.color.as_deref())?;
+                            let fill = areas::fill_attrs(&color, run.opacity.unwrap_or(area.opacity), ink.as_deref());
+                            Ok(linked(href, style.link_open, Node::path(role.clone(), piece, keyed(series, fill))))
                         })
-                        .collect();
+                        .collect::<Result<_, Diagnostic>>()?;
                     let perimeter = Attrs::new().set("fill", "none").set("stroke", mark.stroke.as_str()).num("stroke-width", mark.stroke_w).set("stroke-linecap", cap).set("stroke-linejoin", join);
                     if edges.is_empty() {
                         group.push(Node::path(role.clone(), d, keyed(series, perimeter)));
@@ -1009,7 +1013,6 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 let role = Role::Mark { layer: 0, series: named(series), datum: None };
                 let thickest = runs_of(position).iter().flatten().map(|&(_, y)| (floor - y).abs()).fold(0.0, f64::max);
                 let mark = paints[series].for_mark(thickest, "none", 0.0);
-                // A pattern keeps its tile, so only its opacity can change: a color or an edge style has nothing to replace.
                 let drawn = cut_spans(
                     runs_of(position),
                     &all_datum_runs[position],
@@ -1022,13 +1025,11 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                     },
                 )?;
                 let drawn = drawn.unwrap_or_else(|| vec![(scene_path(&area_path(runs_of(position), floor, style.curve)), series_href(series), segments::AreaStyle::default())]);
-                if mark.ink.is_some() && drawn.iter().any(|(_, _, run)| run.color.is_some()) {
-                    return Err(Diagnostic::refused(refuse!("area: a conditional area color or edge style on a patterned fill is not supported")));
-                }
                 for (d, href, run) in drawn {
-                    let fill = areas::fill_attrs(run.color.as_deref().unwrap_or(&mark.fill), run.opacity.unwrap_or(area.opacity), mark.ink.as_deref());
-                    let fill = match &mark.ink {
-                        Some(_) => fill.set("stroke", mark.stroke.as_str()).num("stroke-width", mark.stroke_w),
+                    let (color, ink) = run_fill(&patterns, plot, series, (&mark, thickest, ("none", 0.0)), run.color.as_deref())?;
+                    let fill = areas::fill_attrs(&color, run.opacity.unwrap_or(area.opacity), ink.as_deref());
+                    let fill = match &ink {
+                        Some(outline) => fill.set("stroke", outline.as_str()).num("stroke-width", mark.stroke_w),
                         None => fill,
                     };
                     let path = linked(href, style.link_open, Node::path(role.clone(), d, keyed(series, fill)));
@@ -1155,6 +1156,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                     };
                     let (r, g, b, _) = drawn.ink;
                     let ink = dbt_charts_color::rgb01_to_hex(r, g, b);
+                    let recede = crate::plot::bars::series_recede(plot, &drawn.display);
                     Ok(match area {
                         Some(area) => crate::plot::in_plot_names::Named {
                             text: drawn.display.clone(),
@@ -1166,8 +1168,9 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                                 paint: paints[index].clone().into_color(),
                                 opacity: area.opacity,
                             }),
+                            recede,
                         },
-                        None => crate::plot::in_plot_names::Named { text: drawn.display.clone(), ink, geometry: crate::plot::series_names::Geometry::Line(runs.clone()), prefer_x, band: None },
+                        None => crate::plot::in_plot_names::Named { text: drawn.display.clone(), ink, geometry: crate::plot::series_names::Geometry::Line(runs.clone()), prefer_x, band: None, recede },
                     })
                 })
                 .collect::<Result<_, Diagnostic>>()?;
@@ -1191,6 +1194,18 @@ fn cut_pair(y: &bound::ValueDomain, stacked: bool) -> Option<(f64, f64)> {
 /// A defined datum whose value lies outside the cut pair: its line is cut at the plot clip and nothing else of it draws.
 fn is_past(pair: Option<(f64, f64)>, datum: &Datum) -> bool {
     datum.defined && pair.is_some_and(|(lo, hi)| !(lo..=hi).contains(&datum.y1))
+}
+
+/// The fill and pattern ink of a stretch of an area a rule colors `color`: a plain fill takes the color; a patterned one keeps its
+/// series' motif and draws it in that color.
+fn run_fill(patterns: &crate::pattern::PatternPlan, plot: &bound::Plane, series: usize, (mark, thickest, (stroke, stroke_w)): (&crate::pattern::MarkPaint, f64, (&str, f64)), color: Option<&str>) -> Result<(String, Option<String>), Diagnostic> {
+    match (&mark.ink, color) {
+        (Some(_), Some(color)) => {
+            let painted = crate::plot::patterns::recolored(patterns, plot, series, Some(color))?.for_mark(thickest, stroke, stroke_w);
+            Ok((painted.fill, painted.ink))
+        }
+        (_, color) => Ok((color.unwrap_or(&mark.fill).to_string(), mark.ink.clone())),
+    }
 }
 
 /// Only the base's series ink is clipped.
@@ -1339,7 +1354,7 @@ fn ink_of(ink: &EdgeInk, series: &str) -> String {
 }
 
 /// A halo point's ring of `radius`. A negative `halo_multiplier` makes the symbol size negative, and Vega's
-/// symbol path is then `MNaN,0`, which paints nothing. The one copy: chart-renderer's line imports it.
+/// symbol path is then `MNaN,0`, which paints nothing. The one copy.
 pub fn halo_symbol(radius: f64, ring: Attrs) -> Node {
     if radius.is_nan() {
         Node::path(Role::Chrome, PathData::new().move_to(f64::NAN, 0.0), ring)

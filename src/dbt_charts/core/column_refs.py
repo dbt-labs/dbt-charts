@@ -171,9 +171,9 @@ def parse_sql_statements(
     table names that arrived via ref()/source().
 
     ``variables_bind`` reads board variables as bound values (see
-    ``build_skeleton``): true only for a board query's body, whose variables
-    always render as parameters — never ``setup_sql``, which interpolates
-    them as text, nor a dbt model's own jinja.
+    ``build_skeleton``): true only for a board query's body. ``setup_sql``
+    inlines its variables as escaped literals, which the conservative text
+    reading still covers, and a dbt model's own jinja is not board SQL.
     """
     substituted = _substitute_dbt_calls(sql)
     if substituted is None:

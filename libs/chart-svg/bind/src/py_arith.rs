@@ -42,6 +42,7 @@ pub enum Operand {
     Float(f64),
     Str(String),
     List(Vec<Value>),
+    Tuple(Vec<Value>),
     Bytes(Vec<u8>),
     Decimal(Dec),
     /// A `timedelta`, in microseconds.
@@ -64,6 +65,7 @@ impl Operand {
             Self::Float(_) => "float",
             Self::Str(_) => "str",
             Self::List(_) => "list",
+            Self::Tuple(_) => "tuple",
             Self::Bytes(_) => "bytes",
             Self::Decimal(_) => "decimal.Decimal",
             Self::Delta(_) => "datetime.timedelta",
@@ -99,12 +101,12 @@ impl Operand {
     }
 
     fn sequence(&self) -> bool {
-        matches!(self, Self::Str(_) | Self::List(_) | Self::Bytes(_))
+        matches!(self, Self::Str(_) | Self::List(_) | Self::Tuple(_) | Self::Bytes(_))
     }
 }
 
 /// The largest sequence a repeat builds before it is left to CPython's memory error.
-const REPEAT_CAP: usize = 1 << 26;
+pub(crate) const REPEAT_CAP: usize = 1 << 26;
 
 const MICROS_PER_DAY: i128 = 86_400_000_000;
 
@@ -124,10 +126,13 @@ pub fn py_arith(left: &Operand, op: &str, right: &Operand) -> Result<Value, Fail
     }
     match (left, op, right) {
         (Operand::Str(a), "+", Operand::Str(b)) => Ok(Value::from(format!("{a}{b}"))),
-        (Operand::List(a), "+", Operand::List(b)) => Ok(Value::from(a.iter().chain(b).cloned().collect::<Vec<_>>())),
+        (Operand::List(a), "+", Operand::List(b)) | (Operand::Tuple(a), "+", Operand::Tuple(b)) => Ok(Value::from(a.iter().chain(b).cloned().collect::<Vec<_>>())),
         (Operand::Bytes(a), "+", Operand::Bytes(b)) => Ok(py_cell::bytes_value(a.iter().chain(b).copied().collect())),
         (Operand::Str(_), "+", other) => Err(Failure::Type(format!("can only concatenate str (not \"{}\") to str", other.type_name()))),
-        (Operand::List(_), "+", other) => Err(Failure::Type(format!("can only concatenate list (not \"{}\") to list", other.type_name()))),
+        (sequence @ (Operand::List(_) | Operand::Tuple(_)), "+", other) => {
+            let name = sequence.type_name();
+            Err(Failure::Type(format!("can only concatenate {name} (not \"{}\") to {name}", other.type_name())))
+        }
         (Operand::Str(_), "%", _) => Err(Failure::Unmodeled("a `%` string format")),
         (Operand::Bytes(_), "%", _) => Err(Failure::Unmodeled("a `%` bytes format")),
         (sequence, "*", count) | (count, "*", sequence) if sequence.sequence() => repeat(sequence, count),
@@ -234,7 +239,7 @@ fn repeat(sequence: &Operand, count: &Operand) -> Result<Value, Failure> {
     let times = usize::try_from(times.max(0)).map_err(|_| Failure::Unmodeled("a sequence repeated past memory"))?;
     match sequence {
         Operand::Str(text) if text.len().saturating_mul(times) <= REPEAT_CAP => Ok(Value::from(text.repeat(times))),
-        Operand::List(items) if items.len().saturating_mul(times) <= REPEAT_CAP => Ok(Value::from(items.iter().cycle().take(items.len() * times).cloned().collect::<Vec<_>>())),
+        Operand::List(items) | Operand::Tuple(items) if items.len().saturating_mul(times) <= REPEAT_CAP => Ok(Value::from(items.iter().cycle().take(items.len() * times).cloned().collect::<Vec<_>>())),
         Operand::Bytes(bytes) if bytes.len().saturating_mul(times) <= REPEAT_CAP => Ok(py_cell::bytes_value(bytes.repeat(times))),
         _ => Err(Failure::Unmodeled("a sequence repeated past memory")),
     }

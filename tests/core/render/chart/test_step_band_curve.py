@@ -2,16 +2,14 @@
 
 On a categorical (nominal/ordinal) x-axis, ``curve: step`` draws a full-band-width
 plateau per x-value (a target overlay that spans the bars it compares against),
-instead of VL's native centered ``step`` which anchors line points at band
-centers. The render layer implements this by doubling each row to the band's two
-edges via an ``xOffset`` point scale (range ``[0, bandwidth('x')]``) — VL has no
-per-row ``bandPosition``, so the band-spanning lives in an ``xOffset`` channel
-bound to a synthetic edge column. VL itself only ever sees a ``step-after``
-interpolation over the doubled rows, so the categorical x-domain is never
-expanded (the axis stays clean).
+instead of a centered ``step`` which anchors line points at band
+centers. The engine doubles each row to the band's two edges (an ``xOffset`` over
+``[0, bandwidth('x')]``) and draws a ``step-after`` interpolation over the
+doubled rows, so the categorical x-domain is never expanded (the axis stays
+clean).
 
 On a continuous (temporal/quantitative) x-axis, ``curve: step`` is NOT
-band-aware — it falls straight through to Vega-Lite's own native ``step``
+band-aware — it falls straight through to a native ``step``
 interpolate over the un-doubled rows. No row doubling, no error.
 
 ``connect: false`` (band mode only) adds a ``detail`` channel keyed on the x
@@ -52,7 +50,7 @@ BARS = [
     {"month": "May", "actual": 38, "target": 40},
     {"month": "Jun", "actual": 60, "target": 40},
 ]
-# Numeric x → quantitative (continuous), one of the two non-band VL types.
+# Numeric x → quantitative (continuous), one of the two non-band types.
 CONTINUOUS = [
     {"day": 1, "actual": 30, "target": 45},
     {"day": 2, "actual": 55, "target": 45},
@@ -66,9 +64,6 @@ MONTHLY_DATES = [
     {"month": "2024-02-01", "actual": 55, "target": 45},
     {"month": "2024-03-01", "actual": 20, "target": 50},
 ]
-
-
-# ── curve: step on a temporal/quantitative x falls through to plain VL step ───
 
 
 # ── connect on a non-band curve is a no-op ────────────────────────────────────
@@ -170,12 +165,6 @@ def test_step_on_band_x_with_multi_series_color_raises(family):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Render-v2 parity: the v2 emitter stack must produce the same band-spanning,
-# bar-centering, and tooltip behavior as the direct entry point above.
-# ─────────────────────────────────────────────────────────────────────────────
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Per-layer-query overlay is painted in authored order: layers[0] paints
 # first (behind), the base chart's own series always paints first of all —
 # the authored order is the z-order, the emitter never reorders layers. See
@@ -188,5 +177,5 @@ def test_step_on_band_x_with_multi_series_color_raises(family):
 # Each disconnected plateau is its own path, so SVG restarts the dash phase on
 # every one. The authored period is pixels but the plateau length is
 # ``bandwidth('x') * disconnected_width``, so a literal dasharray leaves a stub
-# at the right edge. The emitter rewrites it as a Vega expression fitted to N
+# at the right edge. The engine rewrites it to fit N
 # dashes + N-1 gaps: ink at both plateau edges.

@@ -91,8 +91,8 @@ fn x_and_color(chart: &Chart) -> (Option<&str>, Option<&str>) {
         Chart::Heatmap(c) => (c.cartesian.x.as_ref().map(|x| x.as_str()), c.cartesian.color.as_ref().map(|c| c.as_str())),
         Chart::Pie(c) | Chart::Donut(c) => (None, c.radial.color.as_ref().map(|c| c.as_str())),
         Chart::SparkBar(c) => (c.x.as_ref().map(|x| x.as_str()), None),
-        Chart::Geoshape(c) | Chart::Map(c) => (None, c.geo.color.as_ref().map(|c| c.as_str())),
-        Chart::PointMap(c) | Chart::BubbleMap(c) => (None, c.geo.color.as_ref().map(|c| c.as_str())),
+        Chart::Geoshape(c) | Chart::Map(c) => (None, c.map.color.as_ref().map(|c| c.as_str())),
+        Chart::PointMap(c) | Chart::BubbleMap(c) => (None, c.map.color.as_ref().map(|c| c.as_str())),
         Chart::Table(_) | Chart::Kpi(_) | Chart::Callout(_) | Chart::Custom(_) => (None, None),
     }
 }

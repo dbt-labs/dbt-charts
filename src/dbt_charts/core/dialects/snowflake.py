@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from dbt_charts.core.dialects.base import SQLDialect
+from dbt_charts.core.dialects.base import SQLDialect, error_chain
 
 
 class SnowflakeDialect(SQLDialect):
@@ -54,8 +54,16 @@ class SnowflakeDialect(SQLDialect):
         return f"ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = {seconds}"
 
     def is_statement_timeout_error(self, exc: Exception) -> bool:
-        """Return True when Snowflake rejected the statement for exceeding its timeout."""
-        return "statement timeout" in str(exc).lower()
+        """Return True when Snowflake cancelled the statement at its timeout (000630).
+
+        Its SQLSTATE, 57014, also marks a user's cancel.
+        """
+        from snowflake.connector.errors import Error  # noqa: PLC0415 — optional extra
+
+        return any(
+            isinstance(error, Error) and error.errno == 630
+            for error in error_chain(exc)
+        )
 
     def bulk_schema_sql(self, scope: str = "") -> str:
         """Whole-database columns from Snowflake's per-database INFORMATION_SCHEMA.

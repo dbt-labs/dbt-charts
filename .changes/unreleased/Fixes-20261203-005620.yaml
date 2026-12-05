@@ -1,3 +1,5 @@
 kind: Fixes
 body: A KPI affix such as `%` now uses the value's font family and weight, and sits flush when it matches the value's size.
 time: 2026-12-03T00:56:20.933464073Z
+custom:
+    DbtChartsIssue: "184"

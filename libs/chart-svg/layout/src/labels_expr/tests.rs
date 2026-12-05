@@ -439,7 +439,7 @@ fn a_sequence_past_the_cap_is_refused_at_the_real_limits() {
 }
 
 /// The cases at V8's real string length. They take gigabytes, so they run on demand:
-/// `cargo test -p chart-renderer full_size -- --ignored`.
+/// `cargo test -p layout full_size -- --ignored`.
 #[test]
 #[ignore = "allocates gigabytes"]
 fn full_size_a_string_past_v8s_limit_throws_wherever_it_is_built() {

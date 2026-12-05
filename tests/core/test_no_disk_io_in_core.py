@@ -32,6 +32,10 @@ _CORE_DIR = DBT_CHARTS_PKG_DIR / "core"
 # file directly instead of going through Project. Debt ledger — shrink it,
 # don't grow it.
 ALLOWED_OPEN: dict[str, str] = {
+    "core/execute/_duckdb_cache_base.py": (
+        "creates the 0600 fingerprint-key file beside the local DuckDB cache, "
+        "not a project file"
+    ),
     "core/inspect/manifest_utils.py": (
         "reads/writes the local .inspect-template-manifest.json state file for "
         "dct inspect template ejection tracking; not yet routed through Project"

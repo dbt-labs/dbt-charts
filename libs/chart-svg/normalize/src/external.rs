@@ -80,7 +80,7 @@ fn unresolved(spec: &str, context: String) -> HoistError {
 }
 
 /// An unresolved ref carried to the entry that holds it.
-fn located(e: HoistError, path: String) -> HoistError {
+pub(crate) fn located(e: HoistError, path: String) -> HoistError {
     match e {
         HoistError::UnresolvedReference(d) if d.path.is_none() => HoistError::UnresolvedReference(
             Box::new(d.at_path(diagnostic::ModelPath(

@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'Board text that orders cells or lists, chains comparisons, joins with `~`, slices or adds lists, reads non-finite, nested Decimal, past-64-bit or non-ASCII numbers, calls `truncate` or `.upper()` or holds a `{% block %}`, HUGEINT columns, selects over list options, linked line and area charts, and area layers with labels now draw.'
+time: 2026-12-03T13:47:33.580026-08:00

@@ -208,7 +208,7 @@ def prepare_board_mapping(
 
 
 def migrate_board_yaml_text(
-    yaml_text: str, *, locked_schema_version: str | None = None
+    yaml_text: str, *, locked_schema_version: str | None = None, meta: bool = False
 ) -> TextMigration:
     """Rewrite one retained board grammar to the project's target grammar.
 
@@ -217,13 +217,19 @@ def migrate_board_yaml_text(
     rewrite path (``dct migrate``), so it must never write syntax no released
     dbt charts recognizes yet. A board already newer than the target is left
     unchanged. See ``migrate_yaml_text``'s ``stop_target`` docstring.
+
+    ``meta`` says the text is a ``meta.yml`` fragment: it may be empty, and its ``lint:`` block is kept as written.
     """
+    from dbt_charts.core.parse.parser import load_yaml_text
+
+    if meta and load_yaml_text(yaml_text, source="meta.yml") is None:
+        return TextMigration(text=yaml_text, changes=[])
     target = (
         package_schemas().latest_released.version
         if locked_schema_version is None
         else locked_schema_version
     )
-    return _rewrite_yaml_text(yaml_text, target)
+    return _rewrite_yaml_text(yaml_text, target, meta)
 
 
 def migrate_mapping_to(
@@ -268,10 +274,12 @@ def migrate_yaml_text(yaml_text: str, *, stop_target: str | None = None) -> str:
 
     See ``_rewrite_yaml_text``; this returns its text alone.
     """
-    return _rewrite_yaml_text(yaml_text, stop_target).text
+    return _rewrite_yaml_text(yaml_text, stop_target, False).text
 
 
-def _rewrite_yaml_text(yaml_text: str, stop_target: str | None) -> TextMigration:
+def _rewrite_yaml_text(
+    yaml_text: str, stop_target: str | None, meta: bool
+) -> TextMigration:
     """Rewrite declared moves while preserving unrelated YAML text.
 
     The Rust engine plans the migration and writes it (``migrate_yaml_text``:
@@ -300,7 +308,7 @@ def _rewrite_yaml_text(yaml_text: str, stop_target: str | None) -> TextMigration
     # The syntax error an author reads, with its line context.
     load_yaml_mapping(yaml_text)
     outcome = _engine_call(
-        _engine.migrate_yaml_text, yaml_text, stop_target, _NOTICE_FILE.get()
+        _engine.migrate_yaml_text, yaml_text, stop_target, _NOTICE_FILE.get(), meta
     )
     if outcome[0] == "current":
         return TextMigration(text=yaml_text, changes=[])

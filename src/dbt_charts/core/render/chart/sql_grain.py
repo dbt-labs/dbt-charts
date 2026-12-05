@@ -3,13 +3,13 @@ whether its output is row-grain over a single base entity, and trace a base
 column to its final output name.
 
 This module owns the sqlglot AST reasoning; it has no dependency on links,
-URLs, or the render context — that half lives in ``automatic_link.py``, which
-consumes ``resolve_cte_spine``, ``resolve_join_spine``, and
-``build_col_output_alias_map`` as its grain/lineage layer.
+URLs, or the render context — that half is the engine's, which decides links from the
+facts ``render/link_facts.py`` gathers over ``resolve_cte_spine``, ``resolve_join_spine``, and
+``build_col_output_alias_map``.
 
 Names: ``parse_sql`` respells the tree once, so everything here compares
 relations in the catalog's spelling and columns as board names
-(``dialects.identifier``), the spellings ``LinkSchema`` answers in.
+(``dialects.identifier``), the spellings the link probe answers in.
 
 Entry points:
   - ``parse_sql(sql, dialect)`` — the respelled AST, or None.

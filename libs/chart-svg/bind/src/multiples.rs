@@ -1,6 +1,6 @@
 //! Small multiples (`chart.multiples` / facet), the data plane: the authored partition config and the
 //! replay of resolve's baked `panel_axes` against a payload's flat rows (`canonical_key`/`regroup`, `partition()` itself is not modeled: every payload already
-//! carries `panel_axes` baked by resolve. Pixel budgets live in chart-renderer's `families::multiples`.
+//! carries `panel_axes` baked by resolve.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};

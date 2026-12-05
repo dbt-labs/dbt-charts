@@ -77,7 +77,7 @@ def test_a_fetched_basemap_that_is_not_json_names_the_authored_source() -> None:
         "latitude": "lat",
         "longitude": "lon",
         "projection": "mercator",
-        "basemap": {"source": "chicago-neighborhoods"},
+        "geo_source": "chicago-neighborhoods",
     }
     with geometry_fetcher_scope(lambda url: b"not json"):
         result = render_chart_result(chart, [{"lat": 40.7, "lon": -74.0}])

@@ -1,4 +1,4 @@
-"""Integration tests: chart channel syntax → Vega-Lite spec emission.
+"""Integration tests: chart channel syntax → engine payload.
 
 TDD: these tests were written before the implementation.
 """

@@ -134,6 +134,37 @@
     "other": "{n} 个系列"
   },
   "spark.item": "项 {n}",
+  "summary.all_equal": "每个类别均为 {value}。",
+  "summary.categories": {
+    "other": "{n}个类别"
+  },
+  "summary.extremes": "最高值为{max}（{max_x}），最低值为{min}（{min_x}）。",
+  "summary.fell": "{measure}从{first}（{first_x}）下降到{last}（{last_x}），下降{percent}%。",
+  "summary.fell_plain": "{measure}从{first}（{first_x}）下降到{last}（{last_x}）。",
+  "summary.flat": "{measure}基本持平，从{first}（{first_x}）到{last}（{last_x}）。",
+  "summary.largest": "{top}最大，为{top_value}，占总计{total}的{share}%；{bottom}最小，为{bottom_value}。",
+  "summary.largest_unshared": "{top}最大，为{top_value}；{bottom}最小，为{bottom_value}。",
+  "summary.list_separator": "；",
+  "summary.other_item": "{name}为{value}",
+  "summary.others": "其余数值：{list}。",
+  "summary.points": {
+    "other": "{n}个数据点"
+  },
+  "summary.range_all": "数值范围为{min}至{max}。",
+  "summary.rose": "{measure}从{first}（{first_x}）上升到{last}（{last_x}），增长{percent}%。",
+  "summary.rose_plain": "{measure}从{first}（{first_x}）上升到{last}（{last_x}）。",
+  "summary.scope_categories": "{type}，{count}。",
+  "summary.scope_series": "{type}，{series}，{points}。",
+  "summary.scope_time": "{type}，{count}，{first_x}至{last_x}。",
+  "summary.series": {
+    "other": "{n}个系列"
+  },
+  "summary.series_end": "{top}的终值最高，为{top_value}；{bottom}的终值最低，为{bottom_value}。",
+  "summary.series_total": "{top}的总计最大，为{top_value}；{bottom}最小，为{bottom_value}。",
+  "summary.type_area": "面积图",
+  "summary.type_bar": "条形图",
+  "summary.type_line": "折线图",
+  "summary.type_pie": "饼图",
   "tab.title": "标签页 {n}",
   "table.metric": "指标",
   "table.value": "值",
@@ -153,5 +184,7 @@
   "unit.hour": "时",
   "unit.minute": "分",
   "unit.points": "点",
-  "unit.second": "秒"
+  "unit.second": "秒",
+  "legend.size_scale_log": "对数刻度",
+  "legend.size_scale_sqrt": "平方根刻度"
 }

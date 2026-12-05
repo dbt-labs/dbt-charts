@@ -1,0 +1,3 @@
+kind: Fixes
+body: A pie key swatch, and a scatter value label inked in its point color, now follow a `style.conditional` rule that recolors the slice or point.
+time: 2026-12-03T20:47:11.277437-08:00

@@ -1,8 +1,8 @@
 //! The chrome of tabs and details boards: the tab strip and the details summary bar, as typed laws
-//! over the total [`Style`]; `chart-renderer/src/board.rs` (`render_details_item`) draws the details item.
+//! over the total [`Style`].
 //!
 
-use board_model::style::layout::TabPosition;
+use board_model::style::layout::{TabPosition, TabShape};
 use board_model::style::style::Style;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
@@ -64,6 +64,7 @@ fn measure(book: &FontBook, style: &Style, text: &str) -> Result<f64, Diagnostic
         size: tabs.font.size,
         weight: Some(weight),
         italic: false,
+        features: &[],
     };
     book.weighted_advance(text, &font)
         .map_err(diag::err_internal)
@@ -113,6 +114,9 @@ pub fn tab_strip(
     Ok(TabStrip { inset: style.frame.card_padding, position, cells })
 }
 
+/// How far a pill sits inside its cell, so neighboring cells' pills never touch.
+const PILL_INSET: f64 = 4.0;
+
 /// `svg_utils.selection_boxes` with no padding: both rects span the cell snapped to whole pixels.
 fn box_rect(class: &str, (x, y, w, h): (f64, f64, f64, f64)) -> Node {
     Node::rect(
@@ -130,7 +134,10 @@ fn box_rect(class: &str, (x, y, w, h): (f64, f64, f64, f64)) -> Node {
 /// edge: its only area is the tab, and it touches the pane. The selected label is then the pane's title, in
 /// `pane_ink` where that reads on `fill_canvas`, the fill over what is behind it (`ink_on_fill`; `None` when that
 /// is no opaque color), and the fill names the ink the label takes on the bare bar, which the page shows while a
-/// clicked tab loads.
+/// clicked tab loads. That is the `folder` shape; `underline` and `pill` skip the pane fill and the
+/// outline: the selected tab is a rect (a stretch of rule, or a rounded box) in the bar ink, and its label is inked
+/// to read on that (the bar ink itself on an underline, white or black on a pill). The one element the page
+/// script moves to a clicked tab carries `data-dbt-tab-mark`, valued by shape.
 pub fn draw_tab_strip(
     style: &Style,
     strip: &TabStrip,
@@ -150,11 +157,13 @@ pub fn draw_tab_strip(
         ink(&style.variables.font.color),
     );
     let painted = !pane_fill.is_empty() && pane_fill != "transparent";
-    let active_ink = match fill_canvas {
-        Some(canvas) if painted => {
+    let active_ink = match (tabs.shape, fill_canvas) {
+        (TabShape::Underline, _) => bar_ink.clone(),
+        (TabShape::Pill, _) => dbt_charts_color::ink_on_fill("#ffffff", &bar_ink).map_err(diag::err_internal)?,
+        (TabShape::Folder, Some(canvas)) if painted => {
             dbt_charts_color::ink_on_fill(pane_ink, canvas).map_err(diag::err_internal)?
         }
-        _ => bar_ink.clone(),
+        (TabShape::Folder, _) => bar_ink.clone(),
     };
     let stroke = tabs.border.width;
     let cell = &strip.cells[active];
@@ -190,27 +199,61 @@ pub fn draw_tab_strip(
             .line_to(width.max(end), joint)
     };
     let (edge, rule_joint) = if left { (cell.width, cell.width - stroke / 2.0) } else { (tabs.bar_height, tabs.bar_height - stroke / 2.0) };
+    // The page script moves the element carrying `data-dbt-tab-mark` to a clicked tab; its value names the shape.
+    let mark = tabs.shape.as_str();
+    let rule = |path: PathData, marked: bool| {
+        let line = Attrs::new()
+            .set("fill", "none")
+            .set("stroke", tabs.border.color.as_str())
+            .num("stroke-width", stroke)
+            .set("stroke-linejoin", "round");
+        let line = dashed(line, &tabs.border, None);
+        Node::path(Role::Chrome, path, if marked { line.set("data-dbt-tab-mark", mark) } else { line })
+    };
     let mut parts = Vec::new();
-    if painted {
-        parts.push(Node::path(
-            Role::Chrome,
-            outline(edge),
-            Attrs::new().set("fill", pane_fill).set("data-bar-ink", bar_ink.as_str()),
-        ));
+    match tabs.shape {
+        TabShape::Folder => {
+            if painted {
+                parts.push(Node::path(
+                    Role::Chrome,
+                    outline(edge),
+                    Attrs::new().set("fill", pane_fill).set("data-bar-ink", bar_ink.as_str()),
+                ));
+            }
+            parts.push(rule(outline(rule_joint), true));
+        }
+        TabShape::Underline => {
+            // The bar's rule along the pane's edge, and over it the selected tab's stretch in the bar ink.
+            let extent = if left { (height - strip.inset).max(end) } else { width.max(end) };
+            parts.push(rule(
+                if left {
+                    PathData::new().move_to(rule_joint, 0.0).line_to(rule_joint, extent)
+                } else {
+                    PathData::new().move_to(0.0, rule_joint).line_to(extent, rule_joint)
+                },
+                false,
+            ));
+            let thickness = (2.0 * stroke).max(2.0);
+            let (x, y, w, h) = if left {
+                (cell.width - thickness, cell.y, thickness, cell.height)
+            } else {
+                (cell.x, tabs.bar_height - thickness, cell.width, thickness)
+            };
+            parts.push(Node::new(
+                Role::Chrome,
+                Attrs::new().set("fill", bar_ink.as_str()).set("data-dbt-tab-mark", mark),
+                Shape::Rect { x, y, w, h, rx: 0.0 },
+            ));
+        }
+        TabShape::Pill => {
+            let (w, h) = (cell.width - 2.0 * PILL_INSET, cell.height - 2.0 * PILL_INSET);
+            parts.push(Node::new(
+                Role::Chrome,
+                Attrs::new().set("fill", bar_ink.as_str()).set("data-dbt-tab-mark", mark),
+                Shape::Rect { x: cell.x + PILL_INSET, y: cell.y + PILL_INSET, w, h, rx: h / 2.0 },
+            ));
+        }
     }
-    parts.push(Node::path(
-        Role::Chrome,
-        outline(rule_joint),
-        dashed(
-            Attrs::new()
-                .set("fill", "none")
-                .set("stroke", tabs.border.color.as_str())
-                .num("stroke-width", stroke)
-                .set("stroke-linejoin", "round"),
-            &tabs.border,
-            None,
-        ),
-    ));
     let line_step = tabs.font.size * tabs.font.line_height;
     for (i, cell) in strip.cells.iter().enumerate() {
         let is_active = i == active;

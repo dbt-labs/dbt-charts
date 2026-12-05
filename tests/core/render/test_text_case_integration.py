@@ -2,7 +2,7 @@
 
 The ``apply_case`` dispatcher is unit-tested; this pins the wiring from
 ``style.charts.kpi.label.font.case`` through to the emitted text. Axis labels
-are covered by ``chart-renderer/tests/it/axis_label_case.rs``.
+are covered by ``engine/tests/it/legacy_chrome.rs``.
 """
 
 from __future__ import annotations

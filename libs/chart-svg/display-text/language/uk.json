@@ -158,6 +158,46 @@
     "other": "{n} серії"
   },
   "spark.item": "Елемент {n}",
+  "summary.all_equal": "Кожна категорія дорівнює {value}.",
+  "summary.categories": {
+    "one": "{n} категорія",
+    "few": "{n} категорії",
+    "many": "{n} категорій",
+    "other": "{n} категорії"
+  },
+  "summary.extremes": "Максимум: {max} ({max_x}), мінімум: {min} ({min_x}).",
+  "summary.fell": "{measure}: зниження на {percent} %, з {first} ({first_x}) до {last} ({last_x}).",
+  "summary.fell_plain": "{measure}: зниження, з {first} ({first_x}) до {last} ({last_x}).",
+  "summary.flat": "{measure}: без помітних змін, з {first} ({first_x}) до {last} ({last_x}).",
+  "summary.largest": "{top} — найбільше значення: {top_value}, {share} % від загальної суми {total}; {bottom} — найменше: {bottom_value}.",
+  "summary.largest_unshared": "{top} — найбільше значення: {top_value}; {bottom} — найменше: {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Інші значення: {list}.",
+  "summary.points": {
+    "one": "{n} точка",
+    "few": "{n} точки",
+    "many": "{n} точок",
+    "other": "{n} точки"
+  },
+  "summary.range_all": "Значення лежать у діапазоні від {min} до {max}.",
+  "summary.rose": "{measure}: зростання на {percent} %, з {first} ({first_x}) до {last} ({last_x}).",
+  "summary.rose_plain": "{measure}: зростання, з {first} ({first_x}) до {last} ({last_x}).",
+  "summary.scope_categories": "{type}: {count}.",
+  "summary.scope_series": "{type}: {series}, {points}.",
+  "summary.scope_time": "{type}: {count}, {first_x} – {last_x}.",
+  "summary.series": {
+    "one": "{n} ряд",
+    "few": "{n} ряди",
+    "many": "{n} рядів",
+    "other": "{n} ряду"
+  },
+  "summary.series_end": "{top} закінчує вище за всіх ({top_value}); {bottom} — нижче за всіх ({bottom_value}).",
+  "summary.series_total": "{top} має найбільшу суму ({top_value}); {bottom} — найменшу ({bottom_value}).",
+  "summary.type_area": "Діаграма з областями",
+  "summary.type_bar": "Стовпчикова діаграма",
+  "summary.type_line": "Лінійний графік",
+  "summary.type_pie": "Кругова діаграма",
   "tab.title": "Вкладка {n}",
   "table.metric": "Показник",
   "table.value": "Значення",
@@ -177,5 +217,7 @@
   "unit.hour": "год",
   "unit.minute": "хв",
   "unit.points": "пт.",
-  "unit.second": "с"
+  "unit.second": "с",
+  "legend.size_scale_log": "Логарифмічна шкала",
+  "legend.size_scale_sqrt": "Шкала квадратного кореня"
 }

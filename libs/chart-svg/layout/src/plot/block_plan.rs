@@ -57,7 +57,7 @@ impl<'a> BlockPlan<'a> {
         // A grouped bar's per_series entry puts each series' cell on its own sub-band of the category band (the `yOffset` scale).
         let grouped = plane.mark_style().bars.as_ref().is_some_and(|bars| bars.column_steps.is_some());
         let sub_offsets = (grouped && strip.body.entries.iter().any(|entry| entry.entry.per_series.is_some())).then(|| sub_band_center_offsets(band.bandwidth, strip.body.series.len(), false));
-        let mut block = block_of(&strip.body.entries, strip.body.cell_copies, &strip.body.domain, &centers, book, &style, numeral, side, label_padding, &strip.body.series, Some(&strip.series_ink), sub_offsets.as_deref(), links.as_ref())?;
+        let mut block = block_of(&strip.body.entries, strip.body.cell_copies, &strip.body.domain, &centers, book, &style, measure::Typeface { family: numeral, features: &strip.numeral_features }, side, label_padding, &strip.body.series, Some(&strip.series_ink), sub_offsets.as_deref(), links.as_ref())?;
         block.describe(&CellAria { x: strip.body.domain.iter().map(|category| format!("{}: {category}", strip.x_title)).collect(), color_title: strip.color_title.clone() });
         Ok(BlockPlan { strip, height, paint: numeral_paint_family(numeral), style, block, links })
     }

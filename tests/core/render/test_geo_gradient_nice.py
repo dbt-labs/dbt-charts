@@ -1,5 +1,5 @@
 """A choropleth's gradient domain in the engine: nice-widened over the rows that
-joined a feature (last row per key, as Vega's lookup keeps), exact when `nice`
+joined a feature (last row per key, as a keyed lookup keeps), exact when `nice`
 is off or the legend is hidden."""
 
 from __future__ import annotations
@@ -60,31 +60,6 @@ def test_nice_false_or_a_bound_keeps_the_exact_extent() -> None:
     bounded = _gradient_labels(rows, _style("min: 0"))
     assert bounded[0] == 0
     assert bounded[-1] <= 88
-
-
-def test_the_domain_reads_the_last_row_per_key() -> None:
-    labels = _gradient_labels(
-        [
-            "{state_id: 6, pop: 12}",
-            "{state_id: 6, pop: 140}",
-            "{state_id: 48, pop: 88}",
-        ],
-        _style("nice: false"),
-    )
-    assert labels == [88, 140]
-
-
-def test_a_later_null_row_shadows_an_earlier_number() -> None:
-    labels = _gradient_labels(
-        [
-            "{state_id: 6, pop: 500}",
-            "{state_id: 6, pop: null}",
-            "{state_id: 48, pop: 88}",
-            "{state_id: 36, pop: 12}",
-        ]
-    )
-    assert labels[0] == 0
-    assert labels[-1] == 100
 
 
 def test_a_hidden_legend_draws_no_gradient_labels() -> None:

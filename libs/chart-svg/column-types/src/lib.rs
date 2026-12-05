@@ -213,8 +213,41 @@ pub struct CellTag {
     pub non_finite: Option<f64>,
 }
 
+/// A step from a cell into a value nested in it: a list's item or a struct's or JSON object's field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CellStep {
+    Item(usize),
+    Field(String),
+}
+
+/// What the wire tagged on one cell: the cell itself, or values nested in it, by their path. A tagged cell is
+/// a scalar, so it holds no tagged value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CellTags {
+    Own(CellTag),
+    Nested(Vec<(Vec<CellStep>, CellTag)>),
+}
+
+impl CellTags {
+    /// The cell's own tag.
+    pub fn own(&self) -> Option<&CellTag> {
+        match self {
+            Self::Own(tag) => Some(tag),
+            Self::Nested(_) => None,
+        }
+    }
+
+    /// The tag of the value at `path` (the cell's own at the empty path).
+    pub fn at(&self, path: &[CellStep]) -> Option<&CellTag> {
+        match self {
+            Self::Own(tag) => path.is_empty().then_some(tag),
+            Self::Nested(tags) => tags.iter().find(|(at, _)| at == path).map(|(_, tag)| tag),
+        }
+    }
+}
+
 /// The tags of one row's tagged cells, keyed by column.
-pub type CellRow = std::collections::BTreeMap<String, CellTag>;
+pub type CellRow = std::collections::BTreeMap<String, CellTags>;
 
 /// The tags of every row's tagged cells, by row.
 pub type CellText = Vec<CellRow>;
@@ -231,11 +264,6 @@ pub struct Dataset {
     pub truncation: Option<Truncation>,
     #[serde(skip)]
     pub cell_text: CellText,
-    /// By row, the columns whose cell held a non-finite float the seam read as `null` inside a list, struct
-    /// or JSON value (`bind::rows::decode_cells`): a `null` there may stand for it, which no reader of the
-    /// rows can tell. A top-level one is tagged in `cell_text`.
-    #[serde(skip)]
-    pub lost: Vec<std::collections::BTreeSet<String>>,
 }
 
 /// What cut a query result short: the limit that stopped it.

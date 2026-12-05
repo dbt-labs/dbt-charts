@@ -27,6 +27,8 @@ import pytest
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.project import Project, ProjectDirectory
 
+from .._svg_render import PINNED_RENDER_TIME
+
 # ---------------------------------------------------------------------------
 # Unit tests for list_dir_entries (shared helper)
 # ---------------------------------------------------------------------------
@@ -1117,6 +1119,7 @@ class TestBuiltinVariables:
             board,
             env=make_exec_env(project=local_project(Path())),
             result_cache=None,
+            clock=lambda: PINNED_RENDER_TIME,
         )
         result = render(executor.ctx, executor.ledger, **kwargs)
         assert result.output is not None

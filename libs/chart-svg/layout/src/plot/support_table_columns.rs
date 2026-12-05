@@ -23,6 +23,7 @@ use crate::plot::support_table::{
     UNDEFINED_HREF,
 };
 use bind::support_table::{entry_lines, validate_against_data, CellValue, EntryLines, StripEntry, SupportTableConfig};
+use measure::Typeface;
 use scene::{Attrs, Node, Role};
 use crate::text_ink;
 use crate::vega_bounds::Bounds;
@@ -89,6 +90,8 @@ pub struct ColumnBlock {
     pub font_size: f64,
     /// `style.fonts.numeral`: the family the cells paint and measure in.
     pub numeral_family: String,
+    /// The numeral slot's features, painted on every cell and measured with.
+    pub numeral_features: Vec<String>,
     pub cell_ink: String,
     pub label_ink: String,
     /// The ink a ribbon row paints in: the style's secondary text color.
@@ -138,7 +141,7 @@ pub fn build_block(
     centers: &[f64],
     fonts: &impl StripFonts,
     style: &SupportTableStyle,
-    numeral_family: &str,
+    numeral: Typeface,
     side: Side,
     axis_label_padding: f64,
     color_field: Option<&str>,
@@ -155,7 +158,7 @@ pub fn build_block(
         .iter()
         .map(|entry| Ok(StripEntry { entry: entry.clone(), lines: entry_lines(entry, rows, cat_field, domain, color_field, series_order, ribbon_rows)? }))
         .collect::<Result<Vec<_>, Diagnostic>>()?;
-    block_of(&entries, config.cell_copies(), domain, centers, fonts, style, numeral_family, side, axis_label_padding, series_order, series_ink, sub_offsets, links)
+    block_of(&entries, config.cell_copies(), domain, centers, fonts, style, numeral, side, axis_label_padding, series_order, series_ink, sub_offsets, links)
 }
 
 /// [`build_block`] over entries already resolved against the rows: a bound chart's strip.
@@ -166,7 +169,7 @@ pub fn block_of(
     centers: &[f64],
     fonts: &impl StripFonts,
     style: &SupportTableStyle,
-    numeral_family: &str,
+    numeral: Typeface,
     side: Side,
     axis_label_padding: f64,
     series_order: &[String],
@@ -186,8 +189,8 @@ pub fn block_of(
         .color
         .clone()
         .ok_or("support_table: label.font.color absent (theme required)")?;
-    let (label_family, label_size) = label_font_resolved(style);
-    let header_measure = measure::stand_in_family(label_family);
+    let (label_face, label_size) = label_font_resolved(style);
+    let header_measure = Typeface { family: measure::stand_in_family(label_face.family), features: label_face.features };
     let pad = 2.0 * style.row.padding.horizontal;
 
     let mut columns: Vec<Column> = Vec::new();
@@ -224,14 +227,14 @@ pub fn block_of(
         match (&numerals, spec) {
             (Some(n), Some(_)) => {
                 for &v in nums.iter().filter(|v| v.is_finite()) {
-                    digits_w = digits_w.max(fonts.measure(&n.cell_text(v)?, numeral_family, font_size)?);
+                    digits_w = digits_w.max(fonts.measure(&n.cell_text(v)?, numeral, font_size)?);
                 }
             }
             _ => {
                 // The cell width is measured on `str(float)` though the cell paints the bare JSON
                 // number.
                 for &v in nums.iter().filter(|v| v.is_finite()) {
-                    digits_w = digits_w.max(fonts.measure(&d3rs::py_float::float_repr(v), numeral_family, font_size)?);
+                    digits_w = digits_w.max(fonts.measure(&d3rs::py_float::float_repr(v), numeral, font_size)?);
                 }
             }
         }
@@ -247,7 +250,7 @@ pub fn block_of(
             for (si, series) in series_order.iter().enumerate() {
                 let series_centers: Vec<f64> = centers.iter().map(|c| c + offsets[si]).collect();
                 let (series_cells, _bare_w) =
-                    build_cells(&lines[si], &series_centers, numerals, spec, fonts, numeral_family, font_size)?;
+                    build_cells(&lines[si], &series_centers, numerals, spec, fonts, numeral, font_size)?;
                 for (ci, mut cell) in series_cells.into_iter().enumerate() {
                     if lines[si][ci].is_none() {
                         continue;
@@ -259,7 +262,7 @@ pub fn block_of(
             }
             let header = headers.into_iter().next().expect("single_column has one header");
             columns.push(Column {
-                header_w: fonts.measure_shaped(&header, label_family, label_size)?,
+                header_w: fonts.measure_shaped(&header, label_face, label_size)?,
                 header,
                 width,
                 ink: None,
@@ -278,11 +281,11 @@ pub fn block_of(
             let values: Vec<Option<CellValue>> = lines[i].iter().chain(ribbons).cloned().collect();
             let positions: Vec<f64> = centers.iter().chain(&ribbon_centers).copied().collect();
             let (mut cells, _bare_w) =
-                build_cells(&values, &positions, numerals, spec, fonts, numeral_family, font_size)?;
+                build_cells(&values, &positions, numerals, spec, fonts, numeral, font_size)?;
             let ribbon_cells: Vec<ComposedCell> =
                 cells.split_off(centers.len()).into_iter().zip(ribbons).filter(|(_, change)| change.is_some()).map(|(cell, _)| cell).collect();
             link_cells(&mut cells, entry, domain, links);
-            let header_shaped = fonts.measure_shaped(&header, label_family, label_size)?;
+            let header_shaped = fonts.measure_shaped(&header, label_face, label_size)?;
             columns.push(Column {
                 header,
                 header_w: header_shaped,
@@ -302,7 +305,8 @@ pub fn block_of(
         side,
         gutter: plot_gutter(style, axis_label_padding),
         font_size,
-        numeral_family: numeral_family.to_string(),
+        numeral_family: numeral.family.to_string(),
+        numeral_features: numeral.features.to_vec(),
         cell_ink,
         label_ink,
         ribbon_ink: style.ribbon_color.clone(),
@@ -388,7 +392,7 @@ impl ColumnBlock {
         let font_size = self.font_size;
         let cell_ink = self.cell_ink.as_str();
         let cell_weight = style.font.weight_str();
-        let (label_family, label_size) = label_font_resolved(style);
+        let (label_face, label_size) = label_font_resolved(style);
         let label_ink = self.label_ink.as_str();
         let label_weight = style.label.font.weight_str();
         let cell_shift = measure::baseline_shift("middle", font_size);
@@ -398,7 +402,7 @@ impl ColumnBlock {
         let mut out = Vec::new();
         for (i, (col, edge)) in self.columns.iter().zip(self.right_edges(plot_w)).enumerate() {
             let x = origin_x + edge;
-            let header = Node::text(Role::Label, (x, header_y), Attrs::new().set("text-anchor", "end").vega("font-family", label_family).num("font-size", label_size).quick_some("font-style", style.label.font.style.as_deref()).set("font-weight", label_weight.clone()).set("fill", col.header_ink.as_deref().unwrap_or(label_ink)), col.header.as_str());
+            let header = Node::text(Role::Label, (x, header_y), Attrs::new().set("text-anchor", "end").vega("font-family", label_face.family).font_features(label_face.features).num("font-size", label_size).quick_some("font-style", style.label.font.style.as_deref()).set("font-weight", label_weight.clone()).set("fill", col.header_ink.as_deref().unwrap_or(label_ink)), col.header.as_str());
             out.push(crate::contract::mark_group("text", "strip", vec![link(undefined, header)])?);
             let mut cells = Vec::new();
             for (k, cell) in col.cells.iter().enumerate() {
@@ -411,7 +415,7 @@ impl ColumnBlock {
                         (cell_x, y),
                         crate::contract::cell_label_attrs(&cell.aria)?
                             .set("text-anchor", "end")
-                            .vega("font-family", paint)
+                            .vega("font-family", paint).font_features(&self.numeral_features)
                             .num("font-size", font_size)
                             .quick_some("font-style", style.font.style.as_deref())
                             .set("font-weight", cell_weight.clone())
@@ -431,7 +435,7 @@ impl ColumnBlock {
                             (origin_x + edge, y),
                             crate::contract::cell_label_attrs(&cell.aria)?
                                 .set("text-anchor", "end")
-                                .vega("font-family", paint)
+                                .vega("font-family", paint).font_features(&self.numeral_features)
                                 .num("font-size", font_size)
                                 .quick_some("font-style", style.font.style.as_deref())
                                 .set("font-weight", cell_weight.clone())
@@ -461,7 +465,14 @@ impl ColumnBlock {
 mod tests {
     use super::*;
     use measure::FontBook;
-    use chart_renderer::common::TAB_FONT;
+    use measure::Typeface;
+
+    const TAB_FONT: &str = "'Inter Variable', Inter, system-ui, sans-serif";
+    static TAB_FEATURES: std::sync::LazyLock<[String; 1]> = std::sync::LazyLock::new(|| ["tnum".to_string()]);
+
+    fn tab() -> Typeface<'static> {
+        Typeface { family: TAB_FONT, features: &*TAB_FEATURES }
+    }
     use bind::support_table::parse_config;
 
     fn test_fonts() -> FontBook {
@@ -476,12 +487,12 @@ mod tests {
 
     fn style_json() -> Value {
         serde_json::json!({
-            "font": {"family": "'dbt Sans Tabular', Inter, sans-serif", "size": 11.0,
+            "font": {"family": "'Inter Variable', Inter, sans-serif", "size": 11.0,
                      "color": "#626366", "weight": "400"},
             "divider": {"gap": 4.0, "visible": false, "color": "#626366", "width": 1.0, "dasharray": null},
             "row": {"padding": {"vertical": 2.0, "horizontal": 6.0},
                     "divider": {"visible": false, "color": "#626366", "width": 1.0, "dasharray": null}},
-            "label": {"font": {"family": "'dbt Sans Tabular', Inter, sans-serif", "size": 11.0,
+            "label": {"font": {"family": "'Inter Variable', Inter, sans-serif", "size": 11.0,
                                "weight": "500", "color": "#626366"}},
             "padding_top": 8.0,
             "padding_bottom": 4.0,
@@ -524,7 +535,7 @@ mod tests {
             &centers,
             &test_fonts(),
             &style(),
-            TAB_FONT,
+            tab(),
             Side::Left,
             6.0,
             None,
@@ -551,6 +562,7 @@ mod tests {
             gutter: 12.0,
             font_size: 11.0,
             numeral_family: String::new(),
+            numeral_features: Vec::new(),
             cell_ink: String::new(),
             label_ink: String::new(),
             ribbon_ink: String::new(),
@@ -568,7 +580,7 @@ mod tests {
         let fonts = test_fonts();
         let block = block_of(serde_json::json!([{"source": "units", "format": ",d", "label": "U"}]))
             .unwrap();
-        let cell_w = fonts.measure("60", TAB_FONT, 11.0).unwrap();
+        let cell_w = fonts.measure_featured("60", TAB_FONT, &*TAB_FEATURES, 11.0).unwrap();
         let header_w = fonts.measure("U", "Inter", 11.0).unwrap();
         assert!(cell_w > header_w);
         assert_eq!(block.columns[0].width, cell_w + 12.0);
@@ -589,7 +601,7 @@ mod tests {
         .unwrap();
         let col = &block.columns[0];
         assert_eq!(col.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["999", "1,000", "5"]);
-        assert_eq!(col.width, fonts.measure("1,000", TAB_FONT, 11.0).unwrap() + 12.0);
+        assert_eq!(col.width, fonts.measure_featured("1,000", TAB_FONT, &*TAB_FEATURES, 11.0).unwrap() + 12.0);
     }
 
     /// 26F: a header wider than every value sizes its own column.
@@ -611,7 +623,7 @@ mod tests {
         let block =
             block_of(serde_json::json!([{"source": "revenue", "format": {"spec": "$,.0f", "raw": "currency_whole"}, "label": "R"}]))
                 .unwrap();
-        let widest = fonts.measure("1,200,000", TAB_FONT, 11.0).unwrap();
+        let widest = fonts.measure_featured("1,200,000", TAB_FONT, &*TAB_FEATURES, 11.0).unwrap();
         assert_eq!(block.columns[0].width, widest + 12.0);
         let texts: Vec<&str> = block.columns[0].cells.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["1,200,000", "30", "8"]);
@@ -650,7 +662,7 @@ mod tests {
     fn an_unformatted_entry_reserves_python_float_repr_width() {
         let fonts = test_fonts();
         let block = block_of(serde_json::json!([{"source": "units", "label": "U"}])).unwrap();
-        assert_eq!(block.columns[0].width, fonts.measure("60.0", TAB_FONT, 11.0).unwrap() + 12.0);
+        assert_eq!(block.columns[0].width, fonts.measure_featured("60.0", TAB_FONT, &*TAB_FEATURES, 11.0).unwrap() + 12.0);
         assert_eq!(block.columns[0].cells[1].text, "60");
     }
 
@@ -678,7 +690,7 @@ mod tests {
         let series: Vec<String> = vec!["Online".into(), "Retail Stores".into()];
         let ink: Vec<String> = vec!["#111111".into(), "#222222".into()];
         let block = build_block(
-            &config, &rows, "cat", &dom, &[10.0, 30.0], &fonts, &style(), TAB_FONT, Side::Left, 6.0,
+            &config, &rows, "cat", &dom, &[10.0, 30.0], &fonts, &style(), tab(), Side::Left, 6.0,
             Some("series"), &series, Some(&ink), None, None, false)
         .unwrap();
         assert_eq!(block.columns.len(), 2);
@@ -739,7 +751,7 @@ mod tests {
                 .collect();
             let dom: Vec<String> = vec!["A".into(), "B".into()];
             build_block(
-                &config, &rows, "cat", &dom, &[10.0, 30.0], &test_fonts(), &style(), TAB_FONT, Side::Left, 6.0, None, &[], None, None, None, false)
+                &config, &rows, "cat", &dom, &[10.0, 30.0], &test_fonts(), &style(), tab(), Side::Left, 6.0, None, &[], None, None, None, false)
             .unwrap()
         };
         let text = block(["n/a", "ok"]);
@@ -758,7 +770,7 @@ mod tests {
         rows.push(rows[0].clone());
         let err = build_block(
             &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(),
-            TAB_FONT,
+            tab(),
             Side::Left, 6.0, None, &[], None, None, None, false)
         .unwrap_err();
         assert!(err.contains("ambiguous"), "{err}");
@@ -845,7 +857,7 @@ mod tests {
             let style: SupportTableStyle = serde_json::from_value(value).unwrap();
             let err = build_block(
                 &config, &rows(), "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style,
-                TAB_FONT,
+                tab(),
                 Side::Left, 6.0, None, &[], None, None, None, false)
             .unwrap_err();
             assert!(err.contains(needle), "{err}");
@@ -855,7 +867,7 @@ mod tests {
         let style: SupportTableStyle = serde_json::from_value(value).unwrap();
         let err = build_block(
             &config, &rows(), "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style,
-            TAB_FONT,
+            tab(),
             Side::Left, 6.0, None, &[], None, None, None, false)
         .unwrap_err();
         assert!(err.contains("label.font.color"), "{err}");
@@ -868,7 +880,7 @@ mod tests {
             .map(|(c, n)| serde_json::from_value(serde_json::json!({"cat": c, "n": n})).unwrap())
             .collect();
         build_block(
-            &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(), TAB_FONT,
+            &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(), tab(),
             Side::Left, 6.0, None, &[], None, None, None, ribbon_rows,
         )
     }
@@ -909,7 +921,7 @@ mod tests {
             .map(|(c, n)| serde_json::from_value(serde_json::json!({"cat": c, "n": n})).unwrap())
             .collect();
         let err = build_block(
-            &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(), TAB_FONT,
+            &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(), tab(),
             Side::Left, 6.0, None, &[], None, None, None, true,
         )
         .unwrap_err();

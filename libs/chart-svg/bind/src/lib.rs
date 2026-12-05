@@ -17,7 +17,7 @@
 //! verdict; `formats/` the formats law (resolution, tier merge, painter, number locale); `walk` and
 //! `style/` the declared priority-list walk and the slots' lists over `board-model`.
 //!
-//! It also owns the data-only halves of the shared modules `chart-renderer` imports
+//! It also owns the data-only halves of the shared modules
 //! (`::bind::...`): `time_axis`; `temporal` (the time unit and its date arithmetic, bucket
 //! detection and completion, labeled-bucket normalizing); `x_type` (the x-type law); `rows` (row
 //! readers and the color domain); `wide` (the wide fold); `stack` (the stack grammar); `bound`
@@ -32,8 +32,8 @@
 //!
 //! `feature = "test-support"` exposes the scope guards and locale builders engine tests use, and
 //! `fixtures::run_result`, the one constructor of a test's `RunResult`.
-//! Tests replay recorded answers (`tests/it/*_recording.json`, regenerated with `UPDATE_RECORDINGS=1`) and Python's
-//! recorded style cascade (`tests/oracle/walks.rs` over `tests/oracle/walks.json`).
+//! Tests replay recorded answers (`tests/it/*_recording.json`, regenerated with `UPDATE_RECORDINGS=1`) and the
+//! recorded style walks (`tests/oracle/walks.rs` over `tests/it/walks_recording.json`).
 
 #[cfg(test)]
 #[path = "../../test_support/recording.rs"]
@@ -81,24 +81,27 @@ pub mod links;
 pub mod bound;
 pub mod mirror;
 pub mod multiples;
-pub mod owner;
 pub mod pattern;
 pub mod pie;
 pub mod positional;
 pub mod restated;
 pub mod palette_warning;
+pub mod visibility;
 pub mod placeholder;
 pub mod plot;
 pub mod py_arith;
 pub mod py_cell;
 pub mod py_decimal;
 pub mod py_order;
+pub mod py_text;
+pub(crate) mod v8_sort;
 pub mod rows;
 pub mod run;
 pub mod span_block;
 pub mod stack;
 pub mod style_tree;
 pub mod style;
+pub mod summary;
 pub mod support_table;
 pub mod table;
 pub mod torn_outlier;
@@ -169,7 +172,7 @@ pub fn single_series_ink(style: &Style) -> Result<String, Diagnostic> {
 
 /// The single-series palette of a scope's total style as colors (`charts.color.categorical`).
 pub(crate) fn single_series_colors(style: &Style) -> Result<Vec<String>, Diagnostic> {
-    colors_of(&categorical_of(style)?.single_series_palette.0)
+    colors_of(&categorical_of(style)?.single_series_palette)
 }
 
 /// The palette a chart's `color:` series paint from: the chart's own
@@ -187,19 +190,6 @@ pub fn effective_palette<T>(
         },
         Tri::Unset | Tri::Null => palette_of(style),
     }
-}
-
-/// The palette a chart's `color:` series paint from (`Payload::series_palette`): its `effective`
-/// palette, else the board's, else Vega's default scheme.
-pub fn series_palette(effective: Vec<String>, style: &Style) -> Result<Vec<String>, Diagnostic> {
-    if !effective.is_empty() {
-        return Ok(effective);
-    }
-    let board = palette_of(style)?;
-    if !board.is_empty() {
-        return Ok(board);
-    }
-    Ok(d3rs::vega_schemes::TABLEAU10.iter().map(|&(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}")).collect())
 }
 
 /// The root board's palette: the plan seats every chart's values from it, and a nested board
@@ -442,9 +432,9 @@ pub(crate) fn color_field(chart: &Chart) -> Option<&str> {
         Chart::Scatter(c) => &c.cartesian.color,
         Chart::Heatmap(c) => &c.cartesian.color,
         Chart::Pie(c) | Chart::Donut(c) => &c.radial.color,
-        Chart::PointMap(c) | Chart::BubbleMap(c) => &c.geo.color,
+        Chart::PointMap(c) | Chart::BubbleMap(c) => &c.map.color,
         // A choropleth's `value:` fills it, so its color then names nothing.
-        Chart::Geoshape(c) | Chart::Map(c) if c.geo.value.is_none() => &c.geo.color,
+        Chart::Geoshape(c) | Chart::Map(c) if c.value.is_none() => &c.map.color,
         Chart::Histogram(_)
         | Chart::Geoshape(_)
         | Chart::Map(_)

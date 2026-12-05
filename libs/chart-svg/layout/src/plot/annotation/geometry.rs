@@ -1,6 +1,5 @@
 //! The geometry of a filled outline text keeps off: whether it holds a point, which of its edges
-//! meet a box, and the boxes `COLUMN`-wide slices of it cover (`DataMark::Polygon`). Shared by
-//! this painter's `text::Ink` and chart-renderer's `DataMark`.
+//! meet a box, and the boxes `COLUMN`-wide slices of it cover (`DataMark::Polygon`).
 
 use diagnostic::{diag, Diagnostic};
 use scene::Bounds;

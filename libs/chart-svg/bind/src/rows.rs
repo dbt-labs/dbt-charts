@@ -3,23 +3,20 @@
 
 use std::borrow::Cow;
 
-use column_types::{CellRow, CellTag, CellText, ColumnType, ColumnTypes};
+use column_types::{CellRow, CellStep, CellTag, CellTags, CellText, ColumnType, ColumnTypes};
 use serde::Deserialize;
 use serde_json::Value;
 
 /// The tag of the cell at `row`, `column`, if the wire tagged it.
 pub fn tag_at<'a>(tags: &'a [CellRow], row: usize, column: &str) -> Option<&'a CellTag> {
-    tags.get(row)?.get(column)
+    tags.get(row)?.get(column)?.own()
 }
 
 /// What [`decode_cells`] read off the rows besides their numbers.
 #[derive(Debug, Default)]
 pub struct Decoded {
-    /// The tag of each tagged top-level cell, by row.
+    /// The tags of each tagged cell, by row: the cell's own, or those nested in it by their path.
     pub text: CellText,
-    /// By row, the columns holding a non-finite float marker nested in a list, struct or JSON value, which
-    /// was read as `null` there: no reader of the rows can tell that `null` from a plain one.
-    pub lost: Vec<std::collections::BTreeSet<String>>,
 }
 
 /// The one place the wire's cell markers are read, so every family sees plain
@@ -27,8 +24,8 @@ pub struct Decoded {
 /// a finite Decimal as `{"decimal": str(value)}` and a non-finite float or
 /// Decimal as `{"non_finite": "nan" | "inf" | "-inf", "text": str(value)}`. A
 /// Decimal becomes the float it converts to; a non-finite value becomes `null`,
-/// the missing value every family already handles. Returns the tag of each
-/// tagged top-level cell, and where a nested marker was read as `null`; a malformed marker is an error.
+/// the missing value every family already handles. Returns the tags of each
+/// tagged cell, a nested one by its path; a malformed marker is an error.
 ///
 /// `schema` says where a marker can stand: a JSON cell holds no Decimal and is left as written, so
 /// an object of the user's shaped like a marker stays theirs. A column the schema does not declare,
@@ -36,26 +33,24 @@ pub struct Decoded {
 pub fn decode_cells(rows: &mut [serde_json::Map<String, Value>], schema: &ColumnTypes) -> Result<Decoded, String> {
     let mut decoded = Decoded::default();
     for row in rows.iter_mut() {
-        let (mut tags, mut lost) = (CellRow::new(), std::collections::BTreeSet::new());
+        let mut tags = CellRow::new();
         for (column, cell) in row.iter_mut() {
-            let mut nested = false;
-            if let Some(tag) = decode_value(cell, (schema.get(column).ok(), false), (&mut nested, true))? {
-                tags.insert(column.clone(), tag);
-            }
-            if nested {
-                lost.insert(column.clone());
+            let mut nested = Vec::new();
+            if let Some(tag) = decode_value(cell, (schema.get(column).ok(), false), (&mut nested, &mut Vec::new()))? {
+                tags.insert(column.clone(), CellTags::Own(tag));
+            } else if !nested.is_empty() {
+                tags.insert(column.clone(), CellTags::Nested(nested));
             }
         }
         decoded.text.push(tags);
-        decoded.lost.push(lost);
     }
     Ok(decoded)
 }
 
-/// `v` with its markers read; only a top-level one is tagged, and `nested` says one nested was read as `null`.
-/// `(declared, in_json)`: inside a JSON cell, which holds no Decimal (an object shaped like that marker is the
-/// user's) but can hold a non-finite float. `top`: `v` is the cell itself.
-fn decode_value(v: &mut Value, (declared, in_json): (Option<&ColumnType>, bool), (nested, top): (&mut bool, bool)) -> Result<Option<CellTag>, String> {
+/// `v` with its markers read: the tag of `v` itself when it is the cell (`path` empty), else each one is pushed to
+/// `nested` by its path. `(declared, in_json)`: inside a JSON cell, which holds no Decimal (an object shaped like
+/// that marker is the user's) but can hold a non-finite float.
+fn decode_value(v: &mut Value, (declared, in_json): (Option<&ColumnType>, bool), (nested, path): (&mut Vec<(Vec<CellStep>, CellTag)>, &mut Vec<CellStep>)) -> Result<Option<CellTag>, String> {
     let in_json = in_json || matches!(declared, Some(ColumnType::Json));
     let markable = in_json || matches!(declared, None | Some(ColumnType::Decimal | ColumnType::Float));
     match v {
@@ -70,6 +65,12 @@ fn decode_value(v: &mut Value, (declared, in_json): (Option<&ColumnType>, bool),
                         .ok_or_else(|| format!("cell tagged decimal is not a finite number: {text:?}"))?;
                     Some((CellTag { text: text.clone(), non_finite: None }, Value::Number(number)))
                 }
+                // An int past 64 bits, which the wire tags anywhere; the marker of one in reach of 64 bits is a user's object.
+                _ if (markable || matches!(declared, Some(ColumnType::Integer))) && o.len() == 1 && o.get("int").and_then(Value::as_str).is_some_and(past_64_bits) => {
+                    let digits = o.get("int").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let number = digits.parse::<f64>().ok().and_then(serde_json::Number::from_f64).ok_or_else(|| format!("cell tagged int is no number: {digits:?}"))?;
+                    Some((CellTag { text: digits, non_finite: None }, Value::Number(number)))
+                }
                 (None, Some(Value::String(kind))) if o.len() <= 2 => {
                     let non_finite = match kind.as_str() {
                         "nan" => f64::NAN,
@@ -78,21 +79,26 @@ fn decode_value(v: &mut Value, (declared, in_json): (Option<&ColumnType>, bool),
                         other => return Err(format!("cell tagged non_finite has unknown kind {other:?}")),
                     };
                     let text = o.get("text").and_then(Value::as_str).unwrap_or(kind);
-                    *nested |= !top;
                     Some((CellTag { text: text.to_string(), non_finite: Some(non_finite) }, Value::Null))
                 }
                 _ => None,
             };
             if let Some((tag, decoded)) = tag {
                 *v = decoded;
-                return Ok(top.then_some(tag));
+                if path.is_empty() {
+                    return Ok(Some(tag));
+                }
+                nested.push((path.clone(), tag));
+                return Ok(None);
             }
             for (name, child) in o.iter_mut() {
                 let field = match declared {
                     Some(ColumnType::Struct(fields)) => fields.iter().find(|(n, _)| n == name).map(|(_, t)| t),
                     _ => None,
                 };
-                decode_value(child, (field, in_json), (&mut *nested, false))?;
+                path.push(CellStep::Field(name.clone()));
+                decode_value(child, (field, in_json), (&mut *nested, &mut *path))?;
+                path.pop();
             }
         }
         Value::Array(items) => {
@@ -100,13 +106,21 @@ fn decode_value(v: &mut Value, (declared, in_json): (Option<&ColumnType>, bool),
                 Some(ColumnType::List(element)) => Some(&**element),
                 _ => None,
             };
-            for child in items {
-                decode_value(child, (element, in_json), (&mut *nested, false))?;
+            for (at, child) in items.iter_mut().enumerate() {
+                path.push(CellStep::Item(at));
+                decode_value(child, (element, in_json), (&mut *nested, &mut *path))?;
+                path.pop();
             }
         }
         _ => {}
     }
     Ok(None)
+}
+
+/// Whether `digits` spell an int no 64-bit integer holds.
+fn past_64_bits(digits: &str) -> bool {
+    let unsigned = digits.strip_prefix('-').unwrap_or(digits);
+    !unsigned.is_empty() && unsigned.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<i64>().is_err() && digits.parse::<u64>().is_err()
 }
 
 /// The authored chart-level sort (Python's `ChartSort`) — orders a categorical
@@ -955,14 +969,32 @@ mod cell_tests {
             Value::Object(rows[0].clone()),
             serde_json::json!({"d": 2.5, "n": null, "f": 1.5, "spark": [1, null, 3.0]})
         );
-        assert_eq!(text[0]["d"], CellTag { text: "2.50".into(), non_finite: None });
-        assert_eq!(text[0].len(), 2);
-        assert!(text[0]["n"].non_finite.unwrap().is_nan() && text[0]["n"].text == "NaN");
+        assert_eq!(text[0]["d"], CellTags::Own(CellTag { text: "2.50".into(), non_finite: None }));
+        assert_eq!(text[0].len(), 3);
+        let nan = text[0]["n"].own().unwrap();
+        assert!(nan.non_finite.unwrap().is_nan() && nan.text == "NaN");
+        assert_eq!(text[0]["spark"].at(&[CellStep::Item(2)]), Some(&CellTag { text: "3".into(), non_finite: None }));
+        assert_eq!(text[0]["spark"].at(&[CellStep::Item(1)]).map(|tag| tag.text.as_str()), Some("inf"));
         assert_eq!(rows[0]["d"], serde_json::json!(2.5));
         let mut bad = vec![serde_json::json!({"d": {"decimal": "not a number"}}).as_object().unwrap().clone()];
         assert!(decode_cells(&mut bad, &ColumnTypes::default()).is_err());
         let mut unknown = vec![serde_json::json!({"n": {"non_finite": "huge"}}).as_object().unwrap().clone()];
         assert!(decode_cells(&mut unknown, &ColumnTypes::default()).is_err());
+    }
+
+    #[test]
+    fn an_int_past_64_bits_reads_as_its_float_and_keeps_its_digits_even_in_json() {
+        let schema = ColumnTypes::default().with("n", ColumnType::Integer).with("doc", ColumnType::Json);
+        let mut rows = vec![serde_json::json!({"n": {"int": "100000000000000000000"}, "doc": {"a": {"int": "-10000000000000000000"}, "b": {"int": "5"}}}).as_object().unwrap().clone()];
+        let text = decode_cells(&mut rows, &schema).unwrap().text;
+        assert_eq!(rows[0]["n"], serde_json::json!(1e20));
+        assert_eq!(text[0]["n"], CellTags::Own(CellTag { text: "100000000000000000000".into(), non_finite: None }));
+        assert_eq!(text[0]["doc"].at(&[CellStep::Field("a".into())]).map(|tag| tag.text.as_str()), Some("-10000000000000000000"));
+        assert_eq!(rows[0]["doc"]["b"], serde_json::json!({"int": "5"}), "an int the wire reads exactly is never tagged: the object is the user's");
+        let named = ColumnTypes::default().with("s", ColumnType::Struct(vec![("int".to_string(), ColumnType::String)]));
+        let mut rows = vec![serde_json::json!({"s": {"int": "100000000000000000000"}}).as_object().unwrap().clone()];
+        decode_cells(&mut rows, &named).unwrap();
+        assert_eq!(rows[0]["s"], serde_json::json!({"int": "100000000000000000000"}), "a struct whose field is named `int` is the user's");
     }
 
     #[test]
@@ -980,24 +1012,22 @@ mod cell_tests {
         assert_eq!(rows[0]["doc"], serde_json::json!({"decimal": "1.5", "nested": null}));
         assert_eq!(rows[0]["top"], Value::Null);
         assert_eq!(rows[0]["amount"], serde_json::json!(2.5));
-        // Only a top-level marker is tagged, as every reader of the tags (a pivot's headers) reads it; a nested one
-        // is flagged beside them.
-        assert_eq!(decoded.text[0].keys().collect::<Vec<_>>(), ["amount", "top"]);
-        assert_eq!(decoded.lost[0].iter().collect::<Vec<_>>(), ["doc"]);
+        assert_eq!(decoded.text[0].keys().collect::<Vec<_>>(), ["amount", "doc", "top"]);
+        assert_eq!(decoded.text[0]["doc"].at(&[CellStep::Field("nested".into())]).map(|tag| tag.text.as_str()), Some("nan"));
         let mut plain = vec![serde_json::json!({"doc": {"decimal": "1.5", "n": [1, null]}}).as_object().unwrap().clone()];
         let decoded = decode_cells(&mut plain, &schema).unwrap();
-        assert!(decoded.text[0].is_empty() && decoded.lost[0].is_empty());
+        assert!(decoded.text[0].is_empty());
     }
 
     #[test]
-    fn a_nested_marker_is_lost_only_where_the_schema_lets_one_stand() {
+    fn a_nested_marker_is_read_only_where_the_schema_lets_one_stand() {
         let struct_of_text = ColumnType::List(Box::new(ColumnType::Struct(vec![("non_finite".to_string(), ColumnType::String)])));
         let schema = ColumnTypes::default().with("floats", ColumnType::List(Box::new(ColumnType::Float))).with("texts", struct_of_text);
         let mut rows = vec![serde_json::json!({"floats": [1.0, {"non_finite": "inf"}], "texts": [{"non_finite": "nan"}]}).as_object().unwrap().clone()];
         let decoded = decode_cells(&mut rows, &schema).unwrap();
         assert_eq!(rows[0]["floats"], serde_json::json!([1.0, null]));
         assert_eq!(rows[0]["texts"], serde_json::json!([{"non_finite": "nan"}]), "a string field is the user's");
-        assert_eq!(decoded.lost[0].iter().collect::<Vec<_>>(), ["floats"]);
+        assert_eq!(decoded.text[0].keys().collect::<Vec<_>>(), ["floats"]);
     }
 }
 

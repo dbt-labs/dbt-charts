@@ -82,7 +82,7 @@ def test_source_serif_measures_the_cut_it_paints() -> None:
 
 @pytest.mark.parametrize(
     "board",
-    [f for f in FONT_REGISTRY if f.web_file is not None],
+    FONT_REGISTRY,
     ids=lambda f: f"{f.family}-{f.style}".replace(" ", "-"),
 )
 def test_every_served_board_measures_the_file_it_paints(board: VendoredFace) -> None:
@@ -91,5 +91,4 @@ def test_every_served_board_measures_the_file_it_paints(board: VendoredFace) -> 
     A future asset swap that updates one column of a registry row and not the other
     fails here rather than shipping mis-wrapped prose to every board using that family.
     """
-    assert board.web_file is not None
     assert_same_metrics(str(board.measure_path), str(get_fonts_dir() / board.web_file))

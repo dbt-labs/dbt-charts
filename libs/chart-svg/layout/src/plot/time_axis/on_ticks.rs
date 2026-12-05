@@ -2,8 +2,7 @@
 //! data's grain), the openers of a coarser or thinned one (a tick where a label is), the first and
 //! last data points named where there is room, and a tilt or Vega's parity pass over the lot.
 //!
-//! chart-renderer decides this at `line/layout.rs:2657-2680` (the interval axis returned none),
-//! takes the
+//! Vega decides this when the interval axis returns none, and takes the
 //! ticks from `native_candidate` `:2565` or the opener rows `:3595`, the labels from `grain_labels`
 //! `:2813` and the end points from `with_edge_point_labels` (`temporal.rs:2659`), and thins by
 //! `labelOverlap: parity` over the labels' ink `:3549`.

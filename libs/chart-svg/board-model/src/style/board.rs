@@ -5,7 +5,7 @@
 //! `extends`), `reject_named_root_font`, `font_weight_as_css` and
 //! `VALID_FONT_WEIGHTS` (consumers of a resolved weight, not model shape).
 
-use crate::facet::{Color, FontFamily, FontWeight, FontWeightValue};
+use crate::facet::{Color, FontFamily, FontFeature, FontWeight, FontWeightValue};
 use crate::primitives::{BorderStyle, DividerStyle, LineLimit, TextBaseline};
 use crate::rule::Auto;
 use crate::string_enum;
@@ -119,6 +119,8 @@ pub struct RootFontStyle {
     /// Font family or CSS stack; single-quote multiword names: "'Source Serif 4', serif".
     #[model(fill = "'Inter Variable', Inter, system-ui, sans-serif")]
     pub family: FontFamily,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    pub features: Vec<FontFeature>,
     /// Text color as a CSS color string.
     pub color: Color,
     /// Font size in pixels.
@@ -212,6 +214,8 @@ pub struct ChartTitleFontStyle {
     pub extends: Option<String>,
     /// Font family name, or 'auto' to follow the card width.
     pub family: Engine<FontFamily, Auto>,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    pub features: Vec<FontFeature>,
     /// Text color as a CSS color string.
     pub color: Color,
     /// Font size in pixels, or 'auto' to follow the card width.
@@ -263,6 +267,8 @@ pub struct TitleFontStyle {
     pub extends: Option<String>,
     /// Font family or CSS stack; single-quote multiword names: "'Source Serif 4', serif".
     pub family: FontFamily,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    pub features: Vec<FontFeature>,
     /// Text color as a CSS color string.
     pub color: Color,
     /// How heavy the type is drawn (e.g., 'bold', 400, 700).

@@ -15,13 +15,12 @@ mod sql;
 mod text_edit;
 
 use diagnostic::Diagnostic;
-use chart_renderer::loaded_rows::LoadedRows;
+use column_types::Dataset;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::path::PathBuf;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 
 pyo3::create_exception!(
     dbt_charts._engine,
@@ -58,14 +57,14 @@ fn coded_error(py: Python<'_>, diagnostic: &Diagnostic) -> PyErr {
 /// its declared column types. Built by `load_rows`, then shared by every
 /// engine call that draws from the result.
 #[pyclass(frozen, module = "dbt_charts._engine")]
-struct Rows(Arc<LoadedRows>);
+struct Rows(Dataset);
 
 /// Parse `{"rows": [...], "schema": {column: type}}` into a shared `Rows`.
 /// Python's `dumps_rows` writes the JSON. The GIL is released while parsing.
 #[pyfunction]
 fn load_rows(py: Python<'_>, rows_json: &str) -> PyResult<Rows> {
-    let loaded = py.detach(|| LoadedRows::from_json(rows_json).map_err(Diagnostic::from));
-    loaded.map(|loaded| Rows(Arc::new(loaded))).map_err(|diagnostic| coded_error(py, &diagnostic))
+    let loaded = py.detach(|| bind::run::dataset_from_str(rows_json).map_err(|e| Diagnostic::from(format!("parse rows: {e}"))));
+    loaded.map(Rows).map_err(|diagnostic| coded_error(py, &diagnostic))
 }
 
 /// The body of a board's `<style>` for its `emoji_mode` (`monochrome`, `system-default` or `disabled`).
@@ -74,18 +73,18 @@ fn board_stylesheet(emoji_mode: &str) -> PyResult<String> {
     engine::stylesheet::board_stylesheet(emoji_mode).map_err(PyValueError::new_err)
 }
 
-/// PNG of a board SVG at `scale`, text shaped from `fonts_dir` (`chart_renderer::rasterize`).
+/// PNG of a board SVG at `scale`, text shaped from `fonts_dir` (`export::rasterize`).
 /// Raises `ValueError` for an SVG or fonts dir the exporter refuses.
 #[pyfunction]
 fn svg_to_png<'py>(py: Python<'py>, svg: &str, scale: f32, fonts_dir: PathBuf) -> PyResult<Bound<'py, PyBytes>> {
-    let png = py.detach(|| chart_renderer::rasterize::svg_to_png(svg, scale, &fonts_dir));
+    let png = py.detach(|| export::rasterize::svg_to_png(svg, scale, &fonts_dir));
     png.map(|bytes| PyBytes::new(py, &bytes)).map_err(PyValueError::new_err)
 }
 
 /// PDF of a board SVG with selectable text, shaped from `fonts_dir`. Raises like `svg_to_png`.
 #[pyfunction]
 fn svg_to_pdf<'py>(py: Python<'py>, svg: &str, fonts_dir: PathBuf) -> PyResult<Bound<'py, PyBytes>> {
-    let pdf = py.detach(|| chart_renderer::rasterize::svg_to_pdf(svg, &fonts_dir));
+    let pdf = py.detach(|| export::rasterize::svg_to_pdf(svg, &fonts_dir));
     pdf.map(|bytes| PyBytes::new(py, &bytes)).map_err(PyValueError::new_err)
 }
 

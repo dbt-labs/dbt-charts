@@ -26,15 +26,13 @@ from dbt_charts.core.diagnostics import ERR_INTERNAL
 from dbt_charts.core.diagnostics.base import DbtChartsError, displayed_fields
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute.cache_backend import ResultRows
-from dbt_charts.core.execute.link_schema import UnplannedLinkSchemaError
+from dbt_charts.core.execute.linked_legend import LegendAnswer, legend_engine
 from dbt_charts.core.execute.plan_names import document_keys
 from dbt_charts.core.execute.query_plan import ChartQueries, QueryPlan
-from dbt_charts.core.execute.query_results import QueryResults
 from dbt_charts.core.execute.rows_wire import JsonDict
 from dbt_charts.core.file_refs import is_local_image
 from dbt_charts.core.fonts import get_fonts_dir
 from dbt_charts.core.image_assets import image_anchor, resolve_image_ref
-from dbt_charts.core.link_keys import plan_link_keys
 from dbt_charts.core.parse.markdown_blocks import image_urls
 from dbt_charts.core.render.board_links import LinkContext
 from dbt_charts.core.render.board_variables import current_dropped_variables
@@ -171,17 +169,13 @@ class EngineBoard:
     item_focus: int | None = None
     # `Planned.routing_key`.
     routing_key: Callable[[], str] | None = None
-    # Each table's foreign-key drill link by column (`fk_table_links`); empty where the render plans none.
-    fk_column_links: Mapping[str, Mapping[str, str]] = dataclasses.field(
-        default_factory=dict
-    )
-    # What each table's foreign-key lookup raised, by chart id: the table's error card.
-    fk_errors: Mapping[str, Exception] = dataclasses.field(default_factory=dict)
     # The drawn queries' rows under the board's variable defaults, which rank the category colors; `SameAsRun`
     # where the render runs under the defaults.
     default_view: _engine.DefaultView = dataclasses.field(
         default_factory=_engine.DefaultView.SameAsRun
     )
+    # What the host read for each linked legend, by public chart id.
+    linked_legends: dict[str, LegendAnswer] = dataclasses.field(default_factory=dict)
     # The formats the host read off the dbt columns each query selects (`dbt_column_formats`), by
     # plan key: set where the render resolves, before the engine's first draw reads them.
     derived_formats: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
@@ -199,14 +193,12 @@ class EngineBoard:
     @cached_property
     def chart_failures(self) -> dict[str, tuple[str | None, Exception]]:
         """Each failed chart's query name and error: its query's execute error, else
-        its table's foreign-key lookup error, which names no query."""
+        its query's lineage error."""
         failures: dict[str, tuple[str | None, Exception]] = {}
         for chart, queries in self.plan["chart_queries"].items():
             key = failed_query(queries, self.errors.keys())
             if key is not None:
                 failures[chart] = (key, self.errors[key])
-            elif chart in self.fk_errors:
-                failures[chart] = (None, self.fk_errors[chart])
             elif queries["query"] in self.format_errors:
                 failures[chart] = (
                     queries["query"],
@@ -248,10 +240,8 @@ class EngineBoard:
             truncations={},
             focused_item=self.item_focus,
             chart_errors=self.chart_errors,
-            empty_filters={},
-            automatic_links={},
+            link_facts={},
             x_date_ranges={},
-            fk_column_links={},
             variables=_engine.RunVariables(
                 values={
                     name: value
@@ -277,9 +267,12 @@ class EngineBoard:
             image_failures={},
             builtins={},
             derived_formats=self.derived_formats,
-            preset_windows={},
             geo="{}",
             default_view=_engine.DefaultView.SameAsRun(),
+            linked_legends={
+                chart: legend_engine(answer)
+                for chart, answer in self.linked_legends.items()
+            },
         )
 
     @cached_property
@@ -383,43 +376,3 @@ def board_text_images(
         {ref: value for ref, (kind, value) in settled.items() if kind == "uri"},
         {ref: value for ref, (kind, value) in settled.items() if kind == "reason"},
     )
-
-
-def fk_table_links(
-    plan: QueryPlan,
-    compiled: _engine.CompiledBoard,
-    results: QueryResults,
-    variables: dict[str, object],  # type-state: object_annotation — run values
-) -> tuple[dict[str, dict[str, str]], dict[str, Exception]]:
-    """Each drawn table's foreign-key drill links: none on the one column that
-    identifies a row. The second is what each failed lookup raised, which fails its
-    chart. Only the charts the link pass plans are asked (`with_link_schema`)."""
-    from dbt_charts.core.render.chart.automatic_link import (  # noqa: PLC0415
-        fetch_column_rows_for_link,
-        fk_column_links,
-        table_fk_targets,
-    )
-
-    links: dict[str, dict[str, str]] = {}
-    failed: dict[str, Exception] = {}
-    for chart, name, query in table_fk_targets(plan, compiled):
-        try:
-            results.execute_query(name, variables)
-        except Exception:  # noqa: BLE001 — a chart whose rows cannot be read fails in the resolve before any lookup
-            continue
-        try:
-            found = fk_column_links(query, results.link_schema)
-            if not found:
-                continue
-            identity = frozenset(
-                str(key["name"])
-                for key in plan_link_keys(
-                    fetch_column_rows_for_link(results.link_schema, query)
-                )
-            )
-        except (DbtChartsError, UnplannedLinkSchemaError) as exc:
-            failed[chart] = exc
-            continue
-        protected = identity if len(identity) == 1 else frozenset()
-        links[chart] = {k: v for k, v in found.items() if k not in protected}
-    return links, failed

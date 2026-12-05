@@ -17,6 +17,7 @@ from dbt_charts.agent_api.run_input import (
     BoardRunInput,
     RunUnavailable,
     assemble_run_input,
+    assemble_run_wire,
     recording_run_input,
 )
 from dbt_charts.cli.filesystem_project import FilesystemProject
@@ -287,6 +288,39 @@ rows:
     assert plain.default_datasets is None
 
 
+def test_a_linked_legends_answer_travels_inline_in_the_bundle(
+    tmp_path: Path, local_project: Projects
+) -> None:
+    _warehouse(tmp_path)
+    board = """
+title: T
+variables:
+  pick:
+    input: select
+    options:
+      static: ["1", "2", "3"]
+queries:
+  q:
+    source: mem
+    sql: select n from t {% if pick %}where n = {{ pick }}{% endif %}
+charts:
+  c:
+    query: q
+    type: bar
+    x: n
+    y: n
+    color: n
+    link: "?pick={{ color }}"
+rows:
+  - c
+"""
+    bundle = _bundle(tmp_path, local_project, board, variables={"pick": "1"})
+
+    answer = bundle.run["linked_legends"]["c"]
+    assert answer["kind"] == "rows"
+    assert sorted(row["n"] for row in answer["rows"]["rows"]) == [1, 2]
+
+
 def test_the_rows_are_read_back_from_the_result_cache_the_render_stored_them_in(
     tmp_path: Path, local_project: Projects
 ) -> None:
@@ -470,3 +504,25 @@ def test_a_style_only_edit_leaves_the_hosts_facts_unchanged(
         return {name: fact for name, fact in run.items() if name != "clock"}
 
     assert facts(restyled) == facts(original)
+
+
+def test_the_wire_document_is_the_bundle_beside_its_assembled_run(
+    tmp_path: Path, local_project: Projects
+) -> None:
+    cache = open_cache(None)
+    bundle = _bundle(tmp_path, local_project, BOARD, cache)
+    now = _now()
+
+    wire = assemble_run_wire(bundle, cache, max_bytes=10**6, now=now)
+
+    assembled = assemble_run_input(bundle, cache, max_bytes=10**6, now=now)
+    assert wire == {
+        "files": bundle.files,
+        "absent": bundle.absent,
+        "lists": bundle.lists,
+        "exists": bundle.exists,
+        "context": bundle.context,
+        "routing_key": bundle.routing_key,
+        "run": assembled.run,
+        "fresh_for_seconds": assembled.fresh_for_seconds,
+    }

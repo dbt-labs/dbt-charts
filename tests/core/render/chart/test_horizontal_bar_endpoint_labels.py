@@ -62,7 +62,7 @@ def test_non_numeric_sort_raises_when_the_author_opts_in() -> None:
 
     An explicit opt-in reaches render, where dbt Charts does not confirm which
     category the sorted axis draws first — so it says so rather than anchoring
-    every label on a row Vega-Lite may not draw on top.
+    every label on a row the engine may not draw on top.
     """
     [error] = _forced_rail_errors(
         _two_series_two_row_data(),

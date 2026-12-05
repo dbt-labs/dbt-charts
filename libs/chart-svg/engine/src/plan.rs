@@ -92,6 +92,7 @@ pub mod links;
 
 use board_model::board::layout::{Layout, LayoutItem};
 use board_model::board::value::Visible;
+use board_model::chart::{ChartAuthored, ChartLink};
 use board_model::board::{items, Board, BoardBody};
 use board_model::ids::{ItemId, QueryId};
 use board_model::query::{Query, QueryAuthored};
@@ -99,7 +100,7 @@ use board_model::variable::{Enabled, OptionsQuery, Variable, VariableQuery};
 use board_model::variable_value::{Atom, VariableValue};
 use diagnostic::{diag, Diagnostic};
 use indexmap::{IndexMap, IndexSet};
-use model_core::Spell;
+use model_core::{Spell, Tri};
 use normalize::values::{resolve, Clock, Declared};
 use normalize::{CompiledBoard, QueryFacts};
 use serde::Serialize;
@@ -108,7 +109,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use template::Kind;
 
 /// The wire version; a reader refuses another.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
+
+/// The most distinct values a linked legend lists.
+pub const LINKED_LEGEND_CAP: usize = 50;
 
 /// A field always on the wire, null when absent.
 #[cfg(feature = "schema")]
@@ -153,6 +157,16 @@ pub struct VariableQueries {
     pub text_options: Option<Vec<String>>,
 }
 
+/// A bar's linked legend: the distinct values of `field` over `query` with `variable` cleared, at most `cap`.
+#[derive(Serialize, Clone)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LinkedLegend {
+    pub variable: String,
+    pub field: String,
+    pub query: String,
+    pub cap: usize,
+}
+
 /// The wire document; `dbt_charts.core.execute.query_plan.QueryPlan` mirrors it field for field.
 #[derive(Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -168,6 +182,7 @@ pub struct Plan<'a> {
     pub chart_queries: IndexMap<String, ChartQueries>,
     pub variable_queries: IndexMap<String, VariableQueries>,
     pub default_view: Vec<String>,
+    pub linked_legends: IndexMap<String, LinkedLegend>,
     pub queries: IndexMap<String, PlannedQuery<'a>>,
     pub variables: PlanVariables,
     pub sources: PlanSources<'a>,
@@ -321,6 +336,7 @@ pub fn plan_on(
         chart_queries: IndexMap::new(),
         variable_queries: IndexMap::new(),
         default_view: IndexSet::new(),
+        linked_legends: IndexMap::new(),
         choice: open.as_ref(),
     };
     match only_charts {
@@ -330,6 +346,7 @@ pub fn plan_on(
     let (all, open_names) = (walk.all, walk.open);
     let (chart_queries, variable_queries) = (walk.chart_queries, walk.variable_queries);
     let default_view: Vec<String> = walk.default_view.into_iter().collect();
+    let linked_legends = walk.linked_legends;
     let scoped = active_tab_only && only_charts.is_none();
     let mut names = if scoped { open_names } else { all.clone() };
     if all_queries {
@@ -403,6 +420,16 @@ pub fn plan_on(
         chart_queries,
         variable_queries,
         default_view,
+        linked_legends: linked_legends
+            .into_iter()
+            .filter(|(_, legend)| {
+                match resolved.query.get(&legend.variable) {
+                    None | Some(VariableValue::Unset) => false,
+                    Some(VariableValue::Multiselect(held)) => !held.is_empty(),
+                    Some(_) => true,
+                }
+            })
+            .collect(),
         queries,
         variables: PlanVariables {
             query: wire(&resolved.query),
@@ -511,7 +538,7 @@ fn hidden_prefetch(
 
 /// The board's day, and how its weeks and fiscal years run (`regional.week_start`
 /// and `fiscal_year_start_month`).
-fn clock(board: &Board, now_epoch: i64) -> Result<Clock, Diagnostic> {
+pub(crate) fn clock(board: &Board, now_epoch: i64) -> Result<Clock, Diagnostic> {
     let regional = board.regional.as_ref();
     let week_start = crate::scope::week_start(regional)?;
     let fiscal = regional
@@ -565,6 +592,8 @@ struct Walk<'a> {
     variable_queries: IndexMap<String, VariableQueries>,
     /// The own queries of the shown charts whose colors rank from the default view's rows.
     default_view: IndexSet<String>,
+    /// Each shown bar's linked legend by public id, before the variables' values decide which hold.
+    linked_legends: IndexMap<String, LinkedLegend>,
     /// The tab each tabs layout shows, when scoping; every tab is shown otherwise.
     choice: Option<&'a BTreeMap<ItemId, BTreeSet<usize>>>,
 }
@@ -768,6 +797,26 @@ impl Walk<'_> {
                 .find(|(chart, _)| chart.as_str() == id)
                 .map(|(_, public)| public.clone())
                 .ok_or_else(|| diag::err_internal(format!("the chart {id} has no public id")))?;
+            if let (Some(own), Some(field), ChartAuthored::Bar(bar)) =
+                (own.as_ref(), chart.categorical_color_field(), chart)
+            {
+                if let Tri::Value(ChartLink::On(spec)) = bar.cartesian.shared.base.link.as_ref() {
+                    let (template, _) = bind::links::spec_link(&spec, self.board)?;
+                    let variable = bind::links::setter(template)
+                        .filter(|(_, channel)| *channel == "color")
+                        .map(|(name, _)| name)
+                        .filter(|name| bind::links::choice_variable(&self.board.body, name).is_some());
+                    let reads = variable.filter(|name| {
+                        self.compiled.structure.deps.charts.get(id).is_some_and(|names| names.iter().any(|n| n == name))
+                    });
+                    if let Some(variable) = reads {
+                        self.linked_legends.insert(
+                            public.clone(),
+                            LinkedLegend { variable: variable.to_string(), field: field.to_string(), query: own.clone(), cap: LINKED_LEGEND_CAP },
+                        );
+                    }
+                }
+            }
             self.chart_queries
                 .insert(public, ChartQueries { query: own, layers });
         }

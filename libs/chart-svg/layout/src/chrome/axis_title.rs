@@ -1,5 +1,5 @@
 //! An axis title's reserve past the label band and its own placement, flat under or over an x axis or
-//! rotated beside a y axis. Moved from chart-renderer (D-45); it imports them back.
+//! rotated beside a y axis.
 
 use scene::{Attrs, Chars, Escape, Node, Role, Run, Shape, Transform};
 
@@ -99,10 +99,11 @@ pub fn axis_title_at(
 }
 
 /// A title's text runs: one line as characters, a wrapped title's lines as `<tspan>`s, those after the first
-/// stepping `lineHeight` from `line_x`.
-pub fn title_runs(text: &str, size: f64, line_x: f64) -> Vec<Run> {
+/// stepping `lineHeight` from `line_x`, and the whole title as a hover `<title>` where the wrap `cut` it.
+pub fn title_runs(text: &str, size: f64, line_x: f64, cut: Option<&str>) -> Vec<Run> {
     let lines: Vec<&str> = text.split('\n').collect();
-    lines
+    let full = cut.map(|full| Run::Title(Chars::new(full, Escape::Attr)));
+    full.into_iter().chain(lines
         .iter()
         .enumerate()
         .map(|(i, line)| {
@@ -112,7 +113,7 @@ pub fn title_runs(text: &str, size: f64, line_x: f64) -> Vec<Run> {
                 0 => Run::Tspan { x: None, y: None, dx: None, dy: None, attrs: Attrs::new(), runs: chars },
                 _ => Run::Tspan { x: Some(line_x), y: None, dx: None, dy: Some(line_height(size)), attrs: Attrs::new(), runs: chars },
             }
-        })
+        }))
         .collect()
 }
 
@@ -134,7 +135,7 @@ fn axis_title_group(
         .num("font-size", size).quick_some("font-style", f.style.as_deref())
         .set("font-weight", f.weight_str())
         .set("fill", f.color.as_deref().unwrap_or("#8A8C8F"));
-    let runs = title_runs(text, size, line_x);
+    let runs = title_runs(text, size, line_x, None);
     let mut title = Node::new(Role::Axis, attrs, Shape::Text { at, bounds: None, runs });
     if let Some(deg) = turn {
         title = title.with_transform(Transform::Rotate { deg, about: Some(at) });

@@ -24,21 +24,10 @@ use sha2::{Digest, Sha256};
 const PAINTED_FACES: &[(&str, bool, &str)] = &[
     ("Inter Variable", false, "InterVariable.ttf"),
     ("Inter Variable", true, "InterVariable-Italic.ttf"),
-    ("dbt Sans Tabular", false, "DBTSansTabular-Regular.ttf"),
     ("Source Serif 4", false, "SourceSerif4Variable.ttf"),
     ("Source Serif 4", true, "SourceSerif4-Italic.ttf"),
     ("Noto Emoji", false, "NotoEmoji-Regular.ttf"),
     ("Source Code Pro", false, "SourceCodePro-Regular.ttf"),
-    (
-        "dbt Serif Oldstyle Tabular",
-        false,
-        "DBTSerifOldstyleTabular-Regular.ttf",
-    ),
-    (
-        "dbt Serif Oldstyle Proportional",
-        false,
-        "DBTSerifOldstyleProportional-Regular.ttf",
-    ),
 ];
 
 /// The files a [`FontBook`] cannot be built without: one per painted face.
@@ -79,6 +68,9 @@ pub struct Font<'a> {
     pub size: f64,
     pub weight: Option<f32>,
     pub italic: bool,
+    /// OpenType feature tags (`tnum`, `onum`) turned on for the run, as `font-feature-settings`
+    /// paints them. A tag the face lacks does nothing; a malformed tag is an error.
+    pub features: &'a [String],
 }
 
 /// A measured run, in px: the advance, and the largest ascent above and
@@ -121,11 +113,11 @@ const RUN_MEMO_CAP: usize = 4096;
 /// The digest a run is memoized under. `Font` is destructured whole, so a field it gains does not compile
 /// until the digest covers it; every input of `shape` is the text, the `Font` and the immutable book.
 fn run_key(text: &str, font: &Font) -> RunKey {
-    let Font { family, size, weight, italic } = *font;
-    digest(text, family, size, weight, italic)
+    let Font { family, size, weight, italic, features } = *font;
+    digest(text, family, size, weight, italic, features)
 }
 
-fn digest(text: &str, family: &str, size: f64, weight: Option<f32>, flag: bool) -> RunKey {
+fn digest(text: &str, family: &str, size: f64, weight: Option<f32>, flag: bool, features: &[String]) -> RunKey {
     let mut digest = Sha256::new();
     for part in [text, family] {
         digest.update((part.len() as u64).to_le_bytes());
@@ -137,6 +129,10 @@ fn digest(text: &str, family: &str, size: f64, weight: Option<f32>, flag: bool) 
         None => digest.update([0]),
     }
     digest.update([flag as u8]);
+    for feature in features {
+        digest.update((feature.len() as u64).to_le_bytes());
+        digest.update(feature.as_bytes());
+    }
     digest.finalize().into()
 }
 
@@ -169,15 +165,23 @@ struct SumFace {
 /// Instanced faces by (painted face, authored weight bits).
 type Instances = HashMap<(usize, Option<u32>), Arc<Instance>>;
 
-type Plans = HashMap<(rustybuzz::Direction, rustybuzz::Script), Arc<rustybuzz::ShapePlan>>;
+type Plans = HashMap<(rustybuzz::Direction, rustybuzz::Script, Vec<String>), Arc<rustybuzz::ShapePlan>>;
 
 /// A parsed face and the font file whose bytes it reads.
 struct Instance {
     // Declared first so it drops before `_file`.
     face: Face<'static>,
     _file: Arc<FontFile>,
-    /// Shape plans by (direction, script): rustybuzz compiles one per `shape` call otherwise.
+    /// Shape plans by (direction, script, carried features): rustybuzz compiles one per `shape` call otherwise.
     plans: Mutex<Plans>,
+}
+
+impl FontBook {
+    /// The shape plans compiled so far, across every instanced face.
+    #[cfg(test)]
+    fn plan_count(&self) -> usize {
+        self.instances.lock().unwrap().values().map(|instance| instance.plans.lock().unwrap().len()).sum()
+    }
 }
 
 /// A font file: its normalized stem and the file the host handed over.
@@ -366,7 +370,7 @@ impl FontBook {
         let mut run = vertical(faces[0], font.size, None);
         for (face, segment) in segments(&faces, text) {
             let f = &faces[face];
-            run.advance += shaped_units(&held[face], segment) / f.units_per_em() as f64 * font.size;
+            run.advance += shaped_units(&held[face], segment, font.features)? / f.units_per_em() as f64 * font.size;
             run = vertical(f, font.size, Some(run));
         }
         Ok(run)
@@ -381,7 +385,7 @@ impl FontBook {
     /// ([`crate::stand_in_family`]), which the caller applies. Only a verdict that Python
     /// takes on these sums may read it.
     pub fn raw_advance(&self, text: &str, font: &Font) -> Result<f64, String> {
-        self.raw_sum(text, font.family, font.size, false, font.weight)
+        self.raw_sum(text, font.family, font.size, false, font.weight, font.features)
     }
 
     /// [`Self::raw_advance`] for a verdict Python takes at the painted weight
@@ -389,7 +393,7 @@ impl FontBook {
     /// regular one included, and Python fails there rather than measure the default instance.
     /// `font.family` names the stack as Python's measurer receives it, quotes and all.
     pub fn weighted_advance(&self, text: &str, font: &Font) -> Result<f64, String> {
-        self.raw_sum(text, font.family, font.size, true, font.weight)
+        self.raw_sum(text, font.family, font.size, true, font.weight, font.features)
     }
 
     /// How far above the baseline the tallest glyph of `text` reaches at `size` px, in the face
@@ -403,8 +407,8 @@ impl FontBook {
     /// weight that names no axis value (`"semibold"`), which Python measures at the face's default
     /// instance (`get_weighted_font_measurer`'s unweighted fallback, `font_measure.py`), as the browser
     /// paints it at its default weight.
-    pub fn painted_advance(&self, text: &str, family: &str, size: f64, axis: Option<f32>) -> Result<f64, String> {
-        self.raw_sum(text, family, size, axis.is_some(), axis)
+    pub fn painted_advance(&self, text: &str, family: &str, size: f64, axis: Option<f32>, features: &[String]) -> Result<f64, String> {
+        self.raw_sum(text, family, size, axis.is_some(), axis, features)
     }
 
     /// `text` whole when it fits `width`; otherwise its longest prefix, trailing spaces dropped,
@@ -435,11 +439,11 @@ impl FontBook {
         Ok(f64::from(cap) / f64::from(face.units_per_em()))
     }
 
-    fn raw_sum(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>) -> Result<f64, String> {
-        memoized(&self.sums, digest(text, family, size, axis, instanced), || self.sum_afresh(text, family, size, instanced, axis))
+    fn raw_sum(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>, features: &[String]) -> Result<f64, String> {
+        memoized(&self.sums, digest(text, family, size, axis, instanced, features), || self.sum_afresh(text, family, size, instanced, axis, features))
     }
 
-    fn sum_afresh(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>) -> Result<f64, String> {
+    fn sum_afresh(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>, features: &[String]) -> Result<f64, String> {
         let sum_face = self.sum_face(family, axis)?;
         let face = &sum_face.face;
         let wght = ttf_parser::Tag::from_bytes(b"wght");
@@ -450,8 +454,9 @@ impl FontBook {
                 family, axis
             ));
         }
+        let substitution = crate::gsub::Substitution::of(face, features)?;
         let glyphs: Vec<u16> = match axis {
-            Some(_) if has_axis => text.chars().filter_map(|c| face.glyph_index(c)).map(|g| g.0).collect(),
+            Some(_) if has_axis => text.chars().filter_map(|c| face.glyph_index(c)).map(|g| substitution.apply(g).0).collect(),
             _ => Vec::new(),
         };
         let mut held = sum_face.deltas.lock().unwrap();
@@ -465,7 +470,7 @@ impl FontBook {
         let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
         let (mut units, mut at) = (0.0_f64, 0);
         while at < codepoints.len() {
-            let (advance, glyph, len) = crate::cluster_advance(face, &codepoints, at);
+            let (advance, glyph, len) = crate::cluster_advance(face, &substitution, &codepoints, at);
             // Two adds, not one: Python sums them as two statements.
             units += advance;
             if let Some(g) = glyph.filter(|g| glyphs.contains(g)) {
@@ -509,11 +514,17 @@ fn segments<'t>(faces: &[&Face], text: &'t str) -> Vec<(usize, &'t str)> {
 }
 
 /// The shaped advance of `text` in `face`, in font units.
-fn shaped_units(face: &Instance, text: &str) -> f64 {
+fn shaped_units(face: &Instance, text: &str, features: &[String]) -> Result<f64, String> {
+    let carried = crate::gsub::carried(&face.face, features)?;
+    let parsed = carried
+        .iter()
+        .map(|f| crate::gsub::parse_tag(f).map(|tag| rustybuzz::Feature::new(tag, 1, ..)))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut buf = rustybuzz::UnicodeBuffer::new();
     buf.push_str(text);
     buf.guess_segment_properties();
-    let key = (buf.direction(), buf.script());
+    let (direction, script) = (buf.direction(), buf.script());
+    let key = (direction, script, carried);
     let plan = face
         .plans
         .lock()
@@ -521,16 +532,12 @@ fn shaped_units(face: &Instance, text: &str) -> f64 {
         .entry(key)
         .or_insert_with(|| {
             // `script()` reads an unguessed script as UNKNOWN; `rustybuzz::shape` takes it as `None`.
-            let script = Some(key.1).filter(|s| *s != rustybuzz::script::UNKNOWN);
-            Arc::new(rustybuzz::ShapePlan::new(&face.face, key.0, script, None, &[]))
+            let script = Some(script).filter(|s| *s != rustybuzz::script::UNKNOWN);
+            Arc::new(rustybuzz::ShapePlan::new(&face.face, direction, script, None, &parsed))
         })
         .clone();
     let glyphs = rustybuzz::shape_with_plan(&face.face, &plan, buf);
-    glyphs
-        .glyph_positions()
-        .iter()
-        .map(|p| p.x_advance as f64)
-        .sum()
+    Ok(glyphs.glyph_positions().iter().map(|p| p.x_advance as f64).sum())
 }
 
 /// `run` widened to `face`'s ascent and descent at `size`.

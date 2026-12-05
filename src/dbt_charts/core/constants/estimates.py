@@ -20,7 +20,7 @@ LEGEND_MIN_RESERVE_PX: Final[float] = 20.0
 LEGEND_DIMENSION_AXIS_RESERVE_CHROME_PX: Final[float] = 43.0
 # One wrapped legend row inside its total footprint at collapse; fitted by binary search over row counts 6 to 10.
 LEGEND_ROW_HEIGHT_PX: Final[float] = 16.0
-# Vega's legend symbol stroke width, which the renderer's entry cell counts in (`VEGA_SYMBOL_STROKE_WIDTH` in `chart-renderer/src/families/legend.rs`).
+# Vega's legend symbol stroke width, which the renderer's entry cell counts in (`VEGA_SYMBOL_STROKE_WIDTH` in `libs/chart-svg/layout/src/dash.rs`).
 LEGEND_SYMBOL_STROKE_PX: Final[float] = 1.5
 # The padding a legend left at `auto` gets while it floats over the plot (`decide_legend_padding`); 0 beside the plot.
 LEGEND_OVERLAID_PADDING_PX: Final[float] = 5.0

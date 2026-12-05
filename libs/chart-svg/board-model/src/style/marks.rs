@@ -6,7 +6,7 @@
 //! a [`FormatSpec`]; the CSS border shorthand waits for struct alternates in `accept`. Jinja syntax of `template` and `where` is the
 //! template pass's check (spec § 8), not a newtype's.
 
-use crate::facet::{BorderColor, Color, FontFamily, FontWeightValue, LabelWhere};
+use crate::facet::{BorderColor, Color, FontFamily, FontFeature, FontWeightValue, LabelWhere};
 use crate::primitives::{
     BorderStyle, Curve, FontColorStrokeStyle, LineCap, NumberTimeFormatSpec, StrokeDasharray, StrokeStyle,
 };
@@ -391,6 +391,8 @@ pub struct SliceLabelFontStyle {
     pub extends: Option<String>,
     /// Font family or CSS stack.
     pub family: FontFamily,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    pub features: Vec<FontFeature>,
     /// Text color. 'auto' paints each label in the dark ink of its wedge's color.
     pub color: Engine<Color, Auto>,
     /// Font size in pixels.
@@ -427,12 +429,15 @@ pub struct SliceLabelsStyle {
     pub r#where: Option<LabelWhere>,
 }
 
-/// Background map layer for geo charts.
+/// The colors of the regions a point map draws behind its points; the regions are the chart's `geo_source`.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct BasemapStyle {
-    /// Background topo source identifier.
-    #[model(absent = "no base layer")]
-    pub source: Option<String>,
+    /// Region fill.
+    #[model(inherit = "Style.charts.marks.geoshape.fill")]
+    pub fill: Color,
+    /// Region outline.
+    #[model(absent = "no outline")]
+    pub stroke: Option<Color>,
 }
 
 /// The value label font. `color` also takes `series`.
@@ -448,6 +453,9 @@ pub struct ValueLabelFontStyle {
     /// Font family or CSS stack.
     #[model(omit = "the font cascade's value")]
     pub family: Option<FontFamily>,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    #[model(omit = "the font cascade's value")]
+    pub features: Option<Vec<FontFeature>>,
     /// Text color as a CSS color string; `series` takes each label's series color.
     #[model(fill = "chrome[7]")]
     pub color: Engine<Color, Series>,

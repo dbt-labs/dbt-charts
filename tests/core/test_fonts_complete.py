@@ -7,7 +7,7 @@ adding a `VendoredFace` row — this test fails until both halves exist.
 
 An unclaimed font file is not merely untidy. Two files claiming one family is exactly
 what broke Source Serif 4: a static build and a variable build both sat in the
-directory handed to vl-convert, and which one it bound to was undefined.
+directory handed to the rasterizer, and which one it bound to was undefined.
 """
 
 from __future__ import annotations
@@ -26,9 +26,7 @@ FONTS_DIR = fonts_mod.get_fonts_dir()
 def _registered_filenames() -> set[str]:
     """Every filename the registry names, on either the measured or painted side."""
     names = {board.measure_file for board in FONT_REGISTRY}
-    names.update(
-        board.web_file for board in FONT_REGISTRY if board.web_file is not None
-    )
+    names.update(board.web_file for board in FONT_REGISTRY)
     return names
 
 

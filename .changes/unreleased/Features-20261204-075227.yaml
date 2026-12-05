@@ -1,0 +1,3 @@
+kind: Features
+body: 'Text cut with "…" (a chart title, axis title, spark bar label, error message or filter value) shows in full on hover, and a linked mark''s hover card ends in "Click to open".'
+time: 2026-12-04T07:52:27.482568-08:00

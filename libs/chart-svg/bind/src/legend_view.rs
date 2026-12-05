@@ -1,9 +1,10 @@
 //! A legend whose entries are buttons: what a click on one sets and which entries the board holds.
 //!
 //! A chart whose `link:` sets a declared select, radio or multiselect variable from its color has its rows
-//! filtered by the query itself. Its legend lists every option in option order, then any series the rows hold
-//! that is no option, and recedes the entries the variable does not hold. A click sets the variable. This is the
-//! one copy of that law: the engine's pie and chart-renderer read it, each handing over what it holds as plain
+//! filtered by the query itself. Its legend lists the options the chart can draw in option order, then any series the rows hold
+//! that is no option, and recedes the entries the variable does not hold; every series keeps the palette slot of its place in the
+//! whole option list. A click sets the variable. This is the
+//! one copy of that law: the engine's pie reads it, each handing over what it holds as plain
 //! data; how an entry is drawn stays theirs.
 
 use serde_json::{json, Value};
@@ -13,7 +14,7 @@ use diagnostic::Diagnostic;
 
 use crate::bound::HeldView;
 use crate::links::js_string;
-use crate::run::RunResult;
+use crate::run::{LinkedLegend, RunResult};
 use crate::variables::LEGEND_VIEW_PREFIX;
 
 /// What a click on a legend entry does: write the board param `param` to `next`, a JSON value.
@@ -32,8 +33,10 @@ pub struct Variable {
     multiple: bool,
     /// The value that clears the param.
     cleared: Value,
-    /// The variable's options in option order, then the rows' series that are none.
+    /// The variable's options in option order, then the rows' series that are none: each series' palette slot is its place here.
     domain: Vec<String>,
+    /// The part of `domain` the legend lists, in the same order.
+    listed: Vec<String>,
     /// The options the variable holds; `None` holds nothing, which recedes no entry.
     held: Option<Vec<String>>,
     /// The series the chart's rows hold.
@@ -63,13 +66,43 @@ impl Variable {
         let strays: Vec<String> = present.iter().filter(|series| !options.contains(series)).cloned().collect();
         let mut domain = options;
         domain.extend(strays);
-        Variable { param: param.to_string(), multiple, cleared: if multiple { json!([]) } else { json!("") }, domain, held, present }
+        Variable { param: param.to_string(), multiple, cleared: if multiple { json!([]) } else { json!("") }, listed: domain.clone(), domain, held, present }
     }
 
     /// A chart's own view param: `held` are the series a click left shown, `present` every series its rows hold. It narrows
     /// as a multiselect does and a clear writes null.
     pub fn view(param: &str, held: Option<Vec<String>>, present: Vec<String>) -> Self {
-        Variable { param: param.to_string(), multiple: true, cleared: Value::Null, domain: present.clone(), held, present }
+        Variable { param: param.to_string(), multiple: true, cleared: Value::Null, domain: present.clone(), listed: present.clone(), held, present }
+    }
+
+    /// The variable narrowed to list only the series in `keep`; every series keeps the palette slot it has in the whole domain.
+    pub fn listing(mut self, keep: &[String]) -> Self {
+        self.listed.retain(|name| keep.contains(name));
+        self
+    }
+
+    /// The variable narrowed to what the host read for chart `public_id`'s legend (`RunResult::linked_legends`): with no answer
+    /// the series the drawn rows hold; with rows those, the held options and the drawn series. The reason is why the chart has
+    /// no linked legend: it then lists the drawn series, and every series keeps its palette slot.
+    pub fn narrowed_by(self, run: &RunResult, public_id: &str) -> Result<(Self, Option<String>), Diagnostic> {
+        let keep = match run.linked_legends.get(public_id) {
+            None => self.present.clone(),
+            Some(LinkedLegend::Rows(answer)) => {
+                let mut columns = answer.schema.0.keys();
+                let (Some(column), None) = (columns.next(), columns.next()) else {
+                    return Err(diagnostic::diag::err_internal(format!("the linked legend of {public_id} holds {} columns, not one", answer.schema.0.len())));
+                };
+                [present_series(&answer.rows, column), self.held.clone().unwrap_or_default(), self.present.clone()].concat()
+            }
+            Some(LinkedLegend::OverCap { cap }) => return Ok(self.dropped(format!("its color field has more than {cap} distinct values"))),
+            Some(LinkedLegend::Refused { refusal, detail }) => return Ok(self.dropped(refusal.reason(detail.as_deref()))),
+        };
+        Ok((self.listing(&keep), None))
+    }
+
+    fn dropped(self, reason: String) -> (Self, Option<String>) {
+        let present = self.present.clone();
+        (self.listing(&present), Some(reason))
     }
 
     /// Whether the variable takes several series at once.
@@ -84,12 +117,17 @@ impl Variable {
 
     /// How many of the series the legend lists are held by no row.
     pub fn absent_count(&self) -> usize {
-        self.domain.iter().filter(|name| !self.present.contains(name)).count()
+        self.listed.iter().filter(|name| !self.present.contains(name)).count()
     }
 
-    /// The series a linked legend lists whole, in legend order.
+    /// Every option and stray series in option order: what palette slots count over.
     pub fn domain(&self) -> &[String] {
         &self.domain
+    }
+
+    /// The series a linked legend lists, in legend order.
+    pub fn listed(&self) -> &[String] {
+        &self.listed
     }
 
     /// `series`' position in the legend, the palette slot an unbound scale gives it.
@@ -119,7 +157,7 @@ impl Variable {
 
     /// Whether the param holds some series back: a held list that leaves one of the domain out.
     pub fn hides_any(&self) -> bool {
-        self.held.is_some() && self.domain.iter().any(|name| !self.holds(name))
+        self.held.is_some() && self.listed.iter().any(|name| !self.holds(name))
     }
 
     /// The value that clears the variable.
@@ -131,12 +169,12 @@ impl Variable {
     /// already holds it. A multiselect narrows from all held to the one series, then each click takes a held
     /// series out or puts an unheld one back; nothing held, or every series held, is the cleared value.
     fn next(&self, series: &str) -> Value {
-        let held: Vec<&String> = self.domain.iter().filter(|name| self.holds(name)).collect();
+        let held: Vec<&String> = self.listed.iter().filter(|name| self.holds(name)).collect();
         let only = |name: &&String| *name == series;
         let next: Vec<&String> = match () {
             () if !self.multiple && held.len() == 1 && held[0] == series => Vec::new(),
-            () if !self.multiple || held.len() == self.domain.len() => self.domain.iter().filter(only).collect(),
-            () => self.domain.iter().filter(|name| (*name == series) != self.holds(name)).collect(),
+            () if !self.multiple || held.len() == self.listed.len() => self.listed.iter().filter(only).collect(),
+            () => self.listed.iter().filter(|name| (*name == series) != self.holds(name)).collect(),
         };
         match next.as_slice() {
             [] => self.cleared(),
@@ -148,9 +186,15 @@ impl Variable {
         }
     }
 
-    /// What a click on `series`' entry does; `None` for a lone series, whose click would change nothing.
+    /// Whether a click on an entry changes anything: a lone listed series has nothing to switch to, unless a single value
+    /// holds it, the variable has other options, and the click clears.
+    pub fn pressable(&self) -> bool {
+        self.listed.len() >= 2 || (!self.multiple && self.is_held() && self.domain.len() >= 2)
+    }
+
+    /// What a click on `series`' entry does; `None` where `pressable` is false.
     pub fn press(&self, series: &str) -> Option<Press> {
-        (self.domain.len() >= 2).then(|| Press { param: self.param.clone(), next: self.next(series).to_string(), hidden: !self.holds(series) })
+        self.pressable().then(|| Press { param: self.param.clone(), next: self.next(series).to_string(), hidden: !self.holds(series) })
     }
 }
 

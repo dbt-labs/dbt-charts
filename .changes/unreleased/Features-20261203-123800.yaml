@@ -1,0 +1,3 @@
+kind: Features
+body: Font slots take OpenType `features` (such as `tnum`, `onum`); retired families like `dbt Sans Tabular` migrate to `Inter Variable` with features.
+time: 2026-12-03T12:38:00.303722989Z

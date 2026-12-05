@@ -76,11 +76,10 @@ fn holds(node: &serde_json::Value, ink: &str) -> bool {
     }
 }
 
-/// A palette token (`chrome[3]`, `single_series[0]`) is its hex against the scope's total style; any other
-/// value stands. `bare_role` also resolves a bare theme role (`ink`), which an axis `color` reads and a basemap slot does not.
-/// A token no palette resolves is `ERR-COLOR-TOKEN` at `scope`.
-pub fn resolve_color_token(style: &Style, value: &str, scope: &str, bare_role: bool) -> Result<String, Diagnostic> {
-    if !color::is_color_token(value) && !(bare_role && style.roles.contains_key(value)) {
+/// A palette token (`chrome[3]`, `single_series[0]`) or a bare theme role (`ink`) is its hex against the
+/// scope's total style; any other value stands. A token no palette resolves is `ERR-COLOR-TOKEN` at `scope`.
+pub fn resolve_color_token(style: &Style, value: &str, scope: &str) -> Result<String, Diagnostic> {
+    if !color::is_color_token(value) && !style.roles.contains_key(value) {
         return Ok(value.to_string());
     }
     let palettes = style.palettes.iter().map(|(role, name)| (role.clone(), name.as_str().to_string())).collect();
@@ -415,6 +414,7 @@ impl<'a> Placed<'a> {
         let frame = Frame {
             canvas: color::parse_css_color(&canvas).map_err(diag::err_internal)?,
             card: self.card(&own_painted.base.background, scope)?,
+            plot_fill: scope.charts.plot.background.as_ref().map(|fill| fill.as_str().to_string()),
             padding: painted.base.padding.clone(),
             title,
             sizing: Sizing {
@@ -493,7 +493,7 @@ impl<'a> Placed<'a> {
             _ => return Ok(0),
         };
         let Tri::Value(categorical) = &own.color.categorical else { return Ok(0) };
-        match categorical.single_series_palette.as_ref().map(|palette| &palette.0) {
+        match categorical.single_series_palette.as_ref() {
             Some(PaletteChoice::Colors(colors)) => Ok(colors.len()),
             Some(PaletteChoice::Name(name)) => Err(diag::err_internal(format!("a palette name {name:?} reaches bind unresolved"))),
             None => Ok(0),
@@ -595,7 +595,7 @@ impl<'a> Placed<'a> {
             Tri::Value(own) => own.single_series_palette.as_ref(),
             Tri::Unset | Tri::Null => None,
         };
-        let ink = colors(&own_ink.unwrap_or(&family.unwrap_or(board).single_series_palette).0)?;
+        let ink = colors(own_ink.unwrap_or(&family.unwrap_or(board).single_series_palette))?;
         parse(&ink[rhythm_slot()? as usize % ink.len()])
     }
 }

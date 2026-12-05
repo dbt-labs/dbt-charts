@@ -270,7 +270,7 @@ _GENUINE_STARVATION_VALUES = [14.0, 14.0, 14.0, 14.0, 14.0, 14.0, 14.5, 1.5]
 def test_hybrid_render_emits_donut_and_table() -> None:
     """When hybrid mode fires (here: a sub-2% tail slice on an otherwise
     dominant wheel), render_chart returns a composed SVG containing both the
-    donut (Vega marks) and the swatch-keyed table (with <rect rx=3> swatches)
+    donut and the swatch-keyed table (with <rect rx=3> swatches)
     for just the 3 unlabeled (<= 8%) rows.
     """
     # Every wedge above 8% is big enough to hold its own label (a misfit would
@@ -280,8 +280,8 @@ def test_hybrid_render_emits_donut_and_table() -> None:
 
     svg = _render_pie(data, 1200.0)
 
-    # Donut from Vega-Lite — class="marks" wrapper.
-    assert 'class="marks"' in svg, "Composed output must include the VL donut SVG"
+    # Donut — class="marks" wrapper.
+    assert 'class="marks"' in svg, "Composed output must include the donut SVG"
     # Attached table — swatch rects with rx=3 (the rounded-square swatch).
     swatch_rects = _SWATCH.findall(svg)
     assert len(swatch_rects) == 3, (
@@ -417,7 +417,7 @@ def test_render_attached_table_mode_keeps_standard_arc_height() -> None:
 
 def test_direct_label_mode_omits_attached_table() -> None:
     """When trigger says direct labels (e.g. 3 wedges at narrow), the
-    composed render path doesn't fire — output is a plain Vega donut SVG
+    composed render path doesn't fire — output is a plain donut SVG
     with NO attached-table rects.
     """
     data = [

@@ -18,6 +18,7 @@
 //! A failed chart reports its error at each placement.
 
 mod anchors;
+pub mod auto_link;
 pub mod compile_context;
 mod compose;
 mod custom_card;

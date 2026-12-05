@@ -1,0 +1,34 @@
+{
+ "a layer with partial overlap": [
+  {
+   "chart": "revenue",
+   "field": "month",
+   "fields": {},
+   "fix": "Return every x category from one query: join the layers onto a shared spine so the axis order is that query's. An authored `sort:` is not a fix: it orders only the categories the base query returns and leaves the layer's appended in paint order.",
+   "message": "Chart 'revenue': layer queries contribute 1 x category ('Feb') that the base query never returns on 'month', and there is no order the base states to place them into, so the axis is drawn base-query rows first, then each layer's, and the left-to-right reading order is paint order rather than an ordering the data states.",
+   "path": "charts.revenue.x"
+  }
+ ],
+ "a line base with a layer": [
+  {
+   "chart": "revenue",
+   "field": "month",
+   "fields": {},
+   "fix": "Return every x category from one query: join the layers onto a shared spine so the axis order is that query's. An authored `sort:` is not a fix: it orders only the categories the base query returns and leaves the layer's appended in paint order.",
+   "message": "Chart 'revenue': layer queries contribute 3 x categories ('Feb', 'Apr', 'Jun') that the base query never returns on 'month', and there is no order the base states to place them into, so the axis is drawn base-query rows first, then each layer's, and the left-to-right reading order is paint order rather than an ordering the data states.",
+   "path": "charts.revenue.x"
+  }
+ ],
+ "dates in the layer order themselves": [],
+ "layer-only categories appended in paint order": [
+  {
+   "chart": "revenue",
+   "field": "month",
+   "fields": {},
+   "fix": "Return every x category from one query: join the layers onto a shared spine so the axis order is that query's. An authored `sort:` is not a fix: it orders only the categories the base query returns and leaves the layer's appended in paint order.",
+   "message": "Chart 'revenue': layer queries contribute 3 x categories ('Feb', 'Apr', 'Jun') that the base query never returns on 'month', and there is no order the base states to place them into, so the axis is drawn base-query rows first, then each layer's, and the left-to-right reading order is paint order rather than an ordering the data states.",
+   "path": "charts.revenue.x"
+  }
+ ],
+ "the layer covers the base's categories": []
+}

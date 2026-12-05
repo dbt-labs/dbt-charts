@@ -63,10 +63,8 @@ def run_facts(
         datasets=datasets,
         truncations={},
         chart_errors=chart_errors or {},
-        empty_filters={},
-        automatic_links={},
+        link_facts={},
         x_date_ranges={},
-        fk_column_links={},
         variables=_engine.RunVariables(
             values={}, presets=presets or {}, overridden=[], dropped=[]
         ),
@@ -87,9 +85,9 @@ def run_facts(
         image_failures={},
         builtins={},
         derived_formats={},
-        preset_windows={},
         geo="{}",
         default_view=_engine.DefaultView.SameAsRun(),
+        linked_legends={},
     )
 
 
@@ -135,10 +133,8 @@ def test_an_image_that_is_not_a_data_uri_text_is_refused_at_the_edge() -> None:
             datasets=_engine.Datasets({}),
             truncations={},
             chart_errors={},
-            empty_filters={},
-            automatic_links={},
+            link_facts={},
             x_date_ranges={},
-            fk_column_links={},
             variables=facts.variables,
             clock=_engine.Clock(
                 rendered_at="2026-11-06T00:00:00Z",
@@ -155,9 +151,9 @@ def test_an_image_that_is_not_a_data_uri_text_is_refused_at_the_edge() -> None:
             image_failures={},
             builtins={},
             derived_formats={},
-            preset_windows={},
             geo="{}",
             default_view=_engine.DefaultView.SameAsRun(),
+            linked_legends={},
         )
 
 
@@ -338,7 +334,7 @@ def in_cell(
     run = run_facts(datasets_of({"q": KPI_ROWS}))
     return _engine.PreparedBoard(
         board, run, _engine.load_shaped_fonts(str(get_fonts_dir()))
-    ).draw(placement, [], None, 268.0, height, (16.0, 16.0, 16.0, 16.0), (0.0, 0.0), {})
+    ).draw(placement, 268.0, height, (16.0, 16.0, 16.0, 16.0), (0.0, 0.0), {})
 
 
 def test_a_kpi_draws_in_the_cell_the_host_sizes(tmp_path: Path) -> None:

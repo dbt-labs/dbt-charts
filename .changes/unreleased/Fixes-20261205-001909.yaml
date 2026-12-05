@@ -1,0 +1,3 @@
+kind: Fixes
+body: A pie or donut that names no `theta` now draws the empty placeholder when its query returns no rows, as a named one does.
+time: 2026-12-05T00:19:09.563241729Z

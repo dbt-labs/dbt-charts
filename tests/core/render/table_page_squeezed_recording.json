@@ -1,0 +1,35 @@
+{
+ "a 220px slot for a page of 20": [
+  {
+   "chart": "orgs",
+   "field": null,
+   "fields": {},
+   "fix": "Give the tile more height (layout height:, a taller row, or fewer siblings sharing the row), or set `page_rows: 5` under `style.pagination` of `charts.orgs` to page at what the slot fits. page_rows is a ceiling: raising it does not make the slot taller.",
+   "message": "Table 'orgs': the layout slot fits 5 of the 20 rows a page holds (40 rows total); the rest sit on later pages or scroll out of view.",
+   "path": "charts.orgs"
+  }
+ ],
+ "a 400px slot": [
+  {
+   "chart": "orgs",
+   "field": null,
+   "fields": {},
+   "fix": "Give the tile more height (layout height:, a taller row, or fewer siblings sharing the row), or set `page_rows: 12` under `style.pagination` of `charts.orgs` to page at what the slot fits. page_rows is a ceiling: raising it does not make the slot taller.",
+   "message": "Table 'orgs': the layout slot fits 12 of the 20 rows a page holds (40 rows total); the rest sit on later pages or scroll out of view.",
+   "path": "charts.orgs"
+  }
+ ],
+ "a 900px slot that fits the page": [],
+ "a scrolling viewport shorter than its page": [
+  {
+   "chart": "orgs",
+   "field": null,
+   "fields": {},
+   "fix": "Give the tile more height (layout height:, a taller row, or fewer siblings sharing the row), or set `page_rows: 8` under `style.pagination` of `charts.orgs` to page at what the slot fits. page_rows is a ceiling: raising it does not make the slot taller.",
+   "message": "Table 'orgs': the layout slot fits 8 of the 20 rows a page holds (40 rows total); the rest sit on later pages or scroll out of view.",
+   "path": "charts.orgs"
+  }
+ ],
+ "a short table in a short slot": [],
+ "an auto-sized table with wrapping rows": []
+}

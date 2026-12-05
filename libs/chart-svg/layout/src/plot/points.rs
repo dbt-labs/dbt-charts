@@ -292,7 +292,8 @@ pub fn late_labels(plot: &bound::Plane, panel: usize, size: Size, (book, chart_i
         ScaleKind::Linear(axis) => Some(axis),
         _ => None,
     }, (book, chart_id))?;
-    let patched = |datum: &Datum| style.patches.get(&datum.row.0).map(|patch| (patch.label_color.clone(), patch.label_weight.clone()));
+    // A label inked in its series follows the point's own color once a rule repaints it.
+    let patched = |datum: &Datum| style.patches.get(&datum.row.0).map(|patch| (patch.label_color.clone().or_else(|| labels.series_ink.then(|| patch.color.clone()).flatten()), patch.label_weight.clone()));
     Ok(Some(late.patched(patched, datums, labels, panel).opening(style.link_open)))
 }
 
@@ -427,7 +428,7 @@ mod tests {
     use super::*;
     use board_model::primitives::{AreaRange, SizeScaleStyle, SizeScaleType};
 
-    /// The cases chart-renderer's `legend::SizeScale::area` is pinned to: the engine copy draws the same areas.
+    /// The pinned size-scale area cases.
     #[test]
     fn size_scale_area_maps_the_shared_cases() {
         let cases: serde_json::Value = serde_json::from_str(include_str!("../../../fixtures/size-scale/cases.json")).unwrap();
@@ -445,6 +446,7 @@ mod tests {
                 domain: (num(&domain[0]), num(&domain[1])),
                 style: SizeScaleStyle { range: AreaRange { low: num(&range[0]), high: num(&range[1]) }, r#type },
                 by_row: Default::default(),
+                footnote: None,
             };
             let area = size.area(num(&case["value"]));
             assert!((area - num(&case["area"])).abs() < 1e-9, "{case}: drew {area}");

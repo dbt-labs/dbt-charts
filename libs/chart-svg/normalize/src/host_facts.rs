@@ -282,7 +282,7 @@ fn positional(family: &str) -> Option<(&'static [&'static str], &'static [&'stat
 }
 
 /// The geo source a geoshape or point map draws from, as the chart writes it: a geoshape's `geo`
-/// block or name over its `geo_source`, a point map's `basemap.source` over its `geo_source`.
+/// block or name over its `geo_source`, a point map's `geo_source`.
 fn geo_source(family: &str, chart: &Value) -> Option<String> {
     let named = |v: Option<&Value>| v.and_then(text).filter(|s| !s.is_empty()).map(String::from);
     match family {
@@ -291,7 +291,7 @@ fn geo_source(family: &str, chart: &Value) -> Option<String> {
             Some(Value::String(_)) => named(chart.get("geo_source")).or_else(|| named(chart.get("geo"))),
             _ => named(chart.get("geo_source")),
         },
-        "point_map" | "bubble_map" => named(chart.get("basemap").and_then(|b| b.get("source"))).or_else(|| named(chart.get("geo_source"))),
+        "point_map" | "bubble_map" => named(chart.get("geo_source")),
         _ => None,
     }
 }

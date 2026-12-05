@@ -63,6 +63,9 @@ pub struct Deps {
     pub arithmetics: Vec<OperatorSite>,
     /// Every `~` join, one site per run of `~` (`a ~ b ~ c` is one), in walk order.
     pub concats: Vec<OperatorSite>,
+    /// Every slice `base[start:stop:step]`: the base, the three parts (an empty range for one left out) and the empty range at the
+    /// closing `]`, in walk order.
+    pub slices: Vec<OperatorSite>,
     /// Every comparison with an ordering operator, a chain (`a < b == c`) as one site, in walk order.
     pub orderings: Vec<OperatorSite>,
     /// Every `==`, `!=` or `in` comparison that is no ordering (a chain of `==`/`!=` is one site).
@@ -136,6 +139,7 @@ struct Walk<'a> {
     /// Where each unary minus already has its site (see [`Walk::negation`]), by the offset of its `-`.
     negated: BTreeSet<u32>,
     concats: Vec<OperatorSite>,
+    slices: Vec<OperatorSite>,
     orderings: Vec<OperatorSite>,
     equalities: Vec<OperatorSite>,
     underscore_attrs: Vec<AttrSite>,
@@ -200,6 +204,7 @@ impl<'a> Walk<'a> {
             format: self.format,
             arithmetics: self.arithmetics,
             concats: self.concats,
+            slices: self.slices,
             orderings: self.orderings,
             equalities: self.equalities,
             underscore_attrs: self.underscore_attrs,
@@ -355,8 +360,9 @@ impl<'a> Walk<'a> {
                 self.target(&s.target);
             }
             ast::Stmt::SetBlock(s) => {
-                if s.filter.is_some() {
-                    self.unanalyzed = Some("set block with a filter");
+                // The filter runs over the body after it renders, in the enclosing scope.
+                if let Some(filter) = &s.filter {
+                    self.expr(filter);
                 }
                 self.target(&s.target);
                 self.scoped(Some(level_names(&s.body)), |w| w.stmts(&s.body));
@@ -380,12 +386,17 @@ impl<'a> Walk<'a> {
                 self.call(&c.call);
                 self.macro_body(&c.macro_decl);
             }
-            ast::Stmt::Block(_)
-            | ast::Stmt::Import(_)
+            // jinja2 runs a block over the template's context alone, so it never sees an enclosing frame's names (unless
+            // `scoped`, which minijinja's AST drops); minijinja's block sees them.
+            ast::Stmt::Block(_) if self.frames.len() > 1 => self.unanalyzed = Some("a block tag inside a loop, macro, block or `with`"),
+            ast::Stmt::Block(b) => {
+                self.scoped(Some(level_names(&b.body)), |w| w.stmts(&b.body));
+            }
+            ast::Stmt::Import(_)
             | ast::Stmt::FromImport(_)
             | ast::Stmt::Extends(_)
             | ast::Stmt::Include(_) => {
-                self.unanalyzed = Some("inheritance, import, include or block tag")
+                self.unanalyzed = Some("inheritance, import or include tag")
             }
         }
     }
@@ -536,6 +547,9 @@ impl<'a> Walk<'a> {
             ast::Expr::Var(v) => self.read(v.id, false),
             ast::Expr::Const(c) => self.format |= c.value.as_str() == Some("format"),
             ast::Expr::Slice(s) => {
+                let end = extent(expr).1;
+                let part = |part: &Option<ast::Expr<'_>>| part.as_ref().map_or((end, end), extent);
+                self.slices.push(OperatorSite { operands: vec![extent(&s.expr), part(&s.start), part(&s.stop), part(&s.step), (end, end)], ops: vec!["slice"] });
                 self.expr(&s.expr);
                 self.opt(&s.start);
                 self.opt(&s.stop);

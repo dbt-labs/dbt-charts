@@ -1,7 +1,4 @@
 //! A map's join: each feature's key text, and the numeric-key contract a lookup column must keep.
-//!
-//! Ported from `chart-renderer/src/families/geo/geoshape.rs` (`join_keys`, `check_lookup_key`) and
-//! the engine's `utils.is_integer_key_value`; that copy goes at the routing cutover.
 
 use diagnostic::{diag, Diagnostic};
 use serde_json::{Map, Value};
@@ -137,7 +134,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Twin of chart-renderer's `a_quantitative_value_is_valid_when_plus_x_is_finite`.
     #[test]
     fn a_quantitative_value_is_valid_when_plus_x_is_finite() {
         let number = |v: Value| finite_number(Some(&v)).unwrap();

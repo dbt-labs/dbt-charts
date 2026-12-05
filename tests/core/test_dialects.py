@@ -7,7 +7,17 @@ Tests cover:
 - Parameter generation, temp tables, and filter macros
 """
 
+from unittest.mock import MagicMock
+
+import clickhouse_connect.driver.exceptions as clickhouse_http
+import clickhouse_driver.errors as clickhouse_native
+import psycopg2.errors
 import pytest
+import redshift_connector
+from dbt.adapters.snowflake.connections import SnowflakeConnectionManager
+from dbt_common.exceptions import DbtDatabaseError
+from snowflake.connector.errors import ProgrammingError
+from trino.exceptions import TrinoQueryError
 
 from dbt_charts.core.dialects import (
     DIALECTS,
@@ -27,6 +37,18 @@ from dbt_charts.core.dialects import (
     get_dialect,
     list_dialects,
 )
+
+
+def _as_dbt_raises(error: Exception) -> DbtDatabaseError:
+    """A driver error as a dbt adapter re-raises it: the text alone, the driver's
+    error chained on."""
+    try:
+        raise error
+    except Exception as driver_error:  # noqa: BLE001 — re-raised as dbt does
+        try:
+            raise DbtDatabaseError(str(driver_error)) from driver_error
+        except DbtDatabaseError as wrapped:
+            return wrapped
 
 
 class TestSQLDialectBase:
@@ -73,6 +95,27 @@ class TestPostgresDialect:
     def test_statement_timeout_sql(self, dialect: PostgresDialect) -> None:
         """Postgres emits a server-side SET statement_timeout."""
         assert dialect.statement_timeout_sql(30) == "SET statement_timeout = '30s'"
+
+    def test_timeout_error_is_recognized(self, dialect: PostgresDialect) -> None:
+        exc = _as_dbt_raises(
+            psycopg2.errors.QueryCanceled(
+                "canceling statement due to statement timeout"
+            )
+        )
+        assert dialect.is_statement_timeout_error(exc) is True
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            psycopg2.errors.UndefinedColumn('column "nope" does not exist'),
+            RuntimeError("canceling statement due to statement timeout"),
+        ],
+    )
+    def test_other_errors_are_not_timeouts(
+        self, dialect: PostgresDialect, error: Exception
+    ) -> None:
+        exc = _as_dbt_raises(error)
+        assert dialect.is_statement_timeout_error(exc) is False
 
 
 class TestDuckDBDialect:
@@ -144,6 +187,38 @@ class TestSnowflakeDialect:
             == "ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = 45"
         )
 
+    @staticmethod
+    def _snowflake_raises(errno: int, msg: str) -> DbtDatabaseError:
+        """What dbt-snowflake raises for a connector error: its exception_handler
+        re-raises the text alone, the connector error left on ``__context__``."""
+        error = ProgrammingError(
+            msg=msg, errno=errno, sqlstate="57014", send_telemetry=False
+        )
+        handler = SnowflakeConnectionManager.exception_handler(MagicMock(), "select 1")
+        with pytest.raises(DbtDatabaseError) as excinfo, handler:
+            raise error
+        return excinfo.value
+
+    def test_timeout_error_is_recognized(self, dialect: SnowflakeDialect) -> None:
+        exc = self._snowflake_raises(
+            630,
+            "Statement reached its statement or warehouse timeout of 120 "
+            "second(s) and was canceled.",
+        )
+        assert dialect.is_statement_timeout_error(exc) is True
+
+    def test_other_errors_are_not_timeouts(self, dialect: SnowflakeDialect) -> None:
+        """A user or session cancel shares the timeout's SQLSTATE, 57014."""
+        exc = self._snowflake_raises(604, "SQL execution canceled")
+        assert dialect.is_statement_timeout_error(exc) is False
+
+    def test_text_alone_is_not_a_timeout(self, dialect: SnowflakeDialect) -> None:
+        message = (
+            "000630 (57014): Statement reached its statement or warehouse "
+            "timeout of 120 second(s) and was canceled."
+        )
+        assert dialect.is_statement_timeout_error(RuntimeError(message)) is False
+
 
 class TestBigQueryDialect:
     """Tests for BigQuery dialect."""
@@ -206,6 +281,28 @@ class TestRedshiftDialect:
         self, dialect: RedshiftDialect
     ) -> None:
         assert dialect.statement_timeout_sql(30) == "SET statement_timeout TO 30000"
+
+    def test_timeout_error_is_recognized(self, dialect: RedshiftDialect) -> None:
+        """Redshift words its statement timeout as a cancel; the SQLSTATE says it."""
+        error = redshift_connector.ProgrammingError(
+            {"S": "ERROR", "C": "57014", "M": "Query (150) cancelled on user's request"}
+        )
+        assert dialect.is_statement_timeout_error(_as_dbt_raises(error)) is True
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            redshift_connector.ProgrammingError(
+                {"S": "ERROR", "C": "42703", "M": 'column "nope" does not exist'}
+            ),
+            # The client raises some errors with text, not the server's fields.
+            redshift_connector.ProgrammingError("no result set"),
+        ],
+    )
+    def test_other_errors_are_not_timeouts(
+        self, dialect: RedshiftDialect, error: Exception
+    ) -> None:
+        assert dialect.is_statement_timeout_error(_as_dbt_raises(error)) is False
 
 
 class TestSQLServerDialect:
@@ -287,28 +384,21 @@ class TestSQLServerDialect:
         with pytest.raises(ValueError, match="query_timeout"):
             dialect.resolve_timeout_seconds({"query_timeout": authored}, 30)
 
-    def test_timeout_error_is_recognized(self, dialect: SQLServerDialect) -> None:
-        message = (
-            "('HYT00', '[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]"
-            "Query timeout expired (0) (SQLExecDirectW)')"
-        )
-        assert dialect.is_statement_timeout_error(RuntimeError(message)) is True
-
-    @pytest.mark.parametrize(
-        "message",
-        [
-            # A login timeout reports HYT00 too, but nothing ran.
-            "('HYT00', '[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]"
-            "Login timeout expired (0) (SQLDriverConnect)')",
-            "[42S22] Invalid column name 'no_such_col'. (207)",
-            # The phrase echoed in an identifier is not the driver's HYT00.
-            "[42S22] Invalid column name 'Query timeout expired'. (207)",
-        ],
-    )
-    def test_other_errors_are_not_timeouts(
-        self, dialect: SQLServerDialect, message: str
+    def test_timeout_error_is_recognized(
+        self, dialect: SQLServerDialect, fake_pyodbc: type[Exception]
     ) -> None:
-        assert dialect.is_statement_timeout_error(RuntimeError(message)) is False
+        error = fake_pyodbc(
+            "HYT00",
+            "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout "
+            "expired (0) (SQLExecDirectW)",
+        )
+        assert dialect.is_statement_timeout_error(_as_dbt_raises(error)) is True
+
+    def test_other_errors_are_not_timeouts(
+        self, dialect: SQLServerDialect, fake_pyodbc: type[Exception]
+    ) -> None:
+        error = fake_pyodbc("42S22", "[42S22] Invalid column name 'nope'. (207)")
+        assert dialect.is_statement_timeout_error(_as_dbt_raises(error)) is False
 
 
 class TestDatabricksDialect:
@@ -474,43 +564,35 @@ class TestClickHouseDialect:
         assert postgres.resolve_timeout_seconds(source, 30) == 30
 
     @pytest.mark.parametrize(
-        "message",
+        "error",
         [
-            # HTTP driver: the server's symbolic error name is in the body.
-            "ClickHouse exception:  HTTPDriver for http://h:8123 returned response "
-            "code 500)\n Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.2 "
-            "ms, maximum: 1000.0 ms. (TIMEOUT_EXCEEDED) (version 24.8.1)",
-            # Native driver: only the numeric code is guaranteed.
-            "Code: 159.\nDB::Exception: Timeout exceeded: elapsed 2.1 seconds",
-            # The symbolic arm alone, with no numeric code: it is what the
-            # Code: 159 arm cannot cover, so it is pinned separately.
-            "DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)",
+            clickhouse_http.DatabaseError("Timeout exceeded", code=159),
+            clickhouse_native.ServerException("Timeout exceeded", code=159),
         ],
+        ids=["http", "native"],
     )
     def test_timeout_error_is_recognized(
-        self, dialect: ClickHouseDialect, message: str
+        self, dialect: ClickHouseDialect, error: Exception
     ) -> None:
-        assert dialect.is_statement_timeout_error(RuntimeError(message)) is True
+        assert dialect.is_statement_timeout_error(_as_dbt_raises(error)) is True
 
     @pytest.mark.parametrize(
-        "message",
+        "error",
         [
-            "Code: 47. DB::Exception: Unknown expression identifier `nope` "
-            "(UNKNOWN_IDENTIFIER)",
-            # A code that merely contains 159 is not error 159.
-            "Code: 1590. DB::Exception: something else",
-            "Read timed out. (read timeout=300)",
-            # ClickHouse echoes the offending query back, so a board that
-            # selects the bare token is not a timeout — the symbolic name only
-            # counts inside the parentheses the server prints it in.
-            "Code: 47. DB::Exception: Unknown expression identifier `nope` in "
-            "scope SELECT 'TIMEOUT_EXCEEDED', nope FROM t. (UNKNOWN_IDENTIFIER)",
+            clickhouse_http.DatabaseError("Unknown identifier", code=47),
+            clickhouse_native.ServerException("Unknown identifier", code=47),
+            # Detail hidden, code unknown: nothing says it was a timeout.
+            clickhouse_http.DatabaseError("The ClickHouse server returned an error"),
+            RuntimeError(
+                "Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)"
+            ),
         ],
+        ids=["http", "native", "no-code", "text"],
     )
     def test_other_errors_are_not_timeouts(
-        self, dialect: ClickHouseDialect, message: str
+        self, dialect: ClickHouseDialect, error: Exception
     ) -> None:
-        assert dialect.is_statement_timeout_error(RuntimeError(message)) is False
+        assert dialect.is_statement_timeout_error(_as_dbt_raises(error)) is False
 
 
 class TestDialectRegistry:
@@ -620,13 +702,15 @@ class TestDialectRegistry:
             get_dialect("trino").resolve_timeout_seconds(creds, 120)
 
     def test_trino_recognizes_its_own_time_limit_error(self) -> None:
-        from trino.exceptions import TrinoQueryError
-
+        trino = get_dialect("trino")
         error = TrinoQueryError(
             {"errorName": "EXCEEDED_TIME_LIMIT", "errorType": "INSUFFICIENT_RESOURCES"}
         )
-        assert get_dialect("trino").is_statement_timeout_error(error)
-        assert not get_dialect("trino").is_statement_timeout_error(RuntimeError("x"))
+        assert trino.is_statement_timeout_error(error)
+        assert not trino.is_statement_timeout_error(
+            TrinoQueryError({"errorName": "USER_CANCELED", "errorType": "USER_ERROR"})
+        )
+        assert not trino.is_statement_timeout_error(RuntimeError("EXCEEDED_TIME_LIMIT"))
 
     def test_get_clickhouse_dialect(self) -> None:
         """Get ClickHouse dialect."""

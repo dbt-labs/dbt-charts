@@ -1,7 +1,6 @@
 """TDD tests for deep_merge_dict — the shared dict-overlay merge engine.
 
-Was two byte-near-identical private functions (config.py's ``_deep_merge``,
-vega_lite/mapping.py's ``_vl_overlay_merge``) before consolidation.
+The one overlay merge for config and board dicts.
 """
 
 from __future__ import annotations

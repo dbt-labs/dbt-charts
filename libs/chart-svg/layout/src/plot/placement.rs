@@ -1,4 +1,4 @@
-//! Where a chart's value labels sit (chart-renderer imports it from here): `place_value_labels` ranks a label's spots on which series is nearest, fills and gridlines, and how far
+//! Where a chart's value labels sit: `place_value_labels` ranks a label's spots on which series is nearest, fills and gridlines, and how far
 //! the label moves, against what the plot drew ([`obstacles`]).
 
 use diagnostic::{codes, diag, Diagnostic};

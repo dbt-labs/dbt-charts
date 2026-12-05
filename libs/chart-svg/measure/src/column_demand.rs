@@ -1,6 +1,6 @@
 //! How much width a column asks for.
 
-use crate::Measure;
+use crate::{Measure, Typeface};
 
 /// Rows sampled for a column's demand and its word floor.
 pub const SAMPLE_ROWS: usize = 50;
@@ -18,14 +18,14 @@ pub fn column_demand_of(widths: impl IntoIterator<Item = Result<f64, String>>, c
 }
 
 impl Measure<'_> {
-    /// [`column_demand_of`] under the book's measure. Each cell is a `(text, family)` pair: a column
+    /// [`column_demand_of`] under the book's measure. Each cell is a `(text, face)` pair: a column
     /// mixes the numeral face and the body's.
     pub fn column_demand<'t>(
         &self,
-        texts: impl IntoIterator<Item = (&'t str, &'t str)>,
+        texts: impl IntoIterator<Item = (&'t str, Typeface<'t>)>,
         font_size: f64,
         cell_padding: f64,
     ) -> Result<f64, String> {
-        column_demand_of(texts.into_iter().take(SAMPLE_ROWS).map(|(text, family)| self.fonts.measure(text, family, font_size)), cell_padding)
+        column_demand_of(texts.into_iter().take(SAMPLE_ROWS).map(|(text, face)| self.fonts.measure_in(text, face, font_size)), cell_padding)
     }
 }

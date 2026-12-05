@@ -171,7 +171,7 @@ pub fn name_rungs(plot: &Plane, size: Size, names: &[String], font_size: f64, (a
     let layer = plot.layers().first().ok_or_else(|| diag::err_internal("a plot of names above its bars has a base layer"))?;
     let y = &linear(&plot.y()[plot.y_scale(layer, 0)], "y")?.domain;
     let at = |value: f64| pixel(y, value, 0.0, size.width);
-    let thickness = Columns::of(style, band.bandwidth, plot, layer, 0).width;
+    let pad = Columns::of(style, band.bandwidth, plot, layer, 0).pad;
     let datums = layer.panels.first().map_or(&[][..], Vec::as_slice);
     let mut rungs = Vec::with_capacity(names.len());
     let mut fulls = Vec::with_capacity(names.len());
@@ -185,7 +185,7 @@ pub fn name_rungs(plot: &Plane, size: Size, names: &[String], font_size: f64, (a
         let left = if left.is_finite() { left.clamp(0.0, size.width) } else { 0.0 };
         let shown = cut(name, size.width - left)?;
         let width = advance(&shown)?;
-        let baseline_y = band.position(slot) + band.bandwidth - thickness - bind::plot::bar_width::NAME_ABOVE_BASELINE_GAP_PX;
+        let baseline_y = band.position(slot) + pad - bind::plot::bar_width::NAME_ABOVE_BASELINE_GAP_PX;
         let anchor = baseline_y - measure::baseline_shift("bottom", font_size);
         let ink = SceneBounds { x1: left, y1: baseline_y - font_size, x2: left + width, y2: baseline_y };
         rungs.push(crate::plot::value_axis::PlacedRung { dx: 0.0, value: slot as f64, text: shown.clone(), x: left, y: anchor, align: Align::Left, baseline: Baseline::Bottom, visible: true, ink, space: vega_space((ink.x1, ink.x2), (left, anchor), Baseline::Bottom, font_size, 1, 0.0), width });
@@ -365,9 +365,14 @@ pub(crate) fn link_selection(link: &bind::bound::SetterLink) -> Selection {
     selection
 }
 
+/// How far `series`' name recedes under the variable the chart's link sets from its color.
+pub(crate) fn series_recede(plot: &Plane, series: &str) -> Option<Recede> {
+    link_selection(plot.mark_style().link.as_ref()?).recede_of_series(series)
+}
+
 /// How far a bar recedes under the variable the chart's link sets: the bars whose href is not the held value's (`Selection`).
-fn selection_recede(style: &BarStyle, datum: &Datum) -> Option<Recede> {
-    link_selection(style.link.as_ref()?).recede_of(datum.href.as_ref().map(Href::as_str))
+fn selection_recede(plot: &Plane, datum: &Datum) -> Option<Recede> {
+    link_selection(plot.mark_style().link.as_ref()?).recede_of(datum.href.as_ref().map(Href::as_str))
 }
 
 /// Where a band's bars stand and how wide they are (`BandColumns::new`): the column of series `slot`
@@ -772,7 +777,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let patch = style.patches.get(&datum.row.0).unwrap_or(&none);
         let on = if patch.color.is_some() { LabelOn::Color } else { paint.label_on_mark(rect.2.min(rect.3)) };
         decors.insert(datum.row.0, (on, SceneBounds { x1: rect.0, y1: rect.1, x2: rect.0 + rect.2, y2: rect.1 + rect.3 }));
-        let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none(), patch), at(0.0), selection_recede(style, datum))?;
+        let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none(), patch), at(0.0), selection_recede(plot, datum))?;
         let segment = match off.as_deref_mut() {
             Some(off) => {
                 let mark = paint.for_mark(rect.2.min(rect.3), "none", 0.0);
@@ -827,7 +832,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
                 let Some(face) = &texts.face else { return Ok(()) };
                 let (Some(from_row), Some(to_row)) = (from.row, to.row) else { return Err("a ribbon joins bars with no row".to_string()) };
                 let text = texts.text(from_row, to_row).ok_or_else(|| format!("no label text for the ribbon from row {from_row} to row {to_row}"))?;
-                let width = book.raw_advance(text, &measure::shaped::Font { family: &face.family, size: face.size, weight: None, italic: false }).map_err(|error| format!("{error:?}"))?;
+                let width = book.raw_advance(text, &measure::shaped::Font { family: &face.family, size: face.size, weight: None, italic: false, features: &[] }).map_err(|error| format!("{error:?}"))?;
                 let weight = weight_css(face.weight.as_ref().map(weight_value).transpose()?.as_ref());
                 let face = LabelFace { family: &face.family, size: face.size, weight: &weight, color: face.color.as_deref(), neutral: &face.neutral, board_ink: face.board_ink.as_deref() };
                 labels.push(label_node(&face, text, width, (from, to), flow, fill, canvas)?);
@@ -859,7 +864,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     let mut diagnostics = Vec::new();
     diagnostics.extend(band_warning);
     let mut labeled = false;
-    for (layer, sites) in label_layers(plot, panel, datums, &spots, style, size, cell, &at, &paints, &decors, &|datum| selection_recede(style, datum))? {
+    for (layer, sites) in label_layers(plot, panel, datums, &spots, style, size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))? {
         let (group, crowded, printed) = value_labels(layer, horizontal, &sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut captions, book, (chart_id, style.link_open))?;
         labeled |= printed;
         labels.extend(group);
@@ -948,7 +953,7 @@ fn torn_text(torn: &bind::bound::TornOutlier, value: f64) -> Result<String, Stri
 }
 
 fn torn_font(torn: &bind::bound::TornOutlier) -> measure::shaped::Font<'_> {
-    measure::shaped::Font { family: &torn.family, size: torn.size, weight: None, italic: false }
+    measure::shaped::Font { family: &torn.family, size: torn.size, weight: None, italic: false, features: &[] }
 }
 
 /// The tear law of bars torn at an outlier, its cap band sized by the `cell`'s length along the measure.

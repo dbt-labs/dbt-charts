@@ -1376,20 +1376,16 @@ def serve(
         typer.Option(
             "--detach",
             help=(
-                "Serve in the background, check every board, print each board's "
-                "URL and status, and return. A server already running this "
-                "project on the port is reused; one for another project is "
-                "replaced. Stop it with --stop."
+                "Serve in the background, print each board's URL, and return. "
+                "Renders nothing: check boards with dct render. A server "
+                "already running this project on the port is reused; one for "
+                "another project is replaced. Stop it with --stop."
             ),
         ),
     ] = False,
     stop: Annotated[
         bool,
         typer.Option("--stop", help="Stop the server --detach left on --port."),
-    ] = False,
-    describe: Annotated[
-        bool,
-        typer.Option("--describe", help="With --detach, print what each chart draws."),
     ] = False,
     port_file: Annotated[
         Path | None,
@@ -1458,7 +1454,6 @@ def serve(
         cache_path=cache,
         detach=detach,
         stop=stop,
-        describe=describe,
         port_file=port_file,
     )
 

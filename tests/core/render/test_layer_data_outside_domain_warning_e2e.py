@@ -3,8 +3,6 @@ layer whose authored y domain cuts off some of its own data."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,6 +13,7 @@ from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
+from ._warning_recording import assert_recorded
 
 _CODE = "WARN-LAYER-DATA-OUTSIDE-DOMAIN"
 
@@ -100,8 +99,7 @@ def test_domain_must_be_a_pair(domain: str) -> None:
         Run(board_text, env=scripted_env(ScriptedBackend(_ROWS)))
 
 
-# The table below holds main's own Python detector output for each board (path, field, message, fix),
-# recorded in the main oracle worktree; the engine must give it.
+# Each board's findings (path, field, message, fix) are held to `layer_data_outside_domain_recording.json`.
 _TABLE_ROWS = [
     {"month": "2026-01", "revenue": 5.0, "temp": 250, "g": "a"},
     {"month": "2026-02", "revenue": 6.0, "temp": 167, "g": "a"},
@@ -233,13 +231,8 @@ _CASES: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {
 }
 
 
-_MAIN = json.loads(
-    (Path(__file__).parent / "layer_data_outside_domain_main.json").read_text()
-)
-
-
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+def test_the_warning_matches_its_recording(case: str) -> None:
     fields, rows = _CASES[case]
     board = {
         "queries": {"q": {"sql": "SELECT * FROM t", "source": "test_source"}},
@@ -261,4 +254,4 @@ def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
         for w in rendered.warnings
         if w.code == _CODE
     ]
-    assert got == _MAIN[case]
+    assert_recorded("layer_data_outside_domain", case, got)

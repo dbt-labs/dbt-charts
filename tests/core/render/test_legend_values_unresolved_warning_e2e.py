@@ -1,10 +1,9 @@
-"""End-to-end: WARN-LEGEND-VALUES-UNRESOLVED Each case's warning, or silence, is the Python detector's recorded
-output (legend_values_unresolved_main.json): its path, field, message and fix."""
+"""End-to-end: WARN-LEGEND-VALUES-UNRESOLVED. Each case's warning (path, field, message and fix), or silence,
+is held to `legend_values_unresolved_recording.json`."""
 
 from __future__ import annotations
 
 import datetime
-import json
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +17,7 @@ from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
+from ._warning_recording import assert_recorded
 
 _CODE = "WARN-LEGEND-VALUES-UNRESOLVED"
 
@@ -507,9 +507,6 @@ for _kind in ("line", "area"):
         ),
         [{**row, "score": 1.5 + i} for i, row in enumerate(_REGIONS)],
     )
-_ORACLE = json.loads(
-    (Path(__file__).parent / "legend_values_unresolved_main.json").read_text()
-)
 
 
 def _warnings(
@@ -549,7 +546,7 @@ def _warnings(
 
 
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+def test_the_warning_matches_its_recording(case: str) -> None:
     fields, rows = _CASES[case]
     found = [
         {
@@ -566,4 +563,4 @@ def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
             _WIDTHS.get(case, 600),
         )
     ]
-    assert found == ([_ORACLE[case]] if _ORACLE[case] else [])
+    assert_recorded("legend_values_unresolved", case, found)

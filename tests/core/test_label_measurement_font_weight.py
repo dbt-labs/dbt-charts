@@ -19,8 +19,8 @@ class TestUnparseableWeightFallsBackToDefault:
     """A `FontStyle.weight` authored as a non-numeric, non-CSS-keyword
     string (e.g. ``semibold`` — not one of normal/bold/bolder/lighter and
     not a number) is not a `wght` axis value `css_weight_to_axis` can
-    resolve. Vega-Lite itself does not reject such a value at paint time —
-    it simply paints at the browser's default weight instead of raising —
+    resolve. The renderer does not reject such a value at paint time —
+    it simply paints at the default weight instead of raising —
     so a board authoring it rendered on ``main``. `get_weighted_font_measurer`
     must match that: fall back to the unweighted default measurer rather
     than let `css_weight_to_axis`'s `ValueError` propagate and break a

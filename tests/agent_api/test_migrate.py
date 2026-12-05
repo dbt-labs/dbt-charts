@@ -114,7 +114,7 @@ def test_migrates_a_project_backed_board_without_a_filesystem_path(
     from dbt_charts.core import migrations
 
     def migrate_text(
-        text: str, *, locked_schema_version: str | None
+        text: str, *, locked_schema_version: str | None, meta: bool
     ) -> migrations.TextMigration:
         return migrations.TextMigration(text=text + "# migrated\n", changes=[])
 
@@ -258,7 +258,7 @@ def test_migrate_paths_records_parse_error_as_migrate_error(
     from dbt_charts.core import migrations
 
     def migrate_text(
-        text: str, *, locked_schema_version: str | None
+        text: str, *, locked_schema_version: str | None, meta: bool
     ) -> migrations.TextMigration:
         raise ParseError("Empty YAML document")
 
@@ -272,3 +272,59 @@ def test_migrate_paths_records_parse_error_as_migrate_error(
         )
     ]
     assert not summary.updated
+
+
+_RETIRED_STYLE = "style:\n  board:\n    width: 800\n"
+
+
+@pytest.mark.parametrize("paths", [None, [PurePosixPath("charts")]])
+@pytest.mark.parametrize("lint", ["", "lint:\n  ignore:\n    - WARN-X  # why\n"])
+def test_migrate_sweep_rewrites_a_meta_file(
+    paths: list[PurePosixPath] | None,
+    lint: str,
+    tmp_path: Path,
+    in_memory_project: Callable[[Path, dict[str, str]], Project],
+) -> None:
+    """A meta fragment is swept like a board. Its meta-only `lint:` block is no
+    part of the board grammar and comes through as written."""
+    project = in_memory_project(
+        tmp_path,
+        {
+            "charts/meta.yaml": lint + _RETIRED_STYLE,
+            "charts/_part.yaml": _RETIRED_STYLE,
+        },
+    )
+
+    summary = migrate_paths(paths, project=project, dry_run=False)
+
+    assert summary.errors == []
+    assert [f.path for f in summary.updated] == [PurePosixPath("charts/meta.yaml")]
+    assert summary.current == []
+    rewritten = project.read_text("charts/meta.yaml")
+    assert "board:" not in rewritten
+    assert "width: 800" in rewritten
+    assert lint in rewritten
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "# defaults for this folder\n",
+        "---\n# none\n",
+        "lint:\n  ignore:\n    - WARN-X\n",
+    ],
+)
+def test_migrate_sweep_leaves_a_meta_file_with_nothing_to_migrate_current(
+    text: str,
+    tmp_path: Path,
+    in_memory_project: Callable[[Path, dict[str, str]], Project],
+) -> None:
+    """The comment-only `meta.yml` that `dct init` writes is a valid empty patch."""
+    project = in_memory_project(tmp_path, {"charts/meta.yml": text})
+
+    summary = migrate_paths(None, project=project, dry_run=False)
+
+    assert summary.errors == []
+    assert summary.current == [PurePosixPath("charts/meta.yml")]
+    assert project.read_text("charts/meta.yml") == text

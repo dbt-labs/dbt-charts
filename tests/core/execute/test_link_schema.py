@@ -1,31 +1,16 @@
-"""The link pass reads planned schema; it never asks the warehouse itself."""
+"""The link facts are gathered once per lookup, before render."""
 
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
-from dbt_charts.core.execute.link_schema import (
-    LinkProbe,
-    LinkSchema,
-    UnplannedLinkSchemaError,
-)
+from dbt_charts.core.execute.link_schema import LinkProbe
 
 _LOC = ("dw", "main", "orders")
 
 
-def test_an_unplanned_lookup_is_an_error_not_an_empty_answer() -> None:
-    schema = LinkSchema({_LOC: []}, {("dw", "orders"): []}, {"dw": "duckdb"}, {})
-    assert schema.columns_of(_LOC) == []
-    with pytest.raises(UnplannedLinkSchemaError, match="main.customers"):
-        schema.columns_of(("dw", "main", "customers"))
-    with pytest.raises(UnplannedLinkSchemaError, match="customers"):
-        schema.fk_edges_of("dw", "customers")
-    with pytest.raises(UnplannedLinkSchemaError, match="other"):
-        schema.dialect_of("other")
-
-
-def test_the_probe_runs_each_lookup_once_and_freezes_the_answers() -> None:
+def test_the_probe_runs_each_lookup_once() -> None:
     rows = [{"name": "id", "actual_type": "INTEGER"}]
     probe = LinkProbe(MagicMock())
     with (
@@ -47,10 +32,7 @@ def test_the_probe_runs_each_lookup_once_and_freezes_the_answers() -> None:
         probe.fk_edges_of("dw", "orders")
     assert run.call_count == 1
     assert fetch.call_count == 1
-    frozen = probe.freeze()
-    assert frozen.columns_of(_LOC) == rows
-    assert frozen.fk_edges_of("dw", "orders") == []
-    assert frozen.dialect_of("dw") == "duckdb"
+    assert probe.dialect_of("dw") == "duckdb"
 
 
 def test_columns_are_answered_as_board_names() -> None:
@@ -85,7 +67,7 @@ def test_a_failed_schema_query_is_raised_not_an_empty_answer() -> None:
     ):
         probe.columns_of(_LOC)
     with pytest.raises(QueryError, match="not found"):
-        probe.freeze().columns_of(_LOC)
+        probe.columns_of(_LOC)
 
 
 def test_a_failed_lookup_is_recorded_and_raised_to_its_reader() -> None:
@@ -103,4 +85,4 @@ def test_a_failed_lookup_is_recorded_and_raised_to_its_reader() -> None:
         with pytest.raises(ExecutionError):
             probe.fk_edges_of("dw", "orders")
     with pytest.raises(ExecutionError, match="corrupt manifest"):
-        probe.freeze().fk_edges_of("dw", "orders")
+        probe.fk_edges_of("dw", "orders")

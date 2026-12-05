@@ -35,7 +35,7 @@ use crate::style::variables::VariablesStyle;
 use crate::unit::pixel_length;
 use indexmap::IndexMap;
 use model_core::{
-    build_leaf, Cx, FromNode, Leaf, Merge, Node, ReadScalar, Scalar, Spell, TypeExpr,
+    build_leaf, Cx, FromNode, Leaf, Merge, Node, ReadScalar, Scalar, Shared, Spell, TypeExpr,
 };
 use model_derive::Model;
 use yaml::{Kind, Value};
@@ -144,7 +144,7 @@ pub struct Style {
     /// Appearance of the stand-in drawn on a chart with no data.
     pub placeholder: PlaceholderStyle,
     /// Root of all chart-type styles and shared chart configuration.
-    pub charts: Box<ChartsStyle>,
+    pub charts: Shared<ChartsStyle>,
     /// Tints of the comment highlights a hosting app paints over the board.
     #[model(nested = drop)]
     pub comments: CommentsStyle,
@@ -163,7 +163,7 @@ pub struct Style {
     /// Format alias map; an explicit `null` clears the aliases an enclosing scope or the theme set.
     #[model(absent = "no aliases")]
     pub formats: Option<IndexMap<String, FormatConfig>>,
-    /// Named fonts as `<name>: {family, size, weight, color}`, never a bare family string; other font slots reference one as `font: <name>` or `font: {extends: <name>, ...}`. `heading` carries the H1–H6 ramp in `sizes` and `section` the H2–H6 section-title sizes. Any other entry no slot references paints nothing.
+    /// Named fonts as `<name>: {family, size, weight, color}`, never a bare family string; other font slots reference one as `font: <name>` or `font: {extends: <name>, ...}`. `heading` carries the H1–H6 ramp in `sizes`, `section` the H2–H6 section-title sizes and `chart_title` a chart title's, by title level. Any other entry no slot references paints nothing.
     #[model(default_empty, merge = deep)]
     pub fonts: IndexMap<String, NamedFont>,
     /// Theme palette role assignments: role name to a built-in palette name, never a color. Custom colors go in `charts.color.categorical.palette: [hex, ...]`. Default seed: chrome, info, negative, positive, warning, category, sequence, diverge.

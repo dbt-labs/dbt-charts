@@ -54,6 +54,11 @@
     clippy::indexing_slicing
 )]
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#[path = "../../test_support/recording.rs"]
+mod recording;
+
 pub mod board;
 /// The generated inherit and fill over `Style`; `tests/it/inherit` regenerates it.
 #[cfg(feature = "cascade")]
@@ -185,7 +190,7 @@ macro_rules! string_enum {
                             cascade: false,
                             nested_drop: false,
                             nullable: false,
-                            fill: None,
+                            filled: false,
                             fill_value: None,
                             accept: None,
                             directive: false,
@@ -207,6 +212,8 @@ macro_rules! string_enum {
                     read_under: None,
                     tag_inferred: false,
                     tag_explicit: &[],
+                    font_registry: &[],
+                    palettes: &[],
                 };
                 &INFO
             }

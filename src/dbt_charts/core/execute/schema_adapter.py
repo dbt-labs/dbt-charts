@@ -285,7 +285,7 @@ def fetch_fk_edges(
     (confidence >= 0.80 — the bimodal high-confidence naming case).
 
     All edges are returned in the canonical ``from_table/from_column/to_table/
-    to_column`` format that ``resolve_fk_column_links`` expects: tables in the
+    to_column`` format that the engine's automatic links read: tables in the
     catalog's spelling, columns as board names. Manifest names are dbt model and
     column names, which dbt creates unquoted; the super-schema cache already
     holds the catalog's spelling.
@@ -333,7 +333,7 @@ def fetch_fk_edges(
 
     # Heuristic recommended edges from the super-schema cache.
     # Use left_table/left_column/right_table/right_column format; normalize to
-    # from_*/to_* for resolve_fk_column_links. Only outbound edges (left_table
+    # from_*/to_* for the engine's automatic links. Only outbound edges (left_table
     # == table) are included; inbound edges are skipped.
     if resolver.cache is not None:
         declared_cols = {e["from_column"] for e in edges}

@@ -122,7 +122,7 @@ pub struct BoardBody {
     #[model(fill = fill_empty, role = content)]
     pub charts: IndexMap<String, Chart>,
     /// How the board is arranged: one of `rows`, `cols`, `grid`, `tabs`.
-    #[model(keys, role = content, fill = fill_rows)]
+    #[model(keys, role = content, filled)]
     pub layout: Layout,
     /// When true, adds gap between cards. Cards are edge-to-edge otherwise.
     #[model(fill = false)]
@@ -131,7 +131,7 @@ pub struct BoardBody {
     #[model(absent = "not collapsible")]
     pub details: Option<BoardDetails>,
     /// Explicit id for this board.
-    #[model(fill = fill_board_id)]
+    #[model(filled)]
     pub id: BoardId,
     /// Appearance overrides for this board (background, border, and more). Most fields this board
     /// or an ancestor board explicitly authors cascade to nested child boards.

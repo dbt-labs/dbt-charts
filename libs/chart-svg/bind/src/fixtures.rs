@@ -18,6 +18,7 @@ pub fn run_result(datasets: IndexMap<QueryId, Dataset>) -> RunResult {
         datasets,
         truncations: IndexMap::new(),
         default_datasets: IndexMap::new(),
+        linked_legends: IndexMap::new(),
         variables: IndexMap::new(),
         overridden: Default::default(),
         dropped: Default::default(),

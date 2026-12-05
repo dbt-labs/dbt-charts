@@ -158,6 +158,46 @@
     "other": "{n} серии"
   },
   "spark.item": "Элемент {n}",
+  "summary.all_equal": "Каждая категория равна {value}.",
+  "summary.categories": {
+    "one": "{n} категория",
+    "few": "{n} категории",
+    "many": "{n} категорий",
+    "other": "{n} категории"
+  },
+  "summary.extremes": "Максимум: {max} ({max_x}), минимум: {min} ({min_x}).",
+  "summary.fell": "{measure}: снижение на {percent} %, с {first} ({first_x}) до {last} ({last_x}).",
+  "summary.fell_plain": "{measure}: снижение, с {first} ({first_x}) до {last} ({last_x}).",
+  "summary.flat": "{measure}: без заметных изменений, с {first} ({first_x}) до {last} ({last_x}).",
+  "summary.largest": "{top} — наибольшее значение: {top_value}, {share} % от общей суммы {total}; {bottom} — наименьшее: {bottom_value}.",
+  "summary.largest_unshared": "{top} — наибольшее значение: {top_value}; {bottom} — наименьшее: {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Остальные значения: {list}.",
+  "summary.points": {
+    "one": "{n} точка",
+    "few": "{n} точки",
+    "many": "{n} точек",
+    "other": "{n} точки"
+  },
+  "summary.range_all": "Значения лежат в диапазоне от {min} до {max}.",
+  "summary.rose": "{measure}: рост на {percent} %, с {first} ({first_x}) до {last} ({last_x}).",
+  "summary.rose_plain": "{measure}: рост, с {first} ({first_x}) до {last} ({last_x}).",
+  "summary.scope_categories": "{type}: {count}.",
+  "summary.scope_series": "{type}: {series}, {points}.",
+  "summary.scope_time": "{type}: {count}, {first_x} – {last_x}.",
+  "summary.series": {
+    "one": "{n} ряд",
+    "few": "{n} ряда",
+    "many": "{n} рядов",
+    "other": "{n} ряда"
+  },
+  "summary.series_end": "{top} заканчивает выше всех ({top_value}); {bottom} — ниже всех ({bottom_value}).",
+  "summary.series_total": "У {top} наибольшая сумма ({top_value}); у {bottom} наименьшая ({bottom_value}).",
+  "summary.type_area": "Диаграмма с областями",
+  "summary.type_bar": "Столбчатая диаграмма",
+  "summary.type_line": "Линейный график",
+  "summary.type_pie": "Круговая диаграмма",
   "tab.title": "Вкладка {n}",
   "table.metric": "Показатель",
   "table.value": "Значение",
@@ -177,5 +217,7 @@
   "unit.hour": "ч",
   "unit.minute": "мин",
   "unit.points": "пт.",
-  "unit.second": "с"
+  "unit.second": "с",
+  "legend.size_scale_log": "Логарифмическая шкала",
+  "legend.size_scale_sqrt": "Шкала квадратного корня"
 }

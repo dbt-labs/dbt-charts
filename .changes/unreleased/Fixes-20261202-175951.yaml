@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'Numeric `color:` on bar, line, scatter, histogram and maps uses the theme''s `sequence` palette; `palette: []` is now refused: delete the key to use the theme''s palette.'
+time: 2026-12-02T17:59:51.531266-08:00

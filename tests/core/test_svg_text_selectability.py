@@ -11,7 +11,7 @@ def test_chart_text_cursor_is_text() -> None:
     styles = controls_stylesheet()
     assert ".dbt-chart text" in styles
     assert "cursor: text" in styles
-    # pointer-events: auto overrides the inherited none from Vega's <g pointer-events="none">
+    # pointer-events: auto overrides the inherited none from the engine's <g pointer-events="none">
     assert "pointer-events: auto" in styles
 
 

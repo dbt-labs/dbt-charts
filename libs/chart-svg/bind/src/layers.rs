@@ -9,6 +9,7 @@ use diagnostic::{diag, Diagnostic};
 use model_core::Engine;
 use serde_json::Value;
 
+use board_model::style::style::Style;
 use crate::bound::{Authored, AxisLabeling, Bounds, BoundsReason, DotRing, DotStyle, EdgeInk, Extent, FixedLadder, Invalid, Ladder, Rung, Scale, ScaleKind, ValueAxis, ValueDomain, ValueScale, Zero};
 use crate::derived::Placed;
 use crate::families::cartesian;
@@ -384,9 +385,9 @@ pub fn numeric_color_extent(rows: &[serde_json::Map<String, Value>], field: &str
 
 /// The gradient a numeric `color:` `field` draws over `rows`: the scale over their extent and a series per distinct color text, in
 /// first-appearance order, each with the fill the scale gives its value. `None` where the field is no number (`numeric_color_extent`).
-fn gradient_over(rows: &[serde_json::Map<String, Value>], field: &str) -> Option<Gradient> {
-    let (lo, hi) = numeric_color_extent(rows, field)?;
-    let scale = crate::color_scale::ContinuousColor::blues(lo, hi);
+fn gradient_over(style: &Style, rows: &[serde_json::Map<String, Value>], field: &str) -> Result<Option<Gradient>, Diagnostic> {
+    let Some((lo, hi)) = numeric_color_extent(rows, field) else { return Ok(None) };
+    let scale = crate::color_scale::ContinuousColor::sequence(style, lo, hi)?;
     let mut series: Vec<(String, String)> = Vec::new();
     for row in rows {
         let (Some(text), Some(value)) = (layer_color_of(row, field), row_num(row, field)) else { continue };
@@ -395,29 +396,29 @@ fn gradient_over(rows: &[serde_json::Map<String, Value>], field: &str) -> Option
         }
     }
     let unscaled = rows.iter().any(|row| layer_color_of(row, field).is_none());
-    Some(Gradient { scale, series, unscaled })
+    Ok(Some(Gradient { scale, series, unscaled }))
 }
 
 /// [`color_ask`] for a layer on the bars' own rows under `multiples:`: a numeric `color:` scales over each of `panels` panels' own
 /// rows (`panel_of_row` names each row's panel) each panel as a chart of its own. A panel whose rows hold no
 /// number where the whole holds some is a field the engine types per panel: it has no scale, and its marks take no paint.
-pub fn color_ask_in_panels(dataset: &column_types::Dataset, field: Option<&str>, (panel_of_row, panels): (&[usize], usize)) -> Result<LayerColor, Diagnostic> {
-    let whole = color_ask(dataset, field)?;
+pub fn color_ask_in_panels(style: &Style, dataset: &column_types::Dataset, field: Option<&str>, (panel_of_row, panels): (&[usize], usize)) -> Result<LayerColor, Diagnostic> {
+    let whole = color_ask(style, dataset, field)?;
     let (LayerColor::Gradient(_), Some(field)) = (&whole, field) else { return Ok(whole) };
     let gradients = (0..panels)
         .map(|panel| {
             let rows: Vec<_> = dataset.rows.iter().zip(panel_of_row).filter(|(_, of)| **of == panel).map(|(row, _)| row.clone()).collect();
-            gradient_over(&rows, field)
+            gradient_over(style, &rows, field)
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     Ok(LayerColor::PanelGradients(gradients))
 }
 
 /// What a layer's `color:` `field` asks of the shared scale over the rows it reads: a categorical one claims each
 /// value; a numeric one is a gradient with a scale of its own, painting each value by position on it.
-pub fn color_ask(dataset: &column_types::Dataset, field: Option<&str>) -> Result<LayerColor, Diagnostic> {
+pub fn color_ask(style: &Style, dataset: &column_types::Dataset, field: Option<&str>) -> Result<LayerColor, Diagnostic> {
     let Some(field) = field else { return Ok(LayerColor::None) };
-    if let Some(gradient) = gradient_over(&dataset.rows, field) {
+    if let Some(gradient) = gradient_over(style, &dataset.rows, field)? {
         return Ok(LayerColor::Gradient(gradient));
     }
     let values = layer_color_values(&dataset.rows, field);
@@ -802,7 +803,7 @@ pub fn claim(
     Ok(Claimed { series, layers: of_layer, entries })
 }
 
-/// A layer value label's hover (chart-renderer's `layer_hover_label`): `x_title` over the x as the datum's own hover heads it
+/// A layer value label's hover: `x_title` over the x as the datum's own hover heads it
 /// (`row_x` where it has no header), then the layer's value as that hover prints it.
 pub fn layer_caption(x_title: &str, datum: &crate::bound::Datum, row_x: impl FnOnce() -> String, name: &str) -> Result<String, Diagnostic> {
     let x = datum.tooltip.heads.iter().find(|head| head.marker == crate::bound::ROLE_HEADER).map_or_else(row_x, |head| head.text.clone());

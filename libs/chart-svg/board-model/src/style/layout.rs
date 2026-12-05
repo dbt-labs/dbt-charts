@@ -1,5 +1,6 @@
 //! Layout containers (rows, cols, grid, tabs, details).
 
+use crate::facet::Color;
 use crate::primitives::BorderStyle;
 use crate::string_enum;
 use crate::style::font::FontStyle;
@@ -10,12 +11,20 @@ string_enum!(
     TabPosition { Top = "top", Left = "left" }
 );
 
-/// Plot-area (view) defaults.
+string_enum!(
+    /// How the selected tab is drawn.
+    TabShape { Folder = "folder", Underline = "underline", Pill = "pill" }
+);
+
+/// Plot-area defaults: the databox, the area inside the axes.
 #[derive(Debug, Clone, PartialEq, Model)]
-pub struct ViewStyle {
+pub struct PlotStyle {
     /// Plot area border stroke color.
     #[model(absent = "no border")]
     pub stroke: Option<String>,
+    /// Fill of the databox, the area inside the axes; the card color is unchanged. A chart with no plot area (a pie, a table, a number, a map) draws none.
+    #[model(absent = "no fill")]
+    pub background: Option<Color>,
     /// Default plot width for continuous (quantitative) scales in pixels.
     pub continuous_width: f64,
     /// Default plot height for continuous (quantitative) scales in pixels.
@@ -49,6 +58,8 @@ pub struct GridLayoutStyle {
 pub struct TabsStyle {
     /// Which edge the tab bar sits on.
     pub position: TabPosition,
+    /// How the selected tab is drawn: 'folder' joins it to the bar's line like a file-folder tab, 'underline' rules under its label, 'pill' fills a rounded box behind it.
+    pub shape: TabShape,
     /// Tab bar height in pixels.
     pub bar_height: f64,
     /// Line drawn along the tab bar and around the active tab: stroke width,

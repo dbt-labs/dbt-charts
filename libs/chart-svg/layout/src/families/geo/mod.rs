@@ -1,5 +1,5 @@
 //! The map families on layout, and the Vega projection law they draw through (`vega`, `projection`): its one
-//! copy, which chart-renderer's geo families and custom d3-geo chart import.
+//! copy.
 
 pub mod geoshape;
 pub mod point_map;
@@ -50,6 +50,7 @@ pub(super) struct LabelFace {
     size: f64,
     weight: String,
     color: String,
+    features: Vec<String>,
     axis: Option<f32>,
 }
 
@@ -58,20 +59,20 @@ impl LabelFace {
         let font = &base.label.element.font;
         let weight = crate::families::failed::Weight::of(&font.weight).attr();
         let axis = measure::fonts::css_weight_axis(&weight).map_err(diag::err_internal)?;
-        Ok(Self { family: font.family.as_ref().to_string(), size: font.size, weight, color: font.color.as_ref().to_string(), axis })
+        Ok(Self { family: font.family.as_ref().to_string(), size: font.size, weight, color: font.color.as_ref().to_string(), features: font.features.iter().map(|feature| feature.as_str().to_string()).collect(), axis })
     }
 
     pub(super) fn advance(&self, book: &FontBook, text: &str) -> Result<f64, String> {
-        book.painted_advance(text, measure::stand_in_family(&self.family), self.size, self.axis)
+        book.painted_advance(text, measure::stand_in_family(&self.family), self.size, self.axis, &self.features)
     }
 
     pub(super) fn face(&self) -> crate::plot::strip_key::Face<'_> {
-        crate::plot::strip_key::Face { family: &self.family, size: self.size, weight: &self.weight, color: &self.color }
+        crate::plot::strip_key::Face { family: &self.family, size: self.size, weight: &self.weight, color: &self.color, features: &self.features }
     }
 
     /// `body` as a label with its baseline at `at`, ending there when `end_anchored`.
     pub(super) fn text(&self, at: (f64, f64), body: &str, end_anchored: bool) -> Node {
-        let attrs = scene::Attrs::new().vega("font-family", self.family.as_str()).num("font-size", self.size).set("font-weight", self.weight.as_str()).set("fill", self.color.as_str());
+        let attrs = scene::Attrs::new().vega("font-family", self.family.as_str()).num("font-size", self.size).set("font-weight", self.weight.as_str()).set("fill", self.color.as_str()).font_features(&self.features);
         let attrs = if end_anchored { attrs.set("text-anchor", "end") } else { attrs };
         Node::text(scene::Role::Label, at, attrs, body)
     }

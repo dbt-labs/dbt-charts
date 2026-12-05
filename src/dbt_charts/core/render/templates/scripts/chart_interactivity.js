@@ -62,6 +62,8 @@
     /*{# ROLE_LINK): a `url` or `email` column. #}*/
     const ROLE_LINK = '\u206F';
     /*{# Elements that own their click, so a click on them never pins a card. #}*/
+    /*{# The link hint sits one step under the card's text size. #}*/
+    const LINK_HINT_SCALE = 11.5 / 13;
     const CLICK_CONTROLS = 'a[href], button, input, textarea, select, label, [role="button"], [data-dbt-page-target], [data-dbt-legend-var], .dbt-chart-toolbar';
     /*{# The only hrefs a row links to; any other prints as text. #}*/
     const LINK_HREF = /^(https?:|mailto:)/i;
@@ -97,7 +99,7 @@
     // goal) from the parts+total group in the x-unified bubble (xUnifiedHtml).
     const OVERLAY_DETACH_GAP = 8;
 
-    /*{# Vega's mark-group class. A data mark is always INSIDE one; axes #}*/
+    /*{# The engine's mark-group class. A data mark is always INSIDE one; axes #}*/
     /*{# (role-axis), legends (role-legend), the chart <g>, and the board-root #}*/
     /*{# <svg> never are. #}*/
     const MARK_GROUP_SELECTOR = '.role-mark';
@@ -105,7 +107,7 @@
     /*{# Containment decides datum-hood; the label's text never does. The label #}*/
     /*{# shape only decides whether there is anything to SHOW: a role marker, or #}*/
     /*{# a bare "key: value" -- the latter is load-bearing for geo families, #}*/
-    /*{# which carry Vega's auto-generated label and no role marker. #}*/
+    /*{# which carry a plain engine-written label and no role marker. #}*/
     /*{# Cheap test first: every [aria-label] in a scope runs through here on an #}*/
     /*{# index build and on each gap-snap sweep, so short-circuit on the label #}*/
     /*{# before paying for the ancestor walk. #}*/
@@ -251,10 +253,9 @@
     }
 
     /*{# The chart's canonical series order, read from the color legend's #}*/
-    /*{# DOM order (VL renders labels in the color-scale domain order). #}*/
-    /*{# Prefers `data-dbt-series` -- the raw, untruncated value stamped by #}*/
-    /*{# converters/chart.py's SVG post-process pass -- falling back to #}*/
-    /*{# trimmed textContent when unstamped (a scenegraph probe failure). #}*/
+    /*{# DOM order (the engine draws entries in color-scale domain order). #}*/
+    /*{# Keys are legendEntryKey()'s: the label's `data-dbt-series` stamp, else #}*/
+    /*{# the full value a label the engine cut short carries in a <title>. #}*/
     /*{# Returns a {seriesValue: index} map, or an empty map when there's no #}*/
     /*{# legend (e.g. endpoint-labeled lines) -- in which case matches #}*/
     /*{# keep their natural order. #}*/
@@ -262,7 +263,7 @@
         const order = {};
         let i = 0;
         svg.querySelectorAll('.role-legend-label').forEach(function (el) {
-            const name = el.getAttribute('data-dbt-series') || (el.textContent || '').trim();
+            const name = legendEntryKey(el);
             if (name && !(name in order)) { order[name] = i++; }
         });
         return order;
@@ -273,9 +274,8 @@
     /*{# `multiples:` (row facet, column facet, or grid) always emits exactly #}*/
     /*{# ONE such cell wrapping every panel, each an otherwise-unclassed #}*/
     /*{# sibling `<g>` -- identical shape for row and column facets and for #}*/
-    /*{# every cartesian family. A non-faceted chart -- and a layered, combo, #}*/
-    /*{# or dual-axis chart, whose wrappers are named `role-scope concat_0_group` #}*/
-    /*{# / `role-scope concat_0_layer_N_pathgroup` instead -- never emits a #}*/
+    /*{# every cartesian family. A non-faceted chart (layered, combo and #}*/
+    /*{# dual-axis ones included) never emits a #}*/
     /*{# `.role-scope.cell`, so the walk finds none and this degenerates to #}*/
     /*{# `chartEl`: the panel IS the whole chart, today's behavior. #}*/
     function panelScope(mark, chartEl) {
@@ -760,14 +760,14 @@
     /*{# never enters into it. #}*/
     /*{#                                                                  #}*/
     /*{# The browser does the mixing (CSS color-mix), so no color parser #}*/
-    /*{# lives here: Vega's hex, an author's named color and an rgb() #}*/
+    /*{# lives here: an engine hex, an author's named color and an rgb() #}*/
     /*{# literal all mix alike. Nothing here moves a node, so identity #}*/
     /*{# mismatches are COSMETIC (something stays lit that could have #}*/
     /*{# receded), never structural (a clone landing at the wrong offset). #}*/
     /*{# That is the whole robustness argument for this shape. #}*/
 
-    /*{# Which marks may recede, read off what Vega-Lite already says about #}*/
-    /*{# each one rather than from a stamp of our own: VL names every mark's #}*/
+    /*{# Which marks may recede, read off what the engine already says about #}*/
+    /*{# each one rather than from a stamp of our own: it names every mark's #}*/
     /*{# family in the SVG, and writes its translucency as an attribute. #}*/
     /*{# This is the GEOMETRY half of the gate only ("is receding legible for #}*/
     /*{# this mark's shape"): bars, wedges, cells, map regions, and the dots of #}*/
@@ -802,8 +802,8 @@
         return RECEDE_ROLES.indexOf(role) !== -1;
     }
 
-    /*{# opacity="0" is Vega's marker for an invisible hit target #}*/
-    /*{# (bar_hover_band.py's bands), whose paint is never on screen. #}*/
+    /*{# opacity="0" is the engine's marker for an invisible hit target #}*/
+    /*{# (a `hover_band_marks` band), whose paint is never on screen. #}*/
     function isVisibleAtRest(el) {
         const v = el.getAttribute('opacity');
         return v === null || parseFloat(v) > 0;
@@ -938,7 +938,7 @@
         return 'url(#' + id + ')';
     }
 
-    /*{# 'none' is Vega's explicit not-painted value and a url() is a pattern #}*/
+    /*{# 'none' is the explicit not-painted value and a url() is a pattern #}*/
     /*{# or gradient; neither is a color, so neither can mix. 'transparent' #}*/
     /*{# is a color, but mixing toward it yields an alpha -- the exact #}*/
     /*{# write this mechanism exists to avoid -- so a see-through ground is #}*/
@@ -1137,7 +1137,7 @@
         clearDrawn(state);
     }
 
-    /*{# `keptLabels` is a set of raw aria-label strings, not nodes. Vega #}*/
+    /*{# `keptLabels` is a set of raw aria-label strings, not nodes. The engine #}*/
     /*{# stamps every sublayer of one datum with the BYTE-IDENTICAL label, so #}*/
     /*{# matching on the string keeps a bar, its own value label, and its #}*/
     /*{# invisible hover band lit together with no sublayer bookkeeping at #}*/
@@ -1473,7 +1473,7 @@
     /*{# datum on a line is a few pixels, so the same move has nothing to #}*/
     /*{# act on -- the emphasis has to ADD ink at the datum instead. #}*/
     /*{#                                                                  #}*/
-    /*{# Nothing here reconstructs geometry. Vega already emits a per-datum #}*/
+    /*{# Nothing here reconstructs geometry. The engine already emits a per-datum #}*/
     /*{# symbol for line/area (an invisible hover target, #}*/
     /*{# opacity 0) and a visible one for scatter, each positioned by its own #}*/
     /*{# `transform` -- so the datum's coordinates are read off the DOM, never #}*/
@@ -1495,7 +1495,7 @@
 
     /*{# Where `el`'s own origin lands in `container`'s coordinate system. #}*/
     /*{# Via screen space, so it holds for any nesting or intermediate #}*/
-    /*{# transform without this code knowing the chart's structure. A Vega #}*/
+    /*{# transform without this code knowing the chart's structure. An engine #}*/
     /*{# symbol's `d` is centered on that origin, so for a point this IS the #}*/
     /*{# datum; for the x-axis group it is the baseline. #}*/
     function localOriginIn(el, container) {
@@ -1505,10 +1505,10 @@
         return new DOMPoint(0, 0).matrixTransform(to.inverse().multiply(from));
     }
 
-    /*{# A step-band datum's other half: apply_step_band() (step_band.py) #}*/
-    /*{# doubles every row into a left/right-edge symbol pair with #}*/
-    /*{# byte-identical aria-labels, emitted as immediate DOM siblings -- Vega #}*/
-    /*{# itself never draws a mid-band symbol. Restricted to `previousElementSibling` #}*/
+    /*{# A step-band datum's other half: the engine doubles every row #}*/
+    /*{# into a left/right-edge symbol pair with #}*/
+    /*{# byte-identical aria-labels, emitted as immediate DOM siblings -- it #}*/
+    /*{# never draws a mid-band symbol. Restricted to `previousElementSibling` #}*/
     /*{# / `nextElementSibling` (never a chart-wide label search) so a genuinely #}*/
     /*{# duplicate label elsewhere in the same symbol group -- a real repeated #}*/
     /*{# data value -- is never mistaken for a band pair. #}*/
@@ -1540,7 +1540,7 @@
         return new DOMPoint((at.x + partnerAt.x) / 2, (at.y + partnerAt.y) / 2);
     }
 
-    /*{# A mark is point-shaped only if Vega put it in a symbol group. This is #}*/
+    /*{# A mark is point-shaped only if the engine put it in a symbol group. This is #}*/
     /*{# what keeps a line's own path (one node for every datum) and an area's #}*/
     /*{# fill out of the marker path -- their coordinates would be meaningless. #}*/
     function isSymbolMark(el) {
@@ -1576,7 +1576,7 @@
     /*{# the byte-identical aria-label, so the real color is found by scanning #}*/
     /*{# that datum's other symbol nodes for the one that is not the halo. #}*/
     /*{# With no canvas stamp there is no background to tell the halo apart #}*/
-    /*{# from the real paint, so fall back to document order: Vega emits the #}*/
+    /*{# from the real paint, so fall back to document order: the engine emits the #}*/
     /*{# halo first and the hover target last, so the LAST sublayer carries #}*/
     /*{# the series color. #}*/
     function datumColor(point, chartEl, background) {
@@ -1640,9 +1640,9 @@
 
 
     /*{# Which X-axis group belongs to the hovered mark's own panel. For a #}*/
-    /*{# column facet, Vega-Lite draws the tick-labeled X-axis groups in a #}*/
-    /*{# shared `role-column-footer` band -- a SIBLING of the plotting #}*/
-    /*{# `.role-scope.cell`, never a descendant of any one panel -- one axis #}*/
+    /*{# column facet, the engine draws the tick-labeled X-axis groups as #}*/
+    /*{# SIBLINGS of the plotting `.role-scope.cell`, never descendants of #}*/
+    /*{# any one panel -- one axis #}*/
     /*{# group per column, in the same left-to-right order as the cell's own #}*/
     /*{# per-panel children (verified against a live render). A single #}*/
     /*{# chart-wide querySelector therefore always finds panel 0's axis #}*/
@@ -1776,14 +1776,14 @@
             ? inks.values().next().value
             : active.hoverEmphasis.dropLineColor;
 
-        /*{# Vega's grid group carries the same transform as the real x-axis #}*/
+        /*{# The grid group carries the same transform as the real x-axis #}*/
         /*{# but is aria-hidden, so the axis is identified by its label. A #}*/
         /*{# chart with the x-axis hidden has neither, and simply gets no #}*/
         /*{# drop line rather than a guessed baseline. #}*/
         /*{# Where the drop line stops. Three sources, in order of how directly #}*/
         /*{# each states the plot floor: #}*/
         /*{#                                                                  #}*/
-        /*{# 1. Several y-axis bands means a row facet, and Vega gives one of #}*/
+        /*{# 1. Several y-axis bands means a row facet, and the engine gives one of #}*/
         /*{#    those a SINGLE x-axis at the foot of the whole chart -- the #}*/
         /*{#    right baseline only for the bottom panel, so the band holding #}*/
         /*{#    the datum wins over the axis here. #}*/
@@ -1945,7 +1945,7 @@
     }
 
     /*{# Marks paint the series color as fill (bar/pie/point) or stroke (line); #}*/
-    /*{# 'none' is Vega's explicit "not painted" value, not a real color. #}*/
+    /*{# 'none' is the explicit "not painted" value, not a real color. #}*/
     /*{# A mark the selected variable receded reports its own ink, not the #}*/
     /*{# baked mix: the tooltip swatch and hover markers key the SERIES, and #}*/
     /*{# the legend beside them recedes with its series, so it is no source. #}*/
@@ -2467,10 +2467,15 @@
             return;
         }
 
+        /*{# A mark inside a link opens it on click; its card says so last, as a #}*/
+        /*{# caption about the mark, never a control: the card stays inert. #}*/
+        const linkHint = mark.closest('a[href]')
+            ? '<div data-dbt-link-hint style="padding-top:4px;font-style:italic;font-size:' + (ts.font.size * LINK_HINT_SCALE) + 'px;color:' + ts.label.font.color + ';">Click to open</div>'
+            : '';
         const draw = function (rowCap) {
-            tooltipTemplate.innerHTML = useXUnified
+            tooltipTemplate.innerHTML = (useXUnified
                 ? xUnifiedHtml(mark, entries, matches, ts, rowCap)
-                : singleMarkHtml(lone.entries, markSeriesColor(lone.mark), ts);
+                : singleMarkHtml(lone.entries, markSeriesColor(lone.mark), ts)) + linkHint;
             syncChildren(state.tooltip, tooltipTemplate.content);
         };
         draw(matches.length);
@@ -2995,7 +3000,7 @@
             let mark = (ownLabel && ownerMarkOf(ownLabel))
                 || (labeledTarget && isDataMark(labeledTarget) ? labeledTarget : null);
 
-            /*{# Vega area paths are aria-hidden because one path represents every #}*/
+            /*{# Area paths are aria-hidden because one path represents every #}*/
             /*{# datum; their labeled point siblings carry the correct values. #}*/
             /*{# Layered marks can have the same visible-mark/labeled-sibling split. #}*/
             /*{# Only an area or line reads its datum by x: another unlabeled mark #}*/

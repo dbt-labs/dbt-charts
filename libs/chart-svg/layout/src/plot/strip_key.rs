@@ -25,6 +25,7 @@ pub struct Face<'a> {
     pub size: f64,
     pub weight: &'a str,
     pub color: &'a str,
+    pub features: &'a [String],
 }
 
 /// A strip laid out from its left edge.
@@ -34,6 +35,7 @@ pub struct StripKey {
     size: f64,
     weight: String,
     color: String,
+    features: Vec<String>,
     pub width: f64,
     /// The strip's row and the gap under it.
     pub height: f64,
@@ -57,15 +59,16 @@ impl StripKey {
         x += LABEL_GAP - (SWATCH_PITCH - SWATCH);
         let width = x + measure(&last)?;
         items.push(Item::Label { x, text: last });
-        Ok(StripKey { items, family: face.family.to_string(), size, weight: face.weight.to_string(), color: face.color.to_string(), width, height: SWATCH.max(size) + STRIP_GAP })
+        Ok(StripKey { items, family: face.family.to_string(), size, weight: face.weight.to_string(), color: face.color.to_string(), features: face.features.to_vec(), width, height: SWATCH.max(size) + STRIP_GAP })
     }
 
-    /// [`Self::new`] in a legend label's `font` as chart-renderer carries it, the face the measurer
+    /// [`Self::new`] in a legend label's `font`, the face the measurer
     /// weighs.
     pub fn in_font(fills: &[String], ends: [String; 2], title: &str, font: &Font, fonts: &measure::FontBook) -> Result<Self, String> {
         let size = font.size_or(11.0);
-        let face = Face { family: font.family_or("sans-serif"), size, weight: &font.weight_str(), color: font.color.as_deref().unwrap_or("#000") };
-        Self::new(fills, ends, title, &face, &|text| font.measure_weighted(fonts, text, size))
+        let face = Face { family: font.family_or("sans-serif"), size, weight: &font.weight_str(), color: font.color.as_deref().unwrap_or("#000"), features: &font.features };
+        let axis = measure::fonts::css_weight_axis(face.weight)?;
+        Self::new(fills, ends, title, &face, &|text| fonts.measure_at_weight_featured(text, measure::stand_in_family(face.family), face.features, size, axis))
     }
 
     /// The strip with its top-left at `(x, y)`.
@@ -82,7 +85,8 @@ impl StripKey {
                         .vega("font-family", self.family.as_str())
                         .num("font-size", size)
                         .set("font-weight", self.weight.as_str())
-                        .set("fill", self.color.as_str());
+                        .set("fill", self.color.as_str())
+                        .font_features(&self.features);
                     Node::text(Role::Legend, (x + lx, baseline), attrs, text.as_str())
                 }
             })

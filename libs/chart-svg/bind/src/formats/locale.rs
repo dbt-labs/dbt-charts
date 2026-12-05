@@ -7,8 +7,7 @@
 //! does the same: [`with_number_locale`] opens the scope for one render and
 //! [`d3_format`] is the single formatting entry every family goes through.
 //! The engine opens the board's own `regional.locale.number`. Outside any scope the
-//! locale is en-US, the engine's `HOUSE_EN_US`: the host default of the chart-renderer
-//! entry points, which open no scope of their own, and of unit tests.
+//! locale is en-US, the engine's `HOUSE_EN_US`: the default of unit tests and of callers that open no scope.
 //!
 //! The board's locale is `board_style.format_locale`; the active-scope `d3_format` is
 //! what the renderer's families still print through. See `docs/laws-shared.md`
@@ -392,27 +391,6 @@ pub fn en_us_with_words(analytic: [&str; 4], narrative: [&str; 4]) -> NumberLoca
     wire["analytic"] = serde_json::json!(analytic);
     wire["narrative"] = serde_json::json!(narrative);
     serde_json::from_value(wire).expect("locale parses")
-}
-
-/// `styling_6`'s de-DE locale resolved it, for a test that runs
-/// a family under a non-en-US board.
-#[cfg(any(test, feature = "test-support"))]
-pub fn de_de() -> NumberLocale {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../../fixtures/regional/styling_6_revenue_bar.json"))
-            .expect("fixture json parses");
-    Deserialize::deserialize(&fixture["payload"]["board_style"]["format_locale"])
-        .expect("fixture locale parses")
-}
-
-/// `fr-FR` resolved it (percent `\u{202f}%`, currency after the
-/// digits), for a test that runs a family under a non-en-US board.
-#[cfg(any(test, feature = "test-support"))]
-pub fn fr_fr() -> NumberLocale {
-    let fixtures: serde_json::Value =
-        serde_json::from_str(include_str!("../../../fixtures/regional/table_lanes.json")).expect("fixture json parses");
-    Deserialize::deserialize(&fixtures["fr-FR/lanes_all"]["payload"]["board_style"]["format_locale"])
-        .expect("fixture locale parses")
 }
 
 /// What Vega paints for one category: a number-like text through the axis's number format (`category_label_text`), then

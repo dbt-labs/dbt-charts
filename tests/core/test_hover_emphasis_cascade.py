@@ -90,15 +90,13 @@ def _chart_markup(yaml: str) -> str:
     """Rendered SVG without the root's published hover facts.
 
     Carrying the switch is those facts' whole job; the picture beneath them is
-    what must not change. The render helper pins the clock, so the only other
-    difference between two renders is the per-process id counters.
+    what must not change. The render helper pins the clock.
     """
-    from .._svg_normalize import normalize_same_run_svg
     from ._svg_render import render_board_to_svg
 
     svg = re.sub(r"<script.*?</script>", "", render_board_to_svg(yaml), flags=re.S)
     svg = re.sub(r' data-dbt-hover-emphasis="[^"]*"', "", svg)
-    return normalize_same_run_svg(svg)
+    return svg
 
 
 def test_the_switch_changes_no_rendered_markup() -> None:

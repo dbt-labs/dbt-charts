@@ -41,6 +41,9 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # plan_reader.py — the run-time name of an ad hoc query is chosen by the
         # calling code, never authored; a name the plan already holds is a caller bug.
         ("plan_reader.py", "with_adhoc_query"),
+        # plan_reader.py: a derived query's name and base are chosen by the calling
+        # code, never authored; a held name or a non-SQL base is a caller bug.
+        ("plan_reader.py", "with_derived_query"),
         # backends/databricks_connection_manager.py
         (
             "backends/databricks_connection_manager.py",
@@ -61,6 +64,8 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("cache_backend.py", "_require_aware"),
         # cache_backend.py — an unknown truncated_reason is the same contract breach
         ("cache_backend.py", "CacheHit.__post_init__"),
+        # cache_keys.py — hashing a bearer source with no fingerprint key is a caller bug
+        ("cache_keys.py", "source_identity"),
         # drivers/_driver_index.py — an implementer contract breach, not an
         # authoring mistake: a pin table that does not hold exactly one version
         # per driver. No board YAML, CLI flag, or variable value can reach it.

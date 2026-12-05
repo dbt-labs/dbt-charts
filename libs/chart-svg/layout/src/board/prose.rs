@@ -2,8 +2,7 @@
 //! (`markdown_style.rs`): `title_renderer`/`title_blocks`/`render_title` and `render_prose_svg` for
 //! a text flowed across its card grid (`flow`, `measure_offset`, `column_divider`;
 //! the measure and flow are [`super::prose_flow`], the board's plan [`super::prose_plan`]) with
-//! `column_packer`'s `choose_grid`, `grid_span` and `span_boxes`. The old composer's copies of
-//! these laws are `chart-renderer/src/prose.rs` and `title.rs`; the cutover deletes them.
+//! `column_packer`'s `choose_grid`, `grid_span` and `span_boxes`.
 //!
 //! A board's title and text arrive filled (the engine fills every drawn board's words first, and the
 //! filled words are literal). The title's and the text's letter cases
@@ -143,7 +142,7 @@ fn resolve_image(pictures: &Pictures, url: &str, diagnostics: &mut Vec<Diagnosti
     let reason = if mdsvg::types::is_local_image(url) {
         match pictures.uris.get(url) {
             Some(uri) => return Ok(Ok(uri.clone())),
-            None => pictures.failures.get(url).cloned().ok_or_else(|| Diagnostic::refused(diagnostic::refuse!("a board text image {url:?} that the host neither read nor reported unreadable is not supported")))?,
+            None => pictures.failures.get(url).cloned().ok_or_else(|| diag::err_internal(format!("the host neither read nor reported unreadable the board text image {url:?}")))?,
         }
     } else if mdsvg::images::is_data_uri(url) {
         match mdsvg::images::data_uri_image_size(url) {
@@ -420,7 +419,7 @@ pub(crate) fn grid_span(board_width: f64, grid: usize, gap: f64) -> f64 {
 }
 
 /// Python's `a // b` on floats (`math.floor` of the true quotient, as `float.__floordiv__` computes it
-/// from `fmod`); `chart-renderer/src/prose.rs` holds the old composer's copy. A zero divisor is Python's
+/// from `fmod`). A zero divisor is Python's
 /// `ZeroDivisionError`, which `span_boxes`'s `span + gap` (a positive board width over a non-negative gap) never is.
 fn py_floor_div(a: f64, b: f64) -> f64 {
     if b == 0.0 {

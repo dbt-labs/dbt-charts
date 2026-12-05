@@ -44,82 +44,18 @@ EXPECTED_ASSETS: list[tuple[str, str]] = [
         "Inter italic web font for HTML",
     ),
     (
-        "dbt_charts/core/render/fonts/InterVariable-Medium.ttf",
-        "Inter Variable weight-500 static board — vl-convert cannot bind wght=500 "
-        "from the variable file, see fonts/README.md",
-    ),
-    (
-        "dbt_charts/core/render/fonts/InterVariable-SemiBold.ttf",
-        "Inter Variable weight-600 static board — vl-convert cannot bind wght=600 "
-        "from the variable file, see fonts/README.md",
-    ),
-    (
-        "dbt_charts/core/render/fonts/InterVariable-Bold.ttf",
-        "Inter Variable weight-700 static face — vl-convert cannot bind wght=700 "
-        "from the variable file, see fonts/README.md",
-    ),
-    (
-        "dbt_charts/core/render/fonts/DBTSansTabular-Regular.ttf",
-        "dbt sans tabular (figure-width digits)",
-    ),
-    (
-        "dbt_charts/core/render/fonts/DBTSansTabular-Regular.woff2",
-        "dbt sans tabular web font — referenced by _font_face.css",
-    ),
-    (
-        "dbt_charts/core/render/fonts/DBTSansTabular-Medium.ttf",
-        "dbt Sans Tabular weight-500 static board — vl-convert cannot bind wght=500 "
-        "from the variable file, see fonts/README.md",
-    ),
-    (
-        "dbt_charts/core/render/fonts/DBTSansTabular-SemiBold.ttf",
-        "dbt Sans Tabular weight-600 static board — vl-convert cannot bind wght=600 "
-        "from the variable file, see fonts/README.md",
-    ),
-    (
-        "dbt_charts/core/render/fonts/DBTSansTabular-Bold.ttf",
-        "dbt Sans Tabular weight-700 static face — vl-convert cannot bind wght=700 "
-        "from the variable file, see fonts/README.md",
-    ),
-    (
-        "dbt_charts/core/render/fonts/DBTSerifOldstyleTabular-Regular.ttf",
-        "dbt serif oldstyle tabular",
-    ),
-    (
-        "dbt_charts/core/render/fonts/DBTSerifOldstyleTabular-Regular.woff2",
-        "dbt serif oldstyle tabular web font — referenced by _font_face.css",
-    ),
-    (
-        "dbt_charts/core/render/fonts/DBTSerifOldstyleProportional-Regular.ttf",
-        "dbt serif oldstyle proportional",
-    ),
-    (
-        "dbt_charts/core/render/fonts/DBTSerifOldstyleProportional-Regular.woff2",
-        "dbt serif oldstyle proportional web font — referenced by _font_face.css",
-    ),
-    (
         "dbt_charts/core/render/fonts/SourceSerif4Variable.woff2",
         "Source Serif 4 variable web font — subsetted to the shared text recipe",
     ),
     (
         "dbt_charts/core/render/fonts/SourceSerif4Variable.ttf",
-        "Source Serif 4 variable — measured for layout, and painted by vl-convert "
+        "Source Serif 4 variable — measured for layout, and painted by the engine "
         "in static exports; Adobe 4.004 instanced at opsz=14, see fonts/README.md",
     ),
     ("dbt_charts/core/render/fonts/SourceSerif4-Italic.ttf", "Source Serif 4 italic"),
     (
         "dbt_charts/core/render/fonts/SourceSerif4-Italic.woff2",
         "Source Serif 4 italic web font — subsetted to the shared text recipe",
-    ),
-    (
-        "dbt_charts/core/render/fonts/SourceSerif4-Medium.ttf",
-        "Source Serif 4 weight-500 static board (family dbt Serif Medium) — "
-        "vl-convert cannot bind wght=500 from the variable file, see fonts/README.md",
-    ),
-    (
-        "dbt_charts/core/render/fonts/SourceSerif4-SemiBold.ttf",
-        "Source Serif 4 weight-600 static board (family dbt Serif SemiBold) — "
-        "vl-convert cannot bind wght=600 from the variable file, see fonts/README.md",
     ),
     (
         "dbt_charts/core/render/fonts/SOURCE_SERIF_4_LICENSE.txt",

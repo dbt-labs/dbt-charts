@@ -142,6 +142,40 @@
     "other": "{n} series"
   },
   "spark.item": "Item {n}",
+  "summary.all_equal": "Every category is at {value}.",
+  "summary.categories": {
+    "one": "{n} category",
+    "other": "{n} categories"
+  },
+  "summary.extremes": "It peaked at {max} in {max_x} and was lowest at {min} in {min_x}.",
+  "summary.fell": "{measure} fell {percent} percent from {first} in {first_x} to {last} in {last_x}.",
+  "summary.fell_plain": "{measure} fell from {first} in {first_x} to {last} in {last_x}.",
+  "summary.flat": "{measure} was flat, from {first} in {first_x} to {last} in {last_x}.",
+  "summary.largest": "{top} is the largest at {top_value}, {share} percent of the {total} total; {bottom} is the smallest at {bottom_value}.",
+  "summary.largest_unshared": "{top} is the largest at {top_value}; {bottom} is the smallest at {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name} at {value}",
+  "summary.others": "The others are {list}.",
+  "summary.points": {
+    "one": "{n} point",
+    "other": "{n} points"
+  },
+  "summary.range_all": "Values range from {min} to {max}.",
+  "summary.rose": "{measure} rose {percent} percent from {first} in {first_x} to {last} in {last_x}.",
+  "summary.rose_plain": "{measure} rose from {first} in {first_x} to {last} in {last_x}.",
+  "summary.scope_categories": "{type} of {count}.",
+  "summary.scope_series": "{type} of {series} over {points}.",
+  "summary.scope_time": "{type} of {count}, {first_x} to {last_x}.",
+  "summary.series": {
+    "one": "{n} series",
+    "other": "{n} series"
+  },
+  "summary.series_end": "{top} ends highest at {top_value}; {bottom} ends lowest at {bottom_value}.",
+  "summary.series_total": "{top} has the largest total at {top_value}; {bottom} has the smallest at {bottom_value}.",
+  "summary.type_area": "Area chart",
+  "summary.type_bar": "Bar chart",
+  "summary.type_line": "Line chart",
+  "summary.type_pie": "Pie chart",
   "tab.title": "Tab {n}",
   "table.metric": "Metric",
   "table.value": "Value",
@@ -161,5 +195,7 @@
   "unit.hour": "h",
   "unit.minute": "m",
   "unit.points": "pts",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Log scale",
+  "legend.size_scale_sqrt": "Square-root scale"
 }

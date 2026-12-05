@@ -1,6 +1,6 @@
 //! The front-end SVG contract's builders (D-34) every family's painter shares: the `.role-mark` group a
 //! mark set sits in ([`mark_group`], [`value_label_group`]), and the `aria-label` / `data-dct-role`
-//! attributes of a mark's items ([`ItemRole`], [`aria_attrs`]). chart-renderer imports them.
+//! attributes of a mark's items ([`ItemRole`], [`aria_attrs`]).
 //! `chart_interactivity.js` reads both off a rendered chart. See `docs/laws-shared.md#front-end-contract`.
 
 use d3rs::format::{format, parse_parts, vega_tick_format, Locale};
@@ -26,7 +26,7 @@ pub fn hidden_mark_group(kind: &str, name: &str, children: Vec<Node>) -> Node {
 }
 
 /// The `.role-mark` group of a connected mark (`line`, `area`). The path carries no description, so
-/// the group is bare, as Vega leaves it (`chart-renderer`'s `contract::connected_group`).
+/// the group is bare, as Vega leaves it.
 pub fn connected_group(kind: &str, name: &str, children: Vec<Node>) -> Node {
     Node::group(Role::Chrome, Attrs::new().set("class", mark_class(kind, name)), children)
 }

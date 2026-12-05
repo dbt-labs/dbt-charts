@@ -1,5 +1,5 @@
-"""End-to-end: WARN-Y-ENCODING-MOSTLY-NULL surfaces from render() on the engine exactly as main's
-Python detector gave it: strictly more than half of a y column NULL, per column, a missing key counting as NULL."""
+"""End-to-end: WARN-Y-ENCODING-MOSTLY-NULL surfaces from render(): strictly more than half of a y column NULL,
+per column, a missing key counting as NULL."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from ._oracle_table import Case, found, recorded
+from ._warning_recording import Case, assert_recorded, found
 
 _CODE = "WARN-Y-ENCODING-MOSTLY-NULL"
 
@@ -73,5 +73,5 @@ _TABLE: dict[str, Case] = {
 
 
 @pytest.mark.parametrize("case", sorted(_TABLE))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    assert found(_TABLE[case], _CODE) == recorded("y_encoding_mostly_null")[case]
+def test_the_warning_matches_its_recording(case: str) -> None:
+    assert_recorded("y_encoding_mostly_null", case, found(_TABLE[case], _CODE))

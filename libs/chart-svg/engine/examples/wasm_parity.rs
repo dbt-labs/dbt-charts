@@ -64,11 +64,11 @@ fn main() {
             })
             .collect();
         let run = json!({
-            "datasets": datasets, "truncations": {}, "chart_errors": {}, "empty_filters": {}, "automatic_links": {}, "x_date_ranges": {}, "fk_column_links": {},
+            "datasets": datasets, "truncations": {}, "chart_errors": {}, "link_facts": {}, "x_date_ranges": {},
             "variables": {"values": planned["variables"]["render"], "presets": planned["variables"]["presets"], "overridden": [], "dropped": []},
             "clock": {"rendered_at": RENDERED_AT},
             "host": {"page_runtime": false, "interactive_controls": false, "template_output_bytes": 10_000_000, "template_output_consumed": 0},
-            "images": {}, "image_failures": {}, "builtins": {}, "derived_formats": {}, "preset_windows": {}, "geo": {}, "default_view": {"kind": "same_as_run"}
+            "images": {}, "image_failures": {}, "builtins": {}, "derived_formats": {}, "geo": {}, "default_view": {"kind": "same_as_run"}, "linked_legends": {}
         });
         let options = json!({"background": "own", "grid": false, "margins": false, "spacing": false});
 

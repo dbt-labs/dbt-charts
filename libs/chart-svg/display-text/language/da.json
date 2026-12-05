@@ -142,6 +142,40 @@
     "other": "{n} serier"
   },
   "spark.item": "Element {n}",
+  "summary.all_equal": "Alle kategorier er på {value}.",
+  "summary.categories": {
+    "one": "{n} kategori",
+    "other": "{n} kategorier"
+  },
+  "summary.extremes": "Den højeste værdi var {max} i {max_x} og den laveste {min} i {min_x}.",
+  "summary.fell": "{measure} faldt med {percent} procent, fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.fell_plain": "{measure} faldt fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.flat": "{measure} var stort set uændret, fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.largest": "{top} er størst med {top_value}, {share} procent af totalen på {total}; {bottom} er mindst med {bottom_value}.",
+  "summary.largest_unshared": "{top} er størst med {top_value}; {bottom} er mindst med {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "De øvrige værdier: {list}.",
+  "summary.points": {
+    "one": "{n} punkt",
+    "other": "{n} punkter"
+  },
+  "summary.range_all": "Værdierne går fra {min} til {max}.",
+  "summary.rose": "{measure} steg med {percent} procent, fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.rose_plain": "{measure} steg fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.scope_categories": "{type} med {count}.",
+  "summary.scope_series": "{type} med {series} over {points}.",
+  "summary.scope_time": "{type} med {count}, {first_x} til {last_x}.",
+  "summary.series": {
+    "one": "{n} serie",
+    "other": "{n} serier"
+  },
+  "summary.series_end": "{top} ender højest med {top_value}; {bottom} ender lavest med {bottom_value}.",
+  "summary.series_total": "{top} har den største sum med {top_value}; {bottom} den mindste med {bottom_value}.",
+  "summary.type_area": "Områdediagram",
+  "summary.type_bar": "Søjlediagram",
+  "summary.type_line": "Liniediagram",
+  "summary.type_pie": "Cirkeldiagram",
   "tab.title": "Fane {n}",
   "table.metric": "Måleværdi",
   "table.value": "Værdi",
@@ -161,5 +195,7 @@
   "unit.hour": "t",
   "unit.minute": "min",
   "unit.points": "pkt.",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Logaritmisk skala",
+  "legend.size_scale_sqrt": "Kvadratrodsskala"
 }

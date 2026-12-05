@@ -1,4 +1,4 @@
-//! A colored line's endpoint rail drawn the way chart-renderer draws it (`line/layout.rs`, the rail-concat arm):
+//! A colored line's endpoint rail drawn as Vega draws it:
 //! the series names in a pane right of the plot, each at its series' last value, spread
 //! clear of one another by the cascade. A line draws on the rail unless its legend is placed; the rail narrows the plot by its pane and the gap
 //! to it, and the canvas ends where the concat's own grid does ([`rail_concat`](super::rail::rail_concat)).
@@ -76,6 +76,8 @@ pub struct Measured<'a> {
     pub pane_w: f64,
     /// The legend label's ink, which a held view's clear control takes.
     clear_ink: String,
+    /// Each end's label ink, receded under the variable the chart's link sets.
+    inks: Vec<String>,
 }
 
 impl<'a> Measured<'a> {
@@ -96,7 +98,8 @@ impl<'a> Measured<'a> {
         let plans = plan_rail_labels(&entries, width, (&face.family, face.size, &face.weight), book).map_err(diag::err_internal)?;
         let pane_w = rail_pane_width(&rail_reserved_lines(&plans), &face.family, face.size, &face.weight, book, width).map_err(diag::err_internal)?;
         let clear_ink = plane.naming().authored.style.base.label.element.font.color.as_ref().to_string();
-        Ok(Some(Measured { face, names, keys, plans, pane_w, clear_ink }))
+        let inks = rail.ends.iter().zip(&names).map(|(end, name)| crate::selected::ink(crate::plot::bars::series_recede(plane, name), &Face::fill(end))).collect();
+        Ok(Some(Measured { face, names, keys, plans, pane_w, clear_ink, inks }))
     }
 
     /// The gap between the plot's pane and the rail's.
@@ -130,9 +133,8 @@ impl<'a> Measured<'a> {
         let mut extents: Vec<(f64, f64)> = Vec::new();
         for (name, value) in &placed {
             let at_end = self.names.iter().position(|n| n == name).expect("a placed label is one of the rail's");
-            let end = &self.face.rail.ends[at_end];
-            let fill = Face::fill(end);
-            let label = RailLabel { plan: &plans[name], series_key: self.face.rail.keyed.then_some(self.keys[at_end]), fill: &fill, announces: self.face.rail.field.as_deref().map(|field| (field, name.as_str())) };
+            let fill = &self.inks[at_end];
+            let label = RailLabel { plan: &plans[name], series_key: self.face.rail.keyed.then_some(self.keys[at_end]), fill, announces: self.face.rail.field.as_deref().map(|field| (field, name.as_str())) };
             let button = |attrs: Attrs| self.face.press(attrs, name);
             let (node, first_y) = rail_label(&face, &label, down(*value), button, book).map_err(diag::err_internal)?;
             extents.push((first_y - face.size, first_y + plans[name].extra_px(line_height(face.size)) + 0.3 * face.size));
@@ -155,7 +157,7 @@ impl<'a> Measured<'a> {
         let font = (self.face.family.as_str(), self.face.size, self.face.weight.as_str(), "normal");
         let axis = measure::fonts::css_weight_axis(&self.face.weight).map_err(diag::err_internal)?;
         let family = measure::stand_in_family(&self.face.family);
-        nodes.extend(clear_control(view.as_ref(), Some(&self.clear_ink), 0.0, &extents, (0.0, height), self.pane_w, font, |text, size| book.painted_advance(text, family, size, axis)).map_err(diag::err_internal)?);
+        nodes.extend(clear_control(view.as_ref(), Some(&self.clear_ink), 0.0, &extents, (0.0, height), self.pane_w, font, |text, size| book.painted_advance(text, family, size, axis, &[])).map_err(diag::err_internal)?);
         Ok((Node::group(Role::Chrome, Attrs::new(), nodes), fold.is_some()))
     }
 }

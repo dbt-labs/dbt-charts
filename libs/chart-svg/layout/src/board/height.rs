@@ -13,7 +13,7 @@ use crate::board::width::{item_widths, Placed};
 use crate::title::TitleMetrics;
 
 /// One pagination control bar, which the board's sizer owns and hands the renderer as
-/// `board_style.pagination_control_height` (`chart-renderer/src/families/table/bind.rs`), so both sides reserve the same
+/// `board_style.pagination_control_height`, so both sides reserve the same
 /// band. It has two meanings there too: how much taller than its authored `height:` a lone table's slot may grow, to
 /// hold every row rather than paginate (here), and the band under a scrolling or paged table's rows that the pager
 /// takes (`layout/src/families/table.rs`'s `visible_rows` and canvas).

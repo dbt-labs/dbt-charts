@@ -271,7 +271,7 @@ impl Schema {
                 (_, Ty::Keys(variants)) => {
                     flat.groups.push(KeyGroup {
                         keys: variants.iter().map(|v| v.key).collect(),
-                        optional: matches!(f.ty, Ty::Option(..)) || f.attrs.fill.is_some(),
+                        optional: matches!(f.ty, Ty::Option(..)) || f.attrs.filled,
                     });
                     flat.props.extend(variants.iter().map(|v| Prop {
                         key: v.key,

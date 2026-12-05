@@ -7,7 +7,7 @@ own card fill (ResolvedChart.background, fed by style.charts.background)
 can therefore legitimately be "transparent" now -- e.g. any chart placed
 in an unstyled nested board, whose own card-fill default falls back to
 the board's own (non-inherited) fill. That is correct for the chart's own
-Vega-Lite spec.background. It is NOT correct for undercoat/knockout marks
+background. It is NOT correct for undercoat/knockout marks
 (the area-overlap backdrop, halo strokes) or inside-bar value labels --
 those need the chart's own COMPOSITED canvas (card fill over board
 canvas), which is always opaque.

@@ -1,5 +1,5 @@
-//! A spark cell's mark: the shapes of one `SparkMark` in the box the cell gives it
-//! (`chart-renderer/src/families/table/layout.rs`, `render_spark_cell` and the `render_spark_*` marks). Bind decided
+//! A spark cell's mark: the shapes of one `SparkMark` in the box the cell gives it.
+//! Bind decided
 //! what each mark reads of its cell and its colors; this is the geometry.
 
 use bind::bound::SparkMark;

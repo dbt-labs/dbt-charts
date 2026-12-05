@@ -71,7 +71,21 @@ pub(crate) fn cascade_diagnostics(at: StyleAt, e: &CascadeError) -> Vec<Diagnost
     };
     let refused = match e {
         CascadeError::Refused(refused) => refused,
-        CascadeError::Unset(_) => return vec![diag::err_internal(format!("{scope}: {e}"))],
+        CascadeError::Unset(unset) => {
+            // The base layer is total, so a leaf left unset is a partly authored block (a cap naming
+            // one side) that no layer below completes.
+            return unset
+                .paths
+                .iter()
+                .map(|leaf| {
+                    let path = match &at {
+                        StyleAt::Board(_) => format!("style.{leaf}"),
+                        StyleAt::Chart(scope) => chart_slot_path(scope, leaf),
+                    };
+                    diag::err_validation_field(path, "Field required")
+                })
+                .collect();
+        }
     };
     let mut first_color = true;
     refused
@@ -96,12 +110,17 @@ pub(crate) fn cascade_diagnostics(at: StyleAt, e: &CascadeError) -> Vec<Diagnost
 /// An unknown font's message with the slot named where the chart authored it: `charts.c1.style.title.font`
 /// for the cascade's `style.charts.bar.title.font` (the family tier the chart's own style folds into).
 fn chart_local_font_path(why: &str, scope: &str, at: &str) -> String {
+    why.replacen(&format!("style.{at}"), &chart_slot_path(scope, at), 1)
+}
+
+/// Where the chart authored the cascade's `charts.<family>.<slot>`: `charts.c1.style.<slot>`.
+fn chart_slot_path(scope: &str, at: &str) -> String {
     let slot = at.splitn(3, '.').nth(2).unwrap_or(at);
     let chart = match scope.strip_prefix("chart '").and_then(|id| id.strip_suffix('\'')) {
         Some(id) => format!("charts.{id}.style"),
         None => scope.to_string(),
     };
-    why.replacen(&format!("style.{at}"), &format!("{chart}.{slot}"), 1)
+    format!("{chart}.{slot}")
 }
 
 /// A color refusal's reason as the chart-local walk words it: an unknown word names its

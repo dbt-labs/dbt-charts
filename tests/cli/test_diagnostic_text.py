@@ -99,7 +99,7 @@ def test_validation_error_snapshot() -> None:
     )
     assert hint.startswith("  Hint: `title:` is not supported on `type: kpi`.")
     assert hint.endswith(
-        "Fields accepted on `type: kpi`: glyph, good, id, label, link, notes, "
+        "Fields accepted on `type: kpi`: alt, glyph, good, id, label, link, notes, "
         "query, style, support, type, value, visible, warnings_ignore."
     )
     assert docs == (

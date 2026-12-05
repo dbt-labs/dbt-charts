@@ -3,14 +3,13 @@
 ``style.axis_x.scale.values`` pins ticks, gridlines, AND labels to one list.
 Sparse editorial labels (first + last + every-5) then force unevenly-spaced
 gridlines. ``style.axis_x.labels.values`` is the new primitive: it filters
-which ticks show LABEL TEXT (via a Vega labelExpr membership test), while
+which ticks show LABEL TEXT (a membership test on the tick's date), while
 tick/grid density stays governed by ``axis_x.scale.values`` (or the auto-fill
 default) exactly as before — fully decoupled.
 
-Mechanism: ticks/gridlines are left at their natural (dense) rhythm; a
-labelExpr blanks any tick whose date isn't in the authored ``labels.values``
-list. Verified empirically against real Vega (vl_convert) before this file
-was written — see ai_notes probes under the task's scratch directory.
+Mechanism: ticks/gridlines are left at their natural (dense) rhythm; the
+engine blanks the label of any tick whose date isn't in the authored
+``labels.values`` list.
 """
 
 from __future__ import annotations
@@ -117,8 +116,8 @@ class TestValidation:
 class TestBucketStringDomains:
     """Bucket-string x data reaching the encoder unnormalized (bar path).
 
-    ISO-shaped bucket strings (YYYY-MM) are UTC-safe under Vega's
-    toDate(datum.value) so the membership filter works — allowed. Non-ISO
+    ISO-shaped bucket strings (YYYY-MM) are UTC-safe under the engine's
+    date parsing so the membership filter works — allowed. Non-ISO
     bucket labels (Q1 2024) parse local/NaN in JS, which would silently
     blank every label — rejected with the coded error instead.
     """

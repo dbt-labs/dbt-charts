@@ -31,6 +31,7 @@ from dbt_charts.agent_api.source_bundle import (
     option_lines,
     public_url,
     require_env,
+    slug,
     staged_bundle,
 )
 
@@ -307,10 +308,6 @@ def list_omni_dashboards(*, base_url: str | None) -> list[OmniDashboard]:
         cursor = f"&cursor={urllib.parse.quote(page['pageInfo']['nextCursor'])}"
 
 
-def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "tile"
-
-
 def _filter_label(key: str, spec: dict[str, Any]) -> str:
     """A dashboard filter's display name; Omni omits ``label`` on some filters."""
     return spec.get("label") or spec.get("fieldName") or key
@@ -419,7 +416,7 @@ def import_omni(
             ``Dashboard`` section.
     """
     dashboard_id, origin = parse_ref(ref, base_url=base_url)
-    out = out or Path(f"omni-{_slug(dashboard_id)}")
+    out = out or Path(f"omni-{slug(dashboard_id, fallback='tile')}")
     omni = _Omni(origin)
     raw = omni.request("GET", f"/unstable/documents/{dashboard_id}/export")
     url = public_url(
@@ -476,7 +473,7 @@ def _fill_bundle(
         ]
         pages = [(None, None, placed)]
 
-    names = [_slug(name) for name, _, _ in pages if name]
+    names = [slug(name, fallback="tile") for name, _, _ in pages if name]
     if len(set(names)) != len(names):
         raise BundleError(
             "dashboard page names collide as file names: "
@@ -555,7 +552,7 @@ def _fill_bundle(
                     f"{', '.join(clauses)})"
                 )
             if chart == "kpi" or _headline(presentation):
-                kpi_file = f"kpi/{_slug(query['name'])}-{tile_id}.csv"
+                kpi_file = f"kpi/{slug(query['name'], fallback='tile')}-{tile_id}.csv"
                 try:
                     values = omni.request(
                         "POST",
@@ -593,7 +590,7 @@ def _fill_bundle(
     ]
     not_fetched: list[tuple[str, str]] = []
     for name, instance_key, _ in pages:
-        png = f"png/{_slug(name)}.png" if name else "png/dashboard.png"
+        png = f"png/{slug(name, fallback='tile')}.png" if name else "png/dashboard.png"
         try:
             bundle.write(png, omni.render_png(dashboard_id, instance_key))
         except _RenderUnavailable as exc:

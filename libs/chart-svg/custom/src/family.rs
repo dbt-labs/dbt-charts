@@ -8,7 +8,7 @@
 //! about comments, processing instructions and attribute-name case, so a string that passes an XML
 //! check can still carry live markup to a browser.
 //!
-//! chart-renderer builds a [`CustomCard`] from its payload and draws through it. The title band is
+//! The title band is
 //! Vega's (`layout::chrome::vega_title`), which the chart's frame reserves ink for.
 
 use std::collections::BTreeMap;
@@ -65,6 +65,8 @@ pub struct CustomRun<'a> {
     pub link_context: Option<&'a bind::links::LinkContext>,
     /// The board's font family list, which `text_width()` measures with.
     pub family: &'a str,
+    /// The numeral slot's features, which `text_width()` measures a digit with.
+    pub numeral_features: &'a [String],
     /// The board's plain-digit siblings of its adaptive money and number formats.
     pub sub_unit_specs: &'a BTreeMap<String, String>,
     /// The board's hex `style.roles.ink`, which `label_ink()` returns as set.
@@ -243,6 +245,7 @@ impl CustomCard<'_> {
             variables: run.variables,
             link_context: run.link_context,
             family: run.family,
+            numeral_features: run.numeral_features,
             width: m.plot_w,
             height: m.plot_h,
             budget: run.budget,

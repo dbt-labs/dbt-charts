@@ -1,8 +1,8 @@
 //! Sticky emphasis for click-to-filter. A chart whose `link:` is `?name={{ ch }}`
 //! sets the board variable `name`; once that variable holds a value, the marks
-//! keyed by that value (an area's series, or a category on a single-series bar or a pie)
-//! keep their ink and every other mark recedes: its fill, outline, label, and its
-//! series' legend entry and direct label (`recede_of_series`) are
+//! keyed by that value (a category on a single-series bar, a pie's slice) keep their ink and every
+//! other mark recedes: its fill, outline, label, and its series' legend entry and direct label
+//! (`recede_of_series`) are
 //! mixed toward the chart canvas to the theme's recede contrast, as the hover runtime mixes them
 //! (`color-mix(in srgb, paint share, canvas)`, share solved per color), but baked into the SVG
 //! so a PNG or PDF carries it. A receded mark's anchor is stamped
@@ -10,9 +10,10 @@
 //!
 //! A mark is selected iff its own href is the link law applied to the variable's value, so
 //! the guard, the value and every mark read one law. A link keyed by anything else (a multi-series
-//! bar's category) selects nothing. Lines and scatter points never recede: too thin to read statically.
+//! bar's category) selects nothing. An area recedes only its series' legend entries and names; lines and
+//! scatter points never recede: too thin to read statically.
 //!
-//! The one copy of the law: the pie here and every family of `chart-renderer` read it. What a caller
+//! The one copy of the law: every family reads it. What a caller
 //! hands in is plain data (the held value, the recede, whether the color is a magnitude); what a legend
 //! entry or an anchor is made of stays its own.
 

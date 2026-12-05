@@ -299,7 +299,7 @@ pub fn order_col_tuples(
             let declared = types.get(col)?;
             let mut non_null: Vec<(String, Value)> = Vec::new();
             for (i, row) in data.iter().enumerate() {
-                let tag = tags.get(i).and_then(|t| t.get(col));
+                let tag = tag_at(tags, i, col);
                 let value = dim_value(row.get(col).unwrap_or(&Value::Null), tag);
                 let text = dim_str(&value, tag);
                 if !value.is_null() && !non_null.iter().any(|(t, _)| *t == text) {

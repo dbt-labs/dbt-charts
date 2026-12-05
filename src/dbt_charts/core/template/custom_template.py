@@ -6,8 +6,8 @@ YAML — ``description``, ``channels``, and ``options`` — which declares the
 channel columns (``x``, ``y``, ``color``, ...) and the options the chart's own
 fields are validated against.
 
-The engine renders the template (``libs/chart-svg/chart-renderer/src/families/
-custom.rs`` owns the render context); this module reads the header and checks
+The engine renders the template (``libs/chart-svg/engine/src/custom_card.rs``
+owns the render context); this module reads the header and checks
 the syntax in that same engine, so a template the engine cannot parse fails at
 compile.
 """

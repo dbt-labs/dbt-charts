@@ -15,23 +15,29 @@ pub fn plan(plot: &Plane, chart_id: &str) -> Result<PatternPlan, Diagnostic> {
 
 /// Each series' paint under `plan`: the motif of its slot when a `color:` field splits the series, else its plain hue.
 pub fn series_paints(plan: &PatternPlan, plot: &Plane) -> Result<Vec<Paint>, Diagnostic> {
+    (0..plot.series().len()).map(|series| recolored(plan, plot, series, None)).collect()
+}
+
+/// Series `series`' paint under `plan` in `hue`, its own where none is given: a rule that colors a stretch of a patterned fill keeps the
+/// series' motif and draws it in that color.
+pub fn recolored(plan: &PatternPlan, plot: &Plane, series: usize, hue: Option<&str>) -> Result<Paint, Diagnostic> {
     let values = plot.series().iter().filter(|series| matches!(series.key, SeriesKey::Value(_))).count();
-    let mut rung = 0;
-    plot.series()
-        .iter()
-        .map(|series| {
-            let hue = match &series.paint {
-                bind::bound::Paint::Solid(hue) => dbt_charts_color::rgb01_to_hex(hue.0, hue.1, hue.2),
-                bind::bound::Paint::Verbatim { css, .. } => css.clone(),
-            };
-            match series.key {
-                SeriesKey::Value(_) => {
-                    rung += 1;
-                    plan.category(series.slot, rung - 1, values, &hue)
-                }
-                SeriesKey::Measure(_) | SeriesKey::Layer(_) => Ok(Paint::Color(hue)),
+    let drawn = plot.series().get(series).ok_or_else(|| Diagnostic::from(format!("no series {series}")))?;
+    let own = match &drawn.paint {
+        bind::bound::Paint::Solid(hue) => dbt_charts_color::rgb01_to_hex(hue.0, hue.1, hue.2),
+        bind::bound::Paint::Verbatim { css, .. } => css.clone(),
+    };
+    let recolor = hue;
+    let hue = hue.unwrap_or(&own);
+    match drawn.key {
+        SeriesKey::Value(_) => {
+            let rung = plot.series()[..series].iter().filter(|before| matches!(before.key, SeriesKey::Value(_))).count();
+            match recolor {
+                Some(color) => plan.recolored(drawn.slot, rung, values, color),
+                None => plan.category(drawn.slot, rung, values, hue),
             }
-        })
-        .collect::<Result<Vec<_>, String>>()
-        .map_err(Diagnostic::from)
+            .map_err(Diagnostic::from)
+        }
+        SeriesKey::Measure(_) | SeriesKey::Layer(_) => Ok(Paint::Color(hue.to_string())),
+    }
 }

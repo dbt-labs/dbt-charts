@@ -1,4 +1,4 @@
-//! The fill pass for what a declared `fill = fn` computes from its neighbors (the constant fills
+//! The fill pass for what a `filled` field computes from its neighbors (the constant fills
 //! run in the build): a values query's rows from its `columns` and `values`, an `auto` variable
 //! input as the control it detects.
 

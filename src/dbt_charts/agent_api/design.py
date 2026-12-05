@@ -668,8 +668,9 @@ def _widget_for(field: grammar.Field) -> Widget | None:
         # A pattern that refuses an ordinary word is parse-time sugar, not free
         # text: a text box would take what the pattern rejects (`gap: "x"`). A
         # pattern that takes it only says what a column name, a color or a font
-        # is, or refuses a blank, so the string stays free text.
-        arms.discard("str")
+        # is, or refuses a blank, so the string stays free text. A list of such
+        # strings (`features: [tnum]`) is no more free text than one is.
+        arms -= {"str", "list[str]"}
     list_arms = {arm for arm in arms if arm.startswith("list[")}
     if list_arms:
         # Strings only, not every scalar: the control submits text and the

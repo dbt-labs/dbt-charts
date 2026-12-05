@@ -148,7 +148,7 @@ fn layers(chart: &ChartAuthored) -> Vec<StylePatch> {
             }
         }
         out.push(StylePatch {
-            charts: Box::new(charts),
+            charts: model_core::Shared::new(charts),
             ..Default::default()
         });
     }

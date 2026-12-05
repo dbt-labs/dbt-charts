@@ -18,8 +18,9 @@ use crate::formats::{
     TEXT_NAMES,
 };
 use crate::py_cell::{self, Unreadable};
-use crate::py_order::{self, Unordered, Unrewritable};
+use crate::py_order::{self, Unrewritable};
 use crate::py_arith;
+use crate::py_text;
 use crate::run::TextListings;
 use crate::table_dates;
 use d3rs::py_float::float_repr;
@@ -267,13 +268,6 @@ fn render_masked(
     if let Some(construct) = info.unanalyzed {
         return Err(Diagnostic::refused(refuse!("display text with {construct} is not supported")));
     }
-    // `~` prints its operands through minijinja, not Python's `str`.
-    if !info.concats.is_empty() {
-        return Err(Diagnostic::refused(refuse!("`~` in display text is not supported")));
-    }
-    if info.orderings.iter().any(|site| site.ops.len() > 1) {
-        return Err(Diagnostic::refused(refuse!("a chained ordering comparison in display text is not supported")));
-    }
     let source = with_python_operators(masked, &info)?;
     let source = with_attribute_reads(&source, masked, &info)?;
     let source = with_typed_sequences(&source)?;
@@ -343,7 +337,31 @@ fn render_masked(
     }
     // A list cell is an iterable to minijinja (`get_value` sees a subscript as written), which its `sequence` test
     // reads as no sequence: the answer for a `Seq` stays the one it was.
-    env.add_test("sequence", |value: Value| value.kind() == minijinja::value::ValueKind::Seq || py_cell::cell(&value).is_some_and(|cell| matches!(cell, py_cell::Cell::List(_))));
+    let sink = raised.clone();
+    env.add_test("sequence", move |value: Value| {
+        match py_cell::cell(&value) {
+            Some(py_cell::Cell::List(_)) => true,
+            Some(py_cell::Cell::Dict(_) | py_cell::Cell::Bytes(_)) => {
+                sink.raise(Diagnostic::refused(refuse!("`is sequence` of a dict or bytes cell in display text is not supported")));
+                false
+            }
+            _ => value.kind() == minijinja::value::ValueKind::Seq,
+        }
+    });
+    // The builtin tests answer by minijinja's kinds and `==`, which are not Python's on a typed cell (`is number` is
+    // true of a Decimal): beside one they are refused, never answered. The rest ask only what a value is not.
+    let stock = Arc::new(minijinja::Environment::new());
+    for name in ["boolean", "odd", "even", "divisibleby", "number", "integer", "int", "float", "string", "iterable", "mapping", "startingwith", "endingwith", "lower", "upper", "sameas", "eq", "equalto", "ne", "lt", "lessthan", "le", "gt", "greaterthan", "ge", "in"] {
+        let (sink, stock) = (raised.clone(), stock.clone());
+        env.add_test(name, move |value: Value, args: minijinja::value::Rest<Value>| -> Result<bool, Error> {
+            if std::iter::once(&value).chain(args.iter()).any(|v| py_cell::cell(v).is_some()) {
+                sink.raise(Diagnostic::refused(refuse!("`is {name}` beside a typed cell in display text is not supported")));
+                return Ok(false);
+            }
+            let call = if args.is_empty() { format!("value is {name}") } else { format!("value is {name}(other)") };
+            Ok(stock.compile_expression(&call)?.eval(minijinja::context! { value, other => args.first().cloned() })?.is_true())
+        });
+    }
     let sink = raised.clone();
     env.add_filter("sort", move |state: &minijinja::State, value: Value, kwargs: Kwargs| -> Result<Value, Error> {
         let Some(items) = py_cell::iterated(&value) else { return minijinja::filters::sort(state, value, kwargs) };
@@ -501,6 +519,26 @@ fn render_masked(
             }
         }
     });
+    for name in ["truncate", "wordcount", "center", "filesizeformat"] {
+        let sink = raised.clone();
+        env.add_filter(name, move |value: Value, args: minijinja::value::Rest<Value>, kwargs: Kwargs| {
+            jinja2_filter(name, &value, &args, &kwargs, &sink).unwrap_or_else(|diagnostic| {
+                sink.raise(diagnostic);
+                Value::UNDEFINED
+            })
+        });
+    }
+    let sink = raised.clone();
+    env.set_unknown_method_callback(move |_state, value, method, args| {
+        let Some(text) = value.as_str().filter(|_| value.kind() == ValueKind::String) else {
+            return Err(Error::from(ErrorKind::UnknownMethod));
+        };
+        let (args, kwargs) = minijinja::value::from_args::<(&[Value], Kwargs)>(args)?;
+        Ok(str_method(text, method, args, &kwargs).unwrap_or_else(|diagnostic| {
+            sink.raise(diagnostic);
+            Value::UNDEFINED
+        }))
+    });
     listing_function(&mut env, "glob_boards", &listings.boards, &raised);
     listing_function(&mut env, "glob_folders", &listings.folders, &raised);
     env.add_function(LIST, |items: Value| py_list(items.try_iter().map(Iterator::collect).unwrap_or_default()));
@@ -518,7 +556,17 @@ fn render_masked(
         Value::from_object(UnsafeAttribute { message: format!("{hint} (template line {line}: {text})"), raised: sink.clone() })
     });
     let sink = raised.clone();
+    env.add_function(py_order::STR, move |value: Value| joined_str(&value, &sink).map_or(Value::UNDEFINED, Value::from));
+    let sink = raised.clone();
     env.add_function(py_order::ARITH, move |left: Value, op: String, right: Value| arithmetic(&sink, &left, &op, &right));
+    let sink = raised.clone();
+    env.add_function(py_order::SLICE, move |base: Value, start: Value, stop: Value, step: Value| match sliced(&base, [&start, &stop, &step]) {
+        Ok(value) => value,
+        Err(diagnostic) => {
+            sink.raise(diagnostic);
+            Value::UNDEFINED
+        }
+    });
     let sink = raised.clone();
     env.add_function(py_order::ORDER, move |left: Value, op: String, right: Value| match order(&left, &op, &right) {
         Ok(holds) => holds,
@@ -586,6 +634,149 @@ fn engine(error: Error) -> Diagnostic {
     }
 }
 
+/// A Python call's arguments bound to its parameter `names`, positionally then by keyword; `None` for one not given. A call
+/// Python's binding rejects (too many, an unknown name, a name given twice) is a `TypeError`.
+fn bound(call: &str, args: &[Value], kwargs: &Kwargs, names: &[&str]) -> Result<Vec<Option<Value>>, Diagnostic> {
+    let refused = || diag::err_text_type_error(format!("`{call}` does not take these arguments"));
+    if args.len() > names.len() {
+        return Err(refused());
+    }
+    let mut slots: Vec<Option<Value>> = names.iter().enumerate().map(|(i, _)| args.get(i).cloned()).collect();
+    for key in kwargs.args() {
+        let at = names.iter().position(|name| *name == key).filter(|at| slots[*at].is_none()).ok_or_else(refused)?;
+        slots[at] = Some(kwargs.peek::<Value>(key).map_err(|_| refused())?);
+    }
+    Ok(slots)
+}
+
+/// Python's `int` argument (a bool is one), `default` when not given; any other value is a `TypeError`, except for `truncate`, which stays refused.
+fn int_arg(call: &str, value: Option<&Value>, default: i64) -> Result<i64, Diagnostic> {
+    match value {
+        None => Ok(default),
+        Some(value) if value.kind() == ValueKind::Bool => Ok(i64::from(value.is_true())),
+        Some(value) => value.as_i64().filter(|_| value.is_integer() && py_cell::cell(value).is_none()).ok_or_else(|| {
+            // `truncate` reads its arguments by duck typing in jinja2 (a float length, a list `end` draw), so it stays unmodeled.
+            if call == "truncate" {
+                Diagnostic::refused(refuse!("`{call}` with a {} argument where Python takes an int in display text is not supported", value.kind()))
+            } else {
+                diag::err_text_type_error(format!("`{call}` takes an integer here, not a {}", value.kind()))
+            }
+        }),
+    }
+}
+
+/// Python's `str` argument, `None` for one not given or given as `None`; any other value is a `TypeError`, except for `truncate`, which stays refused.
+fn str_arg<'a>(call: &str, value: Option<&'a Value>) -> Result<Option<&'a str>, Diagnostic> {
+    match value {
+        None => Ok(None),
+        Some(value) if value.is_none() => Ok(None),
+        Some(value) => value.as_str().filter(|_| value.kind() == ValueKind::String).map(Some).ok_or_else(|| {
+            if call == "truncate" {
+                Diagnostic::refused(refuse!("`{call}` with a {} argument where Python takes a str in display text is not supported", value.kind()))
+            } else {
+                diag::err_text_type_error(format!("`{call}` takes text here, not a {}", value.kind()))
+            }
+        }),
+    }
+}
+
+/// A jinja2 filter minijinja lacks ([`py_text`]), over `value`.
+fn jinja2_filter(name: &str, value: &Value, args: &[Value], kwargs: &Kwargs, raised: &Raised) -> Result<Value, Diagnostic> {
+    match name {
+        "truncate" => {
+            let [length, killwords, end, leeway] = bound(name, args, kwargs, &["length", "killwords", "end", "leeway"])?.try_into().map_err(|_| diag::err_internal("truncate binds four"))?;
+            // jinja2 takes `len(s)`: a lenient undefined has none and is returned as it is.
+            if value.is_undefined() {
+                return Ok(Value::UNDEFINED);
+            }
+            let Some(text) = value.as_str().filter(|_| value.kind() == ValueKind::String) else {
+                return Err(Diagnostic::refused(refuse!("`truncate` of a {} in display text is not supported", value.kind())));
+            };
+            let length = int_arg(name, length.as_ref(), 255)?;
+            // `len(None)` raises in jinja2: an explicit `none` is no default.
+            if end.as_ref().is_some_and(Value::is_none) {
+                return Err(diag::err_text_type_error("`truncate` takes text for `end`, not none"));
+            }
+            let end = str_arg(name, end.as_ref())?.unwrap_or("...");
+            let leeway = int_arg(name, leeway.filter(|leeway| !leeway.is_none()).as_ref(), 5)?;
+            py_text::truncate(text, length, killwords.is_some_and(|flag| flag.is_true()), end, leeway).map(Value::from).map_err(text_error)
+        }
+        "wordcount" => {
+            bound(name, args, kwargs, &[])?;
+            let Some(text) = python_str(value, raised) else { return Ok(Value::UNDEFINED) };
+            Ok(Value::from(py_text::wordcount(&text)))
+        }
+        "center" => {
+            let [width] = bound(name, args, kwargs, &["width"])?.try_into().map_err(|_| diag::err_internal("center binds one"))?;
+            let width = int_arg(name, width.as_ref(), 80)?;
+            let Some(text) = python_str(value, raised) else { return Ok(Value::UNDEFINED) };
+            py_text::center(&text, width).map(Value::from).map_err(text_error)
+        }
+        _ => {
+            let [binary] = bound(name, args, kwargs, &["binary"])?.try_into().map_err(|_| diag::err_internal("filesizeformat binds one"))?;
+            let bytes = match (py_cell::cell(value), value.kind()) {
+                (Some(cell), _) => cell.py_float().map_err(|failure| match failure {
+                    py_cell::Failure::Raised(message) | py_cell::Failure::Unmodeled(message) => Diagnostic::refused(refuse!("`filesizeformat` of {message} in display text is not supported")),
+                })?,
+                (None, ValueKind::Bool) => f64::from(u8::from(value.is_true())),
+                (None, ValueKind::Number) => f64::try_from(value.clone()).map_err(engine)?,
+                (None, ValueKind::String) => {
+                    let text = value.as_str().unwrap_or_default();
+                    python_float(text).ok_or_else(|| diag::err_jinja_error(format!("could not convert string to float: {}", diagnostic::py_str_repr(text))))?
+                }
+                (None, ValueKind::None) => return Err(diag::err_text_type_error("float() argument must be a string or a real number, not 'NoneType'")),
+                (None, ValueKind::Undefined) => return Err(Diagnostic::refused(refuse!("`filesizeformat` of an undefined name in display text is not supported"))),
+                (None, kind) => return Err(diag::err_text_type_error(format!("`filesizeformat` takes a number or text, not a {kind}"))),
+            };
+            py_text::filesizeformat(bytes, binary.is_some_and(|flag| flag.is_true())).map(Value::from).map_err(text_error)
+        }
+    }
+}
+
+/// A `str` method the sandbox lets text call ([`py_text`]); any other is refused by name.
+fn str_method(text: &str, method: &str, args: &[Value], kwargs: &Kwargs) -> Result<Value, Diagnostic> {
+    let call = format!("str.{method}");
+    let call = call.as_str();
+    match method {
+        "upper" | "lower" => {
+            bound(call, args, kwargs, &[])?;
+            Ok(Value::from(if method == "upper" { text.to_uppercase() } else { text.to_lowercase() }))
+        }
+        "strip" if kwargs.args().next().is_none() => {
+            let [chars] = bound(call, args, kwargs, &["chars"])?.try_into().map_err(|_| diag::err_internal("strip binds one"))?;
+            Ok(Value::from(py_text::strip(text, str_arg(call, chars.as_ref())?)))
+        }
+        // `old` and `new` are positional-only.
+        "replace" if !kwargs.has("old") && !kwargs.has("new") => {
+            let [old, new, count] = bound(call, args, kwargs, &["old", "new", "count"])?.try_into().map_err(|_| diag::err_internal("replace binds three"))?;
+            let (Some(old), Some(new)) = (str_arg(call, old.as_ref())?, str_arg(call, new.as_ref())?) else {
+                return Err(diag::err_text_type_error(format!("`{call}` takes text for both `old` and `new`, not none")));
+            };
+            Ok(Value::from(py_text::replace(text, old, new, int_arg(call, count.as_ref(), -1)?)))
+        }
+        "split" => {
+            let [sep, maxsplit] = bound(call, args, kwargs, &["sep", "maxsplit"])?.try_into().map_err(|_| diag::err_internal("split binds two"))?;
+            let parts = py_text::split(text, str_arg(call, sep.as_ref())?, int_arg(call, maxsplit.as_ref(), -1)?).map_err(text_error)?;
+            Ok(py_list(parts.into_iter().map(Value::from).collect()))
+        }
+        "startswith" | "endswith" if kwargs.args().next().is_none() && args.len() == 1 => {
+            let affixes: Vec<Value> = match args[0].downcast_object_ref::<PyTuple>() {
+                Some(tuple) => tuple.0.clone(),
+                None => vec![args[0].clone()],
+            };
+            let mut found = false;
+            for affix in &affixes {
+                let Some(affix) = str_arg(call, Some(affix))? else {
+                    return Err(diag::err_text_type_error(format!("`{call}` takes text, not none")));
+                };
+                found |= if method == "startswith" { text.starts_with(affix) } else { text.ends_with(affix) };
+            }
+            Ok(Value::from(found))
+        }
+        _ => Err(Diagnostic::refused(refuse!("`{call}` with these arguments in display text is not supported"))),
+    }
+}
+
 /// The `attribute` and `case_sensitive` an ordering filter reads, after refusing any keyword it does not know.
 fn ordering_kwargs(kwargs: &Kwargs) -> Result<(Option<Value>, bool), Error> {
     let attribute = kwargs.get::<Option<Value>>("attribute")?.filter(|spec| !spec.is_none());
@@ -614,12 +805,25 @@ fn arithmetic(raised: &Raised, left: &Value, op: &str, right: &Value) -> Value {
         ValueKind::Undefined => "an undefined name in arithmetic",
         _ => "arithmetic over this kind of value",
     };
-    let modeled = |value: &Value| {
-        let plain = value.downcast_object_ref::<Unreadable>().is_none() && value.downcast_object_ref::<VariableList>().is_none();
-        plain.then(|| py_arith::operand(value)).flatten().ok_or_else(|| kinds(value))
+    let modeled = |value: &Value| match ordered_items(value) {
+        Some(("tuple", items)) => Ok(py_arith::Operand::Tuple(items)),
+        Some((_, items)) => Ok(py_arith::Operand::List(items)),
+        None if value.downcast_object_ref::<PyRange>().is_some() => Ok(py_arith::Operand::Inert("range")),
+        None => match value.downcast_object_ref::<PyLazy>() {
+            Some(lazy) => Ok(py_arith::Operand::Inert(lazy.kind.split(' ').next().unwrap_or(lazy.kind))),
+            None if value.downcast_object_ref::<Unreadable>().is_some() => Err(kinds(value)),
+            None => py_arith::operand(value).ok_or_else(|| kinds(value)),
+        },
     };
     let failure = match (modeled(left), modeled(right)) {
         (Ok(l), Ok(r)) => match py_arith::py_arith(&l, op, &r) {
+            // A list or tuple result is the sequence operand's own type.
+            Ok(value) if value.kind() == ValueKind::Seq && [&l, &r].iter().any(|o| matches!(o, py_arith::Operand::Tuple(_))) => {
+                return Value::from_object(PyTuple(value.try_iter().map(Iterator::collect).unwrap_or_default()));
+            }
+            Ok(value) if value.kind() == ValueKind::Seq && [&l, &r].iter().any(|o| matches!(o, py_arith::Operand::List(_))) => {
+                return Value::from_object(PyList(value.try_iter().map(Iterator::collect).unwrap_or_default()));
+            }
             Ok(value) => return value,
             Err(failure) => failure,
         },
@@ -633,14 +837,86 @@ fn arithmetic(raised: &Raised, left: &Value, op: &str, right: &Value) -> Value {
     Value::UNDEFINED
 }
 
+/// `base[start:stop:step]` as Python slices it: a list, tuple, str, bytes or range keeps its type.
+fn sliced(base: &Value, parts: [&Value; 3]) -> Result<Value, Diagnostic> {
+    let mut bounds = [None; 3];
+    for (bound, part) in bounds.iter_mut().zip(parts) {
+        *bound = match part.kind() {
+            ValueKind::None => None,
+            ValueKind::Bool => Some(i64::from(part.is_true())),
+            // CPython clips an index past `Py_ssize_t` to it.
+            ValueKind::Number if part.is_integer() => Some(i128::try_from(part.clone()).map_or(i64::MAX, |at| at.clamp(i64::MIN.into(), i64::MAX.into()) as i64)),
+            _ => return Err(diag::err_text_type_error("slice indices must be integers or None or have an __index__ method".to_string())),
+        };
+    }
+    let step = bounds[2].unwrap_or(1);
+    if step == 0 {
+        return Err(diag::err_jinja_error("slice step cannot be zero".to_string()));
+    }
+    // CPython's `PySlice_AdjustIndices`.
+    let adjusted = |len: usize| -> (i64, i64) {
+        let len = len as i64;
+        let (low, high) = if step < 0 { (-1, len - 1) } else { (0, len) };
+        let at = |bound: Option<i64>, default: i64| bound.map_or(default, |b| if b < 0 { (b + len).max(low) } else { b.min(high) });
+        (at(bounds[0], if step < 0 { high } else { low }), at(bounds[1], if step < 0 { low } else { high }))
+    };
+    let indices = |len: usize| -> Vec<usize> {
+        let (mut i, stop) = adjusted(len);
+        let mut picked = Vec::new();
+        while (step > 0 && i < stop) || (step < 0 && i > stop) {
+            picked.push(i as usize);
+            let Some(next) = i.checked_add(step) else { break };
+            i = next;
+        }
+        picked
+    };
+    let pick = |items: &[Value]| indices(items.len()).into_iter().map(|i| items[i].clone()).collect::<Vec<_>>();
+    if let Some((name, items)) = ordered_items(base) {
+        return Ok(if name == "tuple" { py_tuple(pick(&items)) } else { py_list(pick(&items)) });
+    }
+    if let Some(range) = base.downcast_object_ref::<PyRange>() {
+        let (start, stop) = adjusted(range.len());
+        return Ok(Value::from_object(PyRange { start: range.start + start * range.step, stop: range.start + stop * range.step, step: range.step * step }));
+    }
+    if let Some(bytes) = py_cell::cell(base).and_then(|cell| cell.bytes()) {
+        return Ok(py_cell::bytes_value(indices(bytes.len()).into_iter().map(|i| bytes[i]).collect()));
+    }
+    match base.kind() {
+        ValueKind::String => {
+            let chars: Vec<char> = base.as_str().unwrap_or_default().chars().collect();
+            Ok(Value::from(indices(chars.len()).into_iter().map(|i| chars[i]).collect::<String>()))
+        }
+        // A chainable undefined answers any subscript with itself.
+        ValueKind::Undefined => Ok(Value::UNDEFINED),
+        _ => match sequence_type(base) {
+            Some("dict") => Err(diag::err_text_type_error("unhashable type: 'slice'".to_string())),
+            Some(name) => Err(diag::err_text_type_error(format!("'{name}' object is not subscriptable"))),
+            None => Err(Diagnostic::refused(refuse!("slicing a {} in display text is not supported", base.kind()))),
+        },
+    }
+}
+
 /// An ordering filter's failure over a cell (`jinja.py`).
 fn unordered(raised: &Raised, why: py_cell::Unordered) -> Value {
-    match why {
-        py_cell::Unordered::Null => raised.raise(diag::err_text_null_comparison()),
-        py_cell::Unordered::Type(detail) => raised.raise(diag::err_text_type_error(detail)),
-        py_cell::Unordered::Unmodeled(what) => raised.raise(Diagnostic::refused(refuse!("{what} in display text is not supported"))),
-    }
+    raised.raise(unordered_error(why));
     Value::UNDEFINED
+}
+
+fn unordered_error(why: py_cell::Unordered) -> Diagnostic {
+    match why {
+        py_cell::Unordered::Null => diag::err_text_null_comparison(),
+        py_cell::Unordered::Type(detail) => diag::err_text_type_error(detail),
+        py_cell::Unordered::Arithmetic => diag::err_text_arithmetic(),
+        py_cell::Unordered::Unmodeled(what) => Diagnostic::refused(refuse!("{what} in display text is not supported")),
+    }
+}
+
+/// A [`py_text`] failure: a `ValueError` is the engine's `ERR-JINJA-ERROR`.
+fn text_error(failure: py_text::Failure) -> Diagnostic {
+    match failure {
+        py_text::Failure::Value(message) => diag::err_jinja_error(message),
+        py_text::Failure::Unported(what) => Diagnostic::refused(refuse!("{what} in display text is not supported")),
+    }
 }
 
 fn builtin(state: &minijinja::State, name: &str, value: &Value) -> Result<Value, Error> {
@@ -671,7 +947,7 @@ fn atom(atom: &Atom) -> Value {
         Atom::Float(float) => Value::from(*float),
         Atom::Bool(flag) => Value::from(*flag),
         // A variable's `date` is the same Python `date` a date cell restores to.
-        Atom::Date(iso) => py_cell::cell_value(&Json::String(iso.clone()), &ColumnType::Date, (None, false)),
+        Atom::Date(iso) => py_cell::cell_value(&Json::String(iso.clone()), &ColumnType::Date, None),
     }
 }
 
@@ -773,17 +1049,19 @@ fn python_str(value: &Value, raised: &Raised) -> Option<String> {
                     ));
                     return None;
                 }
-                if object.downcast_ref::<VariableList>().is_some() {
-                    raised.raise(Diagnostic::refused(refuse!(
-                        "converting a multiselect or daterange variable to a string in display text is not supported"
-                    )));
-                    return None;
-                }
                 list_text(value, raised)
             }
             None => list_text(value, raised),
         },
     }
+}
+
+/// Python's `str` of a `~` operand (`jinja2.runtime.str_join`): a dict the text wrote prints as its `repr`, which `{{ }}` refuses.
+fn joined_str(value: &Value, raised: &Raised) -> Option<String> {
+    if literal_entries(value).is_some() {
+        return item_repr(value, raised);
+    }
+    python_str(value, raised)
 }
 
 /// `str(list)` or `str(tuple)`: Python's `repr` of each item, in brackets or parentheses. A row prints nowhere, a list of them
@@ -794,6 +1072,9 @@ fn list_text(value: &Value, raised: &Raised) -> Option<String> {
         (items.items.clone(), "[", "]")
     } else if let Some(list) = value.downcast_object_ref::<PyList>() {
         (list.0.clone(), "[", "]")
+    } else if let Some(list) = value.downcast_object_ref::<VariableList>() {
+        // `MultiselectValue` and `DaterangeValue` are `list` subclasses.
+        (list.items.clone(), "[", "]")
     } else if let Some(tuple) = value.downcast_object_ref::<PyTuple>() {
         (tuple.0.clone(), "(", ")")
     } else if let Some(group) = value.downcast_object_ref::<PyGroup>() {
@@ -822,7 +1103,7 @@ fn item_repr(item: &Value, raised: &Raised) -> Option<String> {
         raised.raise(diag::err_text_query_access(row.query.as_str(), "cannot print a row directly", "row.<col>"));
         return None;
     }
-    if item.downcast_object_ref::<PyList>().is_some() || item.downcast_object_ref::<PyTuple>().is_some() || item.downcast_object_ref::<PyLazy>().is_some() || item.downcast_object_ref::<PyRange>().is_some() || item.downcast_object_ref::<PyGroup>().is_some() {
+    if item.downcast_object_ref::<PyList>().is_some() || item.downcast_object_ref::<VariableList>().is_some() || item.downcast_object_ref::<PyTuple>().is_some() || item.downcast_object_ref::<PyLazy>().is_some() || item.downcast_object_ref::<PyRange>().is_some() || item.downcast_object_ref::<PyGroup>().is_some() {
         return list_text(item, raised);
     }
     if py_cell::cell(item).is_some() || matches!(item.kind(), ValueKind::None | ValueKind::Bool | ValueKind::Number | ValueKind::String) {
@@ -885,7 +1166,7 @@ impl QueryResult {
             let mut cells = IndexMap::new();
             for (column, cell) in row {
                 let declared = dataset.schema.get(column).map_err(|e| diag::err_internal(format!("query {name:?}: {e}")))?;
-                cells.insert(column.clone(), py_cell::cell_value(cell, declared, (crate::rows::tag_at(&dataset.cell_text, at, column), dataset.lost.get(at).is_some_and(|lost| lost.contains(column)))));
+                cells.insert(column.clone(), py_cell::cell_value(cell, declared, dataset.cell_text.get(at).and_then(|tags| tags.get(column))));
             }
             rows.push(Value::from_object(QueryRow { query: name.to_string(), cells, raised: raised.clone() }));
         }
@@ -1119,6 +1400,13 @@ struct PyRange {
 }
 
 impl PyRange {
+    /// `len(range)`, without its items.
+    fn len(&self) -> usize {
+        let (span, step) = (i128::from(self.stop) - i128::from(self.start), i128::from(self.step));
+        let count = if step > 0 { (span + step - 1) / step } else { (span + step + 1) / step };
+        usize::try_from(count.max(0)).unwrap_or(usize::MAX)
+    }
+
     fn items(&self) -> Vec<Value> {
         let mut at = self.start;
         let mut items = Vec::new();
@@ -1288,18 +1576,11 @@ fn fallback_through(base: &Value, name: &str) -> Value {
     base.get_item(&Value::from(name)).unwrap_or(Value::UNDEFINED)
 }
 
-/// `source` with each ordering comparison calling [`py_order::ORDER`] and each arithmetic operation [`py_order::ARITH`], so it
-/// runs Python's rules rather than minijinja's. `~` is refused before this runs.
+/// `source` with each comparison, `==`, `!=` and `in` included, calling [`py_order::ORDER`], each `~` operand passing through [`py_order::STR`] and each
+/// arithmetic operation calling [`py_order::ARITH`] and each slice [`py_order::SLICE`], so it runs Python's rules rather than minijinja's.
 fn with_python_operators(source: &str, info: &template::TemplateInfo) -> Result<String, Diagnostic> {
-    let sites = &info.orderings;
-    let within = |inner: &template::OperatorSite, outer: &template::OperatorSite| {
-        let (start, end) = (outer.operands[0].0, outer.operands[outer.operands.len() - 1].1);
-        !std::ptr::eq(inner, outer) && inner.operands[0].0 >= start && inner.operands[inner.operands.len() - 1].1 <= end
-    };
-    if sites.iter().any(|outer| sites.iter().any(|inner| within(inner, outer))) {
-        return Err(Diagnostic::refused(refuse!("an ordering comparison inside another in display text is not supported")));
-    }
-    py_order::with_python_operators(source, sites, &[], &py_order::widened(source, &info.arithmetics)).map_err(|why| match why {
+    let widened = |sites: &[template::OperatorSite]| py_order::widened(source, sites);
+    py_order::with_python_operators(source, &widened(&[info.orderings.as_slice(), info.equalities.as_slice()].concat()), &widened(&info.concats), &widened(&info.arithmetics), &widened(&info.slices)).map_err(|why| match why {
         Unrewritable::Span => diag::err_internal("an ordering comparison's span is outside its text"),
         Unrewritable::Parenthesized => {
             Diagnostic::refused(refuse!("a parenthesized ordering operand in display text is not supported"))
@@ -1307,26 +1588,125 @@ fn with_python_operators(source: &str, info: &template::TemplateInfo) -> Result<
     })
 }
 
-/// Python's ordering of two values ([`py_order::order`]). `None` on either side is
+/// A sequence Python orders item by item: its type's name and its items. A range or an iterator orders nowhere.
+fn ordered_items(value: &Value) -> Option<(&'static str, Vec<Value>)> {
+    if let Some(py_cell::Cell::List(items)) = py_cell::cell(value) {
+        return Some(("list", items.clone()));
+    }
+    if let Some(items) = value.downcast_object_ref::<QueryItems>() {
+        return Some(("list", items.items.clone()));
+    }
+    if let Some(list) = value.downcast_object_ref::<PyList>() {
+        return Some(("list", list.0.clone()));
+    }
+    if let Some(list) = value.downcast_object_ref::<VariableList>() {
+        return Some(("list", list.items.clone()));
+    }
+    if let Some(tuple) = value.downcast_object_ref::<PyTuple>() {
+        return Some(("tuple", tuple.0.clone()));
+    }
+    value.downcast_object_ref::<PyGroup>().map(|group| ("tuple", group.0.clone()))
+}
+
+/// `type(value).__name__`, a sequence's included; `None` for a dict or set the text wrote.
+fn sequence_type(value: &Value) -> Option<&'static str> {
+    if let Some((name, _)) = ordered_items(value) {
+        return Some(name);
+    }
+    if value.downcast_object_ref::<PyRange>().is_some() {
+        return Some("range");
+    }
+    if let Some(lazy) = value.downcast_object_ref::<PyLazy>() {
+        return lazy.kind.split(' ').next();
+    }
+    py_cell::py_type(value)
+}
+
+/// Python's `==` of two values, a list or tuple item by item.
+fn py_equal(left: &Value, right: &Value) -> Result<bool, Diagnostic> {
+    match (ordered_items(left), ordered_items(right)) {
+        (Some((a, xs)), Some((b, ys))) => {
+            if a != b || xs.len() != ys.len() {
+                return Ok(false);
+            }
+            for (x, y) in xs.iter().zip(&ys) {
+                if !py_equal(x, y)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Some(_), None) | (None, Some(_)) => Ok(false),
+        (None, None) => py_cell::compare(left, "==", right).map_err(|failure| unordered_error(py_cell::unordered(failure))),
+    }
+}
+
+/// Python's `item in container`, a list or tuple item by item.
+fn py_contains(item: &Value, container: &Value) -> Result<bool, Diagnostic> {
+    if container.is_undefined() {
+        return Ok(false);
+    }
+    let Some((_, items)) = ordered_items(container) else {
+        return py_cell::compare(item, "in", container).map_err(|failure| unordered_error(py_cell::unordered(failure)));
+    };
+    for candidate in &items {
+        if py_equal(item, candidate)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Python's ordering of two values ([`py_cell::compare`]). `None` on either side is
 /// `ERR-TEXT-NULL-COMPARISON` and any other unordered pair `ERR-TEXT-TYPE-ERROR`, as
-/// the engine words a `TypeError`. Lists, which Python orders item by item, are refused by name.
+/// the engine words a `TypeError`. Lists and tuples order item by item (`list_richcompare`): the first pair
+/// that differs decides by the operator itself, else the lengths.
 fn order(left: &Value, op: &str, right: &Value) -> Result<bool, Diagnostic> {
+    match op {
+        "==" => return py_equal(left, right),
+        "!=" => return py_equal(left, right).map(|same| !same),
+        "in" => return py_contains(left, right),
+        _ => {}
+    }
+    let sequences = (ordered_items(left), ordered_items(right));
+    if let (Some((a, xs)), Some((b, ys))) = &sequences {
+        if a != b {
+            return Err(diag::err_text_type_error(format!("'{op}' not supported between instances of '{a}' and '{b}'")));
+        }
+        for (x, y) in xs.iter().zip(ys) {
+            if !py_equal(x, y)? {
+                return order(x, op, y);
+            }
+        }
+        return Ok(match op {
+            "<" => xs.len() < ys.len(),
+            "<=" => xs.len() <= ys.len(),
+            ">" => xs.len() > ys.len(),
+            _ => xs.len() >= ys.len(),
+        });
+    }
+    // A sequence against anything else, or a range or an iterator against anything, has no order.
+    let unorderable = |v: &Value| v.downcast_object_ref::<PyRange>().is_some() || v.downcast_object_ref::<PyLazy>().is_some();
+    if sequences.0.is_some() || sequences.1.is_some() || unorderable(left) || unorderable(right) {
+        if let (Some(a), Some(b)) = (sequence_type(left), sequence_type(right)) {
+            if a == "NoneType" || b == "NoneType" {
+                return Err(diag::err_text_null_comparison());
+            }
+            return Err(diag::err_text_type_error(format!("'{op}' not supported between instances of '{a}' and '{b}'")));
+        }
+    }
     let modeled = |v: &Value| match v.kind() {
         ValueKind::Undefined => Err(diag::err_jinja_error(format!("an undefined name cannot be compared with '{op}'"))),
-        _ if py_cell::cell(v).is_some() || v.downcast_object_ref::<Unreadable>().is_some() => {
-            Err(Diagnostic::refused(refuse!("ordering a decimal, date or time cell in display text is not supported")))
+        _ if py_cell::cell(v).is_some() => Ok(()),
+        _ if v.downcast_object_ref::<Unreadable>().is_some() => {
+            Err(Diagnostic::refused(refuse!("ordering an unreadable cell in display text is not supported")))
         }
-        ValueKind::Seq | ValueKind::Iterable => {
-            Err(Diagnostic::refused(refuse!("ordering a list in display text is not supported")))
-        }
+        ValueKind::Seq | ValueKind::Iterable => Err(Diagnostic::refused(refuse!("ordering a {} in display text is not supported", v.kind()))),
         _ => Ok(()),
     };
     modeled(left)?;
     modeled(right)?;
-    py_order::order(left, op, right).map_err(|why| match why {
-        Unordered::Null => diag::err_text_null_comparison(),
-        Unordered::Kinds => diag::err_text_type_error(format!("'{op}' between {} and {}", left.kind(), right.kind())),
-    })
+    py_cell::compare(left, op, right).map_err(|failure| unordered_error(py_cell::unordered(failure)))
 }
 
 /// The `format` filter: a number or date through
@@ -1359,7 +1739,7 @@ fn format_filter(value: &Value, args: &[Value], formats: Formats<'_>) -> Result<
         None => return usage(format!("value of type '{}' is not a number or date", python_type(value))),
     };
     if let CellText::Text(text) = &cell {
-        if !is_temporal_text(text) && python_float(text)?.is_none() {
+        if !is_temporal_text(text) && python_float(text).is_none() {
             return usage(format!("value {} is not a number or date", diagnostic::py_str_repr(text)));
         }
     }
@@ -1455,17 +1835,21 @@ pub(crate) fn is_temporal_text(text: &str) -> bool {
     text.len() >= 10 && matches!(table_dates::parse_temporal(text.trim(), &ColumnType::String), Ok(Some(_)))
 }
 
-/// Number text as the recorded probes read it,
-/// `None` where it is no number: ASCII whitespace (`\t\n\v\f\r` and space)
-/// stripped, PEP 515 underscores between digits; `\x1c`-`\x1f` are no whitespace.
-/// The engine also reads Unicode digits and spaces, which `str::parse` does not,
-/// so text holding one is refused by name; any other non-ASCII character makes
-/// text no number in both.
-pub(crate) fn python_float(text: &str) -> Result<Option<f64>, Diagnostic> {
-    if text.chars().any(|c| !c.is_ascii() && (c.is_numeric() || c.is_whitespace())) {
-        return Err(Diagnostic::refused(refuse!("number text with a non-ASCII digit or space is not supported")));
+/// Number text as CPython's `float(str)` reads it,
+/// `None` where it is no number. `_PyUnicode_TransformDecimalAndSpaceToASCII` first: a
+/// non-ASCII space is a space, a non-ASCII decimal digit its ASCII digit, any other
+/// non-ASCII character no number. Then ASCII whitespace (`\t\n\v\f\r` and space) is
+/// stripped and PEP 515 underscores between digits dropped; `\x1c`-`\x1f` are no whitespace.
+pub(crate) fn python_float(text: &str) -> Option<f64> {
+    let mut ascii = String::with_capacity(text.len());
+    for c in text.chars() {
+        ascii.push(match c {
+            c if c.is_ascii() => c,
+            c if c.is_whitespace() => ' ',
+            c => char::from(b'0' + decimal_digit(c)?),
+        });
     }
-    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+    let trimmed = ascii.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
     let bytes = trimmed.as_bytes();
     let digit = |i: Option<usize>| i.and_then(|i| bytes.get(i)).is_some_and(u8::is_ascii_digit);
     let mut plain = String::with_capacity(trimmed.len());
@@ -1473,10 +1857,25 @@ pub(crate) fn python_float(text: &str) -> Result<Option<f64>, Diagnostic> {
         if c != '_' {
             plain.push(c);
         } else if !(digit(i.checked_sub(1)) && digit(Some(i + 1))) {
-            return Ok(None);
+            return None;
         }
     }
-    Ok(plain.parse().ok())
+    plain.parse().ok()
+}
+
+/// `Py_UNICODE_TODECIMAL`: a character of general category `Nd`, whose digits Unicode encodes in contiguous runs of ten from
+/// zero, so its value is its offset into the run of `Nd` characters it stands in.
+fn decimal_digit(c: char) -> Option<u8> {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+    let is_digit = |c: char| c.general_category() == GeneralCategory::DecimalNumber;
+    if !is_digit(c) {
+        return None;
+    }
+    let mut offset = 0u32;
+    while char::from_u32(u32::from(c) - offset - 1).is_some_and(is_digit) {
+        offset += 1;
+    }
+    u8::try_from(offset % 10).ok()
 }
 
 const NULL_DISPLAY: &str = "\u{2014}";
@@ -1496,8 +1895,8 @@ fn cell_text(cell: &CellText, format: &AuthoredFormat, formats: Formats<'_>) -> 
     let resolved = resolve_format(format, formats)?;
     let number = match cell {
         CellText::Number(value) => *value,
-        CellText::Decimal(wire) => python_float(wire)?.ok_or_else(|| diag::err_internal(format!("decimal cell {wire:?}")))?,
-        CellText::Text(text) => match python_float(text)? {
+        CellText::Decimal(wire) => python_float(wire).ok_or_else(|| diag::err_internal(format!("decimal cell {wire:?}")))?,
+        CellText::Text(text) => match python_float(text) {
             Some(value) if !(column_types::is_date_like(text) && is_time_format(&resolved)) => value,
             _ => return Ok(text.clone()),
         },
@@ -1525,11 +1924,8 @@ pub(crate) fn temporal_text(wire: &str, declared: &ColumnType, tiers: Tiers<'_>,
     match table_dates::paint_cell(parsed, &dated.spec, &dated.prefix, &dated.suffix) {
         Ok(Some(text)) => Ok(text),
         Ok(None) => Err(diag::err_internal(format!("temporal cell {wire:?} holds no date"))),
-        Err(table_dates::TemporalError::Invalid(reason)) => {
+        Err(table_dates::TemporalError::Invalid(reason) | table_dates::TemporalError::Unported(reason)) => {
             Err(diag::err_table_temporal_format_invalid(wire, dated.spec.as_str(), reason))
-        }
-        Err(table_dates::TemporalError::Unported(why)) => {
-            Err(Diagnostic::refused(refuse!("a timestamp or strftime directive the painter does not reach is not supported: {why}")))
         }
     }
 }

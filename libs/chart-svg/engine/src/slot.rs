@@ -377,8 +377,8 @@ fn authored_width(chart: &ModelChart) -> Option<f64> {
         ModelChart::Area(a) => a.cartesian.width,
         ModelChart::Heatmap(h) => h.cartesian.width,
         ModelChart::Pie(c) | ModelChart::Donut(c) => c.radial.width,
-        ModelChart::Geoshape(c) | ModelChart::Map(c) => c.geo.width,
-        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => c.geo.width,
+        ModelChart::Geoshape(c) | ModelChart::Map(c) => c.map.width,
+        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => c.map.width,
         _ => None,
     }
     .map(|w| w.get())
@@ -424,8 +424,8 @@ fn authored_height(chart: &ModelChart) -> Option<f64> {
         ModelChart::Line(l) => l.cartesian.height,
         ModelChart::Area(a) => a.cartesian.height,
         ModelChart::Heatmap(h) => h.cartesian.height,
-        ModelChart::Geoshape(c) | ModelChart::Map(c) => c.geo.height,
-        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => c.geo.height,
+        ModelChart::Geoshape(c) | ModelChart::Map(c) => c.map.height,
+        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => c.map.height,
         _ => None,
     }
     .map(|h| h.get())
@@ -658,8 +658,8 @@ pub(crate) fn geo_style<'a>(placed: &'a Style, chart: &ModelChart) -> Result<&'a
 pub(crate) fn geoshape_natural_height(site: &ChartSite, heights: &Heights, width: f64) -> Result<f64, Diagnostic> {
     let own = geo_style(site.placed, site.chart)?;
     let authored = match site.chart {
-        ModelChart::Geoshape(chart) | ModelChart::Map(chart) => chart.geo.height,
-        ModelChart::PointMap(chart) | ModelChart::BubbleMap(chart) => chart.geo.height,
+        ModelChart::Geoshape(chart) | ModelChart::Map(chart) => chart.map.height,
+        ModelChart::PointMap(chart) | ModelChart::BubbleMap(chart) => chart.map.height,
         _ => return Err(diag::err_internal("only a map chart has a natural height")),
     };
     content_slot(site.body, authored.map(|h| h.get()), own.aspect_ratio, None, heights, width, (own.base.padding.top, own.base.padding.bottom))
@@ -729,8 +729,8 @@ fn failed_height(slot: &Slot, style: &StylePatch, width: f64) -> Result<f64, Dia
         ModelChart::Line(c) => (c.cartesian.height, board.charts.line.cartesian.painted.aspect_ratio, slot.own.map(|own| own_sizing(&own.charts.line.cartesian.painted))),
         ModelChart::Area(c) => (c.cartesian.height, board.charts.area.cartesian.painted.aspect_ratio, slot.own.map(|own| own_sizing(&own.charts.area.cartesian.painted))),
         ModelChart::Heatmap(c) => (c.cartesian.height, board.charts.heatmap.cartesian.painted.aspect_ratio, slot.own.map(|own| own_sizing(&own.charts.heatmap.cartesian.painted))),
-        ModelChart::Geoshape(c) | ModelChart::Map(c) => (c.geo.height, board.charts.geoshape.geo.aspect_ratio, slot.own.map(|own| (own.charts.geoshape.geo.aspect_ratio.as_ref().copied(), None, None))),
-        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => (c.geo.height, board.charts.point_map.geo.aspect_ratio, slot.own.map(|own| (own.charts.point_map.geo.aspect_ratio.as_ref().copied(), None, None))),
+        ModelChart::Geoshape(c) | ModelChart::Map(c) => (c.map.height, board.charts.geoshape.geo.aspect_ratio, slot.own.map(|own| (own.charts.geoshape.geo.aspect_ratio.as_ref().copied(), None, None))),
+        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => (c.map.height, board.charts.point_map.geo.aspect_ratio, slot.own.map(|own| (own.charts.point_map.geo.aspect_ratio.as_ref().copied(), None, None))),
         ModelChart::Custom(c) => (None, 0.0, Some((c.style.aspect_ratio, c.style.min_height, c.style.max_height))),
         _ => return Err(diag::err_internal("only a pie, a plot or a custom chart is slotted by its content height")),
     };
@@ -1036,8 +1036,8 @@ fn grown_title(chart: &ModelChart) -> Option<&str> {
         ModelChart::Area(c) => &c.cartesian.shared,
         ModelChart::Heatmap(c) => &c.cartesian.shared,
         ModelChart::Pie(c) | ModelChart::Donut(c) => &c.radial.shared,
-        ModelChart::Geoshape(c) | ModelChart::Map(c) => &c.geo.shared,
-        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => &c.geo.shared,
+        ModelChart::Geoshape(c) | ModelChart::Map(c) => &c.map.shared,
+        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => &c.map.shared,
         _ => return None,
     };
     let title = shared.title.as_ref()?.as_str();

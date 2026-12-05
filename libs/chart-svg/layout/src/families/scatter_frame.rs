@@ -1,4 +1,4 @@
-//! A scatter with `style.frame: range`, laid out as `chart-renderer/src/families/scatter/frame.rs` lays it out: each axis a
+//! A scatter with `style.frame: range`, laid out: each axis a
 //! line from its least to its greatest value with a tick and a label at each end, the y title over the plot's top tick, a
 //! canvas-colored ring around every point. The frame is Vega's autosize fit over that ink (`chrome::frame::fit_from`), so the
 //! plot is whatever the ends' labels, the titles and the points' reach leave of the card.
@@ -115,11 +115,11 @@ fn weight_css(weight: &FontWeightValue) -> String {
 /// `text`'s advance in `face`, at the weight it paints at.
 fn width(book: &FontBook, face: &Face, text: &str) -> Result<f64, Diagnostic> {
     let weight = measure::fonts::css_weight_axis(&weight_css(&face.weight)).map_err(diag::err_internal)?;
-    book.painted_advance(text, measure::stand_in_family(&face.family), face.size, weight).map_err(diag::err_internal)
+    book.painted_advance(text, measure::stand_in_family(&face.family), face.size, weight, &face.features).map_err(diag::err_internal)
 }
 
 fn text_node(role: Role, at: (f64, f64), anchor: &str, face: &Face, body: &str) -> Node {
-    let attrs = Attrs::new().set("text-anchor", anchor).vega("font-family", face.family.as_str()).num("font-size", face.size).set("font-style", if face.italic { "italic" } else { "normal" }).set("font-weight", weight_css(&face.weight)).set("fill", face.color.as_str());
+    let attrs = Attrs::new().set("text-anchor", anchor).vega("font-family", face.family.as_str()).num("font-size", face.size).set("font-style", if face.italic { "italic" } else { "normal" }).set("font-weight", weight_css(&face.weight)).set("fill", face.color.as_str()).font_features(&face.features);
     Node::text(role, at, attrs, body)
 }
 

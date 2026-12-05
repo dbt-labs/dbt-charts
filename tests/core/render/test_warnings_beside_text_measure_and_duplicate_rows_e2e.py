@@ -1,14 +1,11 @@
 """A chart whose measure is text, or whose bar rows repeat a key, is an error card, and the warnings its rows earn still fire beside it.
 
-The expected lists (`warnings_beside_text_measure_and_duplicate_rows_main.json`: the chart errors and every warning's
-code, path, field and message) are main's own Python output for each board, recorded in the main oracle worktree. On
-main only the layered-scale and legend-values warnings fire beside these errors; no other detector speaks. The engine
-must give the same list."""
+Only the layered-scale and legend-values warnings fire beside these errors; the chart errors and every
+warning's code, path, field and message are held to
+`warnings_beside_text_measure_and_duplicate_rows_recording.json`."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,6 +15,7 @@ from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
+from ._warning_recording import assert_recorded
 
 _Case = tuple[dict[str, Any], list[dict[str, Any]]]
 
@@ -136,16 +134,9 @@ _CASES: dict[str, _Case] = {
     ),
 }
 
-_MAIN = json.loads(
-    (
-        Path(__file__).parent
-        / "warnings_beside_text_measure_and_duplicate_rows_main.json"
-    ).read_text()
-)
-
 
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warnings_beside_the_error_are_what_main_gave(case: str) -> None:
+def test_the_warnings_beside_the_error_match_their_recording(case: str) -> None:
     fields, rows = _CASES[case]
     board = {
         "queries": {"q": {"sql": "SELECT * FROM t", "source": "test_source"}},
@@ -161,4 +152,4 @@ def test_the_warnings_beside_the_error_are_what_main_gave(case: str) -> None:
             for w in rendered.warnings
         ),
     }
-    assert got == _MAIN[case]
+    assert_recorded("warnings_beside_text_measure_and_duplicate_rows", case, got)

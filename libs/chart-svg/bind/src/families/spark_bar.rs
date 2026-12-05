@@ -1,5 +1,5 @@
 //! A spark_bar's data: the label and magnitude of each row within `max_bars`, the scale they share
-//! and the count text. `chart-renderer/src/families/spark_bar.rs::bind` decides the same facts.
+//! and the count text.
 
 use std::collections::BTreeSet;
 
@@ -56,8 +56,9 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
     // a null is sparse data, any other non-number fails the chart, and a column of nulls alone holds
     // nothing to draw.
     let mut has_numeric = false;
-    for row in rows {
+    for (at, row) in rows.iter().enumerate() {
         match row.get(&x) {
+            Some(Value::Null) if non_finite(&dataset, at, &x).is_some() => has_numeric = true,
             None | Some(Value::Null) => {}
             Some(Value::Number(_)) => has_numeric = true,
             Some(other) => return not_numeric(&x, &format!("row value {} is not numeric", diagnostic::py_repr(other))),
@@ -74,8 +75,11 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
         let label = label(row, y.as_deref(), datetime, i + 1)?;
         let (value, count) = match row.get(&x) {
             Some(Value::Number(n)) => (n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?, count_text(n)?),
-            // A null magnitude draws no bar and counts `0` (spark_bar.rs:`format_count`).
-            None | Some(Value::Null) => (0.0, "0".to_string()),
+            // A tagged non-finite magnitude draws no bar and prints as the float it is; any other null counts `0` (spark_bar.rs:`format_count`).
+            None | Some(Value::Null) => match non_finite(&dataset, i, &x) {
+                Some(float) => (0.0, d3_format(",.1f", float).map_err(diag::err_internal)?),
+                None => (0.0, "0".to_string()),
+            },
             Some(other) => return Err(diag::err_internal(format!("the validated magnitude {other} is not a number"))),
         };
         bound.push(SparkBarRow { label, value, count: style.count.visible.then_some(count) });
@@ -83,6 +87,10 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
     let signed = bound.iter().any(|row| row.value < 0.0);
     let max = bound.iter().fold(0.0_f64, |m, row| m.max(row.value.abs()));
     Ok(Ok(Family::SparkBar(SparkBar { rows: bound, max_value: if max == 0.0 { 1.0 } else { max }, signed, more: rows.len() - visible.len(), title, subtitle, faded: run.env.is_placeholder })))
+}
+
+fn non_finite(dataset: &column_types::Dataset, row: usize, column: &str) -> Option<f64> {
+    crate::rows::tag_at(&dataset.cell_text, row, column)?.non_finite
 }
 
 /// The row's label, as the engine's `str(row.get(y_field, ""))` prints it (spark_bar.rs:`bind`): a

@@ -136,7 +136,7 @@ def test_a_rendered_board_ships_no_interaction_at_all() -> None:
         r'style="[^"]*(?:cursor|pointer-events|transition|user-select|animation)[^"]*"',
         svg,
     )
-    # Presentation attributes too. Vega's own groups carry pointer-events and
+    # Presentation attributes too. The chart groups carry pointer-events and
     # are not ours to change, so the check is scoped to what we draw: anything
     # carrying a dbt- class.
     attrs = [

@@ -395,6 +395,41 @@ def _statement_label(stmt: exp.Expression) -> str:
     return type(stmt).__name__.upper()
 
 
+def parsed_statements(sql: str, *, dialect: str) -> list[exp.Expression] | None:
+    """The statements of the author's *sql* as written (jinja skeleton, primary branch),
+    or None when it has no determinable shape.
+
+    Primary branch only. An `{% if %}` in *expression* position is a statement node in
+    jinja's AST, so the mutation guard's all-branches walk joins its branches with `;`
+    and the skeleton fails to parse for SQL that renders fine (sql_guard's
+    `_branch_join_is_the_artifact` documents the same shape). Shape is all a caller
+    needs, so it takes the branch that parses.
+    """
+    try:
+        parsed = sqlglot.parse(
+            build_skeleton(sql, all_branches=False), read=sqlglot_dialect(dialect)
+        )
+    except (UnparseableSqlError, sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return None
+    # as_expressions raises the same UnparseableSqlError sql_guard._parse does
+    # on a non-Expression node (an invariant of sqlglot's own class
+    # hierarchy, not something this SQL can trigger) — stamped, so it also
+    # passes core/execute's raise ratchet against bare RuntimeError.
+    return [s for s in as_expressions(parsed) if not isinstance(s, exp.Semicolon)]
+
+
+def subquery_defect(sql: str, *, dialect: str) -> str | None:
+    """Why *sql* cannot stand as a `FROM (...)` subquery, or None."""
+    statements = parsed_statements(sql, dialect=dialect)
+    if statements is None:
+        return "its SQL has no determinable shape"
+    if len(statements) != 1:
+        return "it is a multi-statement script"
+    if not isinstance(statements[0], _WRAPPABLE_STATEMENTS):
+        return f"it is a {_statement_label(statements[0])} statement"
+    return None
+
+
 def _unwrappable_reason(sql: str, *, dialect: str, keyword: str) -> str | None:
     """Why prefixing this statement with *keyword* would not check it, or None.
 
@@ -409,27 +444,12 @@ def _unwrappable_reason(sql: str, *, dialect: str, keyword: str) -> str | None:
     select-family statement parses for the guard and for the engine alike — so
     every rejection of what does get sent is a rejection of the author's SQL.
     """
-    try:
-        # Primary branch only. An `{% if %}` in *expression* position is a
-        # statement node in jinja's AST, so the mutation guard's all-branches
-        # walk joins its branches with `;` and the skeleton fails to parse for
-        # SQL that renders fine (sql_guard's `_branch_join_is_the_artifact`
-        # documents the same shape). Shape is all this needs, so it takes the
-        # branch that parses.
-        parsed = sqlglot.parse(
-            build_skeleton(sql, all_branches=False), read=sqlglot_dialect(dialect)
-        )
-    except (UnparseableSqlError, sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+    statements = parsed_statements(sql, dialect=dialect)
+    if statements is None:
         # SQL with no determinable shape has no *collision* to rule out either,
         # and the wrapped form fails the execute path's own guard on the same
         # SQL — which is the author's defect, and is reported as one.
         return None
-
-    # as_expressions raises the same UnparseableSqlError sql_guard._parse does
-    # on a non-Expression node (an invariant of sqlglot's own class
-    # hierarchy, not something this SQL can trigger) — stamped, so it also
-    # passes core/execute's raise ratchet against bare RuntimeError.
-    statements = [s for s in as_expressions(parsed) if not isinstance(s, exp.Semicolon)]
 
     if len(statements) != 1:
         return (

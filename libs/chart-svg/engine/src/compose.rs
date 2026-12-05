@@ -283,8 +283,7 @@ pub(crate) fn kpi_card(
     Ok((extent, content, warnings))
 }
 
-/// The view root of a Vega-family chart's card is the `<svg class="marks">` the page runtime finds its marks by: chart-renderer stamps it
-/// on every such root (`contract::stamp_view_root`), so a root whose layout drew it bare (a heatmap's, a facet's) takes it here.
+/// The view root of a Vega-family chart's card is the `<svg class="marks">` the page runtime finds its marks by: a root whose layout drew it bare (a heatmap's, a facet's) takes it here.
 fn marks_root(nodes: Vec<Node>) -> Vec<Node> {
     nodes
         .into_iter()
@@ -2027,7 +2026,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                         placed.width,
                         placed.shift,
                         self.book,
-                        card_padding,
+                        (slot.placed, slot.tier()?, card_padding),
                     )? {
                         let mut heights = self.plot_heights.borrow_mut();
                         if !heights
@@ -2282,11 +2281,29 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             (placed.width, extent_height),
             grows.then_some(placement_key.as_str()),
         )?;
-        let description = subtitle.map(|text| {
+        let generated = match body {
+            Some(Ok(Family::Pie(pie))) => pie.summary.as_deref(),
+            Some(Ok(Family::Cartesian(bound::Cartesian::Plane(plane)))) => plane.summary(),
+            _ => None,
+        };
+        let authored = match body {
+            Some(Err(_)) => None,
+            _ => slot.chart.base().and_then(|base| base.alt.as_ref()).map(|alt| alt.as_str()),
+        };
+        // An authored `alt:` replaces the generated text; a `<desc>` holding either says which. The subtitle alone carries no marker.
+        let described = match (authored, subtitle, generated) {
+            (Some(alt), ..) => Some((alt.to_string(), Some("authored"))),
+            (None, Some(subtitle), Some(summary)) if subtitle.ends_with(['.', '!', '?', '\u{3002}', '\u{ff01}', '\u{ff1f}']) => Some((format!("{subtitle} {summary}"), Some("generated"))),
+            (None, Some(subtitle), Some(summary)) => Some((format!("{subtitle}. {summary}"), Some("generated"))),
+            (None, None, Some(summary)) => Some((summary.to_string(), Some("generated"))),
+            (None, Some(subtitle), None) => Some((subtitle.to_string(), None)),
+            (None, None, None) => None,
+        };
+        let description = described.map(|(text, source)| {
             let desc = scene::Element {
                 tag: "desc".to_string(),
-                attrs: Attrs::new(),
-                children: vec![scene::Child::Text(Chars::new(text, Escape::Mdsvg))],
+                attrs: Attrs::new().set_if(source.is_some(), "data-dbt-description", source.unwrap_or_default()),
+                children: vec![scene::Child::Text(Chars::new(&text, Escape::Mdsvg))],
             };
             Node::element(desc)
         });

@@ -2226,7 +2226,7 @@ fn test_emphasized_heading_span_keeps_the_body_font() {
 /// through to the body's.
 #[test]
 fn test_heading_measurement_uses_a_static_heading_typeface_with_a_weight() {
-    let heading_file = "DBTSerifOldstyleProportional-Regular.ttf";
+    let heading_file = "SourceCodePro-Regular.ttf";
     let fonts = FontSlots {
         heading: Some(FontSlot::new(inter_path(heading_file))),
         ..test_fonts()

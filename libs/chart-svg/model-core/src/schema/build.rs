@@ -230,7 +230,7 @@ static NO_ATTRS: Attrs = Attrs {
     cascade: false,
     nested_drop: false,
     nullable: false,
-    fill: None,
+    filled: false,
     fill_value: None,
     accept: None,
     directive: false,

@@ -1,0 +1,3 @@
+kind: Fixes
+body: A bar chart with a list of y columns on a number x no longer crashes the render.
+time: 2026-12-04T12:09:36.252485073Z

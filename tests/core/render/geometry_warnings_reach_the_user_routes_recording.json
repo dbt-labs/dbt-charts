@@ -1,0 +1,14 @@
+{
+ "a torn horizontal bar past the pinned max": [],
+ "a torn stacked bar past the pinned max": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "On a stacked chart or one with a reversed value axis, set style.outliers.variant to torn_with_cap to cap the long bar. Otherwise raise the axis_y domain maximum past the bar.",
+   "message": "Chart 'c': a bar passes the pinned `axis_y` domain maximum, but `style.outliers.variant: torn` cannot draw this chart shape, so the chart is drawn plain.",
+   "path": "charts.c.style.outliers.variant"
+  }
+ ],
+ "a torn vertical bar past the pinned max": []
+}

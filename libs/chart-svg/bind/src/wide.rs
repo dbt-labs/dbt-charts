@@ -106,13 +106,12 @@ pub fn unfold_wide_types(types: &ColumnTypes, measures: &[String]) -> Result<Col
         .with(WIDE_VALUE_FIELD, value))
 }
 
-/// The fold of a dataset: `unfold_wide_rows`' rows over the measures in the order given, and `lost`, which every folded
-/// row inherits from its source row (a column that rides along keeps what the seam lost of it). The cell tags are not
-/// carried: no cartesian family reads one off a folded row.
+/// The fold of a dataset: `unfold_wide_rows`' rows over the measures in the order given, each with the cell tags of the
+/// row it came from (a column that rides along keeps its tags).
 pub fn unfold_wide_dataset(source: &Dataset, measures: &[String], order: &[String], dimension: Option<&str>) -> Result<Dataset, String> {
     let (from, rows): (Vec<usize>, Vec<_>) = unfold_wide_indexed(&source.rows, order, dimension).into_iter().unzip();
-    let lost = if source.lost.is_empty() { Vec::new() } else { from.iter().map(|&i| source.lost[i].clone()).collect() };
-    Ok(Dataset { truncation: None, rows: rows.into(), schema: unfold_wide_types(&source.schema, measures)?, cell_text: Vec::new(), lost })
+    let cell_text = if source.cell_text.is_empty() { Vec::new() } else { from.iter().map(|&i| source.cell_text[i].clone()).collect() };
+    Ok(Dataset { truncation: None, rows: rows.into(), schema: unfold_wide_types(&source.schema, measures)?, cell_text })
 }
 
 /// A scatter's wide fold as the validators and `bind` see it: rows folded in sorted measure order,
@@ -327,17 +326,17 @@ mod wide_fields_tests {
     }
 
     #[test]
-    fn a_folded_row_keeps_what_the_seam_lost_of_the_row_it_came_from() {
+    fn a_folded_row_keeps_the_cell_tags_of_the_row_it_came_from() {
         let schema: ColumnTypes = serde_json::from_value(json!({"doc": {"kind": "json"}, "a": {"kind": "integer"}, "b": {"kind": "integer"}})).unwrap();
         let source = Dataset {
             rows: vec![row(json!({"doc": null, "a": 1, "b": 2})), row(json!({"doc": null, "a": null, "b": 3}))].into(),
             schema,
-            lost: vec![["doc".to_string()].into(), Default::default()],
+            cell_text: vec![[("doc".to_string(), column_types::CellTags::Nested(Vec::new()))].into(), Default::default()],
             ..Dataset::default()
         };
         let measures = ["a".to_string(), "b".to_string()];
         let folded = unfold_wide_dataset(&source, &measures, &measures, None).unwrap();
         assert_eq!(folded.rows.len(), 3, "a null measure makes no row");
-        assert_eq!(folded.lost.iter().map(|lost| lost.len()).collect::<Vec<_>>(), [1, 1, 0]);
+        assert_eq!(folded.cell_text.iter().map(|tags| tags.len()).collect::<Vec<_>>(), [1, 1, 0]);
     }
 }

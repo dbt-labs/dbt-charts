@@ -134,6 +134,37 @@
     "other": "{n} 시리즈"
   },
   "spark.item": "항목 {n}",
+  "summary.all_equal": "모든 범주가 {value}입니다.",
+  "summary.categories": {
+    "other": "범주 {n}개"
+  },
+  "summary.extremes": "최댓값은 {max}({max_x}), 최솟값은 {min}({min_x})입니다.",
+  "summary.fell": "{measure}은(는) {first}({first_x})에서 {last}({last_x})로 {percent}퍼센트 감소했습니다.",
+  "summary.fell_plain": "{measure}은(는) {first}({first_x})에서 {last}({last_x})로 감소했습니다.",
+  "summary.flat": "{measure}은(는) {first}({first_x})에서 {last}({last_x})까지 거의 변화가 없었습니다.",
+  "summary.largest": "{top}이(가) {top_value}로 가장 크며 합계 {total}의 {share}퍼센트입니다. {bottom}은(는) {bottom_value}로 가장 작습니다.",
+  "summary.largest_unshared": "{top}이(가) {top_value}로 가장 크고, {bottom}은(는) {bottom_value}로 가장 작습니다.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name} {value}",
+  "summary.others": "나머지 값: {list}.",
+  "summary.points": {
+    "other": "데이터 포인트 {n}개"
+  },
+  "summary.range_all": "값의 범위는 {min}에서 {max}까지입니다.",
+  "summary.rose": "{measure}은(는) {first}({first_x})에서 {last}({last_x})로 {percent}퍼센트 증가했습니다.",
+  "summary.rose_plain": "{measure}은(는) {first}({first_x})에서 {last}({last_x})로 증가했습니다.",
+  "summary.scope_categories": "{type}, {count}.",
+  "summary.scope_series": "{type}, {series}, {points}.",
+  "summary.scope_time": "{type}, {count}, {first_x}부터 {last_x}까지.",
+  "summary.series": {
+    "other": "계열 {n}개"
+  },
+  "summary.series_end": "{top}이(가) {top_value}로 가장 높게, {bottom}은(는) {bottom_value}로 가장 낮게 끝납니다.",
+  "summary.series_total": "합계가 가장 큰 계열은 {top}({top_value}), 가장 작은 계열은 {bottom}({bottom_value})입니다.",
+  "summary.type_area": "영역형 차트",
+  "summary.type_bar": "막대 차트",
+  "summary.type_line": "꺾은선형 차트",
+  "summary.type_pie": "원형 차트",
   "tab.title": "탭 {n}",
   "table.metric": "지표",
   "table.value": "값",
@@ -153,5 +184,7 @@
   "unit.hour": "시간",
   "unit.minute": "분",
   "unit.points": "포인트",
-  "unit.second": "초"
+  "unit.second": "초",
+  "legend.size_scale_log": "로그 스케일",
+  "legend.size_scale_sqrt": "제곱근 스케일"
 }

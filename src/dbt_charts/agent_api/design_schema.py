@@ -57,7 +57,7 @@ class Field:
     container: Literal["list", "dict"] | None
     #: What the value means where its type cannot say: `color`, `channel`, `format`, ...
     facets: tuple[str, ...]
-    #: The string arm's `pattern`, when it states one.
+    #: The string arm's `pattern`, or a list of strings' item `pattern`, when it states one.
     str_pattern: str | None
     #: What the field is to the board as a whole (`extends` for the keys that name what a board inherits).
     role: str | None
@@ -142,9 +142,15 @@ def _field(name: str, schema: JsonObject, required: bool) -> Field:
                 enums.append(value)
     models = tuple(dict.fromkeys(m for n in nodes if (m := _ref(n)) is not None))
     kinds = {t for a in arms if isinstance(t := a.get("type"), str)}
+    strings = [a for a in arms if a.get("type") == "string"] + [
+        items
+        for a in arms
+        if a.get("type") == "array"
+        and isinstance(items := a.get("items"), dict)
+        and items.get("type") == "string"
+    ]
     pattern = schema.get("pattern") or next(
-        (a["pattern"] for a in arms if a.get("type") == "string" and "pattern" in a),
-        None,
+        (a["pattern"] for a in strings if "pattern" in a), None
     )
     return Field(
         name=name,

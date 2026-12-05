@@ -142,6 +142,40 @@
     "other": "{n} Serien"
   },
   "spark.item": "Element {n}",
+  "summary.all_equal": "Jede Kategorie liegt bei {value}.",
+  "summary.categories": {
+    "one": "{n} Kategorie",
+    "other": "{n} Kategorien"
+  },
+  "summary.extremes": "Der Höchstwert war {max} ({max_x}), der niedrigste Wert {min} ({min_x}).",
+  "summary.fell": "{measure} sank um {percent} Prozent von {first} ({first_x}) auf {last} ({last_x}).",
+  "summary.fell_plain": "{measure} sank von {first} ({first_x}) auf {last} ({last_x}).",
+  "summary.flat": "{measure} blieb nahezu konstant, von {first} ({first_x}) zu {last} ({last_x}).",
+  "summary.largest": "{top} ist mit {top_value} am größten, {share} Prozent der Gesamtsumme von {total}; {bottom} ist mit {bottom_value} am kleinsten.",
+  "summary.largest_unshared": "{top} ist mit {top_value} am größten; {bottom} ist mit {bottom_value} am kleinsten.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Die übrigen Werte: {list}.",
+  "summary.points": {
+    "one": "{n} Datenpunkt",
+    "other": "{n} Datenpunkte"
+  },
+  "summary.range_all": "Die Werte reichen von {min} bis {max}.",
+  "summary.rose": "{measure} stieg um {percent} Prozent von {first} ({first_x}) auf {last} ({last_x}).",
+  "summary.rose_plain": "{measure} stieg von {first} ({first_x}) auf {last} ({last_x}).",
+  "summary.scope_categories": "{type} mit {count}.",
+  "summary.scope_series": "{type} mit {series} über {points}.",
+  "summary.scope_time": "{type} mit {count}, {first_x} bis {last_x}.",
+  "summary.series": {
+    "one": "{n} Datenreihe",
+    "other": "{n} Datenreihen"
+  },
+  "summary.series_end": "{top} endet am höchsten bei {top_value}, {bottom} am niedrigsten bei {bottom_value}.",
+  "summary.series_total": "{top} hat die größte Summe mit {top_value}, {bottom} die kleinste mit {bottom_value}.",
+  "summary.type_area": "Flächendiagramm",
+  "summary.type_bar": "Balkendiagramm",
+  "summary.type_line": "Liniendiagramm",
+  "summary.type_pie": "Kreisdiagramm",
   "tab.title": "Tab {n}",
   "table.metric": "Metrik",
   "table.value": "Wert",
@@ -161,5 +195,7 @@
   "unit.hour": "h",
   "unit.minute": "min",
   "unit.points": "Pkt.",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Logarithmische Skala",
+  "legend.size_scale_sqrt": "Quadratwurzel-Skala"
 }

@@ -94,7 +94,7 @@ pub fn title_layout(b: &Bounds, t: &TitleInk) -> (f64, f64) {
 /// Vega's autosize-fit resize loop over `ink` and the title, from a first pass at `start` (the plot
 /// size the loop's first layout runs at: the full view unless an expression-driven plan says
 /// otherwise) or, with `pinned`, no passes at all: the margins a settled earlier pass produced.
-/// `chart-renderer`'s `fit_passes` chooses the start and pin from the labels-expression plan; a body
+/// The fit passes choose the start and pin from the labels-expression plan; a body
 /// with no such axes (`custom`) starts at the view.
 pub fn fit_from(
     view: (f64, f64),

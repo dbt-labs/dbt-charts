@@ -1,6 +1,5 @@
 //! A bar's value labels: where each sits against its bar, whether it fits, the ink it takes and the
-//! text node it prints as. The laws are `chart-renderer/src/families/bar/labels.rs`'s, moved here and
-//! retyped over plain inputs (D-45); chart-renderer imports them back. [`value_labels`] paints one of the text layers bind
+//! text node it prints as. [`value_labels`] paints one of the text layers bind
 //! binds over a bar (`bind::bound::BarLabels`): its labels in bind's order, each on its own bar.
 
 use bind::bound::{BarLabels, Href, LabelKind, LabelSite, SpanLabel};
@@ -415,6 +414,7 @@ const LEGIBLE_CONTRAST: f64 = 3.0;
 /// A value label's face: the text mark's own family and size, the weight it paints at and the slant.
 pub struct LabelFace<'a> {
     pub family: &'a str,
+    pub features: &'a [String],
     pub size: f64,
     pub weight: &'a str,
     pub slant: Option<&'a str>,
@@ -431,6 +431,7 @@ pub fn label_node(spot: &LabelSpot, origin: (f64, f64), face: &LabelFace, fill: 
     let attrs = Attrs::new()
         .set("text-anchor", spot.anchor)
         .vega("font-family", face.family)
+        .font_features(face.features)
         .num("font-size", face.size)
         .set("font-weight", face.weight)
         .set_if(face.slant.is_some(), "font-style", face.slant.unwrap_or_default())
@@ -607,7 +608,7 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
         let label = site.label;
         // `LabelLayer::new` measures on the authored family, as `FontBook::measure` resolves it.
         let width = match &label.text {
-            Some(text) => book.raw_advance(text, &shaped::Font { family: &layer.family, size: layer.size, weight: None, italic: false }).map_err(diag::err_internal)?,
+            Some(text) => book.raw_advance(text, &shaped::Font { family: &layer.family, size: layer.size, weight: None, italic: false, features: &layer.features }).map_err(diag::err_internal)?,
             None => 0.0,
         };
         let need = label_need(horizontal, width, layer.size);
@@ -770,7 +771,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
     let follows: Vec<_> = placed.iter().zip(&own).map(|(label, own)| own.is_none().then(|| swaps(label, true).filter(|_| follow)).flatten()).collect();
     for (Placed { site, spot, side, ink, blank, extent: _, ends, inner_segment }, swap) in placed.into_iter().zip(own.into_iter().zip(follows).map(|(own, follows)| own.or(follows))) {
         let authored = site.patch.and_then(|patch| patch.label_color.as_deref()).or(labels.color.as_deref());
-        let painted = LabelFace { family, size: labels.size, weight: site.patch.and_then(|patch| patch.label_weight.as_deref()).unwrap_or(&weight), slant: labels.slant.map(|slant| slant.as_str()) };
+        let painted = LabelFace { family, features: &labels.features, size: labels.size, weight: site.patch.and_then(|patch| patch.label_weight.as_deref()).unwrap_or(&weight), slant: labels.slant.map(|slant| slant.as_str()) };
         let mut over_bar = inside_bar(position) && !matches!(side, Some(LabelSide::Out(_)));
         let (mut spot, mut ink) = (spot, ink);
         if let Some((swapped, swapped_ink, now_over_bar, _)) = swap {

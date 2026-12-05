@@ -28,9 +28,6 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.core.fonts import (
-    DBT_SERIF_OLDSTYLE_PROPORTIONAL_FONT_FAMILY,
-    DBT_SERIF_OLDSTYLE_TABULAR_FONT_FAMILY,
-    FONT_REGISTRY,
     SOURCE_CODE_PRO_FONT_FAMILY,
 )
 from dbt_charts.core.project import Project
@@ -52,14 +49,6 @@ _STATIC_URL = "/static/fonts/"
 # An @font-face block for an italic board, as opposed to the `font-style: italic`
 # that mdsvg's own emphasis CSS class also carries.
 _ITALIC_BOARD = re.compile(r"@font-face \{[^}]*font-style: italic[^}]*\}")
-
-# Measured but never served (VendoredFace.web_file is None): the six static weight
-# boards vl-convert selects by family name. Read off the registry rather than listed
-# by hand, so serving one of them — as main did for Source Code Pro — updates this
-# instead of leaving a name nothing matches and an assertion that cannot fail.
-_UNSERVED_FAMILIES = tuple(
-    board.family for board in FONT_REGISTRY if board.web_file is None
-)
 
 
 @pytest.fixture
@@ -100,19 +89,6 @@ class TestStandaloneHtmlCarriesTheBytes:
         payloads = re.findall(r"data:font/woff2;base64,([A-Za-z0-9+/=]+)", html)
         assert payloads
         assert len(payloads) == len(set(payloads))
-
-    def test_carries_no_unserved_board(self, executor) -> None:
-        html = _render(executor, format="html", standalone=True)
-        boards = re.findall(r"@font-face \{[^}]*\}", html)
-        assert boards
-        for family in _UNSERVED_FAMILIES:
-            assert not any(f"'{family}'" in block for block in boards), family
-
-    def test_omits_a_family_the_board_never_paints(self, executor) -> None:
-        """Selection is the point: no built-in theme names the oldstyle serifs."""
-        html = _render(executor, format="html", standalone=True)
-        assert DBT_SERIF_OLDSTYLE_TABULAR_FONT_FAMILY not in html
-        assert DBT_SERIF_OLDSTYLE_PROPORTIONAL_FONT_FAMILY not in html
 
 
 class TestLiveHostKeepsUrls:

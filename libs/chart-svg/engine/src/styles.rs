@@ -67,6 +67,9 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
         styles.own.insert(at.clone(), own.clone());
         let authored = compiled.structure.patch.body.charts.get(name).and_then(|chart| chart.as_ref());
         let layer = authored.and_then(|chart| Some((chart.family_slot()?, normalize::compile::chart_layer(chart, scope_style)?)));
+        if let Some((slot, layer)) = &layer {
+            styles.own_typed.insert(at.clone(), bind::visibility::typed_colors(slot, layer));
+        }
         if let Some(palette) = layer.and_then(|(slot, layer)| bind::palette_warning::authored_palette(slot, &layer)) {
             styles.own_palette_names.insert(at.clone(), palette);
         }
@@ -120,16 +123,16 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
 /// sees the recipe.
 fn funnel_scope(scope: &Resolved<Style>) -> Result<Resolved<Style>, Diagnostic> {
     let mut layer = <Style as model_core::Leaf>::Patch::default();
-    layer.charts.bar = Box::new(scope.total.charts.funnel.clone().unwrap_or_default());
+    layer.charts.bar = scope.total.charts.funnel.clone().unwrap_or_default();
     scope.apply(&layer).map_err(|e| diag::err_internal(format!("a funnel's recipe folds over its scope's bar: {e:?}")))
 }
 
 /// `board_family_style` for a donut: its scope's `charts.donut` (which holds the scope's `charts.pie`
 /// copied in, `family_reaches_recipe`) over the placement's `charts.pie` (`donut_over_pie`), then the
 /// chart's own `style:` over that again (`merge_unset(board_pie, primary)`).
-fn donut_total(placed: &Resolved<Style>, recipe: &model_core::Patch<board_model::style::pie::PieChartStyle>, own: &<Style as model_core::Leaf>::Patch) -> Result<Resolved<Style>, Diagnostic> {
+fn donut_total(placed: &Resolved<Style>, recipe: &model_core::Shared<model_core::Patch<board_model::style::pie::PieChartStyle>>, own: &<Style as model_core::Leaf>::Patch) -> Result<Resolved<Style>, Diagnostic> {
     let mut layer = <Style as model_core::Leaf>::Patch::default();
-    layer.charts.pie = Box::new(recipe.clone());
+    layer.charts.pie = recipe.clone();
     let fold = |e: model_core::CascadeError| diag::err_internal(format!("a donut's style folds over its placement's: {e:?}"));
     placed.apply(&layer).and_then(|over_pie| over_pie.apply(own)).map_err(fold)
 }
@@ -143,7 +146,7 @@ fn histogram_total(placed: &Resolved<Style>, own: &<Style as model_core::Leaf>::
     slot.cartesian.painted.color = Default::default();
     slot.marks.bar = own.charts.bar.marks.bar.clone();
     let mut layer = <Style as model_core::Leaf>::Patch::default();
-    layer.charts.histogram = Box::new(slot);
+    layer.charts.histogram = model_core::Shared::new(slot);
     placed.apply(&layer).map_err(|e| diag::err_internal(format!("a histogram's own style folds over its family's: {e:?}")))
 }
 

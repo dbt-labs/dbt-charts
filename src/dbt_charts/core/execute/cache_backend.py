@@ -381,6 +381,14 @@ class QueryResultCache(Protocol):
         """Release any held resources (connections, file handles, etc.)."""
         ...
 
+    def fingerprint_key(self) -> bytes:
+        """The HMAC key that fingerprints bearer credentials into cache keys.
+
+        Stable for as long as this cache's entries live and identical for every
+        process that shares them, so those processes compute the same keys.
+        """
+        ...
+
     # ── Cache-ref composition extension ──────────────────────────────────────
     # {{ queries.X.cache }} composition runs in an isolated in-process DuckDB
     # (dbt_charts.core.execute.cache_composition), fed the upstream rows directly

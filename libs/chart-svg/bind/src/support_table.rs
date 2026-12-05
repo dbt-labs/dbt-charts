@@ -1232,7 +1232,8 @@ pub fn bind(
     }).collect();
     let series_ink = body.series.iter().map(|name| ink_of[name].clone()).collect();
     let numeral_family = site.fonts.get("numeral").and_then(|font| font.family.as_ref()).ok_or_else(|| diag::err_internal("style.fonts.numeral.family is unset after the theme cascade"))?.as_ref().to_string();
-    Ok(SupportStrip { body, style, numeral_family, x_title: p.x_title.clone(), color_title, series_ink, link_open: site.link_open })
+    let numeral_features = site.fonts.get("numeral").and_then(|font| font.features.as_ref()).ok_or_else(|| diag::err_internal("style.fonts.numeral.features is unset after the theme cascade"))?.iter().map(|tag| tag.as_ref().to_string()).collect();
+    Ok(SupportStrip { body, style, numeral_family, numeral_features, x_title: p.x_title.clone(), color_title, series_ink, link_open: site.link_open })
 }
 
 impl EntryLines {
@@ -1279,6 +1280,8 @@ pub struct SupportStrip {
     pub style: SupportTableStyle,
     /// `style.fonts.numeral`'s family: what a column block's cells measure and paint in.
     pub numeral_family: String,
+    /// `style.fonts.numeral`'s features: what its cells paint and measure with.
+    pub numeral_features: Vec<String>,
     /// The category axis's title text, which each cell's description leads with (shown or not).
     pub x_title: String,
     /// The color channel's title, which a `per_series` cell's description names its series under.

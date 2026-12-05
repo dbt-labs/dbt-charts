@@ -14,14 +14,14 @@ use std::cmp::Ordering::{self, Equal, Greater, Less};
 use std::fmt;
 use std::sync::Arc;
 
-use column_types::{CellTag, ColumnType};
+use column_types::{CellStep, CellTag, CellTags, ColumnType};
 use minijinja::value::{Enumerator, Object, ObjectRepr, Value, ValueKind};
 use serde_json::Value as Json;
 
 use crate::py_order;
 
 /// Why a Python operation cannot produce a value.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Failure {
     /// The exception the engine raises, as `<type>: <message>`.
     Raised(String),
@@ -137,6 +137,9 @@ impl Decimal {
         self.text.parse().expect("a decimal's text is a float's")
     }
 }
+
+/// What CPython raises for a comparison a NaN `Decimal` cannot answer, as `<type>: <message>`.
+pub const INVALID_OPERATION: &str = "InvalidOperation: [<class 'decimal.InvalidOperation'>]";
 
 /// A number a `Decimal` meets: a bool or int exactly, a float by value.
 enum Num {
@@ -383,9 +386,10 @@ impl Cell {
         match self {
             Cell::Decimal(d) if d.non_finite => Err(Failure::Unmodeled(format!("`format` of the non-finite Decimal {}", d.text))),
             Cell::Decimal(d) => Ok(d.to_float()),
-            Cell::Bytes(bytes) => match std::str::from_utf8(bytes).ok().map(crate::display_text::python_float) {
-                Some(Ok(Some(_))) => Err(Failure::Unmodeled("`format` of bytes `float` reads".to_string())),
-                _ => Err(Failure::Raised(format!("ValueError: could not convert string to float: {}", bytes_repr(bytes)))),
+            // CPython reads bytes as ASCII number text: no Unicode digit or space.
+            Cell::Bytes(bytes) => match std::str::from_utf8(bytes).ok().filter(|text| text.is_ascii()).and_then(crate::display_text::python_float) {
+                Some(_) => Err(Failure::Unmodeled("`format` of bytes `float` reads".to_string())),
+                None => Err(Failure::Raised(format!("ValueError: could not convert string to float: {}", bytes_repr(bytes)))),
             },
             other => Err(type_error(format!("float() argument must be a string or a real number, not '{}'", other.py_type()))),
         }
@@ -554,31 +558,37 @@ impl Object for Unreadable {
 }
 
 /// [`decode`]'s cell, or an [`Unreadable`] saying why it cannot be.
-pub fn cell_value(cell: &Json, declared: &ColumnType, facts: (Option<&CellTag>, bool)) -> Value {
-    decode(cell, declared, facts).unwrap_or_else(|why| Value::from_object(Unreadable(why)))
+pub fn cell_value(cell: &Json, declared: &ColumnType, tags: Option<&CellTags>) -> Value {
+    decode(cell, declared, tags).unwrap_or_else(|why| Value::from_object(Unreadable(why)))
 }
 
-/// A cell as the scope holds it: by the column's declared type, from the wire's JSON, the tag the wire put
-/// on a Decimal or non-finite float, and whether a non-finite float nested in the cell was read as `null`
-/// (`Dataset::lost`).
-pub fn decode(cell: &Json, declared: &ColumnType, (tag, lost): (Option<&CellTag>, bool)) -> Result<Value, String> {
+/// A cell as the scope holds it: by the column's declared type, from the wire's JSON and the tags the wire put
+/// on each Decimal or non-finite value in it.
+pub fn decode(cell: &Json, declared: &ColumnType, tags: Option<&CellTags>) -> Result<Value, String> {
+    decode_at(cell, declared, tags, &mut Vec::new())
+}
+
+/// The value a non-finite tag stands for: its text is the value's `str`, which tells a float from a `Decimal`.
+fn non_finite_value(tag: &CellTag) -> Value {
+    match tag.non_finite {
+        Some(x) if matches!(tag.text.as_str(), "nan" | "inf" | "-inf") => Value::from(x),
+        _ => Value::from_object(Cell::Decimal(Decimal::non_finite(&tag.text))),
+    }
+}
+
+/// [`decode`] of the value at `path` in the cell.
+fn decode_at(cell: &Json, declared: &ColumnType, tags: Option<&CellTags>, path: &mut Vec<CellStep>) -> Result<Value, String> {
+    let tag = tags.and_then(|tags| tags.at(path));
+    // The wire tags a non-finite value under any declared type.
+    if let Some(tag) = tag.filter(|tag| tag.non_finite.is_some()) {
+        return Ok(non_finite_value(tag));
+    }
     let object = |cell: Cell| Value::from_object(cell);
     let text = |what: &str| cell.as_str().ok_or_else(|| format!("a {what} cell that is not text"));
     Ok(match (cell, declared) {
-        (Json::Null, ColumnType::Float) => tag.and_then(|t| t.non_finite).map_or(Value::from(()), Value::from),
-        (Json::Null, ColumnType::Decimal) => match tag {
-            Some(tag) => object(Cell::Decimal(Decimal::non_finite(&tag.text))),
-            None => Value::from(()),
-        },
-        // The wire reads a non-finite float in a JSON cell as `null` and tags the cell; no value says which.
-        (_, _) if tag.is_some_and(|t| t.non_finite.is_some()) && !matches!(declared, ColumnType::Float | ColumnType::Decimal) => {
-            return Err(format!("a non-finite float in a {declared} cell, which the wire reads as null"));
-        }
-        (_, ColumnType::Json | ColumnType::List(_) | ColumnType::Struct(_)) if lost => {
-            return Err(format!("a non-finite float nested in a {declared} cell, which the wire reads as null"));
-        }
         (Json::Null, _) => Value::from(()),
         (Json::Number(n), ColumnType::Float) => n.as_f64().map(Value::from).ok_or_else(|| format!("a float cell {n} out of range"))?,
+        (Json::Number(_), ColumnType::Integer) if let Some(tag) = tag => big_int(&tag.text)?,
         (Json::Number(_), ColumnType::Decimal) => {
             let tag = tag.ok_or("a decimal cell the wire carried without its text")?;
             object(Cell::Decimal(Decimal::parse(&tag.text)?))
@@ -589,30 +599,28 @@ pub fn decode(cell: &Json, declared: &ColumnType, (tag, lost): (Option<&CellTag>
         (_, ColumnType::DatetimeTz) => object(Cell::Datetime(Stamp::parse(text("datetime_tz")?, true)?)),
         (_, ColumnType::Time) => object(Cell::Time(Time::parse(text("time")?)?)),
         (_, ColumnType::Bytes) => object(Cell::Bytes(parse_bytes_repr(text("bytes")?)?)),
-        (_, ColumnType::Json) => json(cell)?,
+        (_, ColumnType::Json) => json(cell, tags, path)?,
         (Json::Array(items), ColumnType::List(element)) => {
-            object(Cell::List(items.iter().map(|item| nested(item, element)).collect::<Result<_, _>>()?))
+            let mut decoded = Vec::with_capacity(items.len());
+            for (at, item) in items.iter().enumerate() {
+                path.push(CellStep::Item(at));
+                decoded.push(decode_at(item, element, tags, path)?);
+                path.pop();
+            }
+            object(Cell::List(decoded))
         }
         (Json::Object(fields), ColumnType::Struct(declared)) => {
-            let pairs = fields
-                .iter()
-                .map(|(name, item)| {
-                    let (_, field) = declared.iter().find(|(n, _)| n == name).ok_or_else(|| format!("a struct field {name:?} it does not declare"))?;
-                    Ok((name.clone(), nested(item, field)?))
-                })
-                .collect::<Result<_, String>>()?;
+            let mut pairs = Vec::with_capacity(fields.len());
+            for (name, item) in fields {
+                let (_, field) = declared.iter().find(|(n, _)| n == name).ok_or_else(|| format!("a struct field {name:?} it does not declare"))?;
+                path.push(CellStep::Field(name.clone()));
+                pairs.push((name.clone(), decode_at(item, field, tags, path)?));
+                path.pop();
+            }
             object(Cell::Dict(pairs))
         }
         (_, declared) => return Err(format!("a cell that is not the {declared} its column declares")),
     })
-}
-
-/// An element of a list or field of a struct: the wire tags a nested Decimal without keeping its text.
-fn nested(item: &Json, declared: &ColumnType) -> Result<Value, String> {
-    match (item, declared) {
-        (_, ColumnType::Decimal) => Err("a decimal nested in a list or struct cell, which the wire carries without its text".to_string()),
-        _ => decode(item, declared, (None, false)),
-    }
 }
 
 fn scalar(cell: &Json) -> Result<Value, String> {
@@ -620,31 +628,47 @@ fn scalar(cell: &Json) -> Result<Value, String> {
         Json::Number(n) => match (n.as_i64(), n.as_u64()) {
             (Some(i), _) => Value::from(i),
             (None, Some(u)) => Value::from(u),
-            // The wire reads an integer past 64 bits as the float nearest it, which it cannot tell
-            // from a float of that size: `repr` differs (`1e+20`, `100000000000000000000`).
-            _ => match n.as_f64() {
-                Some(x) if x.is_finite() && x.fract() == 0.0 && (x <= -9_223_372_036_854_775_808.0 || x >= 18_446_744_073_709_551_616.0) => {
-                    return Err(format!("the number {n}, which may be an integer past 64 bits the wire reads as a float"));
-                }
-                Some(x) => Value::from(x),
-                None => return Err(format!("a number {n} out of range")),
-            },
+            // The wire tags an int past 64 bits (`decode_at`), so an untagged number past them is a float.
+            _ => n.as_f64().map(Value::from).ok_or_else(|| format!("a number {n} out of range"))?,
         },
         other => Value::from_serialize(other),
     })
 }
 
-/// A JSON column's cell: its leaves, `list`s and `dict`s, as the wire left them (`decode_cells` does not
-/// read a Decimal marker inside a JSON cell, which holds no Decimal, so an object of the user's shaped like
-/// one stays theirs).
-fn json(cell: &Json) -> Result<Value, String> {
+/// A JSON column's value at `path`: its leaves, `list`s and `dict`s, as the wire left them, a tagged non-finite
+/// float read back (`decode_cells` does not read a Decimal marker inside a JSON cell, which holds no Decimal, so an
+/// object of the user's shaped like one stays theirs).
+fn json(cell: &Json, tags: Option<&CellTags>, path: &mut Vec<CellStep>) -> Result<Value, String> {
+    if let Some(tag) = tags.and_then(|tags| tags.at(path)).filter(|tag| tag.non_finite.is_some()) {
+        return Ok(non_finite_value(tag));
+    }
     Ok(match cell {
-        Json::Array(items) => Value::from_object(Cell::List(items.iter().map(json).collect::<Result<_, _>>()?)),
-        Json::Object(fields) => {
-            Value::from_object(Cell::Dict(fields.iter().map(|(k, v)| Ok((k.clone(), json(v)?))).collect::<Result<_, String>>()?))
+        Json::Array(items) => {
+            let mut decoded = Vec::with_capacity(items.len());
+            for (at, item) in items.iter().enumerate() {
+                path.push(CellStep::Item(at));
+                decoded.push(json(item, tags, path)?);
+                path.pop();
+            }
+            Value::from_object(Cell::List(decoded))
         }
+        Json::Object(fields) => {
+            let mut pairs = Vec::with_capacity(fields.len());
+            for (name, item) in fields {
+                path.push(CellStep::Field(name.clone()));
+                pairs.push((name.clone(), json(item, tags, path)?));
+                path.pop();
+            }
+            Value::from_object(Cell::Dict(pairs))
+        }
+        Json::Number(_) if let Some(tag) = tags.and_then(|tags| tags.at(path)) => big_int(&tag.text)?,
         leaf => scalar(leaf)?,
     })
+}
+
+/// An int past 64 bits, from the digits the wire tagged it with.
+fn big_int(digits: &str) -> Result<Value, String> {
+    digits.parse::<i128>().map(Value::from).map_err(|_| format!("the int {digits}, past 128 bits"))
 }
 
 /// The bytes `str(bytes)` printed: a Python bytes literal.
@@ -690,20 +714,39 @@ pub fn compare(left: &Value, op: &str, right: &Value) -> Result<bool, Failure> {
     }
 }
 
-/// A comparison with a non-finite Decimal (`NaN` is equal to nothing, an infinity to the floats that
-/// are one, and ordering a NaN raises `decimal.InvalidOperation`) is refused rather than guessed.
-fn refuse_non_finite(left: &Value, right: &Value) -> Result<(), Failure> {
-    match [left, right].iter().find_map(|v| match cell(v) {
-        Some(Cell::Decimal(d)) if d.non_finite => Some(d.text.clone()),
-        _ => None,
-    }) {
-        Some(text) => Err(Failure::Unmodeled(format!("comparing the non-finite Decimal {text}"))),
-        None => Ok(()),
+/// The number a `Decimal` is, an infinity or NaN included.
+fn decimal_num(d: &Decimal) -> Num {
+    match d.text.trim_start_matches(['+', '-']).to_ascii_lowercase() {
+        _ if !d.non_finite => Num::Finite(d.clone()),
+        text if text.contains("nan") => Num::Nan,
+        _ => Num::Infinite { negative: d.text.starts_with('-') },
     }
 }
 
+/// `a` against `b` as `Decimal` orders numbers; `None` when either is a NaN, which raises `decimal.InvalidOperation`.
+fn num_order(a: &Num, b: &Num) -> Option<Ordering> {
+    let rank = |n: &Num| match n {
+        Num::Infinite { negative: true } => Some(0),
+        Num::Finite(_) => Some(1),
+        Num::Infinite { negative: false } => Some(2),
+        Num::Nan => None,
+    };
+    match (a, b) {
+        (Num::Finite(x), Num::Finite(y)) => Some(x.cmp(y)),
+        _ => Some(rank(a)?.cmp(&rank(b)?)),
+    }
+}
+
+/// A signaling NaN `Decimal` (`sNaN`), which raises `decimal.InvalidOperation` even under `==` with a number.
+fn signaling(value: &Value) -> bool {
+    matches!(cell(value), Some(Cell::Decimal(d)) if d.non_finite && d.text.trim_start_matches(['+', '-']).to_ascii_lowercase().starts_with("snan"))
+}
+
 fn equal(left: &Value, right: &Value) -> Result<bool, Failure> {
-    refuse_non_finite(left, right)?;
+    let numeric = |v: &Value| number(v).is_some() || matches!(cell(v), Some(Cell::Decimal(_)));
+    if (signaling(left) || signaling(right)) && numeric(left) && numeric(right) {
+        return Err(Failure::Raised(INVALID_OPERATION.to_string()));
+    }
     match (cell(left), cell(right)) {
         (None, None) => Ok(left == right),
         (Some(a), Some(b)) => equal_cells(a, b),
@@ -714,7 +757,7 @@ fn equal(left: &Value, right: &Value) -> Result<bool, Failure> {
 
 fn equal_cells(a: &Cell, b: &Cell) -> Result<bool, Failure> {
     Ok(match (a, b) {
-        (Cell::Decimal(a), Cell::Decimal(b)) => a.cmp(b) == Equal,
+        (Cell::Decimal(a), Cell::Decimal(b)) => num_order(&decimal_num(a), &decimal_num(b)) == Some(Equal),
         (Cell::Date(a), Cell::Date(b)) => a == b,
         (Cell::Datetime(a), Cell::Datetime(b)) => a == b,
         (Cell::Time(a), Cell::Time(b)) => a == b,
@@ -749,10 +792,7 @@ fn equal_cells(a: &Cell, b: &Cell) -> Result<bool, Failure> {
 
 fn equal_scalar(cell: &Cell, other: &Value) -> Result<bool, Failure> {
     match cell {
-        Cell::Decimal(d) => Ok(match number(other) {
-            Some(Num::Finite(x)) => d.cmp(&x) == Equal,
-            _ => false,
-        }),
+        Cell::Decimal(d) => Ok(number(other).is_some_and(|x| num_order(&decimal_num(d), &x) == Some(Equal))),
         Cell::List(_) if other.kind() == ValueKind::Seq => Err(Failure::Unmodeled("`==` of a list cell and a list or tuple literal, which Python tells apart".to_string())),
         Cell::Dict(_) if other.kind() == ValueKind::Map => Err(Failure::Unmodeled("`==` of a dict cell and a dict literal".to_string())),
         _ => Ok(false),
@@ -769,15 +809,14 @@ fn holds(op: &str, ordering: Ordering) -> bool {
 }
 
 fn ordered(left: &Value, op: &str, right: &Value) -> Result<bool, Failure> {
-    refuse_non_finite(left, right)?;
     let unordered = || -> Result<bool, Failure> {
         let (a, b) = (named(left, "ordering")?, named(right, "ordering")?);
         Err(type_error(format!("'{op}' not supported between instances of '{a}' and '{b}'")))
     };
     match (cell(left), cell(right)) {
-        (None, None) => py_order::order(left, op, right).or_else(|_| unordered()),
+        (None, None) => py_order::order(left, op, right).map_or_else(unordered, Ok),
         (Some(a), Some(b)) => match (a, b) {
-            (Cell::Decimal(a), Cell::Decimal(b)) => Ok(holds(op, a.cmp(b))),
+            (Cell::Decimal(a), Cell::Decimal(b)) => num_order(&decimal_num(a), &decimal_num(b)).map(|o| holds(op, o)).ok_or_else(|| Failure::Raised(INVALID_OPERATION.to_string())),
             (Cell::Date(a), Cell::Date(b)) => Ok(holds(op, a.cmp(b))),
             (Cell::Datetime(a), Cell::Datetime(b)) if a.utc != b.utc => Err(type_error("can't compare offset-naive and offset-aware datetimes".to_string())),
             (Cell::Datetime(a), Cell::Datetime(b)) => Ok(holds(op, (a.date, a.time).cmp(&(b.date, b.time)))),
@@ -804,11 +843,7 @@ fn ordered(left: &Value, op: &str, right: &Value) -> Result<bool, Failure> {
 /// A `Decimal` ordered against a number, exactly; `None` for anything else. `flipped` when the
 /// number is the left operand.
 fn decimal_against(d: &Decimal, op: &str, other: &Value, flipped: bool) -> Option<Result<bool, Failure>> {
-    let ordering = match number(other)? {
-        Num::Finite(x) => d.cmp(&x),
-        Num::Infinite { negative } => if negative { Greater } else { Less },
-        Num::Nan => return Some(Err(Failure::Unmodeled("ordering a Decimal against NaN, which raises decimal.InvalidOperation".to_string()))),
-    };
+    let Some(ordering) = num_order(&decimal_num(d), &number(other)?) else { return Some(Err(Failure::Raised(INVALID_OPERATION.to_string()))) };
     Some(Ok(holds(op, if flipped { ordering.reverse() } else { ordering })))
 }
 
@@ -873,6 +908,8 @@ fn byte_in(item: &Value, bytes: &[u8]) -> Result<bool, Failure> {
 pub enum Unordered {
     Null,
     Type(String),
+    /// An `ArithmeticError`: a NaN `Decimal` ordered.
+    Arithmetic,
     /// A shape this engine does not answer, named.
     Unmodeled(String),
 }
@@ -1001,8 +1038,9 @@ fn order_keys(a: &Value, op: &str, b: &Value) -> Result<bool, Failure> {
 }
 
 /// Why Python's comparison raised, as the filter's error.
-fn unordered(failure: Failure) -> Unordered {
+pub(crate) fn unordered(failure: Failure) -> Unordered {
     match failure {
+        Failure::Raised(message) if message == INVALID_OPERATION => Unordered::Arithmetic,
         Failure::Raised(message) if message.contains("NoneType") => Unordered::Null,
         Failure::Raised(message) => Unordered::Type(message.trim_start_matches("TypeError: ").to_string()),
         Failure::Unmodeled(what) => Unordered::Unmodeled(what),
@@ -1166,63 +1204,68 @@ mod tests {
     #[test]
     fn a_date_the_calendar_lacks_is_unreadable() {
         for bad in ["0000-01-01", "2024-02-30", "2023-02-29", "2024-13-01", "2024-1-01"] {
-            assert!(decode(&json!(bad), &ColumnType::Date, (None, false)).is_err(), "{bad}");
+            assert!(decode(&json!(bad), &ColumnType::Date, None).is_err(), "{bad}");
         }
-        assert!(decode(&json!("2024-02-29"), &ColumnType::Date, (None, false)).is_ok());
+        assert!(decode(&json!("2024-02-29"), &ColumnType::Date, None).is_ok());
     }
 
     #[test]
-    fn an_integer_past_64_bits_the_wire_read_as_a_float_is_unreadable() {
-        let huge = json!(1e20);
-        assert!(decode(&huge, &ColumnType::Integer, (None, false)).is_err());
-        assert!(decode(&json!(-1e19), &ColumnType::Integer, (None, false)).is_err(), "a HUGEINT below i64::MIN reads as a float too");
-        assert!(decode(&json!(i64::MIN), &ColumnType::Integer, (None, false)).is_ok());
-        let below_min: Json = serde_json::from_str("-9223372036854775809").unwrap();
-        assert!(decode(&below_min, &ColumnType::Integer, (None, false)).is_err(), "it rounds to -2^63 as a float");
-        assert!(decode(&huge, &ColumnType::Json, (None, false)).is_err());
-        assert!(decode(&json!({"n": [1e20]}), &ColumnType::Json, (None, false)).is_err());
-        assert!(decode(&json!(1.5e20), &ColumnType::Float, (None, false)).is_ok(), "a float column holds floats");
-        assert!(decode(&json!(u64::MAX), &ColumnType::Integer, (None, false)).is_ok());
+    fn an_int_past_64_bits_reads_from_its_tag_and_an_untagged_number_that_size_is_a_float() {
+        let tag = |digits: &str| CellTags::Own(CellTag { text: digits.into(), non_finite: None });
+        assert_eq!(py_order::py_str(&decode(&json!(1e20), &ColumnType::Integer, Some(&tag("100000000000000000000"))).unwrap()).unwrap(), "100000000000000000000");
+        let nested = CellTags::Nested(vec![(vec![CellStep::Field("n".into())], CellTag { text: "-10000000000000000000".into(), non_finite: None })]);
+        assert_eq!(py_order::py_str(&decode(&json!({"n": -1e19}), &ColumnType::Json, Some(&nested)).unwrap()).unwrap(), "{'n': -10000000000000000000}");
+        assert_eq!(repr(&decode(&json!({"n": [1e20]}), &ColumnType::Json, None).unwrap()), "{'n': [1e+20]}");
+        assert!(decode(&json!(i64::MIN), &ColumnType::Integer, None).is_ok());
+        assert!(decode(&json!(u64::MAX), &ColumnType::Integer, None).is_ok());
     }
 
     #[test]
-    fn a_json_cell_keeps_an_object_shaped_like_a_decimal_marker_and_refuses_one_the_wire_tagged() {
-        let kept = decode(&json!({"decimal": "1.5"}), &ColumnType::Json, (None, false)).unwrap();
+    fn a_json_cell_keeps_an_object_shaped_like_a_decimal_marker() {
+        let kept = decode(&json!({"decimal": "1.5"}), &ColumnType::Json, None).unwrap();
         assert_eq!(py_order::py_str(&kept).unwrap(), "{'decimal': '1.5'}");
-        let tag = CellTag { text: "nan".into(), non_finite: Some(f64::NAN) };
-        assert!(decode(&Json::Null, &ColumnType::Json, (Some(&tag), false)).is_err());
-        assert!(decode(&json!({"a": null}), &ColumnType::Json, (None, true)).is_err(), "a null the wire read a NaN as");
-        assert!(decode(&json!({"a": null}), &ColumnType::Json, (None, false)).is_ok(), "a plain null is data");
+        let nan = CellTags::Nested(vec![(vec![CellStep::Field("a".into())], CellTag { text: "nan".into(), non_finite: Some(f64::NAN) })]);
+        assert_eq!(py_order::py_str(&decode(&json!({"a": null}), &ColumnType::Json, Some(&nan)).unwrap()).unwrap(), "{'a': nan}");
+        assert_eq!(py_order::py_str(&decode(&json!({"a": null}), &ColumnType::Json, None).unwrap()).unwrap(), "{'a': None}", "a plain null is data");
     }
 
     #[test]
-    fn a_plain_null_in_a_float_list_or_struct_is_read_and_a_lost_one_is_not() {
-        let list = ColumnType::List(Box::new(ColumnType::Float));
-        let plain = decode(&json!([1.5, null]), &list, (None, false)).unwrap();
-        assert_eq!(repr(&plain), "[1.5, None]");
-        assert!(decode(&json!([1.5, null]), &list, (None, true)).is_err());
+    fn a_list_or_struct_reads_each_nested_value_by_its_tag() {
+        let list = ColumnType::List(Box::new(ColumnType::Decimal));
+        let tags = CellTags::Nested(vec![
+            (vec![CellStep::Item(0)], CellTag { text: "1.50".into(), non_finite: None }),
+            (vec![CellStep::Item(1)], CellTag { text: "-Infinity".into(), non_finite: Some(f64::NEG_INFINITY) }),
+        ]);
+        assert_eq!(repr(&decode(&json!([1.5, null, null]), &list, Some(&tags)).unwrap()), "[Decimal('1.50'), Decimal('-Infinity'), None]");
         let fields = ColumnType::Struct(vec![("x".to_string(), ColumnType::Float)]);
-        assert_eq!(repr(&decode(&json!({"x": null}), &fields, (None, false)).unwrap()), "{'x': None}");
+        let nan = CellTags::Nested(vec![(vec![CellStep::Field("x".into())], CellTag { text: "nan".into(), non_finite: Some(f64::NAN) })]);
+        assert_eq!(repr(&decode(&json!({"x": null}), &fields, Some(&nan)).unwrap()), "{'x': nan}");
+        assert_eq!(repr(&decode(&json!({"x": null}), &fields, None).unwrap()), "{'x': None}");
     }
 
     #[test]
-    fn a_tagged_float_reads_back_as_the_float_and_a_tag_on_any_other_column_is_unreadable() {
+    fn a_tagged_cell_in_any_column_reads_back_as_the_float_or_decimal_its_text_spells() {
         let tag = CellTag { text: "nan".into(), non_finite: Some(f64::NAN) };
-        let float = decode(&Json::Null, &ColumnType::Float, (Some(&tag), false)).unwrap();
-        assert!(f64::try_from(float).unwrap().is_nan());
-        assert!(decode(&Json::Null, &ColumnType::Integer, (Some(&tag), false)).is_err());
-        assert!(decode(&Json::Null, &ColumnType::Json, (Some(&tag), false)).is_err());
+        for declared in [ColumnType::Float, ColumnType::Integer, ColumnType::Json] {
+            let float = decode(&Json::Null, &declared, Some(&CellTags::Own(tag.clone()))).unwrap();
+            assert!(f64::try_from(float).unwrap().is_nan(), "{declared}");
+        }
+        let tag = CellTag { text: "-Infinity".into(), non_finite: Some(f64::NEG_INFINITY) };
+        assert_eq!(repr(&decode(&Json::Null, &ColumnType::Json, Some(&CellTags::Own(tag.clone()))).unwrap()), "Decimal('-Infinity')");
     }
 
     #[test]
-    fn a_non_finite_decimal_prints_its_text_and_is_compared_by_no_rule_here() {
-        let tag = CellTag { text: "Infinity".into(), non_finite: Some(f64::INFINITY) };
-        let inf = decode(&Json::Null, &ColumnType::Decimal, (Some(&tag), false)).unwrap();
+    fn a_non_finite_decimal_prints_its_text_and_compares_as_python_does() {
+        let decimal = |text: &str, value: f64| decode(&Json::Null, &ColumnType::Decimal, Some(&CellTags::Own(CellTag { text: text.into(), non_finite: Some(value) }))).unwrap();
+        let (inf, nan, snan) = (decimal("Infinity", f64::INFINITY), decimal("NaN", f64::NAN), decimal("sNaN", f64::NAN));
         assert_eq!(py_order::py_str(&inf).unwrap(), "Infinity");
         assert_eq!(repr(&inf), "Decimal('Infinity')");
         assert!(inf.is_true());
-        for op in ["==", "!=", "<"] {
-            assert!(matches!(compare(&inf, op, &Value::from(1)), Err(Failure::Unmodeled(_))), "{op}");
-        }
+        let one = Value::from(1);
+        let answers = [(&inf, "==", &one), (&inf, "!=", &one), (&inf, ">", &one), (&inf, "==", &Value::from(f64::INFINITY)), (&nan, "==", &nan), (&nan, "!=", &one), (&snan, "==", &Value::from("a"))]
+            .map(|(a, op, b)| compare(a, op, b));
+        assert_eq!(answers, [Ok(false), Ok(true), Ok(true), Ok(true), Ok(false), Ok(true), Ok(false)]);
+        let invalid = Err(Failure::Raised(INVALID_OPERATION.to_string()));
+        assert_eq!([compare(&nan, "<", &one), compare(&one, ">", &snan), compare(&snan, "==", &one), compare(&inf, "<", &nan)], [invalid.clone(), invalid.clone(), invalid.clone(), invalid]);
     }
 }

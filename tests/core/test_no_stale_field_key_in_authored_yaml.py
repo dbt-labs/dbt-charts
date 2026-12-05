@@ -10,8 +10,8 @@ defaults tree, and the package inspect templates. dbt model trees
 (``**/models/**``, where ``field:`` is dbt's ``relationships`` test argument)
 and Looker migrator outputs and Looker corpus JSON live outside these roots
 and are naturally out of scope — they either carry raw Looker API payloads
-(where ``field`` is Looker's native key) or feed verbatim into Vega-Lite specs
-(where ``field`` is VL's own data-binding key).
+(where ``field`` is Looker's native key) or feed verbatim into chart payloads
+(where ``field`` is a data-binding key).
 
 The same guard over ``apps/evals/charts`` and root ``tests/fixtures`` is
 intentionally not covered here, since those roots are outside dbt-charts/.

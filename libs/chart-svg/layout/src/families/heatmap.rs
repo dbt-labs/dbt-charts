@@ -2,14 +2,13 @@
 //! category's palette slot), with the legend on the strip the walked `legend.position` names (any edge, started or centered
 //! along it): a numeric or date color's bar (`GradientLegend::over_ladder`, upright or lying across the strip), or a
 //! category's filled squares (`SideLegend::squares`), the strip joined to the plot's fit and slid by `plot::key::Key`, the one
-//! reading the geo maps share. The cells and the tick marks are chart-renderer's
-//! (`families/heatmap.rs`: `cell_nodes`, `tick_line`), moved here and imported back; the axes, the title
+//! reading the geo maps share. The axes, the title
 //! block, the plot's fit and the bar are the cartesian frame's own pieces (`plot::cartesian`,
 //! `plot::negotiate`, `plot::gradient_legend`) over a zero-padding band scale in each direction, which
 //! is the cell grid.
 //!
-//! The law is `chart-renderer/src/families/heatmap/layout.rs::layout`. Two of its readings are not
-//! ported: its fit is Vega's three padding passes, where this one is the fixed point the other plots
+//! Two readings are not
+//! ported: the fit is Vega's three padding passes, where this one is the fixed point the other plots
 //! settle on (quirk class Q2a), and an axis group lists its tick marks ahead of its labels.
 //!
 //! A heatmap bound into panels (`multiples:`) draws through [`super::heatmap_facet`].
@@ -45,7 +44,7 @@ use crate::geom::{Insets, Rect, Size};
 use crate::knockout::placed_scope;
 use crate::pattern::{Paint as PatternPaint, PatternPlan, OUTLINE_W};
 use board_model::palette::PatternKind;
-use crate::plot::cartesian::{AuthoredAngle, axis_group, x_baseline, y_baseline, axis_items, band_axis, date_labels_y, Bands, discrete_description, heading_block, marks_background, parts, Env, Heading, Parts, Planned};
+use crate::plot::cartesian::{AuthoredAngle, axis_group, x_baseline, y_baseline, axis_items, band_axis, date_labels_y, Bands, discrete_description, heading_block, databox_rect, marks_background, parts, Env, Heading, Parts, Planned};
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::strip_key::{Face as StripFace, StripKey};
 use crate::plot::key::Key;
@@ -238,8 +237,9 @@ fn strip_key(heat: &Heatmap, plan: &PatternPlan, title: Option<&str>, width: f64
     let font = &heat.legend.style.base.label.element.font;
     let weight = crate::families::failed::Weight::of(&font.weight).attr();
     let axis = measure::fonts::css_weight_axis(&weight).map_err(diag::err_internal)?;
-    let face = StripFace { family: font.family.as_ref(), size: font.size, weight: &weight, color: font.color.as_ref() };
-    let advance = |text: &str| book.painted_advance(text, measure::stand_in_family(face.family), face.size, axis);
+    let features: Vec<String> = font.features.iter().map(|feature| feature.as_str().to_string()).collect();
+    let face = StripFace { family: font.family.as_ref(), size: font.size, weight: &weight, color: font.color.as_ref(), features: &features };
+    let advance = |text: &str| book.painted_advance(text, measure::stand_in_family(face.family), face.size, axis, face.features);
     let strip = StripKey::new(&fills, ends.clone(), title.unwrap_or(""), &face, &advance).map_err(diag::err_internal)?;
     Ok(Some(strip.fits(width).map_err(Diagnostic::refused)?))
 }
@@ -459,6 +459,7 @@ pub(crate) fn band_planned(placement: Placement, parts: &Parts, (channel, exact_
         names: None,
         rows_down: false,
         title: parts.title.clone(),
+        title_cut: parts.title_cut.clone(),
         placement,
         caption: axis_description(channel, parts.title_text.as_deref().map(crate::chrome::axis_caption::caption_title).as_deref(), "discrete", &discrete_description(text.len(), text)),
         mirror_caption: None,
@@ -467,6 +468,7 @@ pub(crate) fn band_planned(placement: Placement, parts: &Parts, (channel, exact_
         exact_x,
         floor_ticks: true,
         prints_blank: !skipped,
+        expr_lines: parts.expr.is_some(),
         unpainted: false,
         boundaries: None,
         parity: false,
@@ -516,10 +518,9 @@ impl HeatmapCard<'_> {
             return Err(diag::err_internal("a heatmap binds its one y axis"));
         };
         crate::plot::label_view::register_grid(&heat.x.domain, &heat.y.domain)?;
-        // A single heatmap paints its x labels whatever `labels.visible` says; only a facet's x axis honors it (`heatmap/layout.rs` reads no
-        // visibility, `HeatmapXAxis` in `heatmap_facet.rs` does).
         let x_style = bind::bound::AxisStyle { labels: heat.axes.x.labels.clone().or_else(|| heat.axes.x.hidden_labels.clone()), ..heat.axes.x.clone() };
         let (mut x_parts, mut y_parts) = (parts(&x_style, true, heat.x.title.as_deref(), AuthoredAngle::Tilts)?, parts(y_style, true, heat.y.title.as_deref(), AuthoredAngle::Turns)?);
+        x_parts.labels_unpainted = heat.axes.x.labels.is_none();
         // The x title wraps in the card's width and may overhang a narrower plot, as a facet's wraps in its panel's.
         if let (Some(text), Some(face)) = (heat.x.title.as_deref(), &x_parts.title) {
             x_parts.title_text = Some(heatmap_facet::wrapped_title(text, face, (width, 1.0), "x_label", &env)?);
@@ -708,6 +709,7 @@ impl HeatmapCard<'_> {
         let mut x_planned = band_planned(x_axis.place(at)?, &x_parts, ("X", true), (&heat.x.domain, x_axis.blanks), (x_axis.axis.angle().rem_euclid(360.0), &heat.x_label_fills));
         x_planned.boundaries = x_axis.boundary_xs(at.width);
         x_planned.above = x_side == Side::Top;
+        x_planned.unpainted = x_parts.labels_unpainted;
         let mut y_planned = band_planned(y_axis.place(at)?, &y_parts, ("Y", false), (&heat.y.domain, y_text.iter().any(String::is_empty)), (y_axis.axis.angle().rem_euclid(360.0), &[]));
         y_planned.parity = greedy.is_some();
         let x_ticks = x_parts.ticks.as_ref().map(|ticks| x_tick_nodes(&x_planned, ticks, if x_planned.above { (0.0, 0.0) } else { (at.height, at.height) })).unwrap_or_default();
@@ -763,6 +765,9 @@ impl HeatmapCard<'_> {
             let at = (padding.left, padding.top - lift + title_drop);
             title.record_offset(at, width - padding.left - padding.right);
             children.extend(title.nodes(at, heading.title));
+        }
+        if let Some(fill) = &self.frame.plot_fill {
+            children.push(databox_rect(fill, plot.width, plot.height).translate(plot.x, plot.y));
         }
         children.push(Node::group(Role::Chrome, Attrs::new(), inner).translate(plot.x, plot.y));
         let root = Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent: Extent { width, height }, children });

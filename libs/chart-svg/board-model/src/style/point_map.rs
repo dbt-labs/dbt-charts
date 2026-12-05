@@ -6,7 +6,7 @@ use crate::primitives::SizeScaleStyle;
 use crate::string_enum;
 use crate::style::bar::misplaced_defaults;
 use crate::style::chart_base::GeoChartStyle;
-use crate::style::marks::{RingedPointMarkStyle, RingedPointMarkStyleConditional};
+use crate::style::marks::{BasemapStyle, RingedPointMarkStyle, RingedPointMarkStyleConditional};
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
 use model_core::{Authored, Tri};
@@ -82,6 +82,8 @@ pub struct PointMapChartStyle {
     pub marks: PointMapChartMarksStyle,
     /// Area range and scale type of the `size:` channel.
     pub size: SizeScaleStyle,
+    /// Colors of the regions drawn behind the points when the chart sets `geo_source`.
+    pub basemap: BasemapStyle,
     /// Draw in flat tints of one ink: each step of this sequential pattern ramp is one tint. The basemap takes the lightest step; needs a `size:` field, whose values the ramp spans.
     #[model(absent = "the color scale's own fills")]
     pub tints: Option<PatternStyle>,

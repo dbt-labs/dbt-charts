@@ -273,6 +273,15 @@ mod tests {
             .collect()
     }
 
+    /// A pattern role bound to a line palette is refused, naming the palette as a line palette.
+    #[test]
+    fn a_pattern_role_bound_to_a_line_palette_is_refused() {
+        let input = PatternInput { field: "tier", color: None, palette: None, steps: None, style_ink: None, local_ink: None, ground: "background", inverse: false, single_color: "#111111", board_ink: None, by_series: false };
+        let bound = IndexMap::from([("pattern_category".to_string(), "line-one-ink".to_string())]);
+        let refused = resolve(&input, PatternScale::Category, &bound).unwrap_err().to_string();
+        assert!(refused.contains("'line-one-ink' is a line palette, not a pattern palette"), "{refused}");
+    }
+
     /// `resolve_pattern` over `pattern_recording.json`'s cases: the pattern, or the error (a recorded error is the
     /// part of the message the engine's contains).
     #[test]

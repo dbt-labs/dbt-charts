@@ -1,4 +1,4 @@
-"""An axis whose ticks Vega-style rules draw at render time (no baked ladder)
+"""An axis whose ticks the engine's rules draw at render time (no baked ladder)
 labels them at one shared tier, like a baked ladder: a vertical axis states
 the unit once on its top tick, a horizontal one on every tick."""
 

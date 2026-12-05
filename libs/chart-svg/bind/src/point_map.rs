@@ -1,7 +1,5 @@
 //! A point map's marks: its circles, the basemap under them and the legends its channels draw, over
-//! the geo source the host sent (`RunResult.geo`). `chart-renderer/src/families/geo/point_map.rs` (`bind`,
-//! `bind_marks`, `bind_color`) decide the same facts;
-//! an inline source or anything else this slice does not model is refused by name.
+//! the geo source the host sent (`RunResult.geo`). An inline source or anything else this slice does not model is refused by name.
 //!
 //! The engine hands Vega-Lite the circles of the rows it keeps: a negative `size`, and under `albersUsa` a
 //! coordinate outside its three boxes, are dropped (and warned of, counted over the rows as they arrived), and
@@ -31,9 +29,9 @@ use serde_json::{json, Map, Value};
 use d3rs::vega_symbol::VegaSymbol;
 use crate::conditional::matching;
 use crate::legend_position::Placement;
-use crate::bound::{Basemap, CategoryExcess, Empty, EmptyCard, Failure, Family, GradientKey, Href, KeyRun, Look, MapKey, Point, PointMap, SizeKey, SizePaint, SymbolKey};
+use crate::bound::{Basemap, CategoryExcess, Empty, EmptyCard, Failure, Family, GradientKey, Href, KeyRun, Look, MapKey, Point, PointMap, SizeFootnote, SizeKey, SizePaint, SizeScale, SymbolKey};
 use crate::category_colors::{scale_for, series_colors, CategoryColorScale};
-use crate::color_scale::{unit_position, ContinuousColor};
+use crate::color_scale::ContinuousColor;
 use crate::derived::Placed;
 use crate::formats::{column_format, AuthoredFormat, Formats, Kind, Tiers};
 use crate::geo_join::{description, js_cell_string, js_number, normalized};
@@ -47,8 +45,6 @@ use crate::temporal::{infer_vega_type, VegaType};
 /// (min_lat, min_lon, max_lat, max_lon) of `albersUsa`'s three regions: the boxes the engine filters rows with,
 /// an approximation of the projection's own insets that this port keeps so output matches.
 const ALBERS_USA_REGIONS: [(f64, f64, f64, f64); 3] = [(24.0, -125.0, 50.0, -66.0), (51.0, -180.0, 72.0, -130.0), (18.0, -162.0, 23.0, -154.0)];
-/// The size scale's range top: mark area is proportional to the value.
-const AREA_RANGE_MAX: f64 = 1000.0;
 /// The tooltip list's length cap (`build_point_tooltip_fields`).
 const MAX_TOOLTIP_FIELDS: usize = 6;
 /// The title Vega-Lite gives a count aggregate that names none, and the engine's own (`COUNT_TITLE`).
@@ -78,7 +74,7 @@ fn check_conditional(id: &ChartId, chart: &PointMapChart, run: &RunResult, condi
         ],
         None => Vec::new(),
     };
-    crate::conditional::check_mark_rules(id, chart.geo.shared.base.query.as_ref(), run, conditional, |rule| &mut rule.predicate, properties, unmodeled)
+    crate::conditional::check_mark_rules(id, chart.map.shared.base.query.as_ref(), run, conditional, |rule| &mut rule.predicate, properties, unmodeled)
 }
 
 /// The paint, area and look of the circle drawn for `row`: what the rules it matches set over the circle's own `ink`,
@@ -102,7 +98,7 @@ fn restyle(conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>, r
     }
     let ink = color.or(ink);
     let paint = if filled == Some(false) {
-        let Some(interior) = interior else { return Err(unmodeled("a conditional rule that unfills a point and sets no `fill`, which the engine refuses")) };
+        let Some(interior) = interior else { return Err(diag::err_geo_option_conflict("point_map: a conditional rule that sets `filled: false` needs a `fill` for the point's interior")) };
         look.stroke = ink;
         Some(interior)
     } else {
@@ -121,7 +117,7 @@ pub(crate) fn projection_required(id: &ChartId, chart_type: &str, placed: &Place
 /// Binds `chart` at the placement `placed`.
 pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &RunResult, placed: &Placed, scales: &[CategoryColorScale]) -> Result<Result<Family, Failure>, Diagnostic> {
     let style = &placed.style.charts.point_map;
-    let geo = &chart.geo;
+    let geo = &chart.map;
     // A collapsed circle stands for many rows, so no single row's rule can restyle it: the engine's resolve raises.
     if chart.collapse && !style.conditional.is_empty() {
         let diagnostic = Diagnostic::raised_by_resolve("ValueError: style.conditional cannot be combined with collapse: a collapsed mark stands for many rows, so no single row decides its style").with_sink_param("chart_id", placed.public_id.into());
@@ -135,13 +131,13 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     let dataset = run.rows_of(query, id)?;
     let raw = dataset.rows.as_slice();
 
-    // The background layer: `basemap.source`, else `geo_source`, which the host sent under that name.
-    let source = chart.basemap.as_ref().and_then(|basemap| basemap.source.as_deref()).or(geo.geo_source.as_deref());
+    // The background layer: `geo_source`, which the host sent under that name.
+    let source = geo.geo_source.as_deref();
     let input = source
         .map(|name| {
             run.geo
                 .get(name)
-                .ok_or_else(|| Diagnostic::refused(refuse!("a point map over a geo source the host did not send is not supported")).with_sink_param("geo_source", json!(name)))
+                .ok_or_else(|| diag::err_internal(format!("the host sent no geo source {name:?} for the point map")))
         })
         .transpose()?;
     let projection = match (&geo.projection, input) {
@@ -214,7 +210,7 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
             no_marks = Some(raw.len());
             None
         }
-        _ => return Err(Diagnostic::refused(refuse!("the engine refuses, Vega's scenegraph throws: a sized point map with one of latitude and longitude is not supported"))),
+        _ => return Err(diag::err_geo_option_conflict("point_map: `size:` needs both `latitude:` and `longitude:`, and the map has only one")),
     };
 
     // `refuse_text_measures`: a `size` column declared as text is the chart's error at render.
@@ -258,19 +254,16 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
         .map(normalized)
         .collect();
 
-    let basemap = match (input, source) {
-        (Some(input), Some(_)) => {
+    let basemap = match input {
+        Some(input) => {
             let reader = Reader { role: "basemap", name: &input.source_name, url: &input.url, format_type: &input.format_type, feature: input.feature.as_deref(), property: input.property.as_deref() };
             let documents = Geometries::from([(input.url.clone(), input.document.clone())]);
             let features = decode(&reader, &documents)?;
-            let fill = match chart.basemap.as_ref().and_then(|basemap| basemap.fill.as_ref()) {
-                Some(fill) => basemap_color(id, "fill", fill.as_str(), placed)?,
-                None => placed.style.charts.marks.geoshape.fill.as_str().to_string(),
-            };
-            let stroke = chart.basemap.as_ref().and_then(|basemap| basemap.stroke.as_ref()).map(|stroke| basemap_color(id, "stroke", stroke.as_str(), placed)).transpose()?;
+            let fill = style.basemap.fill.as_str().to_string();
+            let stroke = style.basemap.stroke.as_ref().map(|stroke| stroke.as_str().to_string());
             Some(Basemap { features, fill, stroke })
         }
-        _ => None,
+        None => None,
     };
     let layered = basemap.is_some();
 
@@ -356,57 +349,10 @@ fn ascending(u: &Value, v: &Value) -> Result<i8, Diagnostic> {
     })
 }
 
-/// `domain` in the order Vega's `sort: true` leaves it. `Array.prototype.sort` is V8's TimSort, which for fewer than 64
-/// elements is one run extended by binary insertion; on values `ascending` does not order consistently (text beside
-/// numbers) that order is the algorithm's, so it is replayed. A mixed list of 64 or more would need the merge phase.
+/// `domain` in the order Vega's `sort: true` leaves it. `Array.prototype.sort` is V8's TimSort, and on values `ascending` does not order
+/// consistently (text beside numbers) the order is the algorithm's, so it is replayed.
 fn sort_domain(domain: &mut [Value]) -> Result<(), Diagnostic> {
-    let mixed = domain.iter().filter(|v| !v.is_null()).any(|v| v.is_string()) && domain.iter().filter(|v| !v.is_null()).any(|v| !v.is_string());
-    if domain.len() >= 64 {
-        if mixed {
-            return Err(Diagnostic::refused(refuse!("a point map nominal color mixing text and numbers over 63 values is not supported")));
-        }
-        let mut failure = None;
-        domain.sort_by(|a, b| ascending(a, b).map_or_else(|e| { failure.get_or_insert(e); 0 }, i64::from).cmp(&0));
-        return failure.map_or(Ok(()), Err);
-    }
-    let n = domain.len();
-    if n < 2 {
-        return Ok(());
-    }
-    // V8's `CountAndMakeRun`.
-    let descending = ascending(&domain[1], &domain[0])? < 0;
-    let mut run = 2;
-    for i in 2..n {
-        let order = ascending(&domain[i], &domain[i - 1])?;
-        if (descending && order >= 0) || (!descending && order < 0) {
-            break;
-        }
-        run += 1;
-    }
-    if descending {
-        domain[..run].reverse();
-    }
-    // `BinaryInsertionSort` over the rest.
-    for start in run..n {
-        let pivot = domain[start].clone();
-        let (mut left, mut right) = (0, start);
-        while left < right {
-            let mid = left + ((right - left) >> 1);
-            if ascending(&pivot, &domain[mid])? < 0 {
-                right = mid;
-            } else {
-                left = mid + 1;
-            }
-        }
-        domain[left..=start].rotate_right(1);
-    }
-    Ok(())
-}
-
-/// A basemap's two color slots (`source` is a registry key, never a color): a palette token is its hex,
-/// any other value stands, and a token no palette resolves is a refused chart.
-fn basemap_color(id: &ChartId, slot: &str, value: &str, placed: &Placed) -> Result<String, Diagnostic> {
-    crate::derived::resolve_color_token(placed.style, value, &format!("charts.{id}.basemap.{slot}"), false)
+    crate::v8_sort::sort(domain, &mut ascending)
 }
 
 /// The point mark's area and opacity: the engine draws a circle of the mark's `size` where no
@@ -415,7 +361,7 @@ fn point_style(placed: &Placed) -> Result<(f64, f64), Diagnostic> {
     let point = &placed.style.charts.point_map.marks.point.point;
     match point.size {
         Engine::Value(size) => Ok((size, point.opacity)),
-        Engine::Rule(_) => Err(Diagnostic::refused(refuse!("the engine refuses, ERR-ENGINE-REFUSED: point_map payload: invalid type: null, expected f64: a point mark with an `auto` size is not supported"))),
+        Engine::Rule(_) => Err(diag::err_geo_option_conflict("point_map: the point mark's `size` is `auto` and the map has no `size:` channel to scale it, so set a number under `style.charts.point_map.marks.point.size` or add `size:`")),
     }
 }
 
@@ -426,7 +372,7 @@ fn single_series_fill(placed: &Placed) -> Result<String, Diagnostic> {
         return Ok(color.as_str().to_string());
     }
     let categorical = placed.scope().charts.color.categorical.as_ref().ok_or_else(|| diag::err_internal("the total style holds `charts.color.categorical`"))?;
-    match &categorical.single_series_palette.0 {
+    match &categorical.single_series_palette {
         board_model::primitives::PaletteChoice::Colors(colors) => colors.first().map(|c| c.as_str().to_string()).ok_or_else(|| diag::err_internal("the board's single-series palette is empty")),
         board_model::primitives::PaletteChoice::Name(name) => Err(diag::err_internal(format!("a palette name {name:?} reaches bind unresolved"))),
     }
@@ -568,25 +514,21 @@ fn count_ladder(max: f64) -> Vec<f64> {
     values
 }
 
-/// The legend of a size scale over `[0, max]`: the ticks that draw a circle, with their text.
-fn size_ladder(max: f64, collapse: bool) -> Result<(Vec<f64>, Vec<String>), Diagnostic> {
+/// The legend of a size scale: the ticks over its domain that draw a circle, with their text.
+fn size_ladder(scale: &SizeScale, collapse: bool) -> Result<(Vec<f64>, Vec<String>), Diagnostic> {
     let format = |spec: &str, v: f64| crate::formats::locale::d3_format(spec, v).map_err(diag::err_internal);
     if collapse {
-        let values = count_ladder(max);
+        let values = count_ladder(scale.domain.1);
         let labels = values.iter().map(|&v| format("d", v)).collect::<Result<_, _>>()?;
         return Ok((values, labels));
     }
-    // A zero tick would draw a circle of no area, unless a zero domain gives every value the middle of the range.
-    let ticks = d3rs::ticks::d3_ticks(0.0, max, 5);
+    // A tick that would draw a circle of no area is left out, unless a zero domain gives every value the middle of the range.
+    let ticks = d3rs::ticks::d3_ticks(scale.domain.0, scale.domain.1, 5);
     let step = ticks.get(1).map_or(1.0, |&v| v - ticks[0]);
     let spec = crate::formats::locale::vega_tick_spec(step);
-    let values: Vec<f64> = ticks.into_iter().filter(|&v| !(max > 0.0 && v == 0.0)).collect();
+    let values: Vec<f64> = ticks.into_iter().filter(|&v| scale.area(v) > 0.0).collect();
     let labels = values.iter().map(|&v| format(&spec, v)).collect::<Result<_, _>>()?;
     Ok((values, labels))
-}
-
-fn area_of(value: f64, max: f64) -> f64 {
-    unit_position(value, 0.0, max) * AREA_RANGE_MAX
 }
 
 /// The rows of a collapsed map sharing one coordinate: one circle.
@@ -710,18 +652,23 @@ impl Marks<'_> {
             None if self.collapse => groups.iter().map(|g| g.count as f64).collect(),
             None => Vec::new(),
         };
-        let size_max = size_values.iter().copied().fold(0.0_f64, f64::max);
+        let size_style = &self.placed.style.charts.point_map.size;
+        let domain = match size_style.r#type {
+            SizeScaleType::Log => size_values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v))),
+            SizeScaleType::Linear | SizeScaleType::Sqrt => (0.0, size_values.iter().copied().fold(0.0_f64, f64::max)),
+        };
+        let title = match size_field {
+            Some(field) => channel_title(field)?,
+            None => COUNT_TITLE.to_string(),
+        };
+        let size_scale = SizeScale { title, domain, style: size_style.clone(), by_row: Default::default(), footnote: SizeFootnote::of(size_style.r#type, self.placed.style)? };
         let single_fill = single_series_fill(placed)?;
         let size_key = if size_field.is_some() || self.collapse {
-            let title = match size_field {
-                Some(field) => channel_title(field)?,
-                None => COUNT_TITLE.to_string(),
-            };
             // No drawn row leaves the scale's domain empty: the legend keeps its title alone.
-            let (values, labels) = if size_values.is_empty() { (Vec::new(), Vec::new()) } else { size_ladder(size_max, self.collapse)? };
-            let areas = values.iter().map(|&v| area_of(v, size_max)).collect();
+            let (values, labels) = if size_values.is_empty() { (Vec::new(), Vec::new()) } else { size_ladder(&size_scale, self.collapse)? };
+            let areas = values.iter().map(|&v| size_scale.area(v)).collect();
             let paint = if color_field.is_some() { SizePaint::Black } else { SizePaint::Fill(single_fill.clone()) };
-            Some(SizeKey { title, labels, areas, base: vega_faces(placed, SYMBOL_LABEL_OFFSET)?, paint })
+            Some(SizeKey { title: size_scale.title.clone(), labels, areas, base: vega_faces(placed, SYMBOL_LABEL_OFFSET)?, paint, footnote: size_scale.footnote.clone() })
         } else {
             None
         };
@@ -811,7 +758,7 @@ impl Marks<'_> {
                 }
                 described.push((COUNT_TITLE.to_string(), n));
                 let value = Some(*count as f64);
-                points.push(Point { at: *at, area: area_of(*count as f64, size_max), fill: Some(single_fill.clone()), label: describe(described), href: href_of(None)?, look: Look::plain(opacity), value, name: name_of(value)? });
+                points.push(Point { at: *at, area: size_scale.area(*count as f64), fill: Some(single_fill.clone()), label: describe(described), href: href_of(None)?, look: Look::plain(opacity), value, name: name_of(value)? });
             }
             let fit_points = groups.iter().filter(|g| g.in_fit).filter_map(|g| g.at).collect();
             return Ok(Drawn { points, fit_points, color_key, size_key, magnitude_colored, excess_categories: None, legend_warning });
@@ -886,7 +833,7 @@ impl Marks<'_> {
                     described.push((field_title(field)?, other_text(row, field, *kind)?));
                 }
                 let label = described.into_iter().map(|(title, value)| format!("{title}: {value}")).collect::<Vec<_>>().join("; ");
-                let channel_area = if size_field.is_some() { area_of(size_values[i], size_max) } else { default_area };
+                let channel_area = if size_field.is_some() { size_scale.area(size_values[i]) } else { default_area };
                 let (fill, area, look) = restyle(self.conditional, row, self.fill(&coloring, i, &single_fill, row)?, channel_area, opacity)?;
                 let value = size_field.map(|_| size_values[i]);
                 points.push(Point { at, area, fill, label, href: href_of(Some(row))?, look, value, name: name_of(value)? });
@@ -916,7 +863,7 @@ impl Marks<'_> {
             for (field, kind) in others.iter().zip(&other_types) {
                 described.push((field_title(field)?, other_text(row, field, *kind)?));
             }
-            let channel_area = if size_field.is_some() { area_of(size_values[i], size_max) } else { default_area };
+            let channel_area = if size_field.is_some() { size_scale.area(size_values[i]) } else { default_area };
             let (fill, area, look) = restyle(self.conditional, row, self.fill(&coloring, i, &single_fill, row)?, channel_area, opacity)?;
             let value = size_field.map(|_| size_values[i]);
             points.push(Point { at, area, fill, label: describe(described), href: href_of(Some(row))?, look, value, name: name_of(value)? });
@@ -966,7 +913,7 @@ impl Marks<'_> {
                 // With no drawn value Vega's domain is empty and its ends are `NaN`.
                 let lo = values.iter().copied().reduce(f64::min).unwrap_or(f64::NAN);
                 let hi = values.iter().copied().reduce(f64::max).unwrap_or(f64::NAN);
-                let scale = ContinuousColor::blues(lo, hi);
+                let scale = ContinuousColor::sequence(placed.style, lo, hi)?;
                 let key = MapKey::Gradient(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true, format: None });
                 Ok((Coloring::Gradient { scale }, key, None))
             }
@@ -987,7 +934,7 @@ impl Marks<'_> {
                 for row in rows {
                     let cell = row.get(field).ok_or_else(|| diag::err_internal(format!("a row lacks the color field {field:?}")))?;
                     if cell.is_array() {
-                        return Err(Diagnostic::refused(refuse!("the engine refuses, ERR-ENGINE-REFUSED: a point map color value that is a list is not supported")));
+                        return Err(diag::err_point_map_color_list(field));
                     }
                     let key = js_cell_string(cell)?;
                     if !keys.contains(&key) {
@@ -1027,12 +974,12 @@ impl Marks<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use board_model::primitives::{AreaRange, SizeScaleStyle};
 
     fn row(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
     }
 
-    /// Twin of chart-renderer's `the_count_ladder_strides_with_the_domain_and_never_passes_it`.
     #[test]
     fn the_count_ladder_strides_with_the_domain_and_never_passes_it() {
         assert_eq!(count_ladder(3.0), vec![1.0, 2.0, 3.0]);
@@ -1044,20 +991,14 @@ mod tests {
 
     #[test]
     fn a_size_ladder_skips_the_zero_tick_and_groups_thousands() {
-        let (values, labels) = size_ladder(35.0, false).unwrap();
+        let linear = |max: f64| SizeScale { title: String::new(), domain: (0.0, max), style: SizeScaleStyle { range: AreaRange { low: 0.0, high: 1000.0 }, r#type: SizeScaleType::Linear }, by_row: Default::default(), footnote: None };
+        let (values, labels) = size_ladder(&linear(35.0), false).unwrap();
         assert_eq!(values, vec![5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0]);
         assert_eq!(labels.last().unwrap(), "35");
-        let (_, labels) = size_ladder(4_500_000.0, false).unwrap();
+        let (_, labels) = size_ladder(&linear(4_500_000.0), false).unwrap();
         assert_eq!(labels, vec!["1,000,000", "2,000,000", "3,000,000", "4,000,000"]);
-        let (_, counts) = size_ladder(1200.0, true).unwrap();
+        let (_, counts) = size_ladder(&linear(1200.0), true).unwrap();
         assert_eq!(counts, vec!["500", "1000"]);
-    }
-
-    #[test]
-    fn area_is_proportional_to_the_value() {
-        assert_eq!(area_of(0.0, 8.0), 0.0);
-        assert_eq!(area_of(4.0, 8.0), 500.0);
-        assert_eq!(area_of(8.0, 8.0), 1000.0);
     }
 
     #[test]
@@ -1102,5 +1043,20 @@ mod tests {
         let mut texts: Vec<Value> = (0..64).rev().map(|i| json!(format!("t{i:02}"))).collect();
         sort_domain(&mut texts).unwrap();
         assert_eq!(texts[0], json!("t00"));
+    }
+
+    /// V8's own order over lists of every length, 64 and more included, where runs merge by galloping: recorded from node
+    /// (`tests/oracle/v8_sort_oracle.mjs`), text, numbers and null in one list.
+    #[test]
+    fn a_domain_of_any_length_sorts_as_v8_recorded_it() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../tests/oracle/v8_sort.json")).unwrap();
+        assert!(cases.iter().any(|case| case["input"].as_array().is_some_and(|input| input.len() >= 64)));
+        for case in cases {
+            let mut input: Vec<Value> = serde_json::from_value(case["input"].clone()).unwrap();
+            let want: Vec<Value> = serde_json::from_value(case["output"].clone()).unwrap();
+            let n = input.len();
+            sort_domain(&mut input).unwrap();
+            assert_eq!(input, want, "{n} values");
+        }
     }
 }

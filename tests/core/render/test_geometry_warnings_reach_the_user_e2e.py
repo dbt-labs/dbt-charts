@@ -1,7 +1,7 @@
 """End-to-end: a geometry warning the engine decides reaches the user through render().
 
-One board per code, with a silent twin where one is cheap, recorded from main's render (message, path, field and
-`fields`) in `geometry_warnings_reach_the_user_main.json`."""
+One board per code, with a silent twin where one is cheap; message, path, field and `fields` are held to
+`geometry_warnings_reach_the_user_recording.json`."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from ._oracle_table import Case, found, recorded
+from ._warning_recording import Case, assert_recorded, found
 
 _QUERY = "queries:\n  q:\n    sql: SELECT * FROM t\n    source: test_source\n"
 
@@ -184,14 +184,15 @@ _CASES: dict[str, tuple[str, Case]] = {
 
 
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warning_reaches_the_user_as_main_gave_it(case: str) -> None:
+def test_the_warning_reaches_the_user(case: str) -> None:
     code, board = _CASES[case]
-    assert found(board, code) == recorded(_STEM)[case]
+    assert_recorded(_STEM, case, found(board, code))
 
 
 @pytest.mark.parametrize("case", sorted(_ROUTE_SPLIT))
-def test_main_s_route_split_on_an_undrawable_torn_bar_is_kept(case: str) -> None:
-    assert (
-        found(_ROUTE_SPLIT[case], "WARN-OUTLIERS-TORN-UNSUPPORTED")
-        == recorded(f"{_STEM}_routes")[case]["AUTO"]
+def test_an_undrawable_torn_bar_warns_on_its_route(case: str) -> None:
+    assert_recorded(
+        f"{_STEM}_routes",
+        case,
+        found(_ROUTE_SPLIT[case], "WARN-OUTLIERS-TORN-UNSUPPORTED"),
     )

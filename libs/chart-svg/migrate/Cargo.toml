@@ -13,3 +13,6 @@ fancy-regex = "0.19"
 
 [build-dependencies]
 serde_json = "1"
+
+[dev-dependencies]
+serde = "1"

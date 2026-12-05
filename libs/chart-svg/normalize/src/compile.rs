@@ -1302,8 +1302,8 @@ pub fn chart_layer(chart: &ChartAuthored, scope: &Resolved<Style>) -> Option<<St
     bar.merge(model_core::ToPatch::to_patch(funnel.style.clone()));
     type ChartsPatch = <board_model::style::charts::ChartsStyle as Leaf>::Patch;
     type StylePatch = <Style as Leaf>::Patch;
-    let charts = ChartsPatch { bar: Box::new(bar), ..Default::default() };
-    Some(StylePatch { charts: Box::new(charts), ..Default::default() })
+    let charts = ChartsPatch { bar, ..Default::default() };
+    Some(StylePatch { charts: model_core::Shared::new(charts), ..Default::default() })
 }
 
 /// A chart's own `style:` folded over `scope`: the scope itself when the chart authored none. A

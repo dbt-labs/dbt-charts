@@ -16,6 +16,7 @@ use board_model::chart::AreaChart;
 use board_model::ids::ChartId;
 use board_model::primitives::{LineCap, LineJoin, LinkOpen};
 use board_model::style::area::AreaChartMarksStyle;
+use board_model::style::marks::PointLabelsStyle;
 use board_model::style::bar::StackMode;
 use diagnostic::{codes, diag, Diagnostic};
 use model_core::Engine;
@@ -24,7 +25,7 @@ use crate::bound::{self, AreaStyle, EdgeInk, LineStyle, Mark};
 use crate::category_colors::CategoryColorScale;
 use crate::derived::Placed;
 use crate::layers;
-use crate::families::line::{attempt_labels, authored_point_size, bind_plotted, dashes_of, drawn_labels, drawn_rules, failure_card, ink_of, layer_point_paint_unported, read_stroke, refuse_unported, series_color, shape_curve, value_labels_unported, wide_series, Kind, Pile};
+use crate::families::line::{attempt_labels, authored_point_size, bind_plotted, dashes_of, drawn_labels, drawn_rules, failure_card, ink_of, read_stroke, series_color, shape_curve, wide_series, Kind, Pile};
 use crate::run::RunResult;
 
 /// The area's walked leaves as the engine's resolve bakes them. A chart that overlaps series
@@ -59,7 +60,7 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
         Engine::Value(width) => Some(width.get()),
     };
     let (Some(Engine::Value(cap)), Some(Engine::Value(join))) = (&stroke.cap, &stroke.join) else { return Err(incomplete()) };
-    let edge = LineStyle { halo_multiplier: stacked.halo_multiplier, curve, width, dash, point_size: authored_point_size(&marks.point.size), cap: *cap, join: *join, connect: false, x_padding: 0.0, ink: ink_of(&stroke.color), point_color: None, ring: None, labels: None, link_open: LinkOpen::Page, clip: false, cut: None, patches: Default::default(), point_ceiling: None, band_step: None, unfit_dash: None, fill_between: None };
+    let edge = LineStyle { halo_multiplier: super::line::halo(stacked.halo_multiplier)?, curve, width, dash, point_size: authored_point_size(&marks.point.size), cap: *cap, join: *join, connect: false, x_padding: 0.0, ink: ink_of(&stroke.color), point_color: None, ring: None, labels: None, link_open: LinkOpen::Page, clip: false, cut: None, patches: Default::default(), point_ceiling: None, band_step: None, unfit_dash: None, fill_between: None };
     // A pile paints each band's perimeter in the stroke's own color, which the engine's resolve requires of it.
     if piled && edge.ink == EdgeInk::Series {
         return Err(Diagnostic::refused("area: stacked area's line_mark.stroke.color is required"));
@@ -72,7 +73,6 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
 /// read: an area layer's fill always comes from the palette. A leaf the engine reads and this does
 /// not model refuses by name.
 pub(crate) fn layer_style(marks: &AreaChartMarksStyle, band: bool) -> Result<AreaStyle, Diagnostic> {
-    refuse_unported(Kind::Area, &[value_labels_unported(&marks.line.labels.base.visible, &marks.point.labels.base.visible), layer_point_paint_unported(&marks.point)])?;
     let curve = match &marks.area.curve {
         Engine::Rule(_) => d3rs::shape::Curve::Linear,
         Engine::Value(curve) => shape_curve(*curve),
@@ -81,7 +81,13 @@ pub(crate) fn layer_style(marks: &AreaChartMarksStyle, band: bool) -> Result<Are
     // An area layer's step over a band x is always connected.
     let band_step = (band && curve == d3rs::shape::Curve::Step).then_some(bound::BandStep { dated: false, disconnected: false, share: 1.0, cap: LineCap::Butt });
     let edge = LineStyle { ink: ink_of(&stroke.color), point_size: authored_point_size(&marks.point.size), band_step, ..read_stroke(stroke, curve, 0.0, (LineCap::Butt, LineJoin::Miter))? };
+    let edge = LineStyle { point_color: super::line::authored_point_color(&marks.point), ring: super::line::point_ring(&marks.point)?, ..edge };
     Ok(AreaStyle { stacked: false, opacity: marks.area.opacity.get(), backdrop: marks.area.backdrop, edge, scoped: false, clip: false })
+}
+
+/// The value labels an area layer draws, as a line layer's (`layer_drawn_labels`).
+pub(crate) fn layer_drawn_labels(marks: &AreaChartMarksStyle) -> Option<PointLabelsStyle> {
+    drawn_labels(&marks.line.labels, &marks.point.labels).cloned()
 }
 
 /// `chart` bound over its run, in the style of the board body that places it (see `line::bind`).

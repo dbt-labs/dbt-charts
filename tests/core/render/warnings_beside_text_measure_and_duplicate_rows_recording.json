@@ -1,0 +1,126 @@
+{
+ "bar duplicate rows": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": []
+ },
+ "bar duplicate rows normalized with a number format": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": []
+ },
+ "bar duplicate rows with 60 categories": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": []
+ },
+ "bar duplicate rows with many series": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": []
+ },
+ "bar duplicate rows with repeated series words": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": []
+ },
+ "bar duplicate rows with unresolved legend values": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": [
+   [
+    "WARN-LEGEND-VALUES-UNRESOLVED",
+    "charts.c.style.key.legend.values",
+    "g",
+    "Chart 'c' authored `key.legend.values` entries 'zzz' that did not resolve to exactly one legend entry. Legend domain: p, q.",
+    {}
+   ]
+  ]
+ },
+ "bar text y": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ },
+ "bar text y normalized with a number format": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ },
+ "bar text y with 10 colors": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ },
+ "bar text y with 60 categories": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ },
+ "bar text y with repeated series words": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ },
+ "bar text y with unresolved legend values": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": [
+   [
+    "WARN-LEGEND-VALUES-UNRESOLVED",
+    "charts.c.style.key.legend.values",
+    "g",
+    "Chart 'c' authored `key.legend.values` entries 'zzz' that did not resolve to exactly one legend entry. Legend domain: p, q.",
+    {}
+   ]
+  ]
+ },
+ "colored bar text y": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ },
+ "layered bar duplicate rows": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": []
+ },
+ "layered bar text y": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ },
+ "layered line text y": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ },
+ "line duplicate rows": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": []
+ },
+ "line text y": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ }
+}

@@ -202,11 +202,13 @@ pub(crate) fn plot_height(
     width: f64,
     band: TitleShift,
     book: &FontBook,
-    card_padding: f64,
+    (placed, title_width, card_padding): (&Style, f64, f64),
 ) -> Result<Option<layout::plot::plot_height::Facts>, Diagnostic> {
     let Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) = &chart.family else {
         return Ok(None);
     };
+    let frame = chart.frame.as_ref().ok_or_else(|| diag::err_internal("a plot carries its frame"))?;
+    let heading = (chart.title.is_some() || chart.subtitle.is_some()).then_some(Heading { chart_id, style: placed, title: &frame.title, tier: title_width });
     let locale = active_number_locale();
     let x_inset = plot
         .mark_style()
@@ -228,6 +230,6 @@ pub(crate) fn plot_height(
         railless: false,
     };
     bind::time_locale::with_week_start(plot.week_start(), || {
-        layout::plot::cartesian::plot_height_facts(plot, width, &env)
+        layout::plot::cartesian::plot_height_facts(chart, heading.as_ref(), width, &env)
     })
 }

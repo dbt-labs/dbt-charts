@@ -1,5 +1,5 @@
-//! The one hover a ranged bar and the layers over its rows all carry
-//! (chart-renderer's `families/span.rs::SpanBlock`): each named layer's value under its own name, then the bar's start and
+//! The one hover a ranged bar and the layers over its rows all carry:
+//! each named layer's value under its own name, then the bar's start and
 //! end and their difference. A nested ranged bar layer reads its open, the bar's high, low and its own close instead, with
 //! its own difference. An end a named layer already reads is not repeated.
 

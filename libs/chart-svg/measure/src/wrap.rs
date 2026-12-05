@@ -5,14 +5,14 @@ use crate::fonts::FontMeasurer;
 use crate::FontBook;
 
 /// `fit_with(...).lines or [text]` against `measurer`, the font
-/// `get_font_measurer(family)` loads. Unweighted: its callers, the callout placard and the error
-/// card, paint no `font-weight`, so the browser draws it at 400.
-pub fn wrap_plain(measurer: &FontMeasurer, text: &str, width: f64, size: f64, max_lines: usize) -> Vec<String> {
-    let lines = fit_with(text, width, size, measurer, Some(max_lines)).lines;
-    if lines.is_empty() {
-        vec![text.to_string()]
+/// `get_font_measurer(family)` loads, and whether the line cap cut the text. Unweighted: its caller,
+/// the error card, paints no `font-weight`, so the browser draws it at 400.
+pub fn wrap_plain(measurer: &FontMeasurer, text: &str, width: f64, size: f64, max_lines: usize) -> (Vec<String>, bool) {
+    let fitted = fit_with(text, width, size, measurer, Some(max_lines));
+    if fitted.lines.is_empty() {
+        (vec![text.to_string()], false)
     } else {
-        lines
+        (fitted.lines, fitted.cut)
     }
 }
 

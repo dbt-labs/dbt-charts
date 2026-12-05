@@ -850,7 +850,7 @@ pub(super) fn needs_saying(p: &Prop) -> bool {
     let a = p.field.attrs;
     !(p.keyed
         || matches!(p.field.ty, Ty::Option(..))
-        || a.fill.is_some()
+        || a.filled
         || a.fill_value.is_some()
         || a.default_empty
         || a.omit.is_some()

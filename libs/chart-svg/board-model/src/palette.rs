@@ -1507,7 +1507,7 @@ pub mod hook {
         /// The theme's single-series ink list, what `single_series[N]` indexes.
         single_series: std::sync::OnceLock<Option<Vec<String>>>,
         /// The leaf `single_series` is built from, on the first token that reads it.
-        single_series_leaf: Option<crate::primitives::SeriesInk>,
+        single_series_leaf: Option<crate::primitives::PaletteChoice>,
         /// Whether a theme role's value names `single_series`: such a role reads the list through its alias.
         roles_read_single_series: bool,
         /// The board's categorical palette, what `category[N]` indexes; the error when the list
@@ -1690,7 +1690,7 @@ pub mod hook {
     /// their tokens resolved (`single_series[N]` inside it has no list to index). `None` when it
     /// does not resolve; its own leaf pass then refuses the token.
     fn single_series_list(
-        leaf: Option<&crate::primitives::SeriesInk>,
+        leaf: Option<&crate::primitives::PaletteChoice>,
         palettes: &IndexMap<String, String>,
         roles: &IndexMap<String, String>,
     ) -> Option<Vec<String>> {
@@ -1982,18 +1982,6 @@ pub mod hook {
         }
     }
 
-    impl PaletteLeaf for crate::primitives::SeriesInk {
-        fn name(&self) -> Option<String> {
-            self.0.name()
-        }
-        fn colors(&self) -> Vec<String> {
-            self.0.colors()
-        }
-        fn from_colors(colors: Vec<String>) -> Result<Self, String> {
-            crate::primitives::PaletteChoice::from_colors(colors).map(Self)
-        }
-    }
-
     /// A gradient's or a scale's palette: the name is baked later, so only a theme role is replaced
     /// by the palette it binds.
     pub fn palette_name_leaf<L: NameOnlyLeaf>(
@@ -2093,33 +2081,30 @@ pub mod hook {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod line_palette_tests {
     use super::*;
 
-    /// Every line palette body Python's `Palette` refused (recorded in `tests/fixtures/line_palettes.json`) is refused here
-    /// with its message.
+    /// Each line palette body of `tests/fixtures/line_palettes.json`'s `refused`, with the message it is refused with
+    /// (`UPDATE_RECORDINGS=1` rewrites the messages).
     #[test]
-    fn a_line_palette_file_python_refuses_is_refused_with_its_message() -> Result<(), String> {
-        let fx: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/line_palettes.json"))
-                .map_err(|e| e.to_string())?;
-        let refused = fx
-            .get("refused")
-            .and_then(serde_json::Value::as_object)
-            .ok_or("no refused cases")?;
-        assert!(refused.len() >= 6);
-        for (label, case) in refused {
-            let field = |name: &str| {
-                case.get(name)
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| format!("{label}: no {name}"))
-            };
-            let body = field("body")?;
-            let error = parse("line", &format!("name: probe\nkind: line\n{body}"))
-                .err()
-                .ok_or_else(|| format!("{label}: accepted"))?;
-            assert_eq!(error.0, field("msg")?, "{label}");
-        }
+    fn a_line_palette_file_is_refused_with_its_recorded_message() -> Result<(), String> {
+        crate::recording::replay("tests/fixtures/line_palettes.json", "", |file| {
+            let refused: serde_json::Map<String, serde_json::Value> = file["refused"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(label, case)| {
+                    let body = case["body"].as_str().unwrap();
+                    let error = parse("line", &format!("name: probe\nkind: line\n{body}"))
+                        .err()
+                        .unwrap_or_else(|| panic!("{label}: accepted"));
+                    (label.clone(), serde_json::json!({ "body": body, "msg": error.0 }))
+                })
+                .collect();
+            assert!(refused.len() >= 6);
+            serde_json::json!({ "refused": refused })
+        });
         assert!(parse("line", "name: probe\nkind: line\nstyles:\n  - width: 1\n").is_ok());
         Ok(())
     }

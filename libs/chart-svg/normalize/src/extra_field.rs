@@ -176,7 +176,7 @@ pub(crate) fn hint(path: &[String], allowed: &[&str], board: &Node) -> Option<St
     if field == "fonts" && allowed.contains(&"font") && !is_axis_title(parent) {
         return Some(format!(
             "There are no font roles at {shown}; `font` is a mapping (family, size, weight, case, \
-             color):\nfont:\n  family: Georgia\n  size: 14"
+             color, features):\nfont:\n  family: Georgia\n  size: 14"
         ));
     }
     if field == "subtitle"

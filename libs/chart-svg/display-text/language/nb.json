@@ -142,6 +142,40 @@
     "other": "{n} serier"
   },
   "spark.item": "Element {n}",
+  "summary.all_equal": "Alle kategorier er på {value}.",
+  "summary.categories": {
+    "one": "{n} kategori",
+    "other": "{n} kategorier"
+  },
+  "summary.extremes": "Høyeste verdi var {max} i {max_x} og laveste {min} i {min_x}.",
+  "summary.fell": "{measure} sank med {percent} prosent, fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.fell_plain": "{measure} sank fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.flat": "{measure} var tilnærmet uendret, fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.largest": "{top} er størst med {top_value}, {share} prosent av totalen på {total}; {bottom} er minst med {bottom_value}.",
+  "summary.largest_unshared": "{top} er størst med {top_value}; {bottom} er minst med {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "De øvrige verdiene: {list}.",
+  "summary.points": {
+    "one": "{n} punkt",
+    "other": "{n} punkter"
+  },
+  "summary.range_all": "Verdiene går fra {min} til {max}.",
+  "summary.rose": "{measure} økte med {percent} prosent, fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.rose_plain": "{measure} økte fra {first} i {first_x} til {last} i {last_x}.",
+  "summary.scope_categories": "{type} med {count}.",
+  "summary.scope_series": "{type} med {series} over {points}.",
+  "summary.scope_time": "{type} med {count}, {first_x} til {last_x}.",
+  "summary.series": {
+    "one": "{n} serie",
+    "other": "{n} serier"
+  },
+  "summary.series_end": "{top} ender høyest med {top_value}; {bottom} ender lavest med {bottom_value}.",
+  "summary.series_total": "{top} har størst sum med {top_value}; {bottom} minst med {bottom_value}.",
+  "summary.type_area": "Områdediagram",
+  "summary.type_bar": "Stolpediagram",
+  "summary.type_line": "Linjediagram",
+  "summary.type_pie": "Sektordiagram",
   "tab.title": "Fane {n}",
   "table.metric": "Måltall",
   "table.value": "Verdi",
@@ -161,5 +195,7 @@
   "unit.hour": "t",
   "unit.minute": "min",
   "unit.points": "pkt.",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Logaritmisk skala",
+  "legend.size_scale_sqrt": "Kvadratrotskala"
 }

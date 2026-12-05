@@ -1,11 +1,9 @@
-"""End-to-end: WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS Each case's warning, or silence, is the Python
-detector's recorded output (local_time_label_expr_on_bucketed_axis_main.json): its path, field, message and fix."""
+"""End-to-end: WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS. Each case's warning (path, field, message and fix), or
+silence, is held to `local_time_label_expr_on_bucketed_axis_recording.json`."""
 
 from __future__ import annotations
 
 import datetime as dt
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +14,7 @@ from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
+from ._warning_recording import assert_recorded
 
 _CODE = "WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS"
 _Case = tuple[dict[str, Any], list[dict[str, Any]]]
@@ -323,12 +322,6 @@ _CASES: dict[str, _Case] = {
     ),
 }
 
-_ORACLE = json.loads(
-    (
-        Path(__file__).parent / "local_time_label_expr_on_bucketed_axis_main.json"
-    ).read_text()
-)
-
 
 def _warnings(case: str) -> list[Diagnostic]:
     fields, rows = _CASES[case]
@@ -344,7 +337,7 @@ def _warnings(case: str) -> list[Diagnostic]:
 
 
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+def test_the_warning_matches_its_recording(case: str) -> None:
     warnings = _warnings(case)
     found = [
         {
@@ -356,4 +349,4 @@ def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
         }
         for w in warnings
     ]
-    assert found == ([_ORACLE[case]] if _ORACLE[case] else [])
+    assert_recorded("local_time_label_expr_on_bucketed_axis", case, found)

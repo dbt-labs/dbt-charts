@@ -11,14 +11,34 @@ from __future__ import annotations
 
 import importlib.resources
 import re
+from typing import Any, cast
 
 import pytest
 
-from dbt_charts.core.board_grammar import board_grammar
+from dbt_charts.core.board_grammar import board_grammar, board_json_schema
 
 _SYNTAX_TEXT = (
     importlib.resources.files("dbt_charts") / "DBT_CHARTS_SYNTAX.md"
 ).read_text(encoding="utf-8")
+
+
+def _query_type_properties() -> dict[str, set[str]]:
+    defs = cast(dict[str, Any], cast(dict[str, Any], board_json_schema())["$defs"])
+    refs = [arm["$ref"].rsplit("/", 1)[1] for arm in defs["Query"]["anyOf"]]
+    return {name: set(defs[name]["properties"]) for name in refs}
+
+
+def test_common_query_fields_are_fields_of_every_query_type() -> None:
+    section = _SYNTAX_TEXT.split("Common fields (all query types):", 1)[1]
+    table = section.split("\n\n", 2)[1]
+    documented = set(re.findall(r"^\| `(\w+)` \|", table, flags=re.MULTILINE))
+
+    assert documented
+    for query_type, fields in _query_type_properties().items():
+        assert documented <= fields, (
+            "DBT_CHARTS_SYNTAX.md lists these as common to all query types, but "
+            f"{query_type} rejects them: {sorted(documented - fields)}"
+        )
 
 
 @pytest.mark.parametrize("value", sorted(board_grammar()["chart_types"]))

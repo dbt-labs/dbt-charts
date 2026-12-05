@@ -1,4 +1,4 @@
-use crate::{FontBook, Measure};
+use crate::{FontBook, Measure, Typeface};
 
 fn fonts() -> FontBook {
     let dir = concat!(
@@ -15,8 +15,8 @@ fn the_word_floor_skips_urls_and_opaque_tokens() {
     let word = fonts.measure("word", "Inter", 11.0).unwrap();
     let opaque = "x".repeat(41);
     let text = format!("https://example.com/a/very/long/path word {opaque}");
-    assert_eq!(measure.widest_token(&text, "Inter", 11.0).unwrap(), word);
-    assert_eq!(measure.widest_token("", "Inter", 11.0).unwrap(), 0.0);
+    assert_eq!(measure.widest_token(&text, Typeface::plain("Inter"), 11.0).unwrap(), word);
+    assert_eq!(measure.widest_token("", Typeface::plain("Inter"), 11.0).unwrap(), 0.0);
 }
 
 #[test]
@@ -28,13 +28,13 @@ fn the_row_number_column_fits_the_digits_or_the_header_plus_padding() {
     let header_digits = fonts.measure(&"9".repeat(15), "Inter", 11.0).unwrap();
     assert_eq!(
         measure
-            .row_number_column("#", 12345, "Inter", "Inter", 11.0, 8.0)
+            .row_number_column("#", 12345, Typeface::plain("Inter"), Typeface::plain("Inter"), 11.0, 8.0)
             .unwrap(),
         digits + 16.0
     );
     assert_eq!(
         measure
-            .row_number_column("Rank of the row", 9, "Inter", "Inter", 11.0, 8.5)
+            .row_number_column("Rank of the row", 9, Typeface::plain("Inter"), Typeface::plain("Inter"), 11.0, 8.5)
             .unwrap(),
         header.max(header_digits) + 16.0
     );
@@ -59,7 +59,7 @@ fn a_column_demands_its_p95_cell_plus_padding() {
     let texts: Vec<String> = (1..=20).map(|n| "9".repeat(n)).collect();
     let widest_of_95 = fonts.measure(&texts[19], "Inter", 11.0).unwrap();
     let demand = measure
-        .column_demand(texts.iter().map(|t| (t.as_str(), "Inter")), 11.0, 8.0)
+        .column_demand(texts.iter().map(|t| (t.as_str(), Typeface::plain("Inter"))), 11.0, 8.0)
         .unwrap();
     assert_eq!(demand, widest_of_95 + 16.0);
     assert_eq!(measure.column_demand([], 11.0, 8.0).unwrap(), 16.0);
@@ -84,10 +84,10 @@ fn label_widths_cap_per_label_and_find_the_widest() {
         fonts.measure(&labels[0], "Inter", 11.0).unwrap(),
         fonts.measure(&labels[1], "Inter", 11.0).unwrap(),
     );
-    assert_eq!(measure.capped_widths(&labels, "Inter", 11.0, narrow + 1.0).unwrap(), [narrow, narrow + 1.0]);
-    assert_eq!(measure.widest(&labels, "Inter", 11.0).unwrap(), wide);
-    assert_eq!(measure.widest(&[], "Inter", 11.0).unwrap(), 0.0);
-    assert_eq!(measure.widest_shaped(&[], "Inter", 11.0).unwrap(), None);
-    let shaped = measure.widest_shaped(&labels, "Inter", 11.0).unwrap().unwrap();
+    assert_eq!(measure.capped_widths(&labels, Typeface::plain("Inter"), 11.0, narrow + 1.0).unwrap(), [narrow, narrow + 1.0]);
+    assert_eq!(measure.widest(&labels, Typeface::plain("Inter"), 11.0).unwrap(), wide);
+    assert_eq!(measure.widest(&[], Typeface::plain("Inter"), 11.0).unwrap(), 0.0);
+    assert_eq!(measure.widest_shaped(&[], Typeface::plain("Inter"), 11.0).unwrap(), None);
+    let shaped = measure.widest_shaped(&labels, Typeface::plain("Inter"), 11.0).unwrap().unwrap();
     assert_eq!(shaped, fonts.measure_shaped(&labels[1], "Inter", 11.0).unwrap());
 }

@@ -1,6 +1,4 @@
-//! A table column's `spark:`: what each cell's miniature chart reads of its value, with the colors and scales resolved
-//! (`chart-renderer/src/families/table/layout.rs`, `render_spark_cell` and `check_spark_column_type`; the `bar` auto-max
-//! and midline scan of `table/bind.rs`). The marks' geometry is layout's.
+//! A table column's `spark:`: what each cell's miniature chart reads of its value, with the colors and scales resolved. The marks' geometry is layout's.
 
 use board_model::style::table::{SparkSpec, SparkStyle, SparkType, SparkValuePosition};
 use column_types::ColumnType;

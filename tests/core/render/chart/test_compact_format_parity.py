@@ -11,7 +11,7 @@ from dbt_charts.core.format_value import format_kpi_parts
 
 
 def test_compact_kpi_and_axis_share_spec_string_on_round_value():
-    """For 1_500_000, Python KPI and VL axis both produce "1.5M".
+    """For 1_500_000, Python KPI and the axis both produce "1.5M".
 
     Predefined "compact" resolves to ".3~s" on both paths; the house notation
     substitution renders "M" → "M" (analytic register for the KPI lane).

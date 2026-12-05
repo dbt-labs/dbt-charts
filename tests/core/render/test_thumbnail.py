@@ -10,10 +10,8 @@ import pytest
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.config import get_rendering_config, load_config, reset_config
 from dbt_charts.core.font_measure import (
-    get_font_measurer,
     get_weighted_font_measurer,
 )
-from dbt_charts.core.fonts import DBT_SANS_TABULAR_FONT_FAMILY
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.thumbnail import cartoonize
 
@@ -435,13 +433,33 @@ def test_unparseable_page_background_raises() -> None:
         cartoonize(svg(text_run(0, 20, "x"), bg="banana-split"))
 
 
-def test_numeric_text_is_measured_with_the_renderers_tabular_font() -> None:
-    stack = f"'{DBT_SANS_TABULAR_FONT_FAMILY}', Inter, system-ui, sans-serif"
-    body = text_run(10, 30, "1,234,567.50", **{"font-family": stack})
+def test_text_is_measured_with_the_font_features_it_is_painted_with() -> None:
+    stack = "'Inter Variable', Inter, system-ui, sans-serif"
+    body = text_run(
+        10,
+        30,
+        "1,234,567.50",
+        **{"font-family": stack, "style": "font-feature-settings: 'tnum' 1"},
+    )
     (r,) = blocks(parse(cartoonize(svg(body))))
-    expected = get_font_measurer(stack, numeric=True).measure("1,234,567.50", 11)
+    expected = get_weighted_font_measurer(stack, 400).measure(
+        "1,234,567.50", 11, ("tnum",)
+    )
     assert num(r, "width") == near(expected)
     assert expected != pytest.approx(width_of("1,234,567.50"), abs=0.5)
+
+
+def test_a_feature_set_to_zero_is_measured_off() -> None:
+    stack = "'Inter Variable', Inter, system-ui, sans-serif"
+    body = text_run(
+        10,
+        30,
+        "1,234,567.50",
+        **{"font-family": stack, "style": "font-feature-settings: 'tnum' 0"},
+    )
+    (r,) = blocks(parse(cartoonize(svg(body))))
+    expected = get_weighted_font_measurer(stack, 400).measure("1,234,567.50", 11, ())
+    assert num(r, "width") == near(expected)
 
 
 def test_prose_carrying_attributes_are_stripped_and_structure_kept() -> None:

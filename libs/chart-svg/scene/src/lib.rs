@@ -113,6 +113,15 @@ impl Attrs {
         self.with(name, AttrValue::Text(value.into()), Escape::Vega)
     }
 
+    /// A text node's OpenType features as `font-feature-settings`, the one law every painter of a font
+    /// slot's text follows; a slot with none writes nothing.
+    pub fn font_features(self, features: &[impl AsRef<str>]) -> Self {
+        match font_feature_settings(features) {
+            Some(style) => self.quick("style", style),
+            None => self,
+        }
+    }
+
     /// An attribute printed with quick-xml's escaping.
     pub fn quick(self, name: impl Into<Cow<'static, str>>, value: impl Into<String>) -> Self {
         self.with(name, AttrValue::Text(value.into()), Escape::Quick)
@@ -126,8 +135,19 @@ impl Attrs {
         }
     }
 
+    /// A second `style` joins the first's declarations: an element with two `style` attributes is not
+    /// well-formed XML.
     fn with(mut self, name: impl Into<Cow<'static, str>>, value: AttrValue, escape: Escape) -> Self {
-        self.0.push((name.into(), value, escape));
+        let name = name.into();
+        if name == "style" {
+            if let (Some((_, AttrValue::Text(have), _)), AttrValue::Text(add)) =
+                (self.0.iter_mut().find(|(n, ..)| n == "style"), &value)
+            {
+                *have = format!("{}; {add}", have.trim_end_matches(';'));
+                return self;
+            }
+        }
+        self.0.push((name, value, escape));
         self
     }
 
@@ -138,9 +158,8 @@ impl Attrs {
     }
 
     /// `other`'s attributes after these.
-    pub fn extend(mut self, other: Attrs) -> Self {
-        self.0.extend(other.0);
-        self
+    pub fn extend(self, other: Attrs) -> Self {
+        other.0.into_iter().fold(self, |attrs, (name, value, escape)| attrs.with(name, value, escape))
     }
 
     pub fn set_if(self, condition: bool, name: &'static str, value: impl Into<String>) -> Self {
@@ -185,6 +204,16 @@ impl Attrs {
     pub fn geometric_name(&self) -> Option<&str> {
         self.iter().map(|(name, ..)| name).find(|name| GEOMETRIC_ATTRS.contains(name))
     }
+}
+
+/// The `style` declaration that turns `features` on (`font-feature-settings: 'tnum' 1, 'onum' 1`), which the
+/// patched usvg and a browser both honor; `None` for no features.
+pub fn font_feature_settings(features: &[impl AsRef<str>]) -> Option<String> {
+    if features.is_empty() {
+        return None;
+    }
+    let tags: Vec<String> = features.iter().map(|tag| format!("'{}' 1", tag.as_ref())).collect();
+    Some(format!("font-feature-settings: {}", tags.join(", ")))
 }
 
 /// Character data and the escaping its serializer applied.

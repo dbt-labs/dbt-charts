@@ -505,7 +505,7 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-/// A diagnostic carried through a `String`-error path (chart-renderer's payload families) as its
+/// A diagnostic carried through a `String`-error path as its
 /// `Display`, which starts with the code.
 impl From<Diagnostic> for String {
     fn from(diagnostic: Diagnostic) -> Self {

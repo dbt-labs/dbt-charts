@@ -44,6 +44,7 @@ import os
 import platform
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional
@@ -333,6 +334,11 @@ class FontMeasurer:
         default=None, init=False, repr=False
     )
     _supports_weight: bool = field(default=False, init=False, repr=False)
+    # The font's GSUB table, whose single-substitution lookups `features` turn on.
+    _gsub: Optional[Any] = field(default=None, init=False, repr=False)
+    _substitutions: Dict[tuple[str, ...], Dict[str, str]] = field(
+        default_factory=dict, init=False, repr=False
+    )
     # hhea ascent/descent in font units; the properties below scale them to em.
     _ascent_raw: int = field(default=0, init=False, repr=False)
     _descent_raw: int = field(default=0, init=False, repr=False)
@@ -371,6 +377,7 @@ class FontMeasurer:
                 self._load_advance_deltas(font, self.weight)
             self._cmap = font.getBestCmap()
             self._hmtx = font["hmtx"]
+            self._gsub = font["GSUB"].table if "GSUB" in font else None
             # fonttools table attrs are dynamic (__getattr__); no upstream stubs
             head = font["head"]
             upm = head.unitsPerEm
@@ -446,9 +453,67 @@ class FontMeasurer:
             deltas[glyph] = varstore[store_index]
         self._advance_deltas = deltas
 
-    def measure(self, text: str, font_size: float) -> float:
+    def _substitution(self, features: tuple[str, ...]) -> Dict[str, str]:
+        """The glyph each glyph becomes under the OpenType ``features``.
+
+        Each feature is a four-letter tag; a tag the font lacks substitutes nothing, as
+        in a renderer. Only single substitutions are supported (every vendored
+        ``tnum``/``onum``/``lnum``/``pnum`` lookup is one): any other lookup type
+        raises rather than measuring a glyph the browser would not paint.
         """
-        Measure the width of text in pixels.
+        cached = self._substitutions.get(features)
+        if cached is not None:
+            return cached
+        for tag in features:
+            if len(tag) != 4 or not tag.isascii():
+                raise ValueError(f"OpenType feature {tag!r} is not a 4-character tag")
+        lookups: list[Any] = []
+        if self._gsub is not None and features:
+            indices = sorted(
+                {
+                    index
+                    for record in self._gsub.FeatureList.FeatureRecord
+                    if record.FeatureTag in features
+                    for index in record.Feature.LookupListIndex
+                }
+            )
+            for index in indices:
+                lookup = self._gsub.LookupList.Lookup[index]
+                subtables = []
+                for subtable in lookup.SubTable:
+                    if (
+                        lookup.LookupType == 7
+                    ):  # extension: the real subtable is wrapped
+                        if subtable.ExtensionLookupType != 1:
+                            raise ValueError(
+                                f"{self.font_path!r}: GSUB lookup {index} is not a single substitution"
+                            )
+                        subtable = subtable.ExtSubTable
+                    elif lookup.LookupType != 1:
+                        raise ValueError(
+                            f"{self.font_path!r}: GSUB lookup {index} is not a single substitution"
+                        )
+                    subtables.append(subtable.mapping)
+                lookups.append(subtables)
+        mapping: Dict[str, str] = {}
+        for glyph in {
+            glyph for subtables in lookups for table in subtables for glyph in table
+        }:
+            substituted = glyph
+            for subtables in lookups:
+                for table in subtables:
+                    if substituted in table:
+                        substituted = table[substituted]
+                        break
+            mapping[glyph] = substituted
+        self._substitutions[features] = mapping
+        return mapping
+
+    def measure(
+        self, text: str, font_size: float, features: Sequence[str] = ()
+    ) -> float:
+        """
+        Measure the width of text in pixels, with the OpenType ``features`` on.
 
         An emoji cluster (a pictograph, a VS16-forced symbol, a ZWJ sequence,
         a flag, or a keycap) books a fixed emoji-advance width regardless of
@@ -464,12 +529,16 @@ class FontMeasurer:
         Args:
             text: The text to measure.
             font_size: Font size in pixels.
+            features: OpenType feature tags turned on, as ``font-feature-settings``
+                paints them (``tnum`` sets every digit one width).
 
         Returns:
             Width in pixels.
 
         Raises:
             RuntimeError: If fonttools is not available.
+            ValueError: If a feature is not a four-letter tag, or the font's lookup
+                for it is not a single substitution.
         """
         if not text:
             return 0.0
@@ -480,6 +549,7 @@ class FontMeasurer:
             )
 
         deltas = self._advance_deltas
+        substituted = self._substitution(tuple(features))
         total_width: float = 0
         i = 0
         n = len(text)
@@ -497,6 +567,8 @@ class FontMeasurer:
 
             char = text[i]
             glyph_id = self._cmap.get(ord(char)) if self._cmap else None
+            if glyph_id:
+                glyph_id = substituted.get(glyph_id, glyph_id)
             if glyph_id and self._hmtx and glyph_id in self._hmtx.metrics:
                 advance_width, _ = self._hmtx.metrics[glyph_id]
                 total_width += advance_width

@@ -1,0 +1,15 @@
+[package]
+name = "export"
+version = "0.0.1"
+edition = "2021"
+description = "PNG and PDF export of a board SVG, as a library and the `chart-export` binary."
+
+[dependencies]
+resvg = { version = "0.50", default-features = false, features = ["text", "raster-images"] }
+krilla = "0.8.2"
+krilla-svg = { path = "../vendor/krilla-svg" }
+usvg = { version = "0.50", default-features = false, features = ["text"] }
+
+[[bin]]
+name = "chart-export"
+path = "src/main.rs"

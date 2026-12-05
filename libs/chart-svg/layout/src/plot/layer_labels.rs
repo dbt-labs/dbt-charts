@@ -38,7 +38,7 @@ pub struct Caption {
 
 /// The x of a caption on a step line's plateau band, `center` the band's center: a caption with a band `edge` (the fraction of the band's
 /// width from its left side) stands at that edge of its band. Only a vertical plot's bands run along x, so a horizontal one keeps `center`
-/// (chart-renderer's `layer_label_marks` reads the same law through this function).
+/// (the layer label marks read the same law through this function).
 pub fn edged_x(center: f64, bandwidth: f64, edge: Option<f64>, horizontal: bool) -> f64 {
     match edge {
         Some(edge) if !horizontal => center + bandwidth * (edge - 0.5),
@@ -69,7 +69,7 @@ pub fn captions(labels: &LayerLabels, (panel, datums): (usize, &[Datum]), plot_w
                 LabelInk::Series => series_ink,
                 LabelInk::Fixed(color) => color.clone(),
             };
-            let measure = |text: &str| book.shaped_width(text, &labels.family, labels.size);
+            let measure = |text: &str| book.shaped_width(text, measure::Typeface { family: &labels.family, features: &labels.features }, labels.size);
             let width = measure(&site.text).map_err(diag::err_internal)?;
             let shift = match site.digits {
                 Some(digits) => numeral_shift(&site.text, digits, width, measure).map_err(diag::err_internal)?,
@@ -101,7 +101,7 @@ pub fn series_ink(color: &str, canvas: &str, under: &[DataMark], at: (f64, f64),
 pub fn nodes(labels: &LayerLabels, captions: &[Caption], link_open: LinkOpen, (canvas, under): (&str, &[DataMark])) -> Result<Vec<Node>, Diagnostic> {
     let family = &labels.family;
     let weight = weight_css(labels.weight.as_ref().map(weight_value).transpose()?.as_ref());
-    let face = LabelFace { family, size: labels.size, weight: &weight, slant: labels.slant.map(|slant| slant.as_str()) };
+    let face = LabelFace { family, features: &labels.features, size: labels.size, weight: &weight, slant: labels.slant.map(|slant| slant.as_str()) };
     let marks = captions
         .iter()
         .zip(inks(labels, captions))
@@ -161,7 +161,7 @@ fn label_ink(node: &Node, fonts: &impl ShapedWidth) -> Result<Option<Bounds>, St
         Some("end") => "right",
         _ => "center",
     };
-    Ok(Some(text_ink(at.0, at.1, fonts.shaped_width(&text, family, size)?, size, align, "alphabetic")))
+    Ok(Some(text_ink(at.0, at.1, fonts.shaped_width(&text, measure::Typeface::plain(family), size)?, size, align, "alphabetic")))
 }
 
 /// Where a layer's value label ends up once a bar's label claims its spot.

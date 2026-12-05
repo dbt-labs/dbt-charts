@@ -5,23 +5,22 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// Vega's shaped width of a line of text in the first served face of a CSS family stack at a size:
-/// what the facet composer and an axis title's reach measure with. chart-renderer measures with its
-/// own book; the engine with its one measurer, `measure::shaped`, at each face's default instance (no
+/// what the facet composer and an axis title's reach measure with. It is measured with the engine's one measurer, `measure::shaped`, at each face's default instance (no
 /// weight). The engine's run neither splits lines nor
 /// stays in the first face, which matters only for a multi-line text or a glyph that face lacks.
 pub trait ShapedWidth {
-    fn shaped_width(&self, text: &str, family: &str, size: f64) -> Result<f64, String>;
+    fn shaped_width(&self, text: &str, face: measure::Typeface, size: f64) -> Result<f64, String>;
 }
 
 impl ShapedWidth for FontBook {
-    fn shaped_width(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        self.measure_shaped(text, family, size)
+    fn shaped_width(&self, text: &str, face: measure::Typeface, size: f64) -> Result<f64, String> {
+        self.measure_shaped_featured(text, face.family, face.features, size)
     }
 }
 
 impl ShapedWidth for measure::shaped::FontBook {
-    fn shaped_width(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        Ok(self.run(text, &measure::shaped::Font { family, size, weight: None, italic: false })?.advance)
+    fn shaped_width(&self, text: &str, face: measure::Typeface, size: f64) -> Result<f64, String> {
+        Ok(self.run(text, &measure::shaped::Font { family: face.family, size, weight: None, italic: false, features: face.features })?.advance)
     }
 }
 
@@ -40,7 +39,7 @@ impl RawWidth for FontBook {
 
 impl RawWidth for measure::shaped::FontBook {
     fn raw_width(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        text.split(measure::LINE_SEP).try_fold(0.0_f64, |widest, line| Ok(widest.max(self.raw_advance(line, &measure::shaped::Font { family, size, weight: None, italic: false })?)))
+        text.split(measure::LINE_SEP).try_fold(0.0_f64, |widest, line| Ok(widest.max(self.raw_advance(line, &measure::shaped::Font { family, size, weight: None, italic: false, features: &[] })?)))
     }
 }
 
@@ -52,6 +51,10 @@ impl<T: RawWidth + ShapedWidth> TitleWidths for T {}
 #[derive(Deserialize, Clone, Default)]
 pub struct Font {
     pub family: Option<String>,
+    /// OpenType features the slot turns on, painted as `font-feature-settings` and measured with. A
+    /// partial slot (a compact header's weight) sets none: its `null` is the empty list.
+    #[serde(default, deserialize_with = "features_or_none")]
+    pub features: Vec<String>,
     pub color: Option<String>,
     pub size: Option<f64>,
     /// Arrives as "400" on some models and 400.0 on others.
@@ -67,6 +70,11 @@ pub struct Font {
     /// The face's digits share one width, so a column of them aligns.
     #[serde(default)]
     pub tabular_figures: bool,
+}
+
+/// A slot's `features` where the wire carries `null` for a slot that sets none.
+pub fn features_or_none<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// A `font-weight` as printed: a number truncated to its integer, a name as written, and 400
@@ -101,7 +109,13 @@ impl Font {
                 self.weight
             ));
         }
-        measure_at_css_weight(fonts, text, self.family_or("sans-serif"), size, &self.weight_str())
+        fonts.measure_at_weight_featured(
+            text,
+            measure::stand_in_family(self.family_or("sans-serif")),
+            &self.features,
+            size,
+            measure::fonts::css_weight_axis(&self.weight_str())?,
+        )
     }
     /// The height of this font's capitals at `size`, read from the face the text paints in.
     pub fn cap_height(&self, fonts: &FontBook, size: f64) -> Result<f64, String> {
@@ -134,7 +148,8 @@ impl Font {
 /// The weighted measurer, `get_weighted_font_measurer(family,
 /// css_weight).measure(text, size)` (`core/font_measure.py`): the family
 /// resolves through the same file `measure::stand_in_family` names, instanced at
-/// the painted CSS weight. A width baked into the layout is
+/// the painted CSS weight. A weight that is neither keyword nor number (`semibold`) is one a browser
+/// ignores and paints at the default weight, so it measures at the default instance. A width baked into the layout is
 /// measured this way; a width Vega measures stays on `FontBook::measure`,
 /// which vl-convert does not re-instance.
 pub fn measure_at_css_weight(

@@ -117,6 +117,9 @@ pub fn linear(
     let Some(data_max) = values.iter().copied().reduce(f64::max) else {
         return Ok(None);
     };
+    // `scale.include` stretches the stack's top as an annotation does, and its floor as a pile below zero does.
+    let annotations: &[f64] = &annotations.iter().chain(&axis.include).copied().collect::<Vec<_>>();
+    let domain_floor = axis.include.iter().copied().fold(domain_floor, f64::min);
     let tallest = annotations.iter().copied().fold(panel_max.unwrap_or(data_max), f64::max);
     let floor = values.iter().chain(annotations).copied().fold(0.0, f64::min);
     let authored_domain = authored(axis.domain)?;
@@ -209,7 +212,7 @@ mod tests {
     }
 
     fn axis() -> Axis {
-        Axis { scale: crate::bound::ValueScale::Linear, zero: Zero::Anchored, headroom: 0.0, percent: false, count: Some(Count::N(5)), values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, floor: None, empty_base: false, mark: Mark::Bar }
+        Axis { scale: crate::bound::ValueScale::Linear, zero: Zero::Anchored, headroom: 0.0, percent: false, count: Some(Count::N(5)), values: None, domain: None, include: Vec::new(), min_step: None, independent: false, nice: None, authored_nice: None, floor: None, empty_base: false, mark: Mark::Bar }
     }
 
     fn rungs(domain: &ValueDomain) -> Vec<f64> {
@@ -265,7 +268,7 @@ mod tests {
 
     #[test]
     fn the_ruler_anchors_a_stacked_ladder_on_its_last_drawn_rung() {
-        // The rungs above a flush-pinned top are not drawn: chart-renderer paints the ruler over the drawn rungs, so the
+        // The rungs above a flush-pinned top are not drawn: the ruler paints over the drawn rungs, so the
         // magnitude word sits on the last of them (`100K`, not a dropped `150K`).
         let axis = Axis { headroom: 0.1, ..axis() };
         let seen = std::cell::RefCell::new(None);

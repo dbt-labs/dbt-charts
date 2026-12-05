@@ -262,7 +262,7 @@ class TestRule5OptionalWithoutComment:
 
             class FooAxisStyle(BaseModel):
                 model_config = ConfigDict(extra="forbid")
-                angle: float | None = None  # None = VL chooses angle
+                angle: float | None = None  # None = the renderer chooses the angle
             """,
         )
         violations = [v for v in check_file(f) if v.rule == 5]
@@ -276,7 +276,7 @@ class TestRule5OptionalWithoutComment:
 
             class FooAxisStyle(BaseModel):
                 model_config = ConfigDict(extra="forbid")
-                # Only set on axis_y; None on other variants skips the VL property.
+                # Only set on axis_y; None on other variants skips the property.
                 categorical_orient: str | None = None
             """,
         )

@@ -314,9 +314,37 @@ fn location_applies(doc: &Node, m: &Move, identity: bool, loc: &Loc) -> bool {
     match &m.chart_type {
         None => true,
         Some(want) => move_path(m, &m.old_path, &loc.bindings)
-            .map(|p| chart_type_matches(want, enclosing_type(doc, &p)))
+            .map(|p| {
+                let found = if want.is_empty() {
+                    enclosing_type(doc, &p)
+                } else {
+                    family_type(doc, &m.old_path, &p)
+                };
+                chart_type_matches(want, found)
+            })
             .unwrap_or(false),
     }
+}
+
+/// The `type:` that scopes a family's move: the innermost mapping along `path` that carries one,
+/// unless a `*` of the move binds a key below it. A key bound below a chart, such as the `style`
+/// an earlier move of the boundary wrote, is not a chart of its own.
+fn family_type<'a>(board: &'a Node, parts: &[String], path: &[String]) -> Option<&'a Node> {
+    let depth = (1..path.len()).rev().find(|&d| {
+        path.get(..d)
+            .and_then(|p| at(board, p))
+            .and_then(|n| child(n, "type"))
+            .is_some()
+    })?;
+    let offset = path.len().checked_sub(parts.len())?;
+    let bound_below = parts
+        .iter()
+        .enumerate()
+        .any(|(i, p)| p == "*" && offset + i >= depth);
+    if bound_below {
+        return None;
+    }
+    path.get(..depth).and_then(|p| at(board, p)).and_then(|n| child(n, "type"))
 }
 
 /// Document positions `m` rewrites, gated on the source grammar. `probe` answers the schema

@@ -158,6 +158,46 @@
     "other": "{n} serii"
   },
   "spark.item": "Element {n}",
+  "summary.all_equal": "Każda kategoria ma wartość {value}.",
+  "summary.categories": {
+    "one": "{n} kategoria",
+    "few": "{n} kategorie",
+    "many": "{n} kategorii",
+    "other": "{n} kategorii"
+  },
+  "summary.extremes": "Najwyższa wartość to {max} ({max_x}), a najniższa to {min} ({min_x}).",
+  "summary.fell": "{measure}: spadek o {percent} procent, z {first} ({first_x}) do {last} ({last_x}).",
+  "summary.fell_plain": "{measure}: spadek, z {first} ({first_x}) do {last} ({last_x}).",
+  "summary.flat": "{measure}: bez większych zmian, z {first} ({first_x}) do {last} ({last_x}).",
+  "summary.largest": "{top} jest największy: {top_value}, czyli {share} procent sumy {total}; {bottom} jest najmniejszy: {bottom_value}.",
+  "summary.largest_unshared": "{top} jest największy: {top_value}; {bottom} jest najmniejszy: {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Pozostałe wartości: {list}.",
+  "summary.points": {
+    "one": "{n} punkt",
+    "few": "{n} punkty",
+    "many": "{n} punktów",
+    "other": "{n} punktu"
+  },
+  "summary.range_all": "Wartości mieszczą się w zakresie od {min} do {max}.",
+  "summary.rose": "{measure}: wzrost o {percent} procent, z {first} ({first_x}) do {last} ({last_x}).",
+  "summary.rose_plain": "{measure}: wzrost, z {first} ({first_x}) do {last} ({last_x}).",
+  "summary.scope_categories": "{type}: {count}.",
+  "summary.scope_series": "{type}: {series}, {points}.",
+  "summary.scope_time": "{type}: {count}, {first_x} – {last_x}.",
+  "summary.series": {
+    "one": "{n} seria",
+    "few": "{n} serie",
+    "many": "{n} serii",
+    "other": "{n} serii"
+  },
+  "summary.series_end": "{top} kończy najwyżej ({top_value}); {bottom} kończy najniżej ({bottom_value}).",
+  "summary.series_total": "{top} ma największą sumę ({top_value}); {bottom} najmniejszą ({bottom_value}).",
+  "summary.type_area": "Wykres warstwowy",
+  "summary.type_bar": "Wykres słupkowy",
+  "summary.type_line": "Wykres liniowy",
+  "summary.type_pie": "Wykres kołowy",
   "tab.title": "Karta {n}",
   "table.metric": "Miara",
   "table.value": "Wartość",
@@ -177,5 +217,7 @@
   "unit.hour": "g",
   "unit.minute": "min",
   "unit.points": "pkt",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Skala logarytmiczna",
+  "legend.size_scale_sqrt": "Skala pierwiastkowa"
 }

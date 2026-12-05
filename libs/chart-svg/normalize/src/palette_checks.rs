@@ -12,7 +12,7 @@ use board_model::palette::hook::{python_refusal, unknown_name, unusable_name};
 use board_model::palette::{
     color_from_theme, palette_list, palette_names, resolve_palette_ref, ThemeColors,
 };
-use board_model::primitives::{PaletteChoice, SeriesInk};
+use board_model::primitives::PaletteChoice;
 use board_model::style::style::Style;
 use diagnostic::{diag, Diagnostic, ModelPath};
 use model_core::{Leaf, Resolved, Tri};
@@ -237,7 +237,7 @@ fn role_error(style: &Style) -> Option<Diagnostic> {
         .as_ref()
         .map(|c| &c.single_series_palette)
     {
-        Some(SeriesInk(PaletteChoice::Colors(c))) => {
+        Some(PaletteChoice::Colors(c)) => {
             Some(c.iter().map(|c| c.as_str().to_string()).collect())
         }
         _ => None,
@@ -285,4 +285,3 @@ pub fn role_checks(
         .chain(std::iter::once(root))
         .find_map(|s| role_error(&s.total))
 }
-

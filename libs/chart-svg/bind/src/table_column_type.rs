@@ -1,5 +1,5 @@
 //! A column's authored `type:` (`style.columns.<col>.type`): `text`, `number`, `date` or `datetime`, whatever the query declares
-//! (`chart-renderer`'s `column_type` was this file's source; it imports it back). It is presentation only: the column's cells are
+//! It is presentation only: the column's cells are
 //! rewritten once, before any lane is chosen, so the lanes read a typed column as they read a query that declared it.
 //!
 //! A non-blank cell that does not cast is `ERR-TABLE-CELL-CAST`, never printed as written. A declared boolean, json, list or
@@ -104,7 +104,7 @@ fn cast_column(rows: &mut [Row], cell_text: &[CellRow], name: &str, column_type:
         match column_type {
             TableColumnType::Text => {
                 // A tagged cell (a decimal) prints the spelling the source wrote.
-                let tag = cell_text.get(at).and_then(|tags| tags.get(name));
+                let tag = crate::rows::tag_at(cell_text, at, name);
                 if let Some(tag) = tag {
                     *cell = Value::String(tag.text.clone());
                 } else if !cell.is_string() {

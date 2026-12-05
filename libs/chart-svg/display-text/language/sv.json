@@ -142,6 +142,40 @@
     "other": "{n} serier"
   },
   "spark.item": "Objekt {n}",
+  "summary.all_equal": "Alla kategorier ligger på {value}.",
+  "summary.categories": {
+    "one": "{n} kategori",
+    "other": "{n} kategorier"
+  },
+  "summary.extremes": "Högsta värdet var {max} i {max_x} och lägsta {min} i {min_x}.",
+  "summary.fell": "{measure} minskade med {percent} procent, från {first} i {first_x} till {last} i {last_x}.",
+  "summary.fell_plain": "{measure} minskade från {first} i {first_x} till {last} i {last_x}.",
+  "summary.flat": "{measure} var i stort sett oförändrad, från {first} i {first_x} till {last} i {last_x}.",
+  "summary.largest": "{top} är störst med {top_value}, {share} procent av totalen på {total}; {bottom} är minst med {bottom_value}.",
+  "summary.largest_unshared": "{top} är störst med {top_value}; {bottom} är minst med {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Övriga värden: {list}.",
+  "summary.points": {
+    "one": "{n} punkt",
+    "other": "{n} punkter"
+  },
+  "summary.range_all": "Värdena sträcker sig från {min} till {max}.",
+  "summary.rose": "{measure} ökade med {percent} procent, från {first} i {first_x} till {last} i {last_x}.",
+  "summary.rose_plain": "{measure} ökade från {first} i {first_x} till {last} i {last_x}.",
+  "summary.scope_categories": "{type} med {count}.",
+  "summary.scope_series": "{type} med {series} över {points}.",
+  "summary.scope_time": "{type} med {count}, {first_x} till {last_x}.",
+  "summary.series": {
+    "one": "{n} serie",
+    "other": "{n} serier"
+  },
+  "summary.series_end": "{top} slutar högst med {top_value}; {bottom} slutar lägst med {bottom_value}.",
+  "summary.series_total": "{top} har största summan med {top_value}; {bottom} minsta med {bottom_value}.",
+  "summary.type_area": "Ytdiagram",
+  "summary.type_bar": "Stapeldiagram",
+  "summary.type_line": "Linjediagram",
+  "summary.type_pie": "Cirkeldiagram",
   "tab.title": "Flik {n}",
   "table.metric": "Mått",
   "table.value": "Värde",
@@ -161,5 +195,7 @@
   "unit.hour": "h",
   "unit.minute": "min",
   "unit.points": "p",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Logaritmisk skala",
+  "legend.size_scale_sqrt": "Kvadratrotsskala"
 }

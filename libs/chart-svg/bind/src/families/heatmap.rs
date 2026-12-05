@@ -1,5 +1,5 @@
-//! Heatmap: a grid of cells over a nominal x and y, each filled by its row's color. The engine's laws composed
-//! (`chart-renderer/src/families/heatmap/bind.rs::bind`): both axes are bands in first-appearance order, and a
+//! Heatmap: a grid of cells over a nominal x and y, each filled by its row's color. The engine's laws composed:
+//! both axes are bands in first-appearance order, and a
 //! cell's hover is its two headers over `color title: value` (`heatmap_aria_label`). A numeric color paints a
 //! gradient: a row whose color is no finite number leaves the grid (`drop_invalid_color_rows`: Vega-Lite filters
 //! it before any scale reads it; a null one stays when the scale authors a `null_color`, and is painted in it), and the color scale and its legend ladder come from `color_scale::heatmap_ladder`.
@@ -12,7 +12,7 @@
 //! A matched `style.conditional` rule paints its cells and x labels through `mark_conditional`.
 //! `marks.rect.labels` prints each cell's value (the color measure in the labels' format over the tooltip's, a category's name, a date as
 //! the legend spells it, or the `labels.field` cell) as [`HeatCell::label`]; layout fits it into its cell and picks the ink. An anchor list
-//! is refused as chart-renderer's `CellMarks::of` refuses it.
+//! is refused.
 //!
 //! `multiples:` splits the rows into panels (`plot::facets`) on the shared bands and color scale, as the engine's
 //! facet composite does (`heatmap_facet.rs::render_facet`). The engine narrows a panel's own bands when it holds a
@@ -229,8 +229,7 @@ fn cell_label_face(chart: &HeatmapChart, placed: &Placed<'_>) -> Result<(CellLab
     })
 }
 
-/// What a heatmap's `tints`, `strip_key` and `label_divides` cannot draw: the chart's coded error, raised alike by bind and by
-/// chart-renderer (the engine's own refusal there).
+/// What a heatmap's `tints`, `strip_key` and `label_divides` cannot draw: the chart's coded error, raised by bind.
 #[derive(Debug, Clone, Copy)]
 pub enum Unsupported {
     LabelDividesDateX,
@@ -474,11 +473,15 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         })
         .collect();
     let rows: Vec<&Map<String, Value>> = kept.iter().map(|&(_, row)| row).collect();
-    // An authored `sort:` orders both bands by each one's least `by` value; nothing authored keeps first appearance.
+    // An authored `sort:` ranks each category band by its least `by` value, nothing authored keeps first appearance; a date band always keeps its calendar.
     let sort = chart.cartesian.sort.as_ref().map(ChartSort::from);
+    if let (Some(sort), Some(_), Some(_)) = (&sort, x_grain, y_grain) {
+        return Ok(failed(diag::err_heatmap_sort_date_axes(sort.by.as_str(), p.x_field, p.y_field)));
+    }
+    let (x_sort, y_sort) = (sort.as_ref().filter(|_| x_grain.is_none()), sort.as_ref().filter(|_| y_grain.is_none()));
     let owned: Vec<Map<String, Value>> = rows.iter().map(|&row| row.clone()).collect();
-    let band_domain = |field: &str| dimension_sort_domain(&owned, field, first_appearance(rows.iter().copied(), field), sort.as_ref(), SortAggregate::Min, "heatmap").map_err(Diagnostic::refused);
-    let domains = [band_domain(p.x_field)?, band_domain(p.y_field)?];
+    let band_domain = |field: &str, sort: Option<&ChartSort>| dimension_sort_domain(&owned, field, first_appearance(rows.iter().copied(), field), sort, SortAggregate::Min, "heatmap").map_err(Diagnostic::refused);
+    let domains = [band_domain(p.x_field, x_sort)?, band_domain(p.y_field, y_sort)?];
     let values: Vec<f64> = dataset.rows.iter().filter_map(|row| row_num(row, color_field)).collect();
     let board_format = AuthoredFormat::named(p.style.charts.tooltip.format.as_str());
     let format = column_format(Kind::Number, Tiers { own: declared_color.is_none().then_some(&board_format), column: declared_color.as_ref(), ..Tiers::default() }, p.formats(), None, None, &values)?;
@@ -547,7 +550,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
                 pattern.as_ref().map(|pattern| &pattern.resolved),
             );
             palette_len = effective.len();
-            let palette = crate::series_palette(effective, p.style)?;
+            let palette = effective;
             let scale = scale_for(scales, color_field, &palette);
             slots = domain
                 .iter()
@@ -599,7 +602,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         };
         // A `color:` channel hues each step, so the ramp has no ink of its own to key the strip in.
         if ramp.steps.is_none() {
-            return Err(Diagnostic::refused("heatmap: a ramp carries its step count (resolver required)"));
+            return Err(diag::err_internal("a resolved ramp carries its step count"));
         }
         if ramp.color.is_none() {
             return Ok(failed(Unsupported::StripKeyHuedRamp.raised(placed.public_id)));
@@ -618,18 +621,18 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
 
     let band_of = |domain: &[String]| -> HashMap<String, usize> { domain.iter().enumerate().map(|(at, band)| (band.clone(), at)).collect() };
     // A narrowed dimension's panels hold the bands of their own rows that draw, ranked by an authored sort over them.
-    let own_bands = |narrows: bool, field: &str| -> Result<Vec<Vec<String>>, Diagnostic> {
+    let own_bands = |narrows: bool, field: &str, sort: Option<&ChartSort>| -> Result<Vec<Vec<String>>, Diagnostic> {
         if !narrows {
             return Ok(Vec::new());
         }
         (0..partition.panels.len())
             .map(|panel| {
                 let held: Vec<Map<String, Value>> = kept.iter().filter(|(at, _)| panel_of[*at].0 == panel).map(|(_, row)| (*row).clone()).collect();
-                crate::rows::narrowed_domain(&held, field, sort.as_ref()).map_err(Diagnostic::refused)
+                crate::rows::narrowed_domain(&held, field, sort).map_err(Diagnostic::refused)
             })
             .collect()
     };
-    let narrowing = bound::Narrowing { x: own_bands(narrows_x, p.x_field)?, y: own_bands(narrows_y, p.y_field)? };
+    let narrowing = bound::Narrowing { x: own_bands(narrows_x, p.x_field, x_sort)?, y: own_bands(narrows_y, p.y_field, y_sort)? };
     let [x_index, y_index] = [band_of(&domains[0]), band_of(&domains[1])];
     // A date band heads its cells' hover with its bucket (`header_tooltip_field`), any other band with its text.
     let headers = |domain: &[String], grain: Option<TimeUnit>| -> Result<Vec<String>, Diagnostic> {
@@ -640,7 +643,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         }
         Dates::read(domain).date.iter().map(|date| tooltip_header_date(date.ok_or_else(|| diag::err_internal("a normalized date band reads as a date"))?, Some(grain)).map_err(diag::err_internal)).collect()
     };
-    // `tooltip_header_text`: a date band that reads as no date is chart-renderer's error, raised on the chart's own card.
+    // `tooltip_header_text`: a date band that reads as no date is an error, raised on the chart's own card.
     for (domain, grain) in [(&domains[0], x_grain), (&domains[1], y_grain)] {
         if !flat && grain.is_some() && domain.iter().any(String::is_empty) {
             return Ok(failed(diag::err_date_axis_value_unparsed("heatmap", "")));

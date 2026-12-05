@@ -56,7 +56,7 @@ pub fn support_table_width_correction(chart_id: &str, category_axis_vertical: bo
 
 /// `support_table_width_correction` and `support_table_height_correction`: a canvas whose `actual`
 /// size overshoots the `target` it was asked for is drawn again at the target less the overshoot, floored at a pixel.
-/// `None` when it does not overshoot. One law for both directions; chart-renderer's sizing imports it.
+/// `None` when it does not overshoot. One law for both directions.
 pub fn overshoot_correction(target: f64, actual: f64) -> Option<f64> {
     overshoot(target, actual).map(|corrected| corrected.max(1.0))
 }

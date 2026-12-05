@@ -45,7 +45,7 @@ fn in_range(d: Day) -> Result<Day, jiff::Error> {
 }
 
 /// The inclusive `(start, end)` `preset` names on `today`; `before_previous` has no start.
-pub(crate) fn window(
+pub fn window(
     preset: Preset,
     today: Day,
     fiscal_start_month: i64,

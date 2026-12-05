@@ -3,6 +3,7 @@
 TDD: these tests are written before implementation to drive the shape.
 """
 
+import sys
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -1132,9 +1133,10 @@ class _FakeOdbcCursor:
         if self._handle.closed:
             raise RuntimeError("Attempt to use a closed connection.")
         if "slow_table" in sql:
-            raise RuntimeError(
-                "('HYT00', '[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]"
-                "Query timeout expired (0) (SQLExecDirectW)')"
+            raise sys.modules["pyodbc"].Error(
+                "HYT00",
+                "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout "
+                "expired (0) (SQLExecDirectW)",
             )
         if "no_such_col" in sql:
             raise RuntimeError("[42S22] Invalid column name 'no_such_col'. (207)")
@@ -1291,6 +1293,7 @@ class TestSQLServerAdapter:
         assert sum("no_such_col" in s for s in sent) == 1
         assert table.rows[0][0] == 1
 
+    @pytest.mark.usefixtures("fake_pyodbc")
     def test_the_query_after_a_timeout_runs(self) -> None:
         """A timeout releases the connection too, so the next query on the
         worker must not fail on the closed handle and read as a rejection."""

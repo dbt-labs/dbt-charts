@@ -280,7 +280,7 @@ _PAINTED = re.compile(r"<text[^>]*>(.*?)</text>|aria-label=\"([^\"]*)\"", re.S)
 
 
 def _painted(svg: str) -> str:
-    # Vega's per-axis summary quotes the raw scale domain, never a formatted value.
+    # An axis's `aria-label` summary quotes the raw scale domain, never a formatted value.
     svg = re.sub(r'aria-label="[XY]-axis[^"]*"', "", svg)
     return " ".join(re.sub(r"<[^>]+>", "", a or b) for a, b in _PAINTED.findall(svg))
 
@@ -364,7 +364,7 @@ def test_a_board_alias_to_a_money_name_prints_the_currency() -> None:
     assert "€" in text and "$" not in text
 
 
-def test_a_custom_locale_reaches_vega() -> None:
+def test_a_custom_locale_reaches_the_painted_text() -> None:
     chart = _BAR | {"style": {"number_format": "currency_whole"}}
     text = _painted(render_board_to_svg(_board(chart, {"locale": {"number": _CUSTOM}})))
     assert " EUR" in text and "$" not in text, text
@@ -445,3 +445,32 @@ def test_a_support_strip_names_its_unit_whatever_its_repeat(name: str) -> None:
         "          repeat: every\n        label: V\n"
     )
     assert cells == [f"V, €{_NBSP}M"], cells
+
+
+def test_a_nested_board_draws_in_its_roots_currency() -> None:
+    board = """
+title: Root
+regional:
+  currency: EUR
+queries:
+  q:
+    type: values
+    rows:
+      - {v: 1234.5}
+charts:
+  c:
+    query: q
+    type: kpi
+    value: v
+    style:
+      value:
+        format: currency_full
+rows:
+  - title: Inner
+    rows:
+      - c
+"""
+    assert "€" in render_board_to_svg(board)
+    assert "€" not in render_board_to_svg(
+        board.replace("  currency: EUR\n", "  currency: USD\n")
+    )

@@ -4,7 +4,6 @@ board's `ERR-ENGINE-REFUSED` error."""
 from __future__ import annotations
 
 import re
-import xml.etree.ElementTree as ET
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -19,13 +18,9 @@ from dbt_charts.core.column_types import ColumnType
 from dbt_charts.core.diagnostics import ERR_INTERNAL
 from dbt_charts.core.diagnostics.codes_execute import ERR_CONNECTION_NOT_PASSING
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.execute.link_schema import UnplannedLinkSchemaError
-from dbt_charts.core.render import engine_router, render
-from dbt_charts.core.render.chart import automatic_link
+from dbt_charts.core.render import engine_router, link_facts, render
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.font_selection import (
-    DECLARES_ITALIC,
-    _declared_family as declared_family,
     board_font_face_css,
 )
 
@@ -384,63 +379,6 @@ charts:
 rows:
   - revenue
 """
-
-
-_CLASS_RULE = re.compile(r"\.([\w-]+)\s*\{([^{}]*)\}")
-_STYLE_ITALIC = re.compile(DECLARES_ITALIC)
-
-
-def _painted_italic_families_in(svg: str) -> frozenset[str]:
-    """The retired Python reading of the italics mdsvg painted, kept as the engine's oracle: families
-    whose italic mdsvg painted into an XML document, read from its markup.
-
-    The current renderer's mdsvg reports the faces it consumed
-    (`record_painted_faces`); a document drawn elsewhere has only its markup. An mdsvg
-    italic `<tspan>` wears the `md-<hash>-text` class of the `<text>` it sits in, whose
-    rule names the family, unless its own style names one (inline code). Only mdsvg's
-    classes count: an italic in a custom chart's own markup is `italic_families_in`'s
-    to find, as it is for the current renderer.
-    """
-    root = ET.fromstring(svg)  # noqa: S314 — the board's own svg
-    rules = "\n".join(
-        el.text or ""  # type-state: silent_fallback — an empty <style> carries no rules
-        for el in root.iter()
-        if el.tag.endswith("}style")
-    )
-    class_family = {
-        name: declared_family(body)
-        for name, body in _CLASS_RULE.findall(rules)
-        if name.startswith("md-") and "font-family" in body
-    }
-    found: set[str] = set()
-
-    def walk(el: ET.Element, inherited: frozenset[str]) -> None:
-        # The current renderer measures a callout's emphasis in roman and leaves the slant to
-        # the browser, so no italic face is painted there.
-        if el.get("data-chart-type") == "callout":
-            return
-        family = inherited
-        classes = el.get(
-            "class", ""
-        )  # type-state: silent_fallback — an element may wear no class
-        for name in classes.split():
-            # mdsvg measures a heading's italic run against the body's italic face.
-            family = class_family.get(
-                re.sub(r"-heading$", "-text", name), family
-            )  # type-state: silent_fallback — a class with no family rule leaves the inherited one
-        style = el.get(
-            "style", ""
-        )  # type-state: silent_fallback — an element may carry no style
-        family = (
-            declared_family(style) or family
-        )  # type-state: silent_fallback — no own family inherits the parent's
-        if _STYLE_ITALIC.search(style):
-            found.update(family)
-        for child in el:
-            walk(child, family)
-
-    walk(root, frozenset())
-    return frozenset(found)
 
 
 _RANGED_BAR = """
@@ -882,10 +820,9 @@ def test_a_transparent_background_draws_no_page_rectangle_in_the_engine(
     assert not page_rectangle.search(transparent.output)
 
 
-def test_the_engine_embeds_the_faces_the_current_renderer_embeds(
+def test_a_standalone_board_embeds_the_faces_its_text_paints(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-
     drawn: list[str] = []
     real = _engine.render_board
 
@@ -900,15 +837,12 @@ def test_the_engine_embeds_the_faces_the_current_renderer_embeds(
     plain, standalone = drawn
     served = board_font_face_css("", "monochrome", set(), embed=False)
     assert served in plain
-    embedded = board_font_face_css(
-        plain.replace(served, ""),
-        "monochrome",
-        _painted_italic_families_in(plain),
-        embed=True,
-    )
-    assert "data:font/woff2;base64," in embedded
-    expected = plain.replace(served, embedded)
-    assert standalone == expected
+    assert served not in standalone
+    faces = re.findall(r"@font-face\s*\{[^}]*\}", standalone)
+    assert faces and all("data:font/woff2;base64," in face for face in faces)
+    assert any(re.search(r"font-style:\s*italic", face) for face in faces)
+    unfonted = re.sub(r"@font-face\s*\{[^}]*\}", "", standalone)
+    assert "".join(plain.replace(served, "").split()) == "".join(unfonted.split())
 
 
 @pytest.mark.parametrize(
@@ -979,20 +913,9 @@ def test_a_table_whose_foreign_key_lookup_fails_is_that_charts_error_card_in_the
             ERR_CONNECTION_NOT_PASSING, reasons="warehouse unreachable"
         )
 
-    monkeypatch.setattr(automatic_link, "fk_column_links", lookup)
+    monkeypatch.setattr(link_facts, "_drill", lookup)
     rendered = real_render(tmp_path, _TABLE)
     assert "warehouse unreachable" in rendered.output
-
-
-def test_a_table_whose_foreign_keys_were_not_planned_is_that_charts_error_card_in_the_engine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def lookup(query: object, schema: object) -> dict[str, str]:
-        raise UnplannedLinkSchemaError("Foreign keys of dw.t were not planned")
-
-    monkeypatch.setattr(automatic_link, "fk_column_links", lookup)
-    rendered = real_render(tmp_path, _TABLE)
-    assert "Foreign keys of dw.t were not planned" in rendered.output
 
 
 def test_a_run_variable_the_board_does_not_declare_is_interpolated_by_the_engine(

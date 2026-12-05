@@ -66,9 +66,9 @@ def test_six_levels_nested_board_exports_to_pdf() -> None:
 def test_deeply_nested_board_emits_no_inert_translate_groups() -> None:
     """No `<g>` should carry a no-op `translate(0, 0)` with nothing else on it.
 
-    Matches our own emitters' ``", "``-separated coordinate formatting only —
-    Vega-Lite's embedded chart SVG emits its own comma-only
-    ``translate(0,0)`` root mark group, which is out of scope here.
+    Matches the ``", "``-separated coordinate formatting only — a chart's
+    own comma-only ``translate(0,0)`` root mark group (Vega's markup) is out
+    of scope here.
     """
     svg = render_board_to_svg(_nested_rows_board(depth=6))
 

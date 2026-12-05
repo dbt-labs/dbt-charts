@@ -213,6 +213,8 @@ pub enum FontStyle {
 #[serde(deny_unknown_fields)]
 pub struct Font {
     pub family: Vec<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
     pub size: f64,
     pub weight: f64,
     pub style: FontStyle,

@@ -145,7 +145,7 @@ def test_spark_bar_names_a_missing_value_column() -> None:
     assert error.code == "ERR-CHART-COLUMN-NOT-IN-RESULT"
 
 
-def test_engine_refusal_fails_the_render_instead_of_falling_back() -> None:
+def test_point_map_color_list_is_its_own_chart_error() -> None:
     point_map = {
         "type": "point_map",
         "latitude": "lat",
@@ -156,11 +156,10 @@ def test_engine_refusal_fails_the_render_instead_of_falling_back() -> None:
     result = render_chart_result(
         point_map, [{"lat": 40.7, "lon": -74.0, "kind": ["a"]}], width=600
     )
-    assert result.chart_errors == []
-    error = result.board_error
-    assert error is not None
-    assert error.code == "ERR-ENGINE-REFUSED"
-    assert "a point map color value that is a list is not supported" in error.message
+    assert result.board_error is None
+    (error,) = result.chart_errors
+    assert error.code == "ERR-POINT-MAP-COLOR-LIST"
+    assert error.fields["field"] == "kind"
 
 
 def test_kpi_label_truncation_reaches_the_result() -> None:

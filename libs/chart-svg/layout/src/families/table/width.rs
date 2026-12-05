@@ -1,5 +1,5 @@
 //! A table's natural width: what a board with no authored width hugs. The one copy of the laws under it, which the
-//! engine's table and `chart-renderer table-width` both ask: the auto columns' natural widths, the hug solve over px
+//! engine's table asks: the auto columns' natural widths, the hug solve over px
 //! and percent pins, the pager band, and the width they compose to. Callers read their own style and measure their
 //! own text; what reaches here is numbers and an advance function.
 

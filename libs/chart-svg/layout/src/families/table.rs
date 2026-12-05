@@ -3,8 +3,7 @@
 //! what a width and the style decide (the columns' widths, every row's place, the table's height, the
 //! [`TableDecisions`] a final pass freezes), `draw` places the nodes and the pagers.
 //!
-//! The rules are `chart-renderer/src/families/table/layout.rs`'s (`lay_out`,
-//! `calculate_column_layout_port`, `column_inputs`, `wrapped_headers`), cited at each law. The
+//! The rules are cited at each law. The
 //! table's root `<svg>` is part of the DOM contract and is emitted here. A table that needs a law
 //! this slice does not port is refused by name.
 //!
@@ -66,18 +65,17 @@ const SUFFIX_GAP: f64 = 3.0;
 /// width its demand reckons with when the column authors none and its mark is no bar.
 const SPARK_LANE_MIN_WIDTH: f64 = 16.0;
 const SPARK_LANE_AUTO_WIDTH: f64 = 64.0;
-/// The face the decimal pad's units compose from: the numeral family's own
-/// vendored cut, which is Source Serif 4 for a serif numeral and dbt Sans Tabular otherwise.
+/// The face the decimal pad's units compose from (`_measurer_for_composition`): the numeral family's own
+/// vendored cut, which is Source Serif 4 for a serif numeral and Inter Variable otherwise.
 fn pad_family(numeral: &str) -> &'static str {
     if numeral.contains("Source Serif") {
         "Source Serif 4"
-    } else { "dbt Sans Tabular"
+    } else {
+        "Inter Variable"
     }
 }
 
-/// common.rs:`TAB_STYLE`: the numeral face's tabular, lining figures.
-const TAB_STYLE: &str = "font-variant-numeric: tabular-nums lining-nums; font-feature-settings: 'tnum' 1, 'lnum' 1;";
-/// table.rs:`PAGINATION_GROW_CAP` : rows past `page_rows` that still draw on one page.
+/// table.rs:`PAGINATION_GROW_CAP`: rows past `page_rows` that still draw on one page.
 const PAGINATION_GROW_CAP: usize = 2;
 /// The most rows a table draws into the page: a live one pre-draws every row (about 4 KB each at a dozen columns) for the
 /// page to sort and filter in place, and a scrolling one scrolls them. A longer table pages through its variable.
@@ -217,18 +215,20 @@ impl TableFaces {
         let header_ink = sanitize_color(Some(header.color.as_str()))?.unwrap_or_else(|| body_ink.clone());
         let title = title.filter(|text| !text.is_empty()).map(|text| table_title(text, placed, width)).transpose()?;
         let subtitle = subtitle.filter(|text| !text.is_empty()).map(|text| table_subtitle(text, style, placed));
-        let numeral = placed.fonts.get("numeral").and_then(|font| font.family.as_ref()).ok_or_else(|| diag::err_internal("style.fonts.numeral.family is unset after the theme cascade"))?;
+        let numeral = placed.fonts.get("numeral");
+        let numeral_family = numeral.and_then(|font| font.family.as_ref()).ok_or_else(|| diag::err_internal("style.fonts.numeral.family is unset after the theme cascade"))?;
+        let numeral_features = numeral.and_then(|font| font.features.as_ref()).ok_or_else(|| diag::err_internal("style.fonts.numeral.features is unset after the theme cascade"))?;
         let (empty, filters) = (&style.empty_state.font, &placed.charts.title.base.subtitle.font);
         Ok(Self {
-            empty: Face::of(style.font.family.as_str(), empty.size, &empty.weight, empty.color.as_str()),
-            filters: Face::of(filters.family.as_str(), filters.size, &filters.weight, filters.color.as_str()),
+            empty: Face::of(style.font.family.as_str(), &style.font.features, empty.size, &empty.weight, empty.color.as_str()),
+            filters: Face::of(filters.family.as_str(), &filters.features, filters.size, &filters.weight, filters.color.as_str()),
             link_ink: placed.font.color.as_str().to_string(),
-            numeral: Face::of(numeral.as_str(), style.font.size, &style.font.weight, &body_ink),
+            numeral: Face::of(numeral_family.as_str(), numeral_features, style.font.size, &style.font.weight, &body_ink),
             body: pinned_face(
-                pins.body_family.as_deref(),style.font.family.as_str(),
+                pins.body_family.as_deref(), (style.font.family.as_str(), &style.font.features),
                 ( style.font.size, &style.font.weight, &body_ink)),
             header: pinned_face(
-                pins.header_family.as_deref(),header.family.as_str(),
+                pins.header_family.as_deref(), (header.family.as_str(), &header.features),
                 ( header.size, header_weight, &header_ink)),
             title,
             subtitle,
@@ -237,15 +237,15 @@ impl TableFaces {
 }
 
 /// A face in its `pinned` stack as it paints, else in the style's `family`.
-fn pinned_face(pinned: Option<&str>, family: &str, (size, weight, ink): (f64, &FontWeightValue, &str)) -> Face {
-    Face::of(pinned.unwrap_or(family), size, weight, ink)
+fn pinned_face(pinned: Option<&str>, (family, features): (&str, &[impl AsRef<str>]), (size, weight, ink): (f64, &FontWeightValue, &str)) -> Face {
+    Face::of(pinned.unwrap_or(family), features, size, weight, ink)
 }
 
 fn table_title(text: &str, placed: &Style, width: f64) -> Result<TableTitle, Diagnostic> {
     let font = &placed.charts.title.font;
     let (size, weight, family) = chart_title_spec(placed, &placed.charts.title, width)?;
     let cased = display_text::case::apply_case(text, font.case.as_str()).map_err(diag::err_internal)?;
-    Ok(TableTitle { text: cased, authored: text.to_string(), face: Face::of(&family, size, &weight, font.color.as_str()), slant: font.style.as_str().to_string(), max_lines: placed.charts.title.base.max_lines })
+    Ok(TableTitle { text: cased, authored: text.to_string(), face: Face::of(&family, &font.features, size, &weight, font.color.as_str()), slant: font.style.as_str().to_string(), max_lines: placed.charts.title.base.max_lines })
 }
 
 /// layout.rs:`title_band`'s subtitle: `charts.title.subtitle`'s size, weight, ink and slant in the table's own
@@ -253,7 +253,7 @@ fn table_title(text: &str, placed: &Style, width: f64) -> Result<TableTitle, Dia
 fn table_subtitle(text: &str, style: &TableChartStyle, placed: &Style) -> TableSubtitle {
     let subtitle = &placed.charts.title.base.subtitle;
     let font = &subtitle.font;
-    TableSubtitle { text: text.to_string(), face: Face::of(style.font.family.as_str(), font.size, &font.weight, font.color.as_str()), slant: font.style.as_str().to_string(), max_lines: subtitle.max_lines }
+    TableSubtitle { text: text.to_string(), face: Face::of(style.font.family.as_str(), &style.font.features, font.size, &font.weight, font.color.as_str()), slant: font.style.as_str().to_string(), max_lines: subtitle.max_lines }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -548,7 +548,7 @@ fn measure_lane(column: &TableColumn, measure: &Measurer, font_size: f64, date_c
         TableCell::Number(number) => number.suffix.as_ref().map(|_| number.magnitude_suffix),
         _ => None,
     });
-    let gap = if glyph > 0.0 && prefix > 0.0 { measure.book.raw_advance(" ", &Font { family: &measure.numeral, size: font_size, weight: Some(400.0), italic: false }).map_err(diag::err_internal)? } else { 0.0 };
+    let gap = if glyph > 0.0 && prefix > 0.0 { measure.book.raw_advance(" ", &Font { family: &measure.numeral, size: font_size, weight: Some(400.0), italic: false, features: &measure.numeral_features }).map_err(diag::err_internal)? } else { 0.0 };
     Ok(LaneWidths { digits, prefix, glyph, suffix, gap, magnitude: magnitude.unwrap_or(false), runs })
 }
 
@@ -721,8 +721,13 @@ struct Measurer<'a> {
     /// The family a face is measured in (`measure::stand_in_family`).
     body: String,
     header: String,
+    /// The body and header slots' features, which their text measures with as it paints.
+    body_features: Vec<String>,
+    header_features: Vec<String>,
     /// The numeral stack as it is measured: its first entry's own face (layout.rs:`tab_measure_family`), not Inter's stand-in.
     numeral: String,
+    /// The numeral slot's features, which its digits measure with as they paint.
+    numeral_features: Vec<String>,
     /// The decimal reservation's digit and mark units, composed from the numeral face when a number cell is padded.
     pad_units: Option<(String, String)>,
 }
@@ -734,20 +739,20 @@ impl<'a> Measurer<'a> {
         let pad_units = if padded {
             let family = pad_family(&faces.numeral.family);
             Some(measure::reservation::compose_decimal_units(&book.stack_measurer(family),
-                    family).map_err(diag::err_internal)?)
+                    family, &faces.numeral.features).map_err(diag::err_internal)?)
         } else {
             None
         };
-        Ok(Self { book, body: measure::stand_in_family(&paint_family(&faces.body.family)).to_string(), header: measure::stand_in_family(&paint_family(&faces.header.family)).to_string(), numeral: faces.numeral.family.clone(), pad_units })
+        Ok(Self { book, body: measure::stand_in_family(&paint_family(&faces.body.family)).to_string(), header: measure::stand_in_family(&paint_family(&faces.header.family)).to_string(), body_features: faces.body.features.clone(), header_features: faces.header.features.clone(), numeral: faces.numeral.family.clone(), numeral_features: faces.numeral.features.clone(), pad_units })
     }
 }
 
 impl Measurer<'_> {
     /// `FontBook.measure`: the raw advance at the face's default weight.
     fn advance(&self, text: &str, header: bool, size: f64) -> Result<f64, String> {
-        let family = if header { &self.header } else { &self.body };
+        let (family, features) = if header { (&self.header, &self.header_features) } else { (&self.body, &self.body_features) };
         // A list cell's values are lines joined by `LINE_SEP`: the cell is as wide as its widest.
-        text.split(measure::LINE_SEP).try_fold(0.0_f64, |widest, line| Ok(widest.max(self.book.raw_advance(line, &Font { family, size, weight: Some(400.0), italic: false })?)))
+        text.split(measure::LINE_SEP).try_fold(0.0_f64, |widest, line| Ok(widest.max(self.book.raw_advance(line, &Font { family, size, weight: Some(400.0), italic: false, features })?)))
     }
 
     fn width(&self, text: &str, header: bool, size: f64) -> Result<f64, Diagnostic> {
@@ -773,7 +778,7 @@ impl Measurer<'_> {
     /// the body face.
     fn cell_advance(&self, column: &TableColumn, cell: &TableCell, text: &str, size: f64) -> Result<f64, String> {
         if column.is_number_lane() || matches!(cell, TableCell::Date(_) | TableCell::Tabular(_) | TableCell::TabularNull) {
-            return self.book.raw_advance(text, &Font { family: &self.numeral, size, weight: Some(400.0), italic: false });
+            return self.book.raw_advance(text, &Font { family: &self.numeral, size, weight: Some(400.0), italic: false, features: &self.numeral_features });
         }
         self.advance(text, false, size)
     }
@@ -828,6 +833,8 @@ struct Column {
     header_demand: f64,
     /// The widest unbreakable token of the header and the cells, plus both paddings.
     word_floor: f64,
+    /// [`Self::word_floor`] without the header's word: what the cells alone cannot break below.
+    cell_floor: f64,
     /// The header's widest word when it sets the floor, which WARN-TABLE-COLUMNS-OVERFLOW names.
     header_word: Option<String>,
     /// `max_width:`, the hard bound a text column's share and word floor never pass. A percent one is unknown until the
@@ -876,7 +883,7 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
         .map(|column| {
             // layout.rs:`column_inputs`: a swatch cell holds a color, not text: the painted square sets the width.
             if column.swatch {
-                return Ok(Column { name: column.key.clone(), demand: SWATCH_CELL_DEMAND + 2.0 * pad, header_demand: SWATCH_CELL_DEMAND, word_floor: SWATCH_CELL_DEMAND + 2.0 * pad, header_word: None, max_width: fixed_cap(column), max_share: share_cap(column), spark: false, wrapping: false, spark_floor: None });
+                return Ok(Column { name: column.key.clone(), demand: SWATCH_CELL_DEMAND + 2.0 * pad, header_demand: SWATCH_CELL_DEMAND, word_floor: SWATCH_CELL_DEMAND + 2.0 * pad, cell_floor: SWATCH_CELL_DEMAND + 2.0 * pad, header_word: None, max_width: fixed_cap(column), max_share: share_cap(column), spark: false, wrapping: false, spark_floor: None });
             }
             let cell_demand = measure::column_demand_of(column.cells.iter().zip(&column.paint).map(|(cell, paint)| measure.cell_advance(column, cell, &glyphed(paint, measure.demand_text(cell)), font_size)), pad).map_err(diag::err_internal)?;
             // layout.rs:`spark_bar_demand`: a horizontal bar asks for its own width (`spark.width`, else the theme's bar width) plus the
@@ -888,7 +895,7 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
             // layout.rs:`column_inputs`: a hidden header paints no label, so it demands no width and sets no floor.
             let header_visible = card.style.header.visible;
             let (header_token, header_word) = if header_visible { measure::widest_word_with(&column.header, |t| measure.advance(t, true, header_size)).map_err(diag::err_internal)? } else { (0.0, "") };
-            let mut token = header_token;
+            let mut token = 0.0_f64;
             for cell in column.cells.iter().take(SAMPLE_ROWS) {
                 token = token.max(measure::widest_word_with(&measure.demand_text(cell), |t| measure.cell_advance(column, cell, t, font_size)).map_err(diag::err_internal)?.0);
             }
@@ -901,14 +908,17 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
                 }
             }
             // The header's word is the floor's when it is at least as wide as every cell's.
-            let header_word = (header_token > 0.0 && header_token >= token).then(|| header_word.to_string());
-            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { measure.width(&column.header, true, header_size)? } else { 0.0 }, word_floor: token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None };
+            let cell_token = token;
+            let token = token.max(header_token);
+            let header_word = (header_token > 0.0 && header_token >= cell_token).then(|| header_word.to_string());
+            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { measure.width(&column.header, true, header_size)? } else { 0.0 }, word_floor: token + 2.0 * pad, cell_floor: cell_token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None };
             // layout.rs:`column_inputs`: a `spark.value` column asks for its value lane and its mark's width, and never narrows past
             // the lane and the mark's authored width (else the minimum).
             if let Some((spark, lane)) = column.spark.as_ref().and_then(|spark| spark.value_lane.map(|lane| (spark, lane))) {
                 let value_lane = measure_lane(column, measure, font_size, f64::INFINITY)?.value_width() + lane.gap + 2.0 * pad;
                 input.demand = value_lane + spark.width.unwrap_or(if spark.bar { card.style.spark.bar.width } else { SPARK_LANE_AUTO_WIDTH });
                 input.word_floor = input.word_floor.max(value_lane + SPARK_LANE_MIN_WIDTH);
+                input.cell_floor = input.cell_floor.max(value_lane + SPARK_LANE_MIN_WIDTH);
                 input.spark_floor = Some(value_lane + spark.width.unwrap_or(SPARK_LANE_MIN_WIDTH));
             }
             Ok(input)
@@ -944,7 +954,7 @@ pub fn intrinsic(card: &TableCard, book: &FontBook) -> Result<IntrinsicWidth, Di
         Some(page_rows) if n_rows > page_rows + PAGINATION_GROW_CAP => {
             let family = measure.body.as_str();
             let size = pager::font_size(&style.paginator)? as f64;
-            let advance = |text: &str| book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false });
+            let advance = |text: &str| book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false, features: &[] });
             Some(paginator_band_width(advance, style.paginator.item_width, n_rows, page_rows, style.outer_padding).map_err(diag::err_internal)?)
         }
         _ => None,
@@ -963,8 +973,10 @@ fn row_number_width(card: &TableCard, measure: &Measurer, font: f64) -> Result<f
     if !numbers.visible {
         return Ok(gutter);
     }
-    let advance = |text: &str, family: &str, size: f64| measure.book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false });
-    Ok(gutter + measure::row_number_column_by(advance, &numbers.header, card.table.rows(), (&measure.numeral, &measure.header), font, card.style.column_layout.cell_padding).map_err(diag::err_internal)?)
+    let advance = |text: &str, face: measure::Typeface, size: f64| measure.book.raw_advance(text, &Font { family: face.family, size, weight: Some(400.0), italic: false, features: face.features });
+    let numeral = measure::Typeface { family: &measure.numeral, features: &measure.numeral_features };
+    let header = measure::Typeface { family: &measure.header, features: &measure.header_features };
+    Ok(gutter + measure::row_number_column_by(advance, &numbers.header, card.table.rows(), (numeral, header), font, card.style.column_layout.cell_padding).map_err(diag::err_internal)?)
 }
 
 /// The gutter the table's list columns keep left of its first column.
@@ -1126,7 +1138,7 @@ fn allocate(columns: &[Column], law: Widths, (table_width, pinned): (f64, f64)) 
     };
     if text.is_empty() {
         if compact_total >= budget {
-            let held: Vec<Option<f64>> = compact.iter().zip(&compact_widths).map(|(&i, &width)| columns[i].wrapping.then(|| columns[i].max_width.map_or(columns[i].word_floor, |cap| columns[i].word_floor.min(cap)).min(width))).collect();
+            let held: Vec<Option<f64>> = compact.iter().zip(&compact_widths).map(|(&i, &width)| columns[i].wrapping.then(|| held_floor(columns[i].word_floor, columns[i].max_width).min(width))).collect();
             let names: Vec<&str> = compact.iter().map(|&i| columns[i].name.as_str()).collect();
             compact_widths = width::scale_holding_floors(&compact_widths, &held, &names, budget);
         } else {
@@ -1166,11 +1178,38 @@ fn column_widths(pins: &[Option<Pin>], inputs: &[Column], law: Widths, table_wid
 
 fn column_widths_pinned(pins: &[Option<Pin>], inputs: &[Column], law: Widths, table_width: f64) -> Vec<f64> {
     let pixels = resolved(pins, table_width);
-    // layout.rs:`allocate`: a percent `max_width` caps at its share of the budget the columns are allocated in.
-    let auto_inputs: Vec<Column> = inputs.iter().zip(&pixels).filter(|(_, pin)| pin.is_none()).map(|(column, _)| Column { max_width: column.max_share.map_or(column.max_width, |share| Some(share.resolve(table_width))), ..column.clone() }).collect();
+    let auto_inputs: Vec<Column> = inputs.iter().zip(&pixels).filter(|(_, pin)| pin.is_none()).map(|(column, _)| Column { max_width: capped(column, table_width), ..column.clone() }).collect();
     let pinned = py_float_sum(&pixels.iter().flatten().copied().collect::<Vec<_>>());
     let mut auto_widths = if auto_inputs.is_empty() { Vec::new() } else { allocate(&auto_inputs, law, (table_width, pinned)) }.into_iter();
     pixels.iter().map(|pin| pin.unwrap_or_else(|| auto_widths.next().expect("an allocated width per auto column"))).collect()
+}
+
+/// layout.rs:`allocate`: a percent `max_width` caps at its share of the budget the columns are allocated in.
+fn capped(column: &Column, budget: f64) -> Option<f64> {
+    column.max_share.map_or(column.max_width, |share| Some(share.resolve(budget)))
+}
+
+/// A word floor never passes its column's cap.
+fn held_floor(floor: f64, cap: Option<f64>) -> f64 {
+    cap.map_or(floor, |cap| floor.min(cap))
+}
+
+/// layout.rs:`yield_pins_to_floors`. The `authored` pins give width back when what they and the `pins` held for other reasons
+/// leave the auto columns is short of those columns' widest words: each shrinks toward its own widest word (never below it,
+/// never wider than written), in proportion to the width it holds above that word, until the words fit. Pins already at their
+/// words leave the shortfall to the allocator.
+fn yield_pins(pins: &[Option<Pin>], authored: &[Option<Pin>], inputs: &[Column], budget: f64) -> Vec<Option<Pin>> {
+    let pixels = resolved(pins, budget);
+    let held: f64 = (0..inputs.len()).filter(|&i| pixels[i].is_none()).map(|i| held_floor(inputs[i].word_floor, capped(&inputs[i], budget))).sum();
+    let room = budget - py_float_sum(&pixels.iter().flatten().copied().collect::<Vec<_>>());
+    let slack: Vec<f64> = (0..inputs.len()).map(|i| if authored[i].is_some() { pixels[i].map_or(0.0, |width| (width - inputs[i].word_floor.min(width)).max(0.0)) } else { 0.0 }).collect();
+    let total_slack = py_float_sum(&slack);
+    let shortfall = held - room;
+    if shortfall <= 0.0 || total_slack <= 0.0 || pixels.iter().all(Option::is_some) {
+        return pins.to_vec();
+    }
+    let given = shortfall.min(total_slack);
+    (0..inputs.len()).map(|i| if slack[i] > 0.0 { pixels[i].map(|width| Pin::Px(width - given * slack[i] / total_slack)) } else { pins[i] }).collect()
 }
 
 /// The pins as pixels of `budget`.
@@ -1352,7 +1391,8 @@ fn empty_nodes(plan: &Plan, faces: &TableFaces) -> Result<Vec<Node>, Diagnostic>
             .quick("font-size", face.size.to_string())
             .quick("fill", face.color.as_str())
             .quick("text-anchor", "middle")
-            .quick("font-family", paint_family(&face.family));
+            .quick("font-family", paint_family(&face.family))
+            .font_features(&face.features);
         Node::text(Role::Label, (center, y), attrs, text)
     };
     let mut nodes = vec![text(
@@ -1385,6 +1425,7 @@ fn cut_filters(
         size: faces.filters.size,
         weight: Some(400.0),
         italic: false,
+        features: &[],
     };
     measure::fit::truncate_label_by(line, width - 2.0 * outer, |text| {
         book.raw_advance(text, &measured)
@@ -1768,10 +1809,10 @@ fn decide_widths(card: &TableCard, measure: &Measurer, pad: f64, size: Type, tab
     let inputs = column_inputs(card, measure, pad, size)?;
     let law = widths_law(card.style, pad);
     let pins = authored_pins(card);
-    let mut widths = column_widths(&pins, &inputs, law, table_width);
+    let mut widths = column_widths(&yield_pins(&pins, &pins, &inputs, table_width), &inputs, law, table_width);
     if card.style.column_layout.overflow == ColumnOverflow::Scroll {
         if let Some(scrolled) = scroll_plan(card, measure, &inputs, &pins, law, (table_width, size.header))? {
-            widths = column_widths(&scrolled.pins, &inputs, law, scrolled.budget);
+            widths = column_widths(&yield_pins(&scrolled.pins, &pins, &inputs, scrolled.budget), &inputs, law, scrolled.budget);
         }
     }
     Ok(widths)
@@ -1929,8 +1970,12 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     let mut cuts: Vec<Vec<bool>> = Vec::new();
     let mut taller_warnings = Vec::new();
     let mut warned_cuts: Vec<Vec<bool>> = Vec::new();
-    for (column, &w) in card.table.columns.iter().zip(&widths) {
+    let word_inputs = column_inputs(card, &measure, alloc_pad, alloc_type)?;
+    for ((column, &w), input) in card.table.columns.iter().zip(&widths).zip(&word_inputs) {
         let content = w - 2.0 * pad;
+        // layout.rs:`lay_out`: an auto column under `fit` squeezed under its widest word would break words mid-glyph, so its cells
+        // stay on one line and paint cuts them with an ellipsis. A `width` the author wrote below the word keeps wrapping.
+        let squeezed = style.column_layout.overflow == ColumnOverflow::Fit && column.width.is_none() && content < held_floor(input.cell_floor, capped(input, table_width)) - 2.0 * alloc_pad;
         let mut lines_of = vec![None; n_rows];
         let mut cut_at_paint = vec![false; n_rows];
         let mut natural = vec![1_usize; n_rows];
@@ -1947,7 +1992,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
             // layout.rs:`paint_data_rows`: with `wrap: false` every text cell is cut at paint, a wrapping one only when its single
             // line still overruns; a numeral-face cell is cut at paint and never wraps.
             let overruns = !text.is_empty() && measure.cell_advance(column, cell, &text, font_size).map_err(diag::err_internal)? > available;
-            if style.max_lines.wraps() && overruns && content > 0.0 && !matches!(cell, TableCell::Tabular(_)) {
+            if style.max_lines.wraps() && overruns && content > 0.0 && !squeezed && !matches!(cell, TableCell::Tabular(_)) {
                 let lines = wrap(&body_measurer, &text, available, font_size);
                 natural[row] = lines.len();
                 if lines.len() > 1 {
@@ -2320,6 +2365,7 @@ pub struct BandFace<'a> {
     pub fill: Option<&'a str>,
     pub ink: &'a str,
     pub family: &'a str,
+    pub features: &'a [String],
     pub weight: &'a str,
     pub size: f64,
 }
@@ -2350,7 +2396,8 @@ pub fn header_bands<'a, L: IntoIterator<Item = (&'a str, usize, usize)>>(face: &
                 .quick("font-weight", face.weight)
                 .quick("fill", face.ink)
                 .quick("text-anchor", "middle")
-                .quick("font-family", face.family);
+                .quick("font-family", face.family)
+                .font_features(face.features);
             let at = ((left + right) / 2.0, label_y);
             nodes.push(Node::new(Role::Label, attrs, scene::Shape::Text { at, bounds: None, runs: vec![Run::Chars(Chars::new(label, Escape::Quick))] }));
         }
@@ -2407,7 +2454,7 @@ fn lane_cell(cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>
         .quick("font-size", font_size.to_string())
         .quick("fill", ink)
         .quick("font-family", faces.numeral.family.as_str())
-        .quick("style", TAB_STYLE)
+        .font_features(&faces.numeral.features)
         .quick_some("font-weight", weight)
         .quick_some("font-style", paint.slant.as_deref())
         .quick_some("text-decoration", paint.decoration.as_deref())
@@ -2467,7 +2514,7 @@ fn lane_cell(cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>
                 .quick("fill", ink)
                 .quick("text-anchor", "end")
                 .quick("font-family", faces.numeral.family.as_str())
-                .quick("style", TAB_STYLE)
+                .font_features(&faces.numeral.features)
                 .quick_some("font-weight", weight)
                 .quick_some("font-style", paint.slant.as_deref())
                 .quick_some("text-decoration", paint.decoration.as_deref())
@@ -2496,6 +2543,7 @@ fn lane_cell(cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>
                 .quick("fill", ink)
                 .quick("text-anchor", "end")
                 .quick("font-family", paint_family(&faces.body.family))
+                .font_features(&faces.body.features)
                 .quick_some("font-weight", weight)
                 .quick_some("font-style", paint.slant.as_deref())
                 .quick_some("text-decoration", paint.decoration.as_deref())
@@ -2538,6 +2586,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             .quick("font-weight", title.face.weight.attr())
             .quick("fill", title.face.color.as_str())
             .quick("font-family", title.face.family.as_str())
+            .font_features(&title.face.features)
             .quick("class", "role-title-text")
             .quick("data-authored-kind", "title");
         // layout.rs:`emit_title_band`: the authored title rides along when the drawn lines differ from the cased one.
@@ -2551,6 +2600,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             .quick("font-style", subtitle.slant.as_str())
             .quick("fill", subtitle.face.color.as_str())
             .quick("font-family", paint_family(&subtitle.face.family))
+            .font_features(&subtitle.face.features)
             .quick("class", "role-title-subtitle")
             .quick("data-authored-kind", "subtitle");
         let tooltip = (plan.subtitle_lines.lines.join(" ") != subtitle.text).then_some(subtitle.text.as_str());
@@ -2571,7 +2621,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
     let cut_to = |key: &str, width: f64, text: &str| cut_cell(text, width, plan.font_size, &cutter, Some((&cuts, key)));
     // layout.rs:`TableBody::overruns`: a list's value is cut only when it is wider than the column's content area.
     let stand_in = measure::stand_in_family(&body_family);
-    let overruns = |text: &str, content: f64| book.raw_advance(text, &Font { family: stand_in, size: plan.font_size, weight: Some(400.0), italic: false }).map(|advance| advance > content).map_err(diag::err_internal);
+    let overruns = |text: &str, content: f64| book.raw_advance(text, &Font { family: stand_in, size: plan.font_size, weight: Some(400.0), italic: false, features: &[] }).map(|advance| advance > content).map_err(diag::err_internal);
     // layout.rs:`cut_cell`: the glyph run a cut leaves room for.
     let glyph_width = |paint: &CellPaint| paint.glyph.as_deref().map_or(0.0, |glyph| measure::fonts::measure_text_precise(&glyph_run_text(Some(glyph)), plan.font_size, &cutter));
     let (body_ink, header_ink) = (faces.body.color.as_str(), faces.header.color.as_str());
@@ -2580,7 +2630,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
     if plan.band_rows > 0 {
         let header_measurer = book.stack_measurer(measure::stand_in_family(&header_family));
         let label_offset = measure::centered_baseline_offset(&header_measurer, plan.header_size.trunc());
-        let band_face = BandFace { fill: header_fill.as_deref(), ink: header_ink, family: &header_family, weight: &header_weight, size: plan.header_size };
+        let band_face = BandFace { fill: header_fill.as_deref(), ink: header_ink, family: &header_family, features: &faces.header.features, weight: &header_weight, size: plan.header_size };
         let levels = card.table.header_spans.iter().map(|level| level.iter().map(|span| (span.label.as_str(), span.first, span.columns)));
         header.extend(header_bands(&band_face, (plan.outer, plan.title_height, plan.view_width - 2.0 * plan.outer, plan.header_height), pad, label_offset, &plan.columns, levels));
     }
@@ -2599,7 +2649,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
     let number_edge = |plan: &Plan| row_number_edge(numbers.align == RowNumberAlign::Right, plan.outer, plan.numbers, list_gutter(card.table), pad);
     if numbers.visible && style.header.visible {
         let (x, anchor) = number_edge(plan);
-        let attrs = row_number_attrs("table-header", plan.header_size, Some(header_weight.as_str()), header_ink, anchor, header_family.as_str());
+        let attrs = row_number_attrs("table-header", plan.header_size, Some(header_weight.as_str()), header_ink, anchor, header_family.as_str()).font_features(&faces.header.features);
         header.push(Node::text(Role::Label, (x, plan.header_baseline), attrs, numbers.header.as_str()));
     }
     // layout.rs:`lay_out`'s `emit_header_labels`: one node per column, so the pinned ones go to the corner pane.
@@ -2620,7 +2670,8 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             .quick("font-weight", header_weight.as_str())
             .quick("fill", header_ink)
             .quick("text-anchor", anchor)
-            .quick("font-family", header_family.as_str());
+            .quick("font-family", header_family.as_str())
+            .font_features(&faces.header.features);
         // layout.rs:`emit_header_labels`: a wrapped header's last line sits on the baseline.
         let label = match lines.lines.as_slice() {
             [line] => Node::text(Role::Label, (tx, plan.header_baseline), attrs, line.as_str()),
@@ -2754,6 +2805,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             if numbers.visible && !is_summary {
                 let (x, anchor) = number_edge(plan);
                 let attrs = row_number_attrs("table-cell", plan.font_size, None, numbers.font.color.as_str(), anchor, faces.numeral.family.as_str())
+                    .font_features(&faces.numeral.features)
                     .quick("data-col", "0")
                     .set_if(pool.is_some(), "data-dbt-row-number", "");
                 cells.push(Node::text(Role::Label, (x, text_y), attrs, (plan.ranks[row] + 1).to_string().as_str()));
@@ -2875,6 +2927,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                         .quick("fill", ink)
                         .quick("text-anchor", anchor)
                         .quick("font-family", body_family.as_str())
+                        .font_features(&faces.body.features)
                         .quick_some("font-weight", weight)
                         .quick_some("font-style", paint.slant.as_deref())
                         .quick_some("text-decoration", paint.decoration.as_deref())
@@ -2891,7 +2944,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                     .quick("fill", ink)
                     .quick("text-anchor", anchor)
                     .quick("font-family", if numeral { faces.numeral.family.as_str() } else { body_family.as_str() })
-                    .quick_some("style", numeral.then_some(TAB_STYLE))
+                    .font_features(if numeral { &faces.numeral.features } else { &faces.body.features })
                     .quick_some("font-weight", weight)
                     .quick_some("font-style", paint.slant.as_deref())
                     .quick_some("text-decoration", paint.decoration.as_deref())
@@ -3361,13 +3414,11 @@ fn script(source: String) -> Node {
 }
 
 /// The scroll runtime's source with its fenced engineering notes removed (layout.rs:`embed_table_scroll_script`).
-/// `chart-renderer` embeds the same text.
 pub fn table_scroll_script() -> String {
     strip_js_comments(include_str!("../../assets/table_scroll.js"))
 }
 
 /// The page runtime's source with its fenced engineering notes removed (layout.rs:`embed_table_pagination_script`).
-/// `chart-renderer` embeds the same text.
 pub fn table_pagination_script() -> String {
     strip_js_comments(include_str!("../../assets/table_pagination.js"))
 }
@@ -3495,7 +3546,7 @@ mod tests {
         assert_eq!(strip_js_comments(source), source);
     }
 
-    /// The same cases as chart-renderer's `column_max_lines` tests: the port must give the renderer's caps.
+    /// The `column_max_lines` cases: the caps are the renderer's.
     #[test]
     fn the_line_limit_is_the_renderers_law() {
         let cap = |setting, lines: &[usize], content| column_max_lines(setting, lines, content, 15.0);
@@ -3525,5 +3576,99 @@ mod tests {
         assert!(width >= pinned + natural, "the summed form agrees with the width here");
         assert!(!has_room(width, pinned, natural));
         assert!(has_room(width, pinned, 62.3618075613993));
+    }
+
+    /// layout.rs:`proportional_allocate`: a share past 60% of the budget is pinned there and the excess goes to the rest.
+    #[test]
+    fn a_share_past_sixty_percent_of_the_budget_is_capped_and_its_excess_redistributed() {
+        assert_eq!(proportional_allocate(&[900.0, 100.0], 1000.0), [600.0, 400.0]);
+        assert_eq!(proportional_allocate(&[900.0, 50.0, 50.0], 1000.0), [600.0, 200.0, 200.0]);
+        assert_eq!(proportional_allocate(&[300.0, 100.0], 400.0), [240.0, 160.0]);
+        assert_eq!(proportional_allocate(&[200.0, 100.0, 100.0], 400.0), [200.0, 100.0, 100.0]);
+    }
+
+    /// layout.rs:`proportional_allocate`: one demand takes the budget, and demands that are all zero split it evenly.
+    #[test]
+    fn a_lone_or_zero_demand_takes_the_budget_or_an_even_split() {
+        assert_eq!(proportional_allocate(&[5.0], 90.0), [90.0]);
+        assert_eq!(proportional_allocate(&[0.0, 0.0], 100.0), [50.0, 50.0]);
+    }
+
+    /// layout.rs:`cluster_and_equalize_widths`: widths whose min/max ratio stays at or above the threshold snap to their cluster's
+    /// widest, then the lot rescales to the budget.
+    #[test]
+    fn similar_widths_snap_to_their_clusters_widest_and_rescale_to_the_budget() {
+        let widths = cluster_and_equalize(&[100.0, 98.0, 50.0], 248.0, 0.9);
+        for (width, expected) in widths.iter().zip([99.2, 99.2, 49.6]) {
+            assert!((width - expected).abs() < 1e-9, "{widths:?}");
+        }
+        assert_eq!(cluster_and_equalize(&[70.0], 10.0, 0.9), [70.0]);
+        let far = cluster_and_equalize(&[100.0, 10.0], 110.0, 0.9);
+        assert!((far[0] - 100.0).abs() < 1e-9 && (far[1] - 10.0).abs() < 1e-9, "{far:?}");
+    }
+
+    /// layout.rs:`allocate_text_columns`: a share past its `max_width` stays at it and the excess goes to the uncapped, whose
+    /// dissimilar shares keep their proportions.
+    #[test]
+    fn a_capped_text_column_gives_its_excess_to_the_uncapped_ones() {
+        let widths = allocate_text(&[600.0, 300.0, 100.0], &[0.0; 3], &[Some(100.0), None, None], 1000.0, 0.9);
+        for (width, expected) in widths.iter().zip([100.0, 675.0, 225.0]) {
+            assert!((width - expected).abs() < 1e-9, "{widths:?}");
+        }
+    }
+
+    /// layout.rs:`allocate_text_columns`: the word floor lifts a share last and never passes the column's cap; one column takes the
+    /// budget within its cap and above its floor.
+    #[test]
+    fn a_word_floor_lifts_a_share_but_never_past_the_cap() {
+        assert_eq!(allocate_text(&[200.0, 200.0], &[90.0, 0.0], &[Some(50.0), None], 400.0, 0.9), [50.0, 350.0]);
+        assert_eq!(allocate_text(&[10.0, 400.0], &[80.0, 0.0], &[None, None], 100.0, 0.9)[0], 80.0);
+        assert_eq!(allocate_text(&[10.0], &[30.0], &[None], 100.0, 0.9), [100.0]);
+        assert_eq!(allocate_text(&[10.0], &[30.0], &[Some(40.0)], 100.0, 0.9), [40.0]);
+    }
+
+    fn assert_close(got: &[f64], want: &[f64]) {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (got, want) in got.iter().zip(want) {
+            assert!((got - want).abs() < 1e-9, "{got:?} vs {want:?}");
+        }
+    }
+
+    /// layout.rs:`cluster_and_equalize_widths`: the walk splits when the cluster's minimum over the next width falls under the
+    /// threshold, not on adjacent pairs, so 100..150 in steps of 10 at 0.8 is two clusters snapped to their widest and rescaled.
+    #[test]
+    fn a_cluster_is_cut_by_its_minimum_not_by_adjacent_pairs() {
+        let got = cluster_and_equalize(&[100.0, 110.0, 120.0, 130.0, 140.0, 150.0], 750.0, 0.8);
+        assert_close(&got, &[111.11111111111111, 111.11111111111111, 111.11111111111111, 138.88888888888889, 138.88888888888889, 138.88888888888889]);
+        let snap = cluster_and_equalize(&[100.0, 104.0, 200.0], 404.0, 0.8);
+        assert_close(&snap, &[102.98039215686275, 102.98039215686275, 198.03921568627453]);
+        let unsorted = cluster_and_equalize(&[200.0, 100.0, 104.0], 404.0, 0.8);
+        assert_close(&unsorted, &[198.03921568627453, 102.98039215686275, 102.98039215686275]);
+    }
+
+    /// layout.rs:`grow_toward_header_width`: a surplus covers each header's gap first, in proportion when it cannot cover them all,
+    /// and spreads what is left over 0.1px in proportion to width.
+    #[test]
+    fn a_surplus_covers_header_gaps_then_spreads_the_residual() {
+        let names = ["a", "b"];
+        let mut covered = [50.0, 80.0];
+        width::grow_toward_header(&mut covered, &names, &[70.0, 60.0], 30.0);
+        assert_close(&covered, &[74.66666666666667, 85.33333333333333]);
+        let mut short = [50.0, 80.0];
+        width::grow_toward_header(&mut short, &names, &[70.0, 60.0], 10.0);
+        assert_close(&short, &[60.0, 80.0]);
+        let mut small = [50.0, 80.0];
+        width::grow_toward_header(&mut small, &names, &[70.0, 60.0], 20.05);
+        assert_close(&small, &[70.0, 80.0]);
+    }
+
+    /// layout.rs:`scale_to_budget_holding_floors`: a squeezed wrapping column keeps its word floor while the held floors fit and the
+    /// rest share what is left; floors that cannot all fit leave every column on the common factor.
+    #[test]
+    fn a_squeezed_column_keeps_its_floor_only_while_the_floors_fit() {
+        let names = ["a", "b", "c"];
+        assert_close(&width::scale_holding_floors(&[100.0; 3], &[Some(80.0), None, None], &names, 200.0), &[80.0, 60.0, 60.0]);
+        assert_close(&width::scale_holding_floors(&[100.0; 3], &[Some(150.0), Some(150.0), None], &names, 200.0), &[200.0 / 3.0; 3]);
+        assert_close(&width::scale_holding_floors(&[100.0; 3], &[None; 3], &names, 150.0), &[50.0; 3]);
     }
 }

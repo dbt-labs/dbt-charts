@@ -1,12 +1,10 @@
 //! A pie or donut's data: each wedge's value, fill, tooltip text and label, and a donut's center
 //! total, and the attached tables a pie lists its slices in when the wheel cannot label them all.
-//! `chart-renderer/src/families/pie/bind.rs` (`bind_wheel`, `bind_slices`, `bind_labels`,
-//! `bind_center`, `pie_row_aria`, `bind_attached`) decide the same facts; what this slice does not model is refused
-//! by name.
+//! What this slice does not model is refused by name.
 //!
 //! A chart naming neither `theta:` nor `color:` binds the query's columns by position (`positional.py`'s
 //! `POSITIONAL_CHANNELS["pie"]` and `["donut"]`: one column is `theta`, two are `color, theta`; any other count is
-//! `ERR-CHART-CHANNELS-UNBOUND`, as is a zero-row result), and one naming a channel but not `theta` is `ERR-CHART-CHANNELS-INCOMPLETE` (`diagnostic::channels`, which `normalize` checks by too). With no
+//! `ERR-CHART-CHANNELS-UNBOUND`; a zero-row result draws the empty card), and one naming a channel but not `theta` is `ERR-CHART-CHANNELS-INCOMPLETE` (`diagnostic::channels`, which `normalize` checks by too). With no
 //! `color:` channel every wedge paints one fill and no legend is drawn; the one column besides `theta`, if there is
 //! exactly one (`infer_implicit_color_field`), still names the wedges in labels, tooltips and the attached table.
 //!
@@ -43,7 +41,7 @@ use board_model::facet::FormatName;
 use board_model::primitives::FormatSpec;
 use board_model::style::table::TableColumnConfig;
 use column_types::{ColumnTypes, Dataset};
-use crate::label_template::{Scope, Template, Where, WhereError};
+use crate::label_template::{Scope, Template, TemplateError, Where, WhereError};
 use board_model::variable_value::{Atom, VariableValue};
 use d3rs::js_math::js_number_string;
 use crate::bound::{SetterLink, TablePosition, CategoryExcess, Dominant, Empty, Failure, Family, Href, Listed, Pie, PieCenter, EmptyCard, PieLabel, PieLabeled, PieShort, PieSlice, PieTable, SlicePatch, Table};
@@ -166,7 +164,7 @@ pub fn bind_pie(
         let empty = Some(EmptyCard { empty: Empty { filters: run.empty_filters_line(placed.public_id) }, headline });
         // No slice, so no table: layout draws the card and never reads these.
         let full = Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new(), slices: Vec::new() });
-        return Ok(Ok(Family::Pie(Box::new(Pie { canvas, background, title, subtitle, hole, pattern: None, slices: Vec::new(), link_open, link: None, total: 0.0, center: None, held_view, table_position: table_position(placed, style), labeled: PieLabeled::Direct, full, excess_categories: None, dominant: None, magnitude_colored: false, empty, faded: run.env.is_placeholder }))));
+        return Ok(Ok(Family::Pie(Box::new(Pie { canvas, background, title, subtitle, hole, pattern: None, slices: Vec::new(), link_open, link: None, total: 0.0, center: None, held_view, table_position: table_position(placed, style), labeled: PieLabeled::Direct, full, excess_categories: None, dominant: None, summary: None, magnitude_colored: false, empty, faded: run.env.is_placeholder }))));
     }
     let Some(theta) = theta else {
         return Err(diag::err_internal("a pie over rows binds its `theta` column"));
@@ -286,7 +284,7 @@ pub fn bind_pie(
     let template = match parsed_template {
         Ok(template) => Some(template),
         Err(_) if !shares.iter().any(|&share| share > WEDGE_LABEL_MIN_SHARE) => None,
-        Err(message) => return render_failure(Diagnostic::refused(message), false),
+        Err(unmodeled) => return render_failure(Diagnostic::refused(unmodeled), false),
     };
     // A donut recipe's `where` is refused above, so only the chart's own reaches here.
     let keep = match labels.r#where.as_ref().map(|source| Where::parse(source.as_str())).transpose() {
@@ -316,8 +314,8 @@ pub fn bind_pie(
             _ if color.is_none() => single_fill.clone(),
             _ => palette[slot].clone(),
         };
-        // An attached table's swatch is the row's palette slot even where the wedges share one fill.
-        swatches.push(if color.is_none() { palette[slot].clone() } else { fill.clone() });
+        // An attached table's swatch is the row's palette slot even where the wedges share one fill; a rule's color is what its wedge paints.
+        swatches.push(ruled.color.clone().unwrap_or_else(|| if color.is_none() { palette[slot].clone() } else { fill.clone() }));
         let share = thetas[idx] / total;
         let mut aria = Vec::new();
         if let Some(field) = identity {
@@ -371,7 +369,8 @@ pub fn bind_pie(
             let Some(template) = template.as_ref() else { return Err(diag::err_internal("a pie labels a slice only under a template that parses")) };
             let lines = match template.render(&scope) {
                 Ok(lines) => lines,
-                Err(message) => return render_failure(Diagnostic::refused(message), false),
+                Err(TemplateError::Raised(why)) => return render_failure(diag::err_labels_template_invalid(placed.public_id, why), false),
+                Err(unmodeled) => return render_failure(Diagnostic::refused(unmodeled), false),
             };
             // A rule's fill replaces the slice's paint, so its label ink follows it unless the rule
             // inks the label itself.
@@ -430,7 +429,15 @@ pub fn bind_pie(
     // `pie_dominant_segment`: two or more positive slices, one of them at or above `DOMINANT_SHARE` of their sum.
     let dominant = dominant_slice(&thetas, theta);
     let background = style.base.background.as_ref().map_or(placed.style.charts.background.as_str(), |c| c.as_str()).to_string();
-    Ok(Ok(Family::Pie(Box::new(Pie { canvas, background, title, subtitle, hole, pattern, slices, link_open, link, total, center, held_view, table_position: table_position(placed, style), labeled, full, excess_categories, dominant, magnitude_colored, empty: None, faded: run.env.is_placeholder }))))
+    let summary = match identity {
+        Some(field) => {
+            let points = rows.iter().zip(&thetas).map(|(row, theta)| crate::summary::Point { x: tooltip_name(row, field), value: *theta }).collect();
+            let facts = crate::summary::Facts { kind: crate::summary::Kind::Pie, ordered: false, measure: value_title, series: vec![crate::summary::Series { name: String::new(), points }] };
+            crate::summary::describe(&facts, &|value| tooltip.paint_hover(&locale, value))?
+        }
+        None => None,
+    };
+    Ok(Ok(Family::Pie(Box::new(Pie { canvas, background, title, subtitle, hole, pattern, slices, link_open, link, total, center, held_view, table_position: table_position(placed, style), labeled, full, excess_categories, dominant, summary, magnitude_colored, empty: None, faded: run.env.is_placeholder }))))
 }
 
 /// `resolve_pattern` over the chart's `pattern:` column and merged `style.pattern`.
@@ -587,8 +594,8 @@ const RADIAL_SHAPES: &[(usize, &[&str])] = &[(1, &["theta"]), (2, &["color", "th
 
 /// A pie's `(theta, color)` columns (`bind_channels`), theta in the result's spelling and color as authored: the chart's own when it names
 /// `theta`, else, naming no column at all, the result's columns by position. Naming a column but not `theta` is
-/// `ERR-CHART-CHANNELS-INCOMPLETE`, and a result with no rows to bind from `ERR-CHART-CHANNELS-UNBOUND`
-/// (`unbound_error`).
+/// `ERR-CHART-CHANNELS-INCOMPLETE`. A result with no rows binds nothing and draws the empty card; rows holding no columns
+/// are `ERR-CHART-CHANNELS-UNBOUND` (`unbound_error`).
 fn bound_channels(chart: &PieChart, has_query: bool, family: &str, chart_id: &str, rows: &[Map<String, Value>]) -> Result<(Option<String>, Option<String>), Diagnostic> {
     let radial = &chart.radial;
     let columns: Vec<&str> = rows.first().map(|row| row.keys().map(String::as_str).collect()).unwrap_or_default();
@@ -606,6 +613,9 @@ fn bound_channels(chart: &PieChart, has_query: bool, family: &str, chart_id: &st
     // `channel_error`: naming nothing with no query leaves no columns to bind by position.
     if !has_query {
         return Err(diag::err_chart_channels_no_query(chart_id, family, "`theta`"));
+    }
+    if rows.is_empty() {
+        return Ok((None, None));
     }
     if columns.is_empty() {
         return Err(column_refs::unbound(chart_id, family, RADIAL_SHAPES, &columns));
@@ -749,7 +759,7 @@ fn attached_table(at: &Attached<'_>, listed: &[usize], heading: Option<String>) 
         data.push(row.into_iter().map(|(key, cell)| (key.to_string(), cell)).collect::<Map<String, Value>>());
     }
     let schema = ColumnTypes::default().with("swatch", ColumnType::String).with("share", ColumnType::String).with("name", at.identity_kind.clone()).with("value", at.theta_kind.clone());
-    let dataset = Dataset { truncation: None, rows: data.into(), schema, cell_text: Vec::new(), lost: Vec::new() };
+    let dataset = Dataset { truncation: None, rows: data.into(), schema, cell_text: Vec::new() };
     let column = |swatch: Option<bool>, align: Option<CellAlign>, format: Option<FormatSpec>| TableColumnConfig { visible: None, label: None, r#type: None, format, spark: None, swatch, list: None, width: None, max_width: None, align, header_max_lines: None, header_link: None, link: None, background: None, font: None, scale: None, glyph: None, glyph_color: None, conditional: Vec::new() };
     let columns: IndexMap<String, TableColumnConfig> = [
         ("swatch", column(Some(true), None, None)),
@@ -766,7 +776,7 @@ fn attached_table(at: &Attached<'_>, listed: &[usize], heading: Option<String>) 
     let id = ChartId::try_from(public_id.as_str()).map_err(diag::err_internal)?;
     let placed = Placed { chart: at.placed.chart, chain: at.placed.chain.clone(), style: &style, own: at.placed.own, scope: at.placed.scope, rhythm_slot: None, public_id: &public_id, styles: at.placed.styles };
     // The table reads no variable and no link: a wedge key is not a filter. It is never a row pool either, whatever the
-    // page ships (chart-renderer pie.rs: `an_attached_table_is_never_a_row_pool`).
+    // page ships (an attached table is never a row pool).
     let run = RunResult { variables: IndexMap::new(), automatic_links: IndexMap::new(), env: crate::run::RenderEnv { page_runtime: false, ..at.run.env.clone() }, ..at.run.clone() };
     let source = table::Source { dataset: &dataset, query: None, chart: None, shared_scale: false, authored: None };
     let table = match table::bind_table(&id, &placed, at.board, &run, source)? {

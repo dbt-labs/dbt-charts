@@ -1,5 +1,5 @@
 //! The chart chrome every family shares: the resolved font, axis and title styles, a legend's
-//! placement and the card frame. Moved from chart-renderer (D-45); it imports them back.
+//! placement and the card frame.
 
 pub mod axis_caption;
 pub mod axis_labels;

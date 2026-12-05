@@ -123,7 +123,7 @@ pub struct BarChart {
     #[model(absent = "each x value holds one bar per color series, or one pile")]
     pub group: Option<NonBlankColumn>,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable, role = patch)]
+    #[model(filled, nullable, role = patch)]
     pub style: BarChartStyle,
     /// Extra marks on one shared x, each with its own type. Not supported when type: histogram: a histogram bins x and aggregates to a count, so there is no shared y measure for an overlay to plot against.
     #[model(fill = fill_empty, nullable)]

@@ -150,6 +150,43 @@
     "other": "{n} series"
   },
   "spark.item": "Elemento {n}",
+  "summary.all_equal": "Todas las categorías están en {value}.",
+  "summary.categories": {
+    "one": "{n} categoría",
+    "many": "{n} categorías",
+    "other": "{n} categorías"
+  },
+  "summary.extremes": "El máximo fue {max} en {max_x} y el mínimo, {min} en {min_x}.",
+  "summary.fell": "{measure} bajó un {percent} por ciento, de {first} en {first_x} a {last} en {last_x}.",
+  "summary.fell_plain": "{measure} bajó, de {first} en {first_x} a {last} en {last_x}.",
+  "summary.flat": "{measure} se mantuvo estable, de {first} en {first_x} a {last} en {last_x}.",
+  "summary.largest": "{top} es el mayor con {top_value}, el {share} por ciento del total de {total}; {bottom} es el menor con {bottom_value}.",
+  "summary.largest_unshared": "{top} es el mayor con {top_value}; {bottom} es el menor con {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Los demás valores: {list}.",
+  "summary.points": {
+    "one": "{n} punto",
+    "many": "{n} puntos",
+    "other": "{n} puntos"
+  },
+  "summary.range_all": "Los valores van de {min} a {max}.",
+  "summary.rose": "{measure} subió un {percent} por ciento, de {first} en {first_x} a {last} en {last_x}.",
+  "summary.rose_plain": "{measure} subió, de {first} en {first_x} a {last} en {last_x}.",
+  "summary.scope_categories": "{type} de {count}.",
+  "summary.scope_series": "{type} de {series} en {points}.",
+  "summary.scope_time": "{type} de {count}, de {first_x} a {last_x}.",
+  "summary.series": {
+    "one": "{n} serie",
+    "many": "{n} series",
+    "other": "{n} series"
+  },
+  "summary.series_end": "{top} termina más alto con {top_value}; {bottom} termina más bajo con {bottom_value}.",
+  "summary.series_total": "{top} tiene el mayor total con {top_value}; {bottom} el menor con {bottom_value}.",
+  "summary.type_area": "Gráfico de áreas",
+  "summary.type_bar": "Gráfico de barras",
+  "summary.type_line": "Gráfico de líneas",
+  "summary.type_pie": "Gráfico circular",
   "tab.title": "Pestaña {n}",
   "table.metric": "Métrica",
   "table.value": "Valor",
@@ -169,5 +206,7 @@
   "unit.hour": "h",
   "unit.minute": "min",
   "unit.points": "pts",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Escala logarítmica",
+  "legend.size_scale_sqrt": "Escala de raíz cuadrada"
 }

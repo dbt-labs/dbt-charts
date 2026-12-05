@@ -48,6 +48,8 @@ pub struct Job<'a> {
     pub link_context: Option<&'a LinkContext>,
     /// The board's font family list, which `text_width()` measures with.
     pub family: &'a str,
+    /// The numeral slot's features, which a digit measures with: axis numerals are drawn in it.
+    pub numeral_features: &'a [String],
     pub width: f64,
     pub height: f64,
     /// What the board's output budget has left for this chart.
@@ -426,10 +428,10 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
     let budget = job.budget;
     let (width, height) = (job.width, job.height);
     // `text_width()` is a width the template bakes into its own output, so it sums raw advances
-    // (the mdsvg measurer), never Vega's shaped ones. Axis numerals are drawn tabular, so
-    // digits measure in the numeric face.
+    // (the mdsvg measurer), never Vega's shaped ones. Axis numerals are drawn in the numeral
+    // slot's face, so digits measure with its features.
     let font_file = book.stack_file(job.family).clone();
-    let digit_file = book.stack_file(measure::weighted::font_file(job.family, false, true)).clone();
+    let digit_features = job.numeral_features.to_vec();
 
     let text_width = Value::from_function(
         move |text: Value, size: Value, rest: Rest<Value>| -> Result<Value, Error> {
@@ -452,7 +454,6 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
             }
             let axis = font_weight(rest.first())?;
             let measurer = font_file.measurer(0, Some(axis));
-            let digits = digit_file.measurer(0, Some(axis));
             let mut width = 0.0;
             let mut rest = text;
             while let Some(first) = rest.chars().next() {
@@ -460,8 +461,8 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
                 let end = rest
                     .find(|c: char| c.is_ascii_digit() != is_digit)
                     .unwrap_or(rest.len());
-                let run_measurer = if is_digit { &digits } else { &measurer };
-                width += run_measurer.measure(&rest[..end], px);
+                let features = if is_digit { &digit_features[..] } else { &[] };
+                width += measurer.measure_featured(&rest[..end], px, features).map_err(invalid)?;
                 rest = &rest[end..];
             }
             Ok(Value::from(width))

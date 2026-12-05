@@ -120,7 +120,7 @@ pub(crate) fn compose_from_widths(
 
 /// `compose_suffix_reservation`: the trailing padding a non-suffix tick
 /// reserves, so its digits still line up with a tick that carries `suffix`,
-/// measured against `measurer`, the face `font_family` names.
+/// measured against `measurer`, the face `font_family` names, with the slot's `features` on.
 ///
 /// `Ok("")` for an empty suffix. `Err` when the typeface cannot compose a
 /// sub-pixel match: a font-registry defect, refused by name rather than
@@ -129,6 +129,7 @@ pub fn compose_suffix_reservation(
     measurer: &FontMeasurer,
     suffix: &str,
     font_family: &str,
+    features: &[String],
 ) -> Result<String, String> {
     if suffix.is_empty() {
         return Ok(String::new());
@@ -138,11 +139,11 @@ pub fn compose_suffix_reservation(
         .copied()
         .filter(|&c| measurer.has_glyph(c))
         .collect();
-    let widths: HashMap<char, f64> = available
+    let widths = available
         .iter()
-        .map(|&c| (c, measurer.measure(&c.to_string(), 1.0)))
-        .collect();
-    let target = measurer.measure(suffix, 1.0);
+        .map(|&c| Ok((c, measurer.measure_featured(&c.to_string(), 1.0, features)?)))
+        .collect::<Result<HashMap<char, f64>, String>>()?;
+    let target = measurer.measure_featured(suffix, 1.0, features)?;
     compose_from_widths(target, suffix, font_family, &available, &widths)
 }
 
@@ -152,10 +153,11 @@ pub fn compose_suffix_reservation(
 pub fn compose_decimal_units(
     measurer: &FontMeasurer,
     font_family: &str,
+    features: &[String],
 ) -> Result<(String, String), String> {
     Ok((
-        compose_suffix_reservation(measurer, "0", font_family)?,
-        compose_suffix_reservation(measurer, ".", font_family)?,
+        compose_suffix_reservation(measurer, "0", font_family, features)?,
+        compose_suffix_reservation(measurer, ".", font_family, features)?,
     ))
 }
 

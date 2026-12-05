@@ -30,69 +30,6 @@ from .._engine_render import render_chart_svg
 # the --dbt-link custom property the host's hover rule reads.
 _ROW_LINK_CLASS = r"dbt-table-row-link"
 
-# ---------------------------------------------------------------------------
-# resolve_filter_cell_link — pure helper
-# ---------------------------------------------------------------------------
-
-
-class TestResolveFilterCellLink:
-    """Unit tests for the pure filter-link helper in automatic_link.py."""
-
-    def test_dimension_column_in_filter_vars_returns_link(self) -> None:
-        from dbt_charts.core.render.chart.automatic_link import resolve_filter_cell_link
-
-        link = resolve_filter_cell_link(
-            "property_industry", "Retail", {"property_industry"}
-        )
-        assert link == "?property_industry=Retail"
-
-    def test_value_with_spaces_is_percent_encoded(self) -> None:
-        from dbt_charts.core.render.chart.automatic_link import resolve_filter_cell_link
-
-        link = resolve_filter_cell_link(
-            "property_industry", "Professional Services", {"property_industry"}
-        )
-        assert link == "?property_industry=Professional+Services"
-
-    def test_value_with_special_chars_is_encoded(self) -> None:
-        from dbt_charts.core.render.chart.automatic_link import resolve_filter_cell_link
-
-        link = resolve_filter_cell_link("status", "a&b=c", {"status"})
-        # urlencode-safe: & → %26, = → %3D (no raw special chars survive)
-        assert link == "?status=a%26b%3Dc"
-
-    def test_column_not_in_filter_vars_returns_none(self) -> None:
-        from dbt_charts.core.render.chart.automatic_link import resolve_filter_cell_link
-
-        link = resolve_filter_cell_link("id", 42, {"property_industry"})
-        assert link is None
-
-    def test_null_value_returns_none(self) -> None:
-        from dbt_charts.core.render.chart.automatic_link import resolve_filter_cell_link
-
-        link = resolve_filter_cell_link(
-            "property_industry", None, {"property_industry"}
-        )
-        assert link is None
-
-    def test_empty_filter_vars_returns_none(self) -> None:
-        from dbt_charts.core.render.chart.automatic_link import resolve_filter_cell_link
-
-        link = resolve_filter_cell_link("property_industry", "Retail", frozenset())
-        assert link is None
-
-    def test_numeric_value_is_encoded_as_string(self) -> None:
-        from dbt_charts.core.render.chart.automatic_link import resolve_filter_cell_link
-
-        # Temporal/boolean variables can also be filtered
-        link = resolve_filter_cell_link("year", 2024, {"year"})
-        assert link == "?year=2024"
-
-
-# ---------------------------------------------------------------------------
-# SVG table rendering — filter links appear in rendered SVG
-# ---------------------------------------------------------------------------
-
 
 class TestTableFilterCellLinksInSVG:
     """Integration tests: filter links appear in rendered table SVG."""

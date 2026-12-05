@@ -26,7 +26,7 @@ pub enum Kind {
 }
 
 /// Instruction budget for one render: a runaway loop fails the chart instead
-/// of holding a worker. The same figure `chart-renderer`'s custom family uses.
+/// of holding a worker.
 pub const FUEL: u64 = 20_000_000;
 
 /// Namespaces and callables that are never user variables.

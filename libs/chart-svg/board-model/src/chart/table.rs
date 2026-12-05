@@ -37,18 +37,18 @@ pub struct TableSpanner {
         rows,
         columns,
         values,
-        message = "Field {dup!r} appears on both '{first}' and '{second}' channels. A field may appear on at most one of rows/columns/values."
+        message = "Field {dup!r} appears on {pair}. A field may appear on at most one of rows/columns/values."
     )),
     constraint(unique(
         "spanners[*].columns",
-        message = "Column {dup!r} is in both {first} and {second}; a column may sit in at most one spanner."
+        message = "Column {dup!r} is in {pair}; a column may sit in at most one spanner."
     ))
 )]
 pub struct TableChart {
     #[flatten]
     pub shared: SharedChartFields,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable, role = patch)]
+    #[model(filled, nullable, role = patch)]
     pub style: TableChartStyle,
     /// Fields whose distinct values form the row dimension of a pivot cross-tab. Each string is a column name from the query result. Omit for flat (non-pivot) tables.
     #[model(absent = "a flat table")]

@@ -8,7 +8,7 @@
 
 use crate::chart::conditional_formatting::Predicate;
 use crate::chart::kpi::KpiBackground;
-use crate::facet::{Color, FontFamily, FontWeightValue};
+use crate::facet::{Color, FontFamily, FontFeature, FontWeightValue};
 use crate::primitives::LineLimit;
 use crate::primitives::{BorderStyle, FormatSpec, SpacingValues, Tone};
 use crate::rule::Auto;
@@ -121,6 +121,8 @@ pub struct KpiSupportFontStyle {
     pub extends: Option<String>,
     /// Font family or CSS stack.
     pub family: FontFamily,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    pub features: Vec<FontFeature>,
     /// Text color. 'auto' is the support tone's color, or the muted ink when the row has no tone.
     pub color: Engine<Color, Auto>,
     /// Font size in pixels.

@@ -282,8 +282,8 @@ ERR_LEGEND_ALIGN_UNSUPPORTED = REGISTRY.register(
         code="ERR-LEGEND-ALIGN-UNSUPPORTED",
         domain="render",
         title="A legend cannot be aligned this way on this chart",
-        message_template="Chart {chart_id!r} asks for a legend `align` that cannot be honored: {reason}. Use `align: start` instead.",
-        doc="Fired when a `key.legend.position.align` of `center` (or a pie's `end`) cannot be honored: the chart is small multiples or has an endpoint-label rail (no single plot to align in), or its legend is larger than the plot.",
+        message_template="Chart {chart_id!r} asks for a legend `align` that cannot be honored: {reason}. Use `align: start` without `overlay` instead.",
+        doc="Fired when a `key.legend.position.align` of `center` (or a pie's `end`) cannot be honored: the chart is small multiples or has an endpoint-label rail (no single plot to align in), or its legend is larger than the plot; also when an `overlay` legend sits beside an endpoint-label rail (no plot to float over).",
         summary="Fired when a centered or end-aligned legend has no plot to align in or is larger than the plot.",
         docs_topic="charts",
     )
@@ -308,6 +308,17 @@ ERR_MAP_LOOKUP_KEY_MISMATCH = REGISTRY.register(
         title="Map chart cannot join on mismatched key format",
         message_template="Map chart {chart_id!r} cannot join lookup field {lookup_field!r} to geo source {geo_source!r} on key {geo_key!r}: the geo source expects {expected_format} keys like {expected_samples}, but the query returned values like {query_samples}.",
         doc="Fired when a map chart's lookup field values do not match the format expected by the geo source. Check that the lookup field uses the same key format (e.g. FIPS codes, ISO country codes) as the geo source.",
+        docs_topic="charts",
+    )
+)
+
+ERR_MAP_LOOKUP_KEY_DUPLICATE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-MAP-LOOKUP-KEY-DUPLICATE",
+        domain="render",
+        title="Map chart lookup field repeats a key",
+        message_template="Map chart {chart_id!r} cannot join lookup field {lookup_field!r}: more than one row has the same key, such as {duplicate_keys}. A region takes one row, so the query must return one row per key.",
+        doc="Fired when two or more rows of a map chart's query share a value in its `lookup:` field. Render does not pick a row or aggregate, so the query owns the grain; group or filter it to one row per lookup key.",
         docs_topic="charts",
     )
 )
@@ -677,6 +688,28 @@ ERR_ENDPOINT_LABELS_NEGATIVE_STACK = REGISTRY.register(
         title="negative values are not supported for stacked endpoint labels",
         message_template="Chart {chart_id!r}: negative values are not supported for stacked bar/area endpoint labels — they break the cumulative-midpoint computation. Set style.key.type: legend on this chart.",
         doc="Fired when a stacked bar or area chart's data carries a negative measure while its endpoint-label rail is visible. The rail anchors each label at its segment's cumulative midpoint, a computation that assumes every segment in the stack contributes in the same direction; a negative value crosses zero and breaks it. Turn the rail off with `style.key.type: legend`.",
+        docs_topic="charts",
+    )
+)
+
+ERR_FILL_BETWEEN_NEEDS_TWO_SERIES = REGISTRY.register(
+    ErrorCode(
+        code="ERR-FILL-BETWEEN-NEEDS-TWO-SERIES",
+        domain="render",
+        title="style.fill_between shades between exactly two series",
+        message_template="Chart {chart_id!r}: `style.fill_between` shades the gap between two series, but this chart draws {series_count}. Chart exactly two series (two measures in `y:`, or a `color:` field with two values), or remove `style.fill_between`.",
+        doc="Fired when a line chart that shades between two series draws any other number of series. The fill is the region between a pair of lines, so one line has nothing to shade against and three or more have no single pair.",
+        docs_topic="charts",
+    )
+)
+
+ERR_FILL_BETWEEN_LINE_TURNS_BACK = REGISTRY.register(
+    ErrorCode(
+        code="ERR-FILL-BETWEEN-LINE-TURNS-BACK",
+        domain="render",
+        title="style.fill_between needs lines that run left to right",
+        message_template="Chart {chart_id!r}: `style.fill_between` needs both lines to run left to right, but a line turns back in x. Use a curve that does not overshoot in x (`linear`, `monotone` or a step curve), or remove `style.fill_between`.",
+        doc="Fired when a line chart that shades between two lines has one that runs back in x. Such a line has no single height at that x, so no region lies between it and the other line.",
         docs_topic="charts",
     )
 )
@@ -2019,9 +2052,35 @@ WARN_LOW_TEXT_CONTRAST = REGISTRY.register(
         title="Text ink has too little contrast against its background",
         message_template="{element} is painted {ink} on {background} -- {ratio:.1f}:1 contrast, below the {floor:.1f}:1 floor for {size} text.",
         fix_template="Set {key} to a color with more contrast against {background}.",
-        doc="Fires when a text block's heading or body ink clears less than the WCAG 2.1 AA contrast ratio (4.5:1, or 3:1 under WCAG's own large-text exception) against the opaque background it paints on. The common case is a row's own default ink left unchanged after authoring a `style.background` on that row; the fix names the key that governs that element's ink today (`style.title.font.color` for a heading, `style.font.color` for body text). The engine never repaints -- the color pair is still painted exactly as written. It also fires once per board scope whose hex `style.roles.ink` is drawn in (any leaf set to `ink`) and clears less than 4.5:1 against that scope's opaque canvas, naming `style.roles.ink`; an ink nothing draws in never fires it.",
-        summary="Fired when a text block's ink, or a board scope's `style.roles.ink`, has too little contrast against its background.",
+        doc="Fires when a text block's heading or body ink clears less than the WCAG 2.1 AA contrast ratio (4.5:1, or 3:1 under WCAG's own large-text exception) against the opaque background it paints on. The common case is a row's own default ink left unchanged after authoring a `style.background` on that row; the fix names the key that governs that element's ink today (`style.title.font.color` for a heading, `style.font.color` for body text). The engine never repaints -- the color pair is still painted exactly as written. It also fires once per board scope whose hex `style.roles.ink` is drawn in (any leaf set to `ink`) and clears less than 4.5:1 against that scope's opaque canvas, naming `style.roles.ink`; an ink nothing draws in never fires it. On a chart it fires once, for the first of its primary text (the chart title, a KPI number) whose color the author typed as a hex or CSS color and that clears less than 3:1 against the chart's canvas. Supporting text (ticks, axis titles, legend labels, captions) and a color a palette, theme slot or the engine chose are never checked.",
+        summary="Fired when a text block's ink, a board scope's `style.roles.ink`, or a chart's author-typed title or KPI color has too little contrast against its background.",
         docs_topic="board",
+    )
+)
+
+WARN_LOW_MARK_CONTRAST = REGISTRY.register(
+    WarningCode(
+        code="WARN-LOW-MARK-CONTRAST",
+        domain="render",
+        title="A data mark's color is too faint against the chart's background",
+        message_template="Chart {chart_id!r}: {subject} {verb} painted {color} on {background}, {ratio:.1f}:1 contrast, so a reader may not see {pronoun}.",
+        fix_template="Set {key} to a darker or more saturated color, at least {floor:.1f}:1 against {background}.",
+        doc="Fires once per chart when a data mark (a bar, line, area or point) is painted in a color the author typed as a hex or CSS color and that color clears too little contrast against the chart's canvas. The only series, or the strongest series of several (the one the chart is about), needs 2:1; any other series, such as a pale context series beside a highlighted one, needs only 1.5:1. A palette name, a theme slot, a color the engine derives and an unknown canvas (a gradient, a pattern, a `url()`) are never checked. The engine never repaints.",
+        summary="Fired when an author-typed data-mark color is too faint to see against the chart's background.",
+        docs_topic="charts",
+    )
+)
+
+WARN_COLOR_BLIND_LOOKALIKE = REGISTRY.register(
+    WarningCode(
+        code="WARN-COLOR-BLIND-LOOKALIKE",
+        domain="render",
+        title="Two series look alike to a color-blind reader",
+        message_template="Chart {chart_id!r}: {first!r} ({first_color}) and {second!r} ({second_color}) look nearly identical to a {reader} reader (difference {difference:.1f}, under {floor:.0f}).",
+        fix_template="Change one of the two colors, or tell the series apart another way, such as direct labels (`style.key.type: direct`).",
+        doc="Fires once per chart when two series a reader compares directly (neighbors in the series order, which touch in a stack and sit side by side in the legend) are both painted in colors the author typed as hex or CSS, a typical reader tells them apart, and the two fall under a CIEDE2000 difference of 5 after simulating protanopia or deuteranopia (Machado et al.). It stays quiet when the chart already tells the series apart another way (direct labels at the line ends, a line palette's dashes, point shapes or fill patterns). Palette names and theme colors are never checked, and a palette is never checked pair by pair.",
+        summary="Fired when two neighboring author-colored series look the same to a red- or green-blind reader.",
+        docs_topic="charts",
     )
 )
 
@@ -2103,11 +2162,11 @@ ERR_SCALE_PALETTE_UNRESOLVED = REGISTRY.register(
     ErrorCode(
         code="ERR-SCALE-PALETTE-UNRESOLVED",
         domain="render",
-        title="A conditional scale has no colors to paint with",
+        title="A conditional scale palette cannot paint a cell",
         message_template="A conditional `scale` palette {reason}.",
-        fix_template="List the scale's colors, or name a dbt Charts palette.",
-        doc="Fired when a table or KPI conditional `scale` paints a numeric cell with a palette that resolves to no colors, an empty list or a Vega scheme name, which dbt Charts does not bake into stops.",
-        summary="A conditional `scale` palette is empty or a Vega scheme name.",
+        fix_template="List two or more `#rgb` or `#rrggbb` colors (an odd count, at least 3, for a `hinge`), or name a dbt Charts palette.",
+        doc="Fired when a table or KPI conditional `scale` paints a numeric cell with a palette it cannot interpolate. The palette is empty, a Vega scheme name (which dbt Charts does not bake into stops), a single color, a diverging palette with an even count or fewer than 3 colors, or holds a stop that is not a hex color.",
+        summary="A conditional `scale` palette is empty, a Vega scheme name, too short, or holds a stop that is not a hex color.",
         docs_topic="charts",
     )
 )
@@ -2666,6 +2725,19 @@ ERR_SUPPORT_TABLE_NO_X_ENCODING = REGISTRY.register(
     )
 )
 
+ERR_GEOSHAPE_LINK_PLACEHOLDER = REGISTRY.register(
+    ErrorCode(
+        code="ERR-GEOSHAPE-LINK-PLACEHOLDER",
+        domain="render",
+        title="A geoshape link names a placeholder it cannot fill",
+        message_template="Chart {chart_id!r}: the link template references `{{{{ {placeholder} }}}}`, but a geoshape link fills only `{{{{ color }}}}`.",
+        fix_template="Drop the placeholder from `link:`.",
+        doc="Fired when a geoshape's `link:` template names a placeholder other than `color`. A geoshape fills no other channel and no column of its query into its link.",
+        summary="A geoshape `link:` names a placeholder other than `color`.",
+        docs_topic="charts",
+    )
+)
+
 ERR_LINK_CHANNEL_NOT_ENCODED = REGISTRY.register(
     ErrorCode(
         code="ERR-LINK-CHANNEL-NOT-ENCODED",
@@ -2773,8 +2845,8 @@ WARN_OUTLIERS_TORN_UNSUPPORTED = REGISTRY.register(
         domain="render",
         title="Bars past the axis cannot be torn off the chart on this chart",
         message_template="Chart {chart_id!r}: a bar passes the pinned `axis_y` domain maximum, but `style.outliers.variant: torn` cannot draw this chart shape, so the chart is drawn plain.",
-        fix_template="On a stacked chart or a horizontal one with a reversed value axis, set style.outliers.variant to torn_with_cap to cap the long bar. Otherwise raise the axis_y domain maximum past the bar.",
-        doc="Fires when a bar passes a pinned `axis_y` domain maximum on a chart where `variant` is `torn` and the chart is stacked, normalized, a horizontal bar under a reversed value axis, has a bar layer, small multiples, ranged (`y_start`) or has a mirrored value axis. Torn bars run off the card's top (a horizontal bar's right edge), so these shapes draw every bar at its true length instead; the chart is never switched to the cap variant for you. A bar only `median_multiplier` would tear draws plain on these shapes, without a warning.",
+        fix_template="On a stacked chart or one with a reversed value axis, set style.outliers.variant to torn_with_cap to cap the long bar. Otherwise raise the axis_y domain maximum past the bar.",
+        doc="Fires when a bar passes a pinned `axis_y` domain maximum on a chart where `variant` is `torn` and the chart is stacked, normalized, under a reversed value axis, has a bar layer, small multiples, ranged (`y_start`) or has a mirrored value axis. Torn bars run off the card's top (a horizontal bar's right edge), so these shapes draw every bar at its true length instead; the chart is never switched to the cap variant for you. A bar only `median_multiplier` would tear draws plain on these shapes, without a warning.",
         summary="Fired when a bar passes a pinned axis maximum but the chart shape cannot draw an off-the-chart bar.",
         docs_topic="charts",
     )
@@ -2814,6 +2886,19 @@ ERR_PIE_LABEL_WHERE_UNSUPPORTED = REGISTRY.register(
         message_template="Chart {chart_id!r}: the slice-label `where` cannot be evaluated: {why}. Rewrite it without that construct.",
         doc="Fired when a pie slice-label `where` expression has a shape the engine does not evaluate: a construct outside comparisons, boolean operators, `in` and `is none`, a test or filter other than `format`, an attribute or item read on a typed value, or a value the wire cannot carry. The message names the construct.",
         summary="Fired when a pie label `where` uses syntax the engine does not evaluate.",
+        docs_topic="charts",
+    )
+)
+
+ERR_LABELS_TEMPLATE_INVALID = REGISTRY.register(
+    ErrorCode(
+        code="ERR-LABELS-TEMPLATE-INVALID",
+        domain="render",
+        title="A label template cannot be filled for a row",
+        message_template="Chart {chart_id!r}: the `labels.template` cannot be filled: {reason}.",
+        fix_template="Name only the row's columns and the template's own variables, and format only numbers with a valid format spec.",
+        doc="Fired when a pie or bar `labels.template` names a variable that is neither a column of the row nor one of the template's own (`value`, `percent`, `total`, `color`), formats a null or a string that is no number, or formats with a spec d3-format rejects.",
+        summary="Fired when a label template names an unknown variable or formats a value that is no number.",
         docs_topic="charts",
     )
 )
@@ -2895,6 +2980,58 @@ WARN_TABLE_STYLE_COLUMN_ORDER = REGISTRY.register(
         fix_template="Reorder the columns in the query; the order of the `style.columns` keys does not matter.",
         doc="Fires when a table chart's own `style.columns` names two or more drawn columns in a different order than the table draws them. A table draws its columns in the query result's order; `style.columns` styles each column by name, so its key order changes nothing on screen. Pivot and transposed tables, which name their own columns, never fire. Emitted at render by the engine's table bind (`bind/src/table.rs`).",
         summary="Fired when a table's `style.columns` keys are ordered differently from the drawn columns.",
+        docs_topic="charts",
+    )
+)
+
+WARN_LINKED_LEGEND_DROPPED = REGISTRY.register(
+    WarningCode(
+        code="WARN-LINKED-LEGEND-DROPPED",
+        domain="render",
+        title="A linked legend could not list its options",
+        message_template="Chart {chart_id!r} draws no linked legend: {reason}.",
+        fix_template="Make the chart's query selectable as a subquery with at most 50 distinct values of its color field, or link to an undeclared variable.",
+        doc="Fires when a bar's `link:` sets a select, radio or multiselect from its color while that variable holds a value, and the distinct values of the color field under the other variables could not be read (more than 50 values, SQL that cannot be wrapped, a semantic query, or a query error). The chart draws without the linked legend; a guessed list is never drawn. Emitted at render by the engine's bar bind (`bind/src/families/bar.rs`).",
+        summary="Fired when a linked legend's options could not be read.",
+        docs_topic="charts",
+    )
+)
+
+ERR_GEOSHAPE_MAPPING_VALUE_NOT_TEXT = REGISTRY.register(
+    ErrorCode(
+        code="ERR-GEOSHAPE-MAPPING-VALUE-NOT-TEXT",
+        domain="render",
+        title="A geoshape's inline geo mapping has a non-text value",
+        message_template="The geoshape's inline `geo:` mapping has a `{key}` that is not text.",
+        fix_template="Write the mapping's `source`, `feature` and `key` as strings, for example `source: us-states`.",
+        doc="Fired when a geoshape's inline `geo:` mapping sets `source`, `feature` or `key` to something other than text (a number, a list, a boolean or a nested mapping). Each names a geometry source, a feature collection inside it or the property the rows join on, so only text can be read.",
+        summary="Fired when a geoshape's inline `geo:` mapping sets `source`, `feature` or `key` to a value that is not text.",
+        docs_topic="charts",
+    )
+)
+
+ERR_POINT_MAP_COLOR_LIST = REGISTRY.register(
+    ErrorCode(
+        code="ERR-POINT-MAP-COLOR-LIST",
+        domain="render",
+        title="A point map's color column holds a list",
+        message_template="The point map colors its marks by `{field}`, but a row holds a list there. Each mark needs one category.",
+        fix_template="Return one value per row in the query, for example by unnesting the list into one row per value or picking a single element, or color by a different column.",
+        doc="Fired when a point map's `color:` column holds an array in a row. A mark takes one color, drawn from the category of a single value, so a list has no color to pick.",
+        summary="Fired when a point map's color column holds a list in a row.",
+        docs_topic="charts",
+    )
+)
+
+ERR_LINE_X_NOT_PLOTTABLE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-LINE-X-NOT-PLOTTABLE",
+        domain="render",
+        title="A line chart's x column holds values a line cannot plot",
+        message_template="The line chart's x column {x_field!r} holds {found}, which a line cannot place on an axis.",
+        fix_template="Make the x column hold dates, numbers or text in the query, for example by selecting a different column or filling its empty values.",
+        doc="Fired when a line chart's x column has no value at all, or holds a time of day, bytes, JSON, a list or a struct. A line places x on a date, number or text axis; any of these has no position, so the engine stops instead of drawing a guess.",
+        summary="Fired when a line chart's x column is empty or holds times of day, bytes, JSON, lists or structs.",
         docs_topic="charts",
     )
 )

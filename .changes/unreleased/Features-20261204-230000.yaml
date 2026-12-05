@@ -1,0 +1,3 @@
+kind: Features
+body: Screen readers hear a short summary of most bar, line, area and pie charts' data, and a new chart key `alt:` replaces it with your own text.
+time: 2026-12-04T23:00:00.000000000Z

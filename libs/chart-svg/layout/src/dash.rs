@@ -36,7 +36,7 @@ const SWATCH_MIN_LEN: f64 = 20.0;
 const SWATCH_STROKE: f64 = 1.5;
 
 /// The length of a dash swatch: two cycles of `lengths` (a list of odd length repeats to even, as SVG reads it), at least the
-/// solid line glyph's. The one copy: chart-renderer's legend imports it.
+/// solid line glyph's.
 pub fn swatch_len(lengths: &[f64]) -> f64 {
     let cycle: f64 = lengths.iter().sum::<f64>() * if lengths.len() % 2 == 1 { 2.0 } else { 1.0 };
     (SWATCH_CYCLES * cycle).max(SWATCH_MIN_LEN)

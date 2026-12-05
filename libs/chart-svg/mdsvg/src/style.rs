@@ -35,7 +35,11 @@ pub enum TextAlign {
 pub struct Style {
     // Fonts
     pub font_family: String,
+    /// OpenType tags each font family below paints with, as `font-feature-settings`. A rule whose family is
+    /// empty (inherits another's) takes that family's tags with it.
+    pub font_features: Vec<String>,
     pub mono_font_family: String,
+    pub mono_font_features: Vec<String>,
     pub base_font_size: f64,
     pub font_weight: Option<String>,
     pub bold_font_weight: String,
@@ -58,6 +62,7 @@ pub struct Style {
 
     // Code font overrides
     pub code_font_family: String,
+    pub code_font_features: Vec<String>,
     pub code_font_weight: String,
     pub code_font_style: String,
     pub code_font_size: f64,
@@ -71,6 +76,7 @@ pub struct Style {
 
     // Blockquote font overrides
     pub blockquote_font_family: String,
+    pub blockquote_font_features: Vec<String>,
     pub blockquote_font_weight: String,
     pub blockquote_font_style: String,
     pub blockquote_font_size: f64,
@@ -92,6 +98,7 @@ pub struct Style {
     pub h6_size: Option<f64>,
     /// Empty means the heading rule inherits `font_family`.
     pub heading_font_family: String,
+    pub heading_font_features: Vec<String>,
     pub heading_font_weight: String,
     pub heading_line_height: Option<f64>,
     pub heading_margin_top: f64,
@@ -150,7 +157,9 @@ impl Default for Style {
     fn default() -> Self {
         Style {
             font_family: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif".to_string(),
+            font_features: Vec::new(),
             mono_font_family: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace".to_string(),
+            mono_font_features: Vec::new(),
             base_font_size: 14.0,
             font_weight: None,
             bold_font_weight: "bold".to_string(),
@@ -171,6 +180,7 @@ impl Default for Style {
             blockquote_border_radius: 0.0,
 
             code_font_family: String::new(),
+            code_font_features: Vec::new(),
             code_font_weight: String::new(),
             code_font_style: String::new(),
             code_font_size: 0.0,
@@ -182,6 +192,7 @@ impl Default for Style {
             inline_code_border_radius: 3.0,
 
             blockquote_font_family: String::new(),
+            blockquote_font_features: Vec::new(),
             blockquote_font_weight: String::new(),
             blockquote_font_style: String::new(),
             blockquote_font_size: 0.0,
@@ -201,6 +212,7 @@ impl Default for Style {
             h5_size: None,
             h6_size: None,
             heading_font_family: String::new(),
+            heading_font_features: Vec::new(),
             heading_font_weight: "bold".to_string(),
             heading_line_height: None,
             heading_margin_top: 1.5,
@@ -304,6 +316,14 @@ impl Style {
             broken("Style is a struct")
         };
         for (name, value) in &fields {
+            if name.ends_with("font_features") {
+                let tags = value.as_array().held("a font_features field serializes to an array");
+                let tag = |tag: &serde_json::Value| tag.as_str().is_some_and(|tag| tag.len() == 4 && tag.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+                if let Some(bad) = tags.iter().find(|candidate| !tag(candidate)) {
+                    return Err(format!("Style.{name} holds {bad}, which is not a four-character OpenType tag"));
+                }
+                continue;
+            }
             let Some(text) = value.as_str() else { continue };
             if !name.ends_with("font_family") && text.chars().any(is_css_breaking) {
                 return Err(format!(
@@ -313,6 +333,30 @@ impl Style {
             }
         }
         Ok(())
+    }
+
+    /// The code rule's family and the tags it paints with: the code font's, else the mono stack's.
+    pub fn code_face(&self) -> (&str, &[String]) {
+        match self.code_font_family.as_str() {
+            "" => (&self.mono_font_family, &self.mono_font_features),
+            family => (family, &self.code_font_features),
+        }
+    }
+
+    /// The heading rule's family and tags: its own, else the body's.
+    pub fn heading_face(&self) -> (&str, &[String]) {
+        match self.heading_font_family.as_str() {
+            "" => (&self.font_family, &self.font_features),
+            family => (family, &self.heading_font_features),
+        }
+    }
+
+    /// The blockquote rule's family and tags: its own, else the body's.
+    pub fn blockquote_face(&self) -> (&str, &[String]) {
+        match self.blockquote_font_family.as_str() {
+            "" => (&self.font_family, &self.font_features),
+            family => (family, &self.blockquote_font_features),
+        }
     }
 
     /// SVG `text-anchor` value corresponding to `text_align`.

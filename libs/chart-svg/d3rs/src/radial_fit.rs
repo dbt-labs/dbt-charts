@@ -19,7 +19,7 @@
 //! wedge's mid-angle at which the label's box has the most room on every side
 //! (`roomiest_anchor`).
 //!
-//! The size stage (`chart-renderer`'s `pie_layout_classified`) decides a pie's mode with
+//! The size stage decides a pie's mode with
 //! this solve and the renderer draws with the same call, so the ring decided
 //! on is the ring drawn.
 

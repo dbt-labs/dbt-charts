@@ -1,0 +1,3 @@
+kind: Fixes
+body: A Snowflake query that hits `max_query_duration_seconds` now reports `ERR-QUERY-DURATION-EXCEEDED` instead of `ERR-WAREHOUSE-RUNTIME`, and is not retried.
+time: 2026-12-03T15:32:29.824497-08:00

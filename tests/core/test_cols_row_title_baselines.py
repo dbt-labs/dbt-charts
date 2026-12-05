@@ -88,7 +88,7 @@ def _baselines_and_plot_tops(svg: str) -> tuple[dict[str, float], dict[str, floa
     """Absolute first-baseline y of each title, and body-top y of each chart.
 
     Baselines are keyed by title text. Body tops are keyed by position in the
-    document: a Vega chart's plot top, and for a chart inside a titled board the
+    document: a plot chart's plot top, and for a chart inside a titled board the
     card padding below the chart's own box, which is where its ink begins.
     """
     baselines: dict[str, float] = {}

@@ -17,13 +17,13 @@
 //! - an absent nested model (`Option<Inner>` with `absent`, D-23): an unset
 //!   container mirrors its source as a whole, then leaf by leaf.
 //!
-//! The dbt Charts concepts in the emitted code are the named font and the color
-//! pass. A model with `extends` beside `family` is a font slot and a map of
-//! `NamedFont` is the registry, expanded by the emitted `expand`. A leaf whose
-//! type is the `color` facet (or a map of them, such as a category's
-//! value-to-color assignments), and a `CategoricalColorStyle`'s palettes, are
-//! resolved by the emitted `resolve_colors` through a hook module the caller
-//! names (its context type is the hook's `Ctx`). Each font's `family` (a model with `family` beside `weight`) goes through the fonts hook's
+//! The emitted code carries the named font and the color pass. A model with `extends` beside
+//! `family` is a font slot unless it declares `font_registry = ".."`, which makes it the registry
+//! (the fields it lists are what an entry gives a slot); a slot with no registry is refused. The
+//! registry is expanded by the emitted `expand`. A leaf whose type is the `color` facet (or a map
+//! of them, such as a category's value-to-color assignments), and the fields a model lists in
+//! `palettes = ".."`, are resolved by the emitted `resolve_colors` through a hook module the
+//! caller names (its context type is the hook's `Ctx`). Each font's `family` (a model with `family` beside `weight`) goes through the fonts hook's
 //! `family` in the emitted `resolve_families` (`FAMILY_FROM` names the leaves its context reads).
 //!
 //! Paths are authored keys from the root model's name (`Style.charts.font`);
@@ -433,6 +433,8 @@ pub enum InheritError {
     NoSource { at: String, path: String },
     /// A listed no-source target has a source after all, or is not mirrored.
     UnknownOrphan(String),
+    /// A font slot (`extends` beside `family`) with no model declaring `font_registry`.
+    NoFontRegistry { at: String },
 }
 
 impl std::fmt::Display for InheritError {
@@ -454,6 +456,10 @@ impl std::fmt::Display for InheritError {
                 write!(f, "{at} mirrors {path}, which is not in the model")
             }
             Self::UnknownOrphan(p) => write!(f, "{p} is listed as having no source but has one"),
+            Self::NoFontRegistry { at } => write!(
+                f,
+                "{at} names a font with `extends`, but no model declares `font_registry`"
+            ),
         }
     }
 }
@@ -530,7 +536,7 @@ struct Plan {
     /// Every font's `family` leaf (a model with `family` beside `weight`), the root's and
     /// the registry entries' included.
     family_sites: Vec<FontSlot>,
-    /// The registry entries' own shared fields (the model named `NamedFont`).
+    /// The registry entries' own shared fields (the model that declares `font_registry`).
     registry_fields: Vec<&'static str>,
     /// Sparse slots a font slot sits in or at: an upper layer that sets one may carry an `extends`
     /// the set paths cannot show.
@@ -549,18 +555,6 @@ struct Plan {
     palette_sites: Vec<PaletteSite>,
     errors: Vec<InheritError>,
 }
-
-/// The fields a named font (`style.fonts.<name>`) can give a slot that extends it.
-const FONT_FIELDS: [&str; 8] = [
-    "family",
-    "color",
-    "size",
-    "weight",
-    "style",
-    "decoration",
-    "case",
-    "line_height",
-];
 
 struct PaletteSite {
     path: String,
@@ -683,7 +677,7 @@ fn is_color_list(ty: &TypeExpr) -> bool {
 struct FontSlot {
     path: String,
     access: Vec<Step>,
-    fields: Vec<&'static str>,
+    model: &'static ModelInfo,
 }
 
 fn model_of(f: &Field) -> Option<(&'static ModelInfo, bool)> {
@@ -753,14 +747,13 @@ fn font_walk(
         plan.family_sites.push(FontSlot {
             path: dotted(logical),
             access: at,
-            fields: Vec::new(),
+            model: info,
         });
         logical.pop();
     }
     if has("extends") && has("family") {
-        let shared: Vec<&'static str> = FONT_FIELDS.into_iter().filter(|n| has(n)).collect();
-        if info.name == "NamedFont" {
-            plan.registry_fields = shared;
+        if !info.font_registry.is_empty() {
+            plan.registry_fields = info.font_registry.to_vec();
         } else {
             if let Some(o) = opaque {
                 plan.opaque_fonts.insert(below_path(o));
@@ -768,7 +761,7 @@ fn font_walk(
             plan.font_slots.push(FontSlot {
                 path: dotted(logical),
                 access: access.clone(),
-                fields: shared,
+                model: info,
             });
         }
     }
@@ -790,8 +783,7 @@ fn font_walk(
         };
         let under_scale = logical.iter().any(|s| s == "gradient" || s == "scale");
         if f.name == "palette" && under_scale
-            || info.name == "CategoricalColorStyle"
-                && matches!(f.name, "palette" | "single_series_palette")
+            || info.palettes.contains(&f.name)
         {
             let mut at = access.clone();
             at.push(Step {
@@ -806,7 +798,7 @@ fn font_walk(
             plan.palette_sites.push(PaletteSite {
                 path: dotted(logical),
                 access: at,
-                name_only: info.name != "CategoricalColorStyle",
+                name_only: !info.palettes.contains(&f.name),
             });
             logical.pop();
             continue;
@@ -886,10 +878,6 @@ fn font_walk(
         }
         if let TypeExpr::Map(TypeExpr::Ref(_, entry)) = ty {
             let entry = entry();
-            if entry.name == "NamedFont" {
-                let has = |n: &str| entry.fields.iter().any(|f| f.name == n);
-                plan.registry_fields = FONT_FIELDS.into_iter().filter(|n| has(n)).collect();
-            }
             if entry.kind == ModelKind::Struct {
                 let slots_before = plan.font_slots.len();
                 logical.push(format!("{}.*", f.name));
@@ -904,7 +892,7 @@ fn font_walk(
                 font_walk(entry, logical, access, opaque, seen, plan);
                 access.pop();
                 logical.pop();
-                if plan.font_slots.len() > slots_before && entry.name != "NamedFont" {
+                if plan.font_slots.len() > slots_before && entry.font_registry.is_empty() {
                     // A layer sets such a map by its entries' keys, which show no `extends`.
                     logical.push(f.name.to_string());
                     plan.opaque_fonts.insert(below_path(&dotted(logical)));
@@ -1388,6 +1376,11 @@ pub fn emit(
     if let Some(e) = plan.errors.first() {
         return Err(e.clone());
     }
+    if let (Some(slot), true) = (plan.font_slots.first(), plan.registry_fields.is_empty()) {
+        return Err(InheritError::NoFontRegistry {
+            at: slot.path.clone(),
+        });
+    }
     let nodes = &plan.nodes;
     let exists =
         |p: &str| nodes.contains_key(p) || nodes.keys().any(|k| k.starts_with(&format!("{p}.")));
@@ -1486,20 +1479,28 @@ pub fn emit(
             continue;
         };
         let Some(s) = nodes.get(from) else { continue };
+        // The source is read out before the target is borrowed: both may sit below one `Shared` subtree, which a
+        // write borrows whole.
+        let mut reads = Vec::new();
+        let source = access("style", &s.access, s.container, false, "s", &mut reads);
         let mut opens = Vec::new();
         let target = access("style", &t.access, t.container, true, "t", &mut opens);
-        let source = access("style", &s.access, s.container, false, "s", &mut opens);
         let fallible = convert.iter().any(|(t, _)| *t == to);
-        let mut body = opens.join(" ");
+        let mut body = if reads.is_empty() {
+            format!("let from = {source}.clone(); ")
+        } else {
+            format!("let mut read = None; {} read = Some({source}.clone());{} let Some(from) = read else {{ return }}; ", reads.join(" "), " }".repeat(reads.len()))
+        };
+        body.push_str(&opens.join(" "));
         for g in &t.gates {
             let mut unused = Vec::new();
             let gate = access("style", g, false, false, "t", &mut unused);
             let _ = write!(body, " if ::model_core::Empty::is_empty(&{gate}) {{ return; }}");
         }
         let run = if fallible {
-            format!(" if let Err(why) = {target}.fill_try(&{source}) {{ refused.push(::model_core::Refused::other(\"{to}\", why)); }}")
+            format!(" if let Err(why) = {target}.fill_try(&from) {{ refused.push(::model_core::Refused::other(\"{to}\", why)); }}")
         } else {
-            format!(" {target}.fill_from(&{source});")
+            format!(" {target}.fill_from(&from);")
         };
         body.push_str(&run);
         body.push_str(&" }".repeat(opens.len()));
@@ -1515,7 +1516,13 @@ pub fn emit(
         let mut write = Vec::new();
         let at = access("style", &slot.access, false, true, "t", &mut write);
         let p = below(root.name, &slot.path);
-        let fields = slot.fields.iter().map(|f| ident(f)).collect::<Vec<_>>().join(", ");
+        let fields = plan
+            .registry_fields
+            .iter()
+            .filter(|f| slot.model.fields.iter().any(|own| own.name == **f))
+            .map(|f| ident(f))
+            .collect::<Vec<_>>()
+            .join(", ");
         let _ = writeln!(
             expands,
             "    (|style: &mut {patch_ty}, refused: &mut Vec<::model_core::Refused>| {{ {}expand_font!(fonts, refused, {at}, \"{p}\", [{fields}]);{} }})(style, &mut refused);",

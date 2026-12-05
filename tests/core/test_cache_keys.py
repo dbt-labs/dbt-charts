@@ -8,10 +8,19 @@ different credentials.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import get_args
 
 import pytest
 
-from dbt_charts.core.execute.cache_keys import SECRET_FIELDS, source_identity
+from dbt_charts.core.diagnostics.execution import ExecutionError
+from dbt_charts.core.execute.cache_keys import (
+    BEARER_FIELDS,
+    SOURCE_IDENTITY_FIELDS,
+    source_identity,
+)
 from dbt_charts.core.execute.duckdb_cache import (
     compute_cache_key,
     compute_query_hash,
@@ -19,35 +28,219 @@ from dbt_charts.core.execute.duckdb_cache import (
     compute_source_hash,
     compute_variables_hash,
 )
+from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
 from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.sources.models import SourceConfig
 from dbt_charts.core.text.time_zones import UTC, TimeZoneName
 
+SECRETS = (
+    "password",
+    "private_key",
+    "private_key_passphrase",
+    "token",
+    "refresh_token",
+    "access_token",
+    "sslkey",
+    "client_secret",
+    "api_key",
+)
 
-class TestSourceIdentityStripsSecrets:
-    """source_identity must drop every secret-shaped field from dict configs."""
+# Fields that tune a connection or the engine without changing who or what it
+# reaches; deliberately outside every allowlist.
+NON_IDENTITY_FIELDS = {
+    *("attribution", "cache", "metricflow", "max_query_duration_seconds"),
+    *("application_name", "connect_timeout", "keepalives_idle", "retries"),
+    *("sslmode", "sslrootcert", "client_session_keep_alive", "connect_retries"),
+    *("insecure_mode", "platform_detection_timeout_seconds", "port", "protocol"),
+    *("proxy_host", "proxy_port", "query_tag", "retry_all", "reuse_connections"),
+    *("retry_on_database_errors", "s3_stage_vpce_dns_name", "compute_region"),
+    *("workload_identity_entra_resource", "dataproc_batch", "gcs_bucket"),
+    *("dataproc_cluster_name", "job_creation_timeout_seconds", "scopes"),
+    *("job_execution_timeout_seconds", "job_retries", "maximum_bytes_billed"),
+    *("job_retry_deadline_seconds", "priority", "submission_method", "token_uri"),
+    *("token_endpoint", "allow_concurrent_drops", "autocreate", "datasharing"),
+    *("drop_without_cascade", "idc_client_display_name", "idc_region", "query_group"),
+    *("idp_listen_port", "idp_response_timeout", "ra3_node", "tcp_keepalive"),
+    *("tcp_keepalive_count", "tcp_keepalive_idle", "tcp_keepalive_interval"),
+    *("socket_timeout", "disable_transactions", "duckdb_config", "keep_open"),
+    *("secrets", "settings", "cert", "client_tags", "delegate", "force_preemptive"),
+    *("hostname_override", "keytab", "krb5_config", "mutual_authentication"),
+    *("prepared_statements_enabled", "restrict_to_host", "service_name"),
+    *("sanitize_mutual_error_response", "session_properties", "timezone"),
+    *("suppress_cert_warning", "reservation"),
+}
 
-    def test_strips_password(self):
-        cfg = {"type": "postgres", "user": "alice", "password": "hunter2"}
-        result = source_identity(cfg)
-        assert "password" not in result
-        assert result == {"type": "postgres", "user": "alice"}
+SECRETS = (
+    *SECRETS,
+    *("oauth_client_secret", "secret_access_key", "fivetran_credential", "jwt_token"),
+    *("client_private_key", "http_headers"),
+)
 
-    @pytest.mark.parametrize("field", sorted(SECRET_FIELDS))
-    def test_strips_every_known_secret_field(self, field):
-        cfg = {"type": "postgres", "user": "alice", field: "REDACTED"}
-        assert field not in source_identity(cfg)
+# One identity field per adapter type: changing it must change the key.
+IDENTITY_FIELD = {
+    "postgres": "host",
+    "redshift": "user",
+    "snowflake": "account",
+    "databricks": "http_path",
+    "bigquery": "project",
+    "trino": "user",
+    "duckdb": "path",
+    "sqlite": "path",
+    "csv": "files",
+    "parquet": "files",
+    "json": "files",
+    "dbt_profile": "profile",
+    "lakecompute": "base_url",
+}
 
-    def test_secret_filter_is_case_insensitive(self):
-        cfg = {"type": "postgres", "user": "alice", "PASSWORD": "x", "Token": "y"}
-        result = source_identity(cfg)
-        assert "PASSWORD" not in result
-        assert "Token" not in result
+
+class TestSourceIdentityAllowlist:
+    """source_identity keeps only listed identity fields, per adapter type."""
+
+    @pytest.mark.parametrize("source_type", sorted(SOURCE_IDENTITY_FIELDS))
+    def test_secrets_never_change_the_hash_and_identity_does(self, source_type):
+        field = IDENTITY_FIELD[source_type]
+        base = {"type": source_type, field: "one"}
+        assert compute_source_hash({**base, field: "two"}) != compute_source_hash(base)
+        for secret in set(SECRETS) - set(BEARER_FIELDS.get(source_type, ())):
+            assert compute_source_hash({**base, secret: "x"}) == compute_source_hash(
+                base
+            ), secret
+            assert secret not in source_identity({**base, secret: "x"})
+
+    def test_every_allowlisted_type_has_an_identity_field_under_test(self):
+        assert set(SOURCE_IDENTITY_FIELDS) == set(IDENTITY_FIELD)
+
+    def test_every_model_field_is_identity_or_deliberately_excluded(self):
+        left = set()
+        for model in get_args(SourceConfig):
+            allowed = SOURCE_IDENTITY_FIELDS[
+                get_args(model.model_fields["type"].annotation)[0]
+            ]
+            left |= {
+                n
+                for n, f in model.model_fields.items()
+                if n not in allowed and (f.alias or n) not in allowed
+            }
+        unclassified = left - NON_IDENTITY_FIELDS - set(SECRETS) - {"type"}
+        assert not unclassified, "classify: identity (allowlist) or not (NON_IDENTITY)"
+
+    def test_an_identity_field_is_listed_under_every_spelling(self):
+        missing = set()
+        for model in get_args(SourceConfig):
+            source_type = get_args(model.model_fields["type"].annotation)[0]
+            allowed = SOURCE_IDENTITY_FIELDS[source_type]
+            for name, field in model.model_fields.items():
+                aliases = getattr(field.validation_alias, "choices", ())
+                spellings = {name, field.alias, *aliases} - {None}
+                if spellings & allowed:
+                    missing |= {(source_type, s) for s in spellings - allowed}
+        assert not missing
+
+    def test_keyfile_json_contributes_only_its_service_account(self):
+        base = {"type": "bigquery", "project": "p", "dataset": "d"}
+        a = {"client_email": "a@x", "private_key": "k1"}
+        assert compute_source_hash({**base, "keyfile_json": a}) == compute_source_hash(
+            {**base, "keyfile_json": {**a, "private_key": "k2"}}
+        )
+        assert compute_source_hash({**base, "keyfile_json": a}) != compute_source_hash(
+            {**base, "keyfile_json": {**a, "client_email": "b@x"}}
+        )
+
+    def test_unknown_type_raises(self):
+        with pytest.raises(ExecutionError, match="mysql"):
+            source_identity({"type": "mysql", "host": "h"})
+
+    def test_missing_type_raises(self):
+        with pytest.raises(ExecutionError):
+            source_identity({"host": "h"})
 
     def test_string_passes_through(self):
         assert source_identity("warehouse_prod") == "warehouse_prod"
 
     def test_none_passes_through(self):
         assert source_identity(None) is None
+
+
+KEY = lambda: b"k" * 32  # noqa: E731
+
+
+class TestBearerCredentialsAreFingerprinted:
+    """A bearer token that alone names the principal keys users apart."""
+
+    @pytest.mark.parametrize(
+        ("source_type", "field"),
+        [(t, f) for t, fields in BEARER_FIELDS.items() for f in fields],
+    )
+    def test_two_users_differing_only_in_bearer_get_different_keys(
+        self, source_type, field
+    ):
+        base = {"type": source_type, "host": "h"}
+        a = compute_source_hash({**base, field: "alice"}, fingerprint_key=KEY)
+        b = compute_source_hash({**base, field: "bob"}, fingerprint_key=KEY)
+        assert a != b
+        assert a == compute_source_hash({**base, field: "alice"}, fingerprint_key=KEY)
+        assert "alice" not in json.dumps(source_identity({**base, field: "alice"}, KEY))
+
+    def test_a_different_key_gives_a_different_fingerprint(self):
+        cfg = {"type": "databricks", "token": "t"}
+        assert compute_source_hash(cfg, fingerprint_key=KEY) != compute_source_hash(
+            cfg, fingerprint_key=lambda: b"z" * 32
+        )
+
+    def test_bearer_without_a_key_raises(self):
+        with pytest.raises(ValueError, match="fingerprint_key"):
+            source_identity({"type": "trino", "jwt_token": "t"})
+
+    def test_key_is_not_read_when_no_bearer_is_set(self):
+        def boom() -> bytes:
+            raise AssertionError("key read")
+
+        source_identity({"type": "databricks", "host": "h"}, boom)
+
+
+def _local_cache_key(db: Path) -> bytes:
+    return TrivialDuckDBCache(db).fingerprint_key()
+
+
+class TestFingerprintKeySources:
+    def test_file_key_is_created_0600_and_reused(self, tmp_path):
+        key = _local_cache_key(tmp_path / "c.duckdb")
+        assert len(key) == 32
+        key_file = tmp_path / "c.duckdb.fingerprint-key"
+        assert key_file.stat().st_mode & 0o777 == 0o600
+        assert _local_cache_key(tmp_path / "c.duckdb") == key
+        assert _local_cache_key(tmp_path / "other.duckdb") != key
+        assert not list(tmp_path.glob("*.fingerprint-key.*"))
+
+    def test_file_key_is_the_same_in_another_process(self, tmp_path):
+        code = (
+            "import sys;from pathlib import Path;"
+            "from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache;"
+            "sys.stdout.write(TrivialDuckDBCache(Path(sys.argv[1])).fingerprint_key().hex())"
+        )
+        db = tmp_path / "c.duckdb"
+        outs = {
+            subprocess.run(
+                [sys.executable, "-c", code, str(db)],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            for _ in range(2)
+        }
+        assert outs == {_local_cache_key(db).hex()}
+
+    def test_local_cache_key_is_stable_across_instances(self, tmp_path):
+        db = tmp_path / "c.duckdb"
+        assert (
+            TrivialDuckDBCache(db).fingerprint_key()
+            == TrivialDuckDBCache(db).fingerprint_key()
+        )
+        assert (
+            TrivialDuckDBCache(None).fingerprint_key()
+            == TrivialDuckDBCache(None).fingerprint_key()
+        )
 
 
 class TestSourceIdentityPreservesIdentity:

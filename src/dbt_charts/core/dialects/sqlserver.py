@@ -6,16 +6,11 @@ SQL Server uses:
 
 from __future__ import annotations
 
-import re
+import sys
 from datetime import date, datetime, time
 from typing import Any
 
-from dbt_charts.core.dialects.base import SQLDialect
-
-# ODBC reports an expired statement as SQLSTATE HYT00 with this text, and a
-# login that timed out as HYT00 too ("Login timeout expired"), so the state
-# alone cannot tell a cancelled query from a connection that never opened.
-_QUERY_TIMEOUT_RE = re.compile(r"\[HYT00\][^\n]*\bQuery timeout expired\b")
+from dbt_charts.core.dialects.base import SQLDialect, error_chain
 
 
 def _profile_cap_seconds(
@@ -131,10 +126,17 @@ class SQLServerDialect(SQLDialect):
     def is_statement_timeout_error(self, exc: Exception) -> bool:
         """Return True when the ODBC driver cancelled the statement at ``query_timeout``.
 
-        dbt-sqlserver re-raises the driver's error as a ``DbtDatabaseError``
-        that keeps the driver's text, so the text is what there is to read.
+        pyodbc's ``args`` lead with the SQLSTATE: HYT00, timeout expired. A login
+        timeout reports HYT00 too, but the connection is open before any
+        statement runs, so a statement's HYT00 is its own timeout. pyodbc is read
+        from ``sys.modules``, not imported: it needs the system's unixODBC to
+        import, and a pyodbc error exists only once dbt-sqlserver has loaded it.
         """
-        return _QUERY_TIMEOUT_RE.search(str(exc)) is not None
+        pyodbc = sys.modules.get("pyodbc")
+        return pyodbc is not None and any(
+            isinstance(error, pyodbc.Error) and error.args[0] == "HYT00"
+            for error in error_chain(exc)
+        )
 
     def quote(self, identifier: str) -> str:
         """Bracket-quote an identifier. T-SQL accepts double quotes only while

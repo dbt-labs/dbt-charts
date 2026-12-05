@@ -14,7 +14,6 @@ from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
 from ..._run import Run
-from ..._svg_normalize import normalize_same_run_svg
 from .._svg_render import pinned_clock
 
 _BOARD = """\
@@ -86,7 +85,7 @@ def svg_of(
         out = render(executor.ctx, executor.ledger, format="svg")
         assert out.board_error is None, out.board_error
         assert isinstance(out.output, str)
-        return normalize_same_run_svg(out.output)
+        return out.output
 
     return _svg
 
@@ -352,3 +351,13 @@ def test_block_text_font_wins_over_block_font(svg_of: Callable[..., str]) -> Non
     )
     text_only = _text_block(svg_of, "      text:\n        font:\n          size: 20\n")
     assert both == text_only
+
+
+def test_board_background_and_border_override_the_theme(
+    svg_of: Callable[[str], str],
+) -> None:
+    baseline = svg_of()
+    assert "#aabbcc" not in baseline and "#334455" not in baseline
+    svg = svg_of(_style("background: '#aabbcc'\nborder: '2px solid #334455'"))
+    assert re.search(r'<rect [^>]*fill="#aabbcc"', svg)
+    assert re.search(r'<rect [^>]*stroke="#334455" stroke-width="2"', svg)

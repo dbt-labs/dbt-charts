@@ -108,7 +108,7 @@ pub struct AxisTitleStyle {
 pub fn widest_title_line(title: &AxisTitleStyle, text: &str, fonts: &impl crate::chrome::font::ShapedWidth) -> Result<f64, String> {
     text.split('\n').try_fold(0.0_f64, |widest, line| {
         fonts
-            .shaped_width(line, title.font.family_or("sans-serif"), title.font.size_or(11.0))
+            .shaped_width(line, measure::Typeface::plain(title.font.family_or("sans-serif")), title.font.size_or(11.0))
             .map(|w| widest.max(w))
     })
 }

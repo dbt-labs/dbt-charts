@@ -1,5 +1,5 @@
 //! A time-part axis's own laws (`axis_x.time_unit: monthofyear` .. `hourofday`): Vega's ticks over the part's cycle and the
-//! band texts its crowding test measures. One copy, read by the layout's time axis and by chart-renderer.
+//! band texts its crowding test measures. One copy, read by the layout's time axis.
 
 use bind::table_dates::{strftime, Moment};
 use bind::temporal::{clock_hour, NamedLabelUnit, TimePart, TimeUnit};

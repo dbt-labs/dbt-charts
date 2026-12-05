@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import psycopg2.errors
 import pytest
+from dbt_common.exceptions import DbtDatabaseError
 from pydantic import ValidationError
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
@@ -242,6 +244,16 @@ class TestStatementTimeoutInjection:
         assert f"SET statement_timeout = '{global_default}s'" in sql
 
 
+def _postgres_timeout() -> DbtDatabaseError:
+    """A statement timeout as dbt-postgres raises it: psycopg2's error chained on."""
+    error = psycopg2.errors.QueryCanceled(
+        "canceling statement due to statement timeout"
+    )
+    wrapped = DbtDatabaseError(str(error))
+    wrapped.__cause__ = error
+    return wrapped
+
+
 @pytest.mark.usefixtures("typed_via_execute")
 class TestQueryDurationExceeded:
     """When the warehouse raises a statement-timeout error, the adapter
@@ -254,7 +266,7 @@ class TestQueryDurationExceeded:
     ) -> None:
         def fake_execute(sql: str, **kwargs: object) -> tuple | None:
             if kwargs.get("fetch"):
-                raise RuntimeError("canceling statement due to statement timeout")
+                raise _postgres_timeout()
             return None  # setup call succeeds
 
         adapter = _mock_dbt_adapter(fake_execute)
@@ -289,7 +301,7 @@ class TestQueryDurationExceeded:
         def fake_execute(sql: str, **kwargs: object) -> tuple | None:
             if kwargs.get("fetch"):
                 data_calls.append(1)
-                raise RuntimeError("canceling statement due to statement timeout")
+                raise _postgres_timeout()
             return None  # setup call succeeds
 
         adapter = _mock_dbt_adapter(fake_execute)
@@ -359,8 +371,8 @@ class TestQueryDurationExceeded:
     def test_non_timeout_error_not_reclassified(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        """An error whose message does not contain 'statement timeout' is never
-        reclassified — it stays a generic warehouse error and hits the retry path."""
+        """An error the driver did not code as a cancel is never reclassified — it
+        stays a generic warehouse error and hits the retry path."""
         calls: list[int] = []
 
         def fake_execute(sql: str, **kwargs: object) -> tuple | None:

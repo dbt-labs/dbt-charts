@@ -30,15 +30,12 @@ class TestMirrorAxisTitleSuppression:
     """Regression: mirrored y-axis must not leak the measure's display name
     as a stray axis-title text node in the rendered SVG.
 
-    Root cause: ``MirrorAxisFeature.apply`` built the ghost axis with
-    ``ghost_axis.pop("title", None)``, which removes the key entirely rather
-    than nulling it. With no ``title`` key, Vega-Lite falls back to
-    ``encoding.y.title`` on the ghost layer and paints it as a visible rotated
-    label. Setting ``ghost_axis["title"] = None`` keeps an explicit null.
+    The mirrored ghost axis must carry no title, or the measure's display name
+    paints as a visible rotated label.
 
-    Both entry points reach the same code path:
-    - Authored ``style.axis_y.mirror: true`` via ``MirrorAxisFeature``
-    - ``multiples: {columns: ...}`` via ``_apply_multiples_mirror`` at resolve time
+    Both entry points are covered:
+    - Authored ``style.axis_y.mirror: true``
+    - ``multiples: {columns: ...}``
     """
 
     def test_authored_mirror_renders_zero_axis_title_text_nodes(self):
@@ -74,7 +71,7 @@ class TestMirrorAxisTitleSuppression:
         in their aria-labels — the tooltip/accessibility field label is intact.
 
         The fix sets encoding.y.title: null on the BASE (shared) encoding only.
-        The LAYER encodings retain title: 'Signups', so VL's aria-label on each
+        The LAYER encodings retain title: 'Signups', so the aria-label on each
         mark still reads 'Signups: <value>'.
         """
         chart = {

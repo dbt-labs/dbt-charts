@@ -2,7 +2,7 @@
 # [workspace]: pyo3's build script probes for a Python interpreter (even
 # under abi3) to resolve ABI config, so joining the main workspace would make
 # `cargo build --workspace`/`cargo test --workspace` in libs/chart-svg (run
-# by every d3rs/chart-renderer/mdsvg contributor, Python-agnostic
+# by every d3rs/export/mdsvg contributor, Python-agnostic
 # work) require a working Python toolchain and pull in pyo3's proc-macro
 # build cost.
 [workspace]
@@ -12,7 +12,7 @@ exclude = ["../vendor"]
 name = "dbt-charts-core-py"
 version = "0.0.1"
 edition = "2021"
-description = "dbt_charts._engine: chart-renderer's render exposed to Python. Not a public API."
+description = "dbt_charts._engine: the engine and PNG/PDF export exposed to Python. Not a public API."
 
 [lib]
 name = "_engine"
@@ -20,13 +20,13 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bind = { path = "../bind" }
-chart-renderer = { path = "../chart-renderer" }
 column-types = { path = "../column-types" }
 custom = { path = "../custom" }
 diagnostic = { path = "../diagnostic" }
 layout = { path = "../layout" }
 display-text = { path = "../display-text" }
 engine = { path = "../engine" }
+export = { path = "../export" }
 measure = { path = "../measure" }
 migrate = { path = "../migrate" }
 normalize = { path = "../normalize" }

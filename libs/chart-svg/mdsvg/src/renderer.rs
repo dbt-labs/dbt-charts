@@ -160,6 +160,11 @@ fn style_rule_body<'a>(bodies: &'a HashMap<&'static str, String>, name: &str) ->
         .held("style_rule_bodies has a body for every STYLE_RULE_NAMES entry")
 }
 
+/// A rule's `font-feature-settings` declaration, led by the space that separates it from the one before; empty for no tags.
+fn features_decl(features: &[String]) -> String {
+    scene::font_feature_settings(features).map_or_else(String::new, |decl| format!(" {decl};"))
+}
+
 /// CSS declarations for each `.md-*` rule, keyed by its bare name, in
 /// `STYLE_RULE_NAMES` order. Shared by `style_rules` (which renders
 /// them) and `compute_class_prefix` (which hashes them), so the two can
@@ -169,12 +174,8 @@ fn style_rule_bodies(style: &Style) -> HashMap<&'static str, String> {
         Some(w) => format!(" font-weight: {};", w),
         None => String::new(),
     };
-    let code_family = if style.code_font_family.is_empty() {
-        &style.mono_font_family
-    } else {
-        &style.code_font_family
-    };
-    let mut code_extra = String::new();
+    let (code_family, code_features) = style.code_face();
+    let mut code_extra = features_decl(code_features);
     if !style.code_font_weight.is_empty() {
         code_extra += &format!(" font-weight: {};", style.code_font_weight);
     }
@@ -188,18 +189,10 @@ fn style_rule_bodies(style: &Style) -> HashMap<&'static str, String> {
         code_extra += &format!(" text-decoration: {};", style.code_font_decoration);
     }
 
-    let heading_family = if style.heading_font_family.is_empty() {
-        &style.font_family
-    } else {
-        &style.heading_font_family
-    };
+    let (heading_family, heading_features) = style.heading_face();
 
-    let bq_family = if style.blockquote_font_family.is_empty() {
-        &style.font_family
-    } else {
-        &style.blockquote_font_family
-    };
-    let mut bq_extra = format!(" font-family: {};", css_font_family_stack(bq_family));
+    let (bq_family, bq_features) = style.blockquote_face();
+    let mut bq_extra = format!(" font-family: {};{}", css_font_family_stack(bq_family), features_decl(bq_features));
     if !style.blockquote_font_weight.is_empty() {
         bq_extra += &format!(" font-weight: {};", style.blockquote_font_weight);
     }
@@ -217,26 +210,29 @@ fn style_rule_bodies(style: &Style) -> HashMap<&'static str, String> {
         (
             "text",
             format!(
-                "font-family: {}; fill: {};{}",
+                "font-family: {}; fill: {};{}{}",
                 css_font_family_stack(&style.font_family),
                 style.text_color,
-                text_weight
+                text_weight,
+                features_decl(&style.font_features)
             ),
         ),
         (
             "mono",
             format!(
-                "font-family: {};",
-                css_font_family_stack(&style.mono_font_family)
+                "font-family: {};{}",
+                css_font_family_stack(&style.mono_font_family),
+                features_decl(&style.mono_font_features)
             ),
         ),
         (
             "heading",
             format!(
-                "font-family: {}; fill: {}; font-weight: {};",
+                "font-family: {}; fill: {}; font-weight: {};{}",
                 css_font_family_stack(heading_family),
                 style.get_heading_color(),
-                style.heading_font_weight
+                style.heading_font_weight,
+                features_decl(heading_features)
             ),
         ),
         (
@@ -1357,11 +1353,7 @@ impl SVGRenderer {
     /// copy of that decision.
     fn code_text_attrs(&self, font_size: f64) -> Vec<(&'static str, AttrValue)> {
         let s = &self.style;
-        let family = if s.code_font_family.is_empty() {
-            &s.mono_font_family
-        } else {
-            &s.code_font_family
-        };
+        let (family, features) = s.code_face();
         let weight = if s.code_font_weight.is_empty() {
             "400"
         } else {
@@ -1371,10 +1363,13 @@ impl SVGRenderer {
         // (`renderer.py:1448`) does not route the family through
         // `css_font_family_stack`.
         let mut attrs = vec![
-            ("font-family", t(family.clone())),
+            ("font-family", t(family.to_string())),
             ("font-size", g(font_size)),
             ("font-weight", t(weight.to_string())),
         ];
+        if let Some(settings) = scene::font_feature_settings(features) {
+            attrs.push(("style", t(settings)));
+        }
         if !s.code_font_style.is_empty() {
             attrs.push(("font-style", t(s.code_font_style.clone())));
         }
@@ -1487,11 +1482,7 @@ impl SVGRenderer {
 
     fn code_inline_style_parts(&self, host_font_size: f64) -> Vec<String> {
         let s = &self.style;
-        let family = if s.code_font_family.is_empty() {
-            &s.mono_font_family
-        } else {
-            &s.code_font_family
-        };
+        let (family, features) = s.code_face();
         let mut parts = vec![
             format!("font-family: {}", css_font_family_stack(family)),
             format!("fill: {}", s.code_color),
@@ -1500,6 +1491,7 @@ impl SVGRenderer {
                 print::geometry(self.inline_code_size(host_font_size))
             ),
         ];
+        parts.extend(scene::font_feature_settings(features));
         if !s.code_font_weight.is_empty() {
             parts.push(format!("font-weight: {}", s.code_font_weight));
         }

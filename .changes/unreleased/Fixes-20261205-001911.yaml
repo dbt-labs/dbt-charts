@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'A KPI `style.background` color scale accepts a Vega scheme name as its `palette`, and `hinge: auto` over a percent-formatted KPI no longer warns when its domain crosses 1.'
+time: 2026-12-05T00:19:11.614551646Z

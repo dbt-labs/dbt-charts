@@ -1,0 +1,55 @@
+{
+ "a centered horizontal bar": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "To compare them precisely, set `style.stack: zero` so every bar starts at zero.",
+   "message": "Centered bars share no baseline, so their lengths are hard to compare.",
+   "path": "charts.c.style.stack"
+  }
+ ],
+ "a centered horizontal bar with color": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "To compare them precisely, set `style.stack: zero` so every bar starts at zero.",
+   "message": "Centered bars share no baseline, so their lengths are hard to compare.",
+   "path": "charts.c.style.stack"
+  }
+ ],
+ "a centered vertical bar": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "To compare them precisely, set `style.stack: zero` so every bar starts at zero.",
+   "message": "Centered bars share no baseline, so their lengths are hard to compare.",
+   "path": "charts.c.style.stack"
+  }
+ ],
+ "a centered vertical bar with color": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "To compare them precisely, set `style.stack: zero` so every bar starts at zero.",
+   "message": "Centered bars share no baseline, so their lengths are hard to compare.",
+   "path": "charts.c.style.stack"
+  }
+ ],
+ "a funnel": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "To compare them precisely, set `style.stack: zero` so every bar starts at zero.",
+   "message": "Centered bars share no baseline, so their lengths are hard to compare.",
+   "path": "charts.c.style.stack"
+  }
+ ],
+ "stack none": [],
+ "stack normalize": [],
+ "stack zero": []
+}

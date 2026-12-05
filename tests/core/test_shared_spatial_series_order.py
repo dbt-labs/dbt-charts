@@ -20,36 +20,9 @@ from ._engine_render import render_chart_svg
 from ._svg_render import legend_label_order, render_board_to_svg
 
 # ---------------------------------------------------------------------------
-# Stacked vertical bar: legend must follow "top-of-stack first", and
-# must agree with the SAME order the direct labels already use.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Grouped bar: verify-only. No series_order concept — the legend must use
-# whatever order the marks' own xOffset uses (today, VL's shared default),
-# never a separately-computed order.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Stacked area: legend and palette follow the same global-total stack order.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Overlap (unstacked) area + multi-line: stable order by each series'
-# most-recent non-null value, agreeing with endpoint labels.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Real-render regression: a VL-JSON assertion on scale.domain/legend.values
-# alone would NOT have caught the original bug — Vega's own SVG legend
-# renderer re-sorts nominal entries independent of an explicit scale.domain
-# override, silently falling back to alphabetical, unless legend.values also
-# pins the render order. These render an actual board end-to-end (through
-# vl-convert) and read the legend's real DOM text order.
+# Real-render regression: a payload-level assertion on the legend's domain
+# alone would not catch a legend that paints in a different order. These
+# render an actual board end-to-end and read the legend's real DOM text order.
 # ---------------------------------------------------------------------------
 
 
@@ -158,10 +131,3 @@ def test_pie_table_and_arc_paint_order_share_one_authority():
         r'aria-label="\u2064([^;]+);[^"]*"[^>]*aria-roledescription="arc mark"', svg
     )
     assert wedge_headers == ["zeta", "alpha"]
-
-
-# ---------------------------------------------------------------------------
-# Combo (layered): verify-only. The base series' OWN legend order must still
-# follow its family convention inside a combo — this task does not touch the
-# overlay-layer legend/tooltip merge (a separate task's scope).
-# ---------------------------------------------------------------------------

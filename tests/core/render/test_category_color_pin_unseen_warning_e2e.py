@@ -1,6 +1,6 @@
-"""End-to-end: WARN-CATEGORY-COLOR-PIN-UNSEEN surfaces from render() exactly as main's
-Python detector gave it: one finding per field whose pin this render never draws, when the absence is
-definite (a chart reading no board variable) or the pin is a near miss of a drawn value."""
+"""End-to-end: WARN-CATEGORY-COLOR-PIN-UNSEEN surfaces from render(): one finding per field whose pin this
+render never draws, when the absence is definite (a chart reading no board variable) or the pin is a near
+miss of a drawn value."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from ._oracle_table import Case, found, recorded
+from ._warning_recording import Case, assert_recorded, found
 
 _CODE = "WARN-CATEGORY-COLOR-PIN-UNSEEN"
 
@@ -104,5 +104,5 @@ _TABLE: dict[str, Case] = {
 
 
 @pytest.mark.parametrize("case", sorted(_TABLE))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    assert found(_TABLE[case], _CODE) == recorded("category_color_pin_unseen")[case]
+def test_the_warning_matches_its_recording(case: str) -> None:
+    assert_recorded("category_color_pin_unseen", case, found(_TABLE[case], _CODE))

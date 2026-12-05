@@ -22,7 +22,7 @@ pub mod compile;
 mod compose;
 pub mod constraints;
 mod custom;
-mod daterange;
+pub mod daterange;
 pub mod deps;
 mod dialect_layer_checks;
 pub mod extends;

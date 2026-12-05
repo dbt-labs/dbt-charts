@@ -1,4 +1,4 @@
-"""A chart over no rows paints no scene Vega computed from nothing."""
+"""A chart over no rows paints no scene computed from nothing."""
 
 from __future__ import annotations
 

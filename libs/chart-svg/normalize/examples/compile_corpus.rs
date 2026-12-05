@@ -22,8 +22,6 @@ fn main() {
         &std::fs::read_to_string(root.join("../board-model/tests/fixtures/corpus.json")).unwrap(),
     )
     .unwrap();
-    let accepted =
-        std::fs::read_to_string(root.join("tests/fixtures/accepted_boards.txt")).unwrap();
     let passes: usize = std::env::args()
         .nth(1)
         .and_then(|n| n.parse().ok())
@@ -31,11 +29,16 @@ fn main() {
     let only = std::env::args().nth(2);
     let path = ProjectPath::try_from("b.yaml").unwrap();
     let host = host_inputs();
-    let boards: Vec<(&str, &String)> = accepted
-        .lines()
-        .filter_map(|l| l.split('\t').nth(1))
-        .filter(|name| only.as_deref().is_none_or(|o| name.contains(o)))
-        .filter_map(|name| corpus.get(name).map(|text| (name, text)))
+    let accepts = |text: &String| {
+        let mut files = MemoryFiles::default();
+        files.insert(path.clone(), text.clone());
+        normalize::compile(&files, &path, &host).is_ok()
+    };
+    let boards: Vec<(&str, &String)> = corpus
+        .iter()
+        .filter(|(name, _)| only.as_deref().is_none_or(|o| name.contains(o)))
+        .filter(|(_, text)| accepts(text))
+        .map(|(name, text)| (name.as_str(), text))
         .collect();
     // The first compile of a process builds the lazily initialized tables (migration registry, built-in themes); time warm calls only.
     let mut files = MemoryFiles::default();

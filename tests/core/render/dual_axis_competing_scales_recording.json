@@ -1,0 +1,88 @@
+{
+ "a line base with a pinned layer": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Show each measure in its own chart, stacked so they share the x-axis. To compare trends in one chart, index both series to a common start (e.g. 100) in the query so they share one axis; to show how one measure moves with the other, plot them as a scatter. If the second series is the same quantity in another unit (°F/°C, $/€), remove the layer and relabel the chart's opposite edge with `style.axis_y.mirror` and an `expr` that converts the value (for example `format(datum.value * 1.8 + 32, '.0f')`): one scale, two unit labels. Where the audience expects this form, list the code in the chart's `warnings_ignore:`. Both scales draw full-width gridlines, which interleave into an uneven ladder; set `axis_y.grid.visible: false` on the pinned layer to keep one set.",
+   "message": "Chart 'c': 'headcount' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+   "path": "charts.c.layers.0.axis_y.position",
+   "related": [
+    [
+     "charts.c.y",
+     "'revenue' is on the other scale"
+    ]
+   ]
+  }
+ ],
+ "a pinned layer": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Show each measure in its own chart, stacked so they share the x-axis. To compare trends in one chart, index both series to a common start (e.g. 100) in the query so they share one axis; to show how one measure moves with the other, plot them as a scatter. If the second series is the same quantity in another unit (°F/°C, $/€), remove the layer and relabel the chart's opposite edge with `style.axis_y.mirror` and an `expr` that converts the value (for example `format(datum.value * 1.8 + 32, '.0f')`): one scale, two unit labels. Where the audience expects this form, list the code in the chart's `warnings_ignore:`. Both scales draw full-width gridlines, which interleave into an uneven ladder; set `axis_y.grid.visible: false` on the pinned layer to keep one set.",
+   "message": "Chart 'c': 'headcount' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+   "path": "charts.c.layers.0.axis_y.position",
+   "related": [
+    [
+     "charts.c.y",
+     "'revenue' is on the other scale"
+    ]
+   ]
+  }
+ ],
+ "a pinned layer with no y alone": [],
+ "a pinned layer with no y beside one with a y": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Show each measure in its own chart, stacked so they share the x-axis. To compare trends in one chart, index both series to a common start (e.g. 100) in the query so they share one axis; to show how one measure moves with the other, plot them as a scatter. If the second series is the same quantity in another unit (°F/°C, $/€), remove the layer and relabel the chart's opposite edge with `style.axis_y.mirror` and an `expr` that converts the value (for example `format(datum.value * 1.8 + 32, '.0f')`): one scale, two unit labels. Where the audience expects this form, list the code in the chart's `warnings_ignore:`. Both scales draw full-width gridlines, which interleave into an uneven ladder; set `axis_y.grid.visible: false` on the pinned layer to keep one set.",
+   "message": "Chart 'c': 'headcount' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+   "path": "charts.c.layers.0.axis_y.position",
+   "related": [
+    [
+     "charts.c.y",
+     "'revenue' is on the other scale"
+    ],
+    [
+     "charts.c.layers.1.y",
+     "'headcount' is drawn on the independent scale"
+    ]
+   ]
+  }
+ ],
+ "no pinned layer": [],
+ "the pinned layer is the second": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Show each measure in its own chart, stacked so they share the x-axis. To compare trends in one chart, index both series to a common start (e.g. 100) in the query so they share one axis; to show how one measure moves with the other, plot them as a scatter. If the second series is the same quantity in another unit (°F/°C, $/€), remove the layer and relabel the chart's opposite edge with `style.axis_y.mirror` and an `expr` that converts the value (for example `format(datum.value * 1.8 + 32, '.0f')`): one scale, two unit labels. Where the audience expects this form, list the code in the chart's `warnings_ignore:`. Both scales draw full-width gridlines, which interleave into an uneven ladder; set `axis_y.grid.visible: false` on the pinned layer to keep one set.",
+   "message": "Chart 'c': 'headcount' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+   "path": "charts.c.layers.1.axis_y.position",
+   "related": [
+    [
+     "charts.c.y",
+     "'revenue' is on the other scale"
+    ]
+   ]
+  }
+ ],
+ "two pinned layers": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Show each measure in its own chart, stacked so they share the x-axis. To compare trends in one chart, index both series to a common start (e.g. 100) in the query so they share one axis; to show how one measure moves with the other, plot them as a scatter. If the second series is the same quantity in another unit (°F/°C, $/€), remove the layer and relabel the chart's opposite edge with `style.axis_y.mirror` and an `expr` that converts the value (for example `format(datum.value * 1.8 + 32, '.0f')`): one scale, two unit labels. Where the audience expects this form, list the code in the chart's `warnings_ignore:`. Both scales draw full-width gridlines, which interleave into an uneven ladder; set `axis_y.grid.visible: false` on the pinned layer to keep one set.",
+   "message": "Chart 'c': 'headcount' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+   "path": "charts.c.layers.0.axis_y.position",
+   "related": [
+    [
+     "charts.c.y",
+     "'revenue' is on the other scale"
+    ]
+   ]
+  }
+ ]
+}

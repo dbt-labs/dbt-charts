@@ -20,8 +20,7 @@
 //!
 //! `css_weight_axis` is the one law here that is not in `mdsvg/fonts.py`: it
 //! ports `dbt_charts.core.font_measure.css_weight_to_axis`, hosted in this
-//! crate because it is the only one `chart-renderer` and `resolve` both
-//! depend on, and both measure at a painted weight through it.
+//! crate because `resolve` depends on it, and measures at a painted weight through it.
 //!
 //! `_cached_measurer` is ported as `cached_measurer`, a process-global
 //! cache (see its own doc). Not ported: `get_system_font`,
@@ -320,7 +319,7 @@ impl FontSlot {
         FontSlot { file, weight: None, font_number: 0 }
     }
 
-    // legacy: the path-based slot of the chart-renderer crate and the mdsvg CLI; the file is
+    // legacy: the path-based slot of the mdsvg CLI; the file is
     // read through the process-global `font_file_at` cache, and an unreadable path is an
     // unavailable measurer.
     pub fn new(path: impl Into<String>) -> Self {
@@ -733,7 +732,7 @@ pub fn css_weight_axis(css_weight: &str) -> Result<Option<f32>, String> {
     Ok(Some(axis.trunc() as f32))
 }
 
-// legacy: the process-global cache of files read by path, for the chart-renderer crate and
+// legacy: the process-global cache of files read by path, for
 // the path-based `FontSlot::new`. The engine and layout take a `FontBook`'s files and never reach it.
 // An unreadable path caches an empty file, whose measurers are unavailable.
 type FileCache = std::sync::Mutex<HashMap<String, std::sync::Arc<FontFile>>>;
@@ -873,14 +872,21 @@ impl FontMeasurer {
     /// [`is_wide_east_asian`] / [`is_zero_advance_wide_mark`]). Any other
     /// unmapped codepoint keeps the placeholder (space-like) width.
     pub fn measure(&self, text: &str, font_size: f64) -> f64 {
+        self.measure_featured(text, font_size, &[]).expect("no features to fail")
+    }
+
+    /// [`Self::measure`] with the OpenType `features` turned on: each mapped glyph is substituted
+    /// by their GSUB lookups first, and the advance and `HVAR` delta are the substituted glyph's.
+    pub fn measure_featured(&self, text: &str, font_size: f64, features: &[String]) -> Result<f64, String> {
         if text.is_empty() {
-            return 0.0;
+            return Ok(0.0);
         }
         if !self.available {
             panic!("FontMeasurer not available: {}", self.font_path);
         }
 
         let font = self.font_handle();
+        let substitution = crate::gsub::Substitution::of(&font, features)?;
         let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
         let mut total_width: f64 = 0.0;
         let mut i = 0usize;
@@ -894,7 +900,7 @@ impl FontMeasurer {
             }
 
             let ch = char::from_u32(codepoints[i]).unwrap();
-            let glyph = font.glyph_index(ch);
+            let glyph = font.glyph_index(ch).map(|g| substitution.apply(g));
             let base = glyph.and_then(|g| Some((g, font.tables().hmtx?.advance(g)?)));
             match base {
                 // Two separate `total_width +=` steps, not one `total_width
@@ -915,7 +921,7 @@ impl FontMeasurer {
             i += 1;
         }
 
-        (total_width / self.units_per_em as f64) * font_size
+        Ok((total_width / self.units_per_em as f64) * font_size)
     }
 
     /// Whether `ch` maps to a real, measurable glyph in this font.

@@ -210,6 +210,7 @@ fn text_width(book: &FontBook, text: &str, size: f64) -> Result<f64, Diagnostic>
         size,
         weight: Some(400.0),
         italic: false,
+        features: &[],
     };
     book.raw_advance(text, &font).map_err(diag::err_internal)
 }
@@ -794,15 +795,21 @@ fn draw_text_field(
             vec![],
         ));
     }
-    parts.push(text_el(
+    let shown = ink.drawn_value(control)?;
+    let mut value = text_el(
         Attrs::new()
             .set("x", px(text_at.unwrap_or(x + vars.input.padding.left)))
             .set("y", px(baseline))
             .set("font-size", px(ink.font_size))
             .set("font-family", ink.value_family.as_str())
             .set("fill", color.as_str()),
-        &ink.drawn_value(control)?,
-    ));
+        &shown,
+    );
+    if shown != control.value {
+        let hover = Element { tag: "title".to_string(), attrs: Attrs::new(), children: vec![Child::Text(Chars::new(&control.value, Escape::Attr))] };
+        value.children.insert(0, Child::Element(hover));
+    }
+    parts.push(value);
     let mid = y + height / 2.0;
     match control.widget.ornament() {
         Ornament::Arrow if ornamented => parts.push(draw_arrow(ink, x + width, mid)),

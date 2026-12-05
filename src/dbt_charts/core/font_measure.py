@@ -52,13 +52,9 @@ def _load_measurer(font_path: str) -> FontMeasurer:
 _face_measurers: dict[str, FontMeasurer] = {}
 
 
-def get_font_measurer(
-    font_family: str | None = None,
-    *,
-    numeric: bool = False,
-) -> FontMeasurer:
+def get_font_measurer(font_family: str | None = None) -> FontMeasurer:
     """Return the strict FontMeasurer matching the rendered font family."""
-    return _load_measurer(get_font_path(font_family, numeric=numeric))
+    return _load_measurer(get_font_path(font_family))
 
 
 def get_weighted_font_measurer(
@@ -66,13 +62,11 @@ def get_weighted_font_measurer(
     css_weight: str | float,
     *,
     italic: bool = False,
-    numeric: bool = False,
 ) -> FontMeasurer:
     """Return the measurer for ``font_family`` instanced at ``css_weight``.
 
     ``italic`` measures the family's vendored italic, else its upright face (the
-    browser synthesizes an oblique of the same advances). ``numeric`` measures
-    tabular figures, as :func:`get_font_measurer` does.
+    browser synthesizes an oblique of the same advances).
 
     A variable file measured at two weights gives different advances, so a run
     painted at 600 must be measured at 600 or whatever is positioned against it
@@ -93,7 +87,7 @@ def get_weighted_font_measurer(
     frozenset — compile/ layer — without a tach cycle, so the check here is
     structural: keyword-or-numeric, not the same fixed keyword set).
     """
-    path = get_font_path(font_family, numeric=numeric)
+    path = get_font_path(font_family)
     if italic and font_family:
         with contextlib.suppress(KeyError):
             path = str(get_face(registry_family(font_family), "italic").measure_path)

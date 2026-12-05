@@ -4,8 +4,6 @@ series label repeats a word the title or `y_label` can say once."""
 from __future__ import annotations
 
 import datetime
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +14,7 @@ from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
+from ._warning_recording import assert_recorded
 
 _CODE = "WARN-SERIES-LABELS-REPEAT-WORD"
 _DOCS = ["documents_created", "documents_completed"]
@@ -140,8 +139,8 @@ _CASES: dict[str, tuple[dict[str, Any], list[dict[str, Any]], _Expect]] = {
     ),
 }
 
-# Cases beyond the table above: Unicode folding and splitting, and cells that are not strings. Their outputs, with the table's, are the
-# values the Python detector gave before it was deleted (series_labels_repeat_word_main.json).
+# Cases beyond the table above: Unicode folding and splitting, and cells that are not strings. Their findings, with the table's, are held
+# to `series_labels_repeat_word_recording.json`.
 _MORE: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {
     "sharp s and its capital fold to ss": _colored(
         ["Straße Alpha", "STRASSE Beta"], "Strasse Volume"
@@ -171,9 +170,6 @@ _MORE: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {
     ),
     "a float and a word": _colored([1.5, "x"], "Score"),
 }
-_ORACLE = json.loads(
-    (Path(__file__).parent / "series_labels_repeat_word_main.json").read_text()
-)
 
 
 def _warnings(fields: dict[str, Any], rows: list[dict[str, Any]]) -> list[Diagnostic]:
@@ -205,9 +201,8 @@ def test_series_labels_warn_only_where_they_all_repeat_a_word(case: str) -> None
 
 
 @pytest.mark.parametrize("case", sorted([*_CASES, *_MORE]))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    """One value per case, recorded from the Python detector before its deletion: the message, fix, path and
-    field of its one warning, or null where it stayed silent."""
+def test_the_warning_matches_its_recording(case: str) -> None:
+    """The message, fix, path and field of each case's one warning, or none where it stays silent."""
     fields, rows = (_CASES.get(case) or _MORE[case])[:2]
     found = [
         {
@@ -219,4 +214,4 @@ def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
         }
         for w in _warnings(fields, rows)
     ]
-    assert found == ([_ORACLE[case]] if _ORACLE[case] else [])
+    assert_recorded("series_labels_repeat_word", case, found)

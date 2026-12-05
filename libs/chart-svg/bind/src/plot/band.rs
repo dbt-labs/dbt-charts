@@ -174,7 +174,7 @@ mod tests {
 
     fn keys_of(rows: &[Map<String, Value>], declared: &ColumnType) -> Vec<Key> {
         let schema = ColumnTypes(HashMap::from([("c".to_string(), declared.clone())]));
-        let dataset = Dataset { truncation: None, rows: rows.to_vec().into(), schema, cell_text: Vec::new(), lost: Vec::new() };
+        let dataset = Dataset { truncation: None, rows: rows.to_vec().into(), schema, cell_text: Vec::new() };
         decode(&dataset).unwrap().keys("c").unwrap().to_vec()
     }
 

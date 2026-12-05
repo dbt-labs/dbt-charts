@@ -214,7 +214,8 @@ pub struct Attrs {
     pub nested_drop: bool,
     /// Python types the field `X | None` and a null means nothing authored: it reads as the empty mapping.
     pub nullable: bool,
-    pub fill: Option<&'static str>,
+    /// `fill = fill_empty` or `filled`: the document may leave the field out, and something fills it.
+    pub filled: bool,
     /// `fill = <literal>`: the constant normalize supplies; the schema states it as `default`.
     pub fill_value: Option<Value>,
     /// The type the field also accepts (`accept = Type`).
@@ -380,4 +381,10 @@ pub struct ModelInfo {
     pub tag_inferred: bool,
     /// The variants whose tag `fill` never infers.
     pub tag_explicit: &'static [&'static str],
+    /// The model is the registry of named fonts; these are the fields an entry gives a slot that
+    /// extends it (`font_registry = ".."`).
+    pub font_registry: &'static [&'static str],
+    /// The fields that hold a palette (a name or a list of colors), resolved to its stops
+    /// (`palettes = ".."`).
+    pub palettes: &'static [&'static str],
 }

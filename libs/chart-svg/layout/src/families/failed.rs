@@ -8,7 +8,7 @@
 //! records no truncation warning, having no authored YAML line to point at.
 //!
 //! The constants and rules below are each cited at their source
-//! (the placard and callout of `chart-renderer`'s retired `families/callout`, still cited as `placard.rs:N` and `callout.rs:N` below): the card is pinned byte for byte
+//! (as `placard.rs:N` and `callout.rs:N` below): the card is pinned byte for byte
 //! to the recorded output (`tests/it/placard_recording.json`).
 //!
 //! `plan` is the lines at a width and the natural height; `draw` the nodes. [`ErrorTile::of`] reads the
@@ -104,6 +104,8 @@ impl Weight {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub family: String,
+    /// The slot's OpenType features, painted as `font-feature-settings` and measured with.
+    pub features: Vec<String>,
     pub size: f64,
     pub weight: Weight,
     pub color: String,
@@ -148,9 +150,10 @@ pub struct ErrorTile {
 
 impl Face {
     /// A resolved font as a face: its stack, its weight in the form it was authored in.
-    pub fn of(family: &str, size: f64, weight: &FontWeightValue, color: &str) -> Self {
+    pub fn of(family: &str, features: &[impl AsRef<str>], size: f64, weight: &FontWeightValue, color: &str) -> Self {
         Self {
             family: family.to_string(),
+            features: features.iter().map(|tag| tag.as_ref().to_string()).collect(),
             size,
             weight: Weight::of(weight),
             color: color.to_string(),
@@ -172,6 +175,12 @@ pub(crate) fn code_family(style: &Style) -> Result<String, Diagnostic> {
     Ok(family.as_str().to_string())
 }
 
+/// The OpenType features of [`code_family`]'s font.
+pub(crate) fn code_features(style: &Style) -> Result<Vec<String>, Diagnostic> {
+    let features = style.text.code.boxed.font.as_ref().and_then(|font| font.features.as_ref()).ok_or_else(|| diag::err_internal("the theme's `text.code.font.features` is unset"))?;
+    Ok(features.iter().map(|tag| tag.as_ref().to_string()).collect())
+}
+
 impl ErrorTile {
     /// The tile a failed chart draws on `style`, the board scope's total style:
     /// the callout's structure on the theme's `panel` fill with
@@ -186,7 +195,7 @@ impl ErrorTile {
         let ink = style.charts.title.font.color.as_str();
         let face = |element: &CalloutElementStyle| {
             let font = &element.font;
-            Face::of(font.family.as_str(), font.size, &font.weight, ink)
+            Face::of(font.family.as_str(), &font.features, font.size, &font.weight, ink)
         };
         let code = code_family(style)?;
         let (border, pad) = (&callout.border, &callout.padding);
@@ -240,7 +249,7 @@ impl ChartTitle {
         let font = &title.font;
         Ok(Self {
             text: display_text::case::apply_case(text, font.case.as_str()).map_err(diag::err_internal)?,
-            face: Face::of(&family, size, &weight, font.color.as_str()),
+            face: Face::of(&family, &font.features, size, &weight, font.color.as_str()),
             baseline: metrics.ascent + shift.title_dy,
             tile_top: metrics.ascent + metrics.tail + shift.body_dy,
         })
@@ -270,6 +279,8 @@ pub struct Plan {
     code_lines: Vec<String>,
     message_lines: Vec<String>,
     hint_lines: Vec<String>,
+    /// Which of the title, message and hint the line cap cut: its last line carries the whole text on hover.
+    cut: (bool, bool, bool),
     head_height: f64,
     plate_height: f64,
     /// The widest line of the block, which the plate hugs.
@@ -316,10 +327,10 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
     // The code is an identifier: it takes the room the tile has, past the prose column, and wraps
     // only when the tile itself runs out.
     let code_lines = wrap_code(&card.text.code, room - icon_width - ICON_GAP, mono_width);
-    let message_lines = wrap_plain(&body_measurer, &card.text.message, text_width, body.size, MAX_MESSAGE_LINES);
-    let hint_lines = match card.text.hint.as_deref() {
+    let (message_lines, message_cut) = wrap_plain(&body_measurer, &card.text.message, text_width, body.size, MAX_MESSAGE_LINES);
+    let (hint_lines, hint_cut) = match card.text.hint.as_deref() {
         Some(hint) => wrap_plain(&body_measurer, hint, text_width, body.size, MAX_HINT_LINES),
-        None => Vec::new(),
+        None => (Vec::new(), false),
     };
 
     let head_height = (code_lines.len() as f64 * line_height).max(icon_height);
@@ -337,17 +348,17 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
         .chain(std::iter::once(body_width(&card.text.link_text)))
         .fold(0.0, f64::max);
 
-    let (title_line, tile_top) = match &card.title {
+    let (title_line, tile_top, title_cut) = match &card.title {
         Some(t) => {
             if t.text.is_empty() {
                 return Err("callout: the chart title is empty; a title-less card passes no title".into());
             }
             // One line, ending in an ellipsis when cut.
             let title_measurer = book.file(font_file(&t.face.family)).map_err(diag::err_internal)?.measurer(0, None);
-            let lines = wrap_plain(&title_measurer, &t.text, w - card.content_left, t.face.size, 1);
-            (lines.into_iter().next(), t.tile_top)
+            let (lines, cut) = wrap_plain(&title_measurer, &t.text, w - card.content_left, t.face.size, 1);
+            (lines.into_iter().next(), t.tile_top, cut)
         }
-        None => (None, 0.0),
+        None => (None, 0.0, false),
     };
 
     let plate_height = 2.0 * PLATE_PAD_Y + content_height;
@@ -361,6 +372,7 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
         code_lines,
         message_lines,
         hint_lines,
+        cut: (title_cut, message_cut, hint_cut),
         head_height,
         plate_height,
         widest,
@@ -368,8 +380,9 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
     })
 }
 
-fn text_line(role: Role, at: (f64, f64), attrs: Attrs, text: &str) -> Node {
-    let runs = vec![Run::Chars(Chars::new(text, Escape::Quick))];
+/// A line of the card; `full` is the whole text a cut line stands for, shown on hover.
+fn text_line(role: Role, at: (f64, f64), attrs: Attrs, text: &str, full: Option<&str>) -> Node {
+    let runs = full.map(|full| Run::Title(Chars::new(full, Escape::Quick))).into_iter().chain([Run::Chars(Chars::new(text, Escape::Quick))]).collect();
     Node::new(role, attrs, Shape::Text { at, bounds: None, runs })
 }
 
@@ -464,9 +477,11 @@ pub fn draw(card: &ErrorCard, plan: &Plan, height: f64) -> Vec<Node> {
                 .num("font-size", title.face.size)
                 .quick("font-weight", title.face.weight.attr())
                 .quick("font-family", title.face.family.as_str())
+                .font_features(&title.face.features)
                 .quick("fill", title.face.color.as_str())
                 .quick("data-authored-kind", "title"),
             line,
+            plan.cut.0.then_some(title.text.as_str()),
         ));
     }
 
@@ -492,25 +507,27 @@ pub fn draw(card: &ErrorCard, plan: &Plan, height: f64) -> Vec<Node> {
             (left + icon_width + ICON_GAP, y + body.size + i as f64 * line_height),
             face(&tile.code_family).quick("fill", ink),
             line,
+            None,
         ));
     }
     y += plan.head_height + BLOCK_GAP;
 
-    let mut block = |lines: &[String], y: &mut f64| {
+    let mut block = |lines: &[String], full: Option<&str>, y: &mut f64| {
         for (i, line) in lines.iter().enumerate() {
             children.push(text_line(
                 Role::Label,
                 (left, *y + body.size + i as f64 * line_height),
                 face(&body.family).quick("fill", ink),
                 line,
+                full.filter(|_| i + 1 == lines.len()),
             ));
         }
         *y += lines.len() as f64 * line_height;
     };
-    block(&plan.message_lines, &mut y);
+    block(&plan.message_lines, plan.cut.1.then_some(card.text.message.as_str()), &mut y);
     if !plan.hint_lines.is_empty() {
         y += BLOCK_GAP;
-        block(&plan.hint_lines, &mut y);
+        block(&plan.hint_lines, card.text.hint.as_deref().filter(|_| plan.cut.2), &mut y);
     }
     y += BLOCK_GAP;
     let link_text = text_line(
@@ -518,6 +535,7 @@ pub fn draw(card: &ErrorCard, plan: &Plan, height: f64) -> Vec<Node> {
         (left, y + body.size),
         face(&body.family).quick("text-decoration", "underline").quick("fill", ink),
         &card.text.link_text,
+        None,
     );
     let link_attrs = Attrs::new().quick("href", card.text.href.as_str()).quick("target", "_blank");
     children.push(Node::new(Role::Chrome, link_attrs, Shape::Link(vec![link_text])));

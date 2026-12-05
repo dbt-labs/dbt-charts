@@ -39,7 +39,10 @@ if TYPE_CHECKING:
         CachedQueryFailure,
         QueryResultCache,
     )
-    from dbt_charts.core.execute.cache_keys import SECRET_FIELDS, source_identity
+    from dbt_charts.core.execute.cache_keys import (
+        SOURCE_IDENTITY_FIELDS,
+        source_identity,
+    )
     from dbt_charts.core.execute.duckdb_cache import (
         compute_query_hash,
         compute_source_hash,
@@ -51,7 +54,7 @@ __all__ = [
     "QueryResultCache",
     # DuckDB Cache
     "CachedQueryFailure",
-    "SECRET_FIELDS",
+    "SOURCE_IDENTITY_FIELDS",
     "compute_query_hash",
     "compute_source_hash",
     "compute_variables_hash",
@@ -74,7 +77,10 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
         "CachedQueryFailure",
     ),
     "QueryResultCache": ("dbt_charts.core.execute.cache_backend", "QueryResultCache"),
-    "SECRET_FIELDS": ("dbt_charts.core.execute.cache_keys", "SECRET_FIELDS"),
+    "SOURCE_IDENTITY_FIELDS": (
+        "dbt_charts.core.execute.cache_keys",
+        "SOURCE_IDENTITY_FIELDS",
+    ),
     "source_identity": ("dbt_charts.core.execute.cache_keys", "source_identity"),
     "compute_query_hash": (
         "dbt_charts.core.execute.duckdb_cache",

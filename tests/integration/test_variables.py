@@ -91,7 +91,7 @@ rows:
         assert "All" in with_controls.output
         # The drawn control's own tag is identical apart from that payload —
         # same box, same geometry, same committed value. (Whole-SVG equality
-        # would not hold; Vega mints fresh clip-path ids on every render.)
+        # would not hold; the options payload differs.)
         assert _control_tag(with_controls.output).replace(
             _options_attr(with_controls.output), ""
         ) == _control_tag(svg_output)

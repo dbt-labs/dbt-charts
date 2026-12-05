@@ -1,6 +1,5 @@
-//! The one law that decides a cartesian x axis's scale type: a port of
-//! the engine's `resolve_cartesian_x_type`, pinned by
-//! `fixtures/x_type_battery.json`.
+//! The one law that decides a cartesian x axis's scale type, pinned by
+//! `tests/it/x_type_recording.json`.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -449,13 +448,11 @@ mod tests {
         }
     }
 
+    /// `tests/it/x_type_recording.json` holds each case's cells, mark and authored axis with the
+    /// scale type, data type and grain the law gave (`null` where it refuses the column).
     #[test]
-    fn matches_the_recording_across_the_battery() {
-        let cases: Vec<Value> =
-            serde_json::from_str(include_str!("../../fixtures/x_type_battery.json")).expect("battery");
-        assert!(cases.len() > 500);
-        for case in cases {
-            let name = case["name"].as_str().unwrap();
+    fn the_battery_is_the_laws_answer() {
+        crate::recording::replay("tests/it/x_type_recording.json", "cases", |case| {
             let panels = case["panels"].as_array();
             let rows: Vec<Row> = case["cells"]
                 .as_array()
@@ -495,21 +492,20 @@ mod tests {
                 case["band_step"].as_bool().unwrap(),
                 panel_fields,
             );
-            let label = format!("{name} {case}");
-            let Some(want) = case["expect"].as_object() else {
-                assert!(got.is_err(), "{label}: the engine raises");
-                continue;
+            let Ok(got) = got else {
+                return serde_json::json!({ "expect": null });
             };
-            let got = got.unwrap_or_else(|e| panic!("{label}: {e}"));
-            assert_eq!(got.vl_type.name(), want["vl_type"], "{label}");
-            assert_eq!(got.from_data.name(), want["from_data"], "{label}");
             let grain = match got.grain {
                 Grain::None if axis.time_unit == Some("none") => Value::from("none"),
                 Grain::None => Value::Null,
                 Grain::Calendar(tu) => Value::from(format!("{tu:?}").to_lowercase()),
-                Grain::Part(_) => want["time_unit"].clone(),
+                Grain::Part(part) => Value::from(format!("{part:?}").to_lowercase()),
             };
-            assert_eq!(grain, want["time_unit"], "{label}");
-        }
+            serde_json::json!({ "expect": {
+                "vl_type": got.vl_type.name(),
+                "from_data": got.from_data.name(),
+                "time_unit": grain,
+            } })
+        });
     }
 }

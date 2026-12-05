@@ -82,7 +82,7 @@ impl CalloutStyle {
         let element = |element: &board_model::style::callout::CalloutElementStyle, role: &str| {
             let font = &element.font;
             let ink = color(font.color.as_str(), role)?;
-            Ok::<_, Diagnostic>(Element { face: Face::of(font.family.as_str(), font.size, &font.weight, &ink), y_offset: element.y_offset })
+            Ok::<_, Diagnostic>(Element { face: Face::of(font.family.as_str(), &font.features, font.size, &font.weight, &ink), y_offset: element.y_offset })
         };
         let border = &chart.border;
         let pad = &chart.padding;

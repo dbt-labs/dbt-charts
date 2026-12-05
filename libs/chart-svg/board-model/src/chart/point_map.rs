@@ -1,6 +1,6 @@
 //! Points placed by latitude and longitude.
 
-use super::{BasemapConfig, Channel, GeoChartFields};
+use super::{Channel, GeoChartFields};
 use crate::style::point_map::PointMapChartStyle;
 use model_derive::Model;
 
@@ -17,7 +17,7 @@ use model_derive::Model;
     constraint(forbids(
         color,
         when(is_in(collapse, true)),
-        message = "{type}: `collapse: true` and `color: <column>` cannot be combined — VL's size:{{aggregate: count}} groups by every other non-aggregated encoded field, so an authored `color` reintroduces the exact pile `collapse` exists to remove. Drop `color` to keep collapsed counts, or drop `collapse` and aggregate per-category counts in SQL (`GROUP BY <lat>, <lon>, <category>` producing a count column), then use `bubble_map` with `size: <count column>, color: <category column>`."
+        message = "{type}: `collapse: true` and `color: <column>` cannot be combined — a collapsed mark counts the rows at one location, so a `color` column would split each location into one mark per color, the pile `collapse` exists to remove. Drop `color` to keep collapsed counts, or drop `collapse` and aggregate per-category counts in SQL (`GROUP BY <lat>, <lon>, <category>` producing a count column), then use `bubble_map` with `size: <count column>, color: <category column>`."
     )),
     constraint(forbids(
         "style.size",
@@ -28,7 +28,7 @@ use model_derive::Model;
 #[allow(clippy::duplicated_attributes)]
 pub struct PointMapChart {
     #[flatten]
-    pub geo: GeoChartFields,
+    pub map: GeoChartFields,
     /// Column containing latitude values for point/bubble maps.
     #[model(absent = "lat/lon not specified")]
     pub latitude: Option<Channel>,
@@ -41,10 +41,7 @@ pub struct PointMapChart {
     /// Collapse marks sharing an exact latitude/longitude into one mark sized by count. Mutually exclusive with `size` and with any color channel.
     #[model(fill = false)]
     pub collapse: bool,
-    /// Styled geographic background layer.
-    #[model(absent = "no basemap")]
-    pub basemap: Option<BasemapConfig>,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable, role = patch)]
+    #[model(filled, nullable, role = patch)]
     pub style: PointMapChartStyle,
 }

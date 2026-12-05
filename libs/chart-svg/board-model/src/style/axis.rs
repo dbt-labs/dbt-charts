@@ -815,8 +815,8 @@ pub struct ScaleContinuousStyle {
     pub symlog: Option<ScaleSymlogStyle>,
 }
 
-/// Universal and continuous-only scale config, for `axis_y.scale` and as the
-/// base of [`XScaleStyle`]. Band, point, quantize and mark_size config is not
+/// Universal and continuous-only scale config, as the base of
+/// [`XScaleStyle`] and [`YScaleStyle`]. Band, point, quantize and mark_size config is not
 /// authorable; Vega-Lite's own defaults apply.
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(constraint(range(headroom, ge = 0)))]
@@ -844,12 +844,19 @@ pub struct BaseScaleStyle {
     /// dimension-only label filter.
     #[model(absent = "Vega-Lite's tick values")]
     pub values: Option<Vec<TickValue>>,
+    /// Values the axis keeps in view: its domain is the data's extent joined
+    /// with these, then rounded and given headroom as usual. A value past the
+    /// data stretches the axis to it; data past a value still stretches the axis
+    /// too. Ignored where an authored `domain` fixes both ends.
+    #[model(absent = "only the data's extent")]
+    pub include: Option<Vec<f64>>,
     /// Continuous-scale overrides.
     #[model(absent = "no continuous override")]
     pub continuous: Option<ScaleContinuousStyle>,
 }
 
 /// Scale config for axis_x only: adds `x_reverse`, structurally absent on axis_y.
+/// The y-axis counterpart is [`YScaleStyle`], which adds `y_reverse`.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct XScaleStyle {
     #[flatten]
@@ -857,6 +864,16 @@ pub struct XScaleStyle {
     /// Reverse the x-axis scale direction.
     #[model(absent = "no reversal")]
     pub x_reverse: Option<bool>,
+}
+
+/// Scale config for axis_y only: adds `y_reverse`, structurally absent on axis_x.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct YScaleStyle {
+    #[flatten]
+    pub base: BaseScaleStyle,
+    /// Reverse the y-axis scale direction.
+    #[model(absent = "no reversal")]
+    pub y_reverse: Option<bool>,
 }
 
 /// Typography for one tooltip slot (label or value).
@@ -1050,9 +1067,9 @@ pub struct AxisYStyle {
     pub labels: AxisYLabelStyle,
     /// Axis title style.
     pub title: AxisTitleStyle,
-    /// Per-axis scale overrides. Each axis variant owns its scale config.
+    /// Y-axis scale overrides, including `y_reverse`.
     #[model(absent = "no scale override", local)]
-    pub scale: Option<BaseScaleStyle>,
+    pub scale: Option<YScaleStyle>,
     /// Value axis edge; top or bottom on a horizontal bar.
     #[model(local)]
     pub position: Engine<ValueAxisPosition, Auto>,

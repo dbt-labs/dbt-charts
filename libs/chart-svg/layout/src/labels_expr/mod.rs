@@ -12,8 +12,7 @@
 //! evaluator, or view state it does not carry (`item.bounds`, `item.mark.items`, an axis no family laid out): `ERR-LABELS-EXPR-LIMIT`; the view it does carry is [`view`]. [`EvalError::Unmodeled`]: a
 //! failure of the board zone's clock, refused by name.
 //!
-//! `d3rs::js_date` is the interpreter's JavaScript `Date`. chart-renderer's `labels_expr.rs` keeps only the
-//! payload glue and the autosize-fit passes.
+//! `d3rs::js_date` is the interpreter's JavaScript `Date`.
 
 #[cfg(test)]
 mod corpus_tests;

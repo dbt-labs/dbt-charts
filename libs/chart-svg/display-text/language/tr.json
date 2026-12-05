@@ -142,6 +142,40 @@
     "other": "{n} seri"
   },
   "spark.item": "Öğe {n}",
+  "summary.all_equal": "Her kategori {value} değerinde.",
+  "summary.categories": {
+    "one": "{n} kategori",
+    "other": "{n} kategori"
+  },
+  "summary.extremes": "En yüksek değer {max} ({max_x}), en düşük değer {min} ({min_x}).",
+  "summary.fell": "{measure}, {first} ({first_x}) değerinden {last} ({last_x}) değerine yüzde {percent} azaldı.",
+  "summary.fell_plain": "{measure}, {first} ({first_x}) değerinden {last} ({last_x}) değerine düştü.",
+  "summary.flat": "{measure}, {first} ({first_x}) ile {last} ({last_x}) arasında hemen hemen sabit kaldı.",
+  "summary.largest": "{top} {top_value} ile en büyük, toplam {total} değerinin yüzde {share} kadarı; {bottom} {bottom_value} ile en küçük.",
+  "summary.largest_unshared": "{top} {top_value} ile en büyük; {bottom} {bottom_value} ile en küçük.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Diğer değerler: {list}.",
+  "summary.points": {
+    "one": "{n} nokta",
+    "other": "{n} nokta"
+  },
+  "summary.range_all": "Değerler {min} ile {max} arasında.",
+  "summary.rose": "{measure}, {first} ({first_x}) değerinden {last} ({last_x}) değerine yüzde {percent} arttı.",
+  "summary.rose_plain": "{measure}, {first} ({first_x}) değerinden {last} ({last_x}) değerine yükseldi.",
+  "summary.scope_categories": "{type}: {count}.",
+  "summary.scope_series": "{type}: {series}, {points}.",
+  "summary.scope_time": "{type}: {count}, {first_x} – {last_x}.",
+  "summary.series": {
+    "one": "{n} seri",
+    "other": "{n} seri"
+  },
+  "summary.series_end": "{top} {top_value} ile en yüksekte, {bottom} {bottom_value} ile en düşükte bitiyor.",
+  "summary.series_total": "{top} {top_value} ile en büyük toplama, {bottom} {bottom_value} ile en küçük toplama sahip.",
+  "summary.type_area": "Alan grafiği",
+  "summary.type_bar": "Çubuk grafik",
+  "summary.type_line": "Çizgi grafik",
+  "summary.type_pie": "Pasta grafik",
   "tab.title": "Sekme {n}",
   "table.metric": "Metrik",
   "table.value": "Değer",
@@ -161,5 +195,7 @@
   "unit.hour": "sa",
   "unit.minute": "dk",
   "unit.points": "puan",
-  "unit.second": "sn"
+  "unit.second": "sn",
+  "legend.size_scale_log": "Logaritmik ölçek",
+  "legend.size_scale_sqrt": "Karekök ölçeği"
 }

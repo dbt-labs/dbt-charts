@@ -1,9 +1,9 @@
 //! A board's variable controls, settled: the widget each visible variable is, its label, the text it
-//! displays and the facts the strip publishes on it. `render/variables_resolve.py` (`resolve_controls`,
-//! `format_variable_display_value`, `format_date_label`) decides the same facts. Data only: where a
+//! displays and the facts the strip publishes on it, and the filter text a chart with nothing to show
+//! names for a variable ([`filter_text`]). Data only: where a
 //! control sits and what it measures to is layout's.
 //!
-//! Settled from `RunResult.variables` and `overridden`, by `variables_resolve.py`'s laws: the
+//! Settled from `RunResult.variables` and `overridden`: the
 //! widget, label, drawn and committed text, ticked state, slider bounds and unset label of a
 //! `text`, `number`, `checkbox`, `slider`, `select`, `radio` (static string options: a button row; a query's or none: a
 //! field), `date`, `datepicker` or `daterange` input (its presets a button row under
@@ -349,17 +349,22 @@ fn control(
         Some(Enabled::Expression(expression)) => crate::board::expression_drawn(expression, "Variable enabled", run)?.0,
         Some(Enabled::Probe(probe)) => crate::board::probe_drawn(probe, "Variable enabled", styles, run)?,
     };
+    // A list a scalar widget holds (a text variable set to a JSON list; `normalize` refuses one for a select, radio, date, number,
+    // slider or checkbox, save a select's `[]`): the field reads Python's `str` of it and commits `json.dumps` of it.
+    let listed = match run.variables.get(name) {
+        Some(VariableValue::Multiselect(members)) if !matches!(widget, Widget::Select | Widget::Radio | Widget::Multiselect | Widget::Daterange) => Some(members),
+        _ => None,
+    };
+    let listed_text = listed.map(|members| Atom::Text(list_repr(members)));
     let current = match run.variables.get(name) {
         Some(VariableValue::Unset) => None,
         Some(VariableValue::One(atom)) => Some(atom),
+        Some(VariableValue::Multiselect(_)) if listed_text.is_some() => listed_text.as_ref(),
         Some(VariableValue::Daterange { .. } | VariableValue::EmptyRange) if widget == Widget::Daterange => None,
         // A multiselect reads its whole value below: it is a list, a bare scalar or nothing.
         Some(VariableValue::Multiselect(_)) if widget == Widget::Multiselect => None,
         Some(_) => {
-            return Err(Diagnostic::refused(refuse!(
-                "a `{}` variable holding a list or a date range is not supported",
-                widget.name()
-            )))
+            return Err(diag::err_variable_value_invalid(name, format!("a `{}` variable takes one value, not a list or a date range", widget.name())))
         }
         None => {
             return Err(diag::err_internal(format!(
@@ -375,7 +380,10 @@ fn control(
     .map_err(diag::err_internal)?;
     let placeholder = variable.placeholder.clone().filter(|p| !p.is_empty());
     let blank = current.is_none_or(|atom| matches!(atom, Atom::Text(text) if text.is_empty()));
-    let committed = current.map_or_else(String::new, text_of);
+    let committed = match listed {
+        Some(members) => committed_list(&members.iter().map(Option::as_ref).collect::<Vec<_>>()),
+        None => current.map_or_else(String::new, text_of),
+    };
     // The word a "no value" reads as: the board's hint, else the language's.
     let unset_label = |id: &str| -> Result<String, Diagnostic> {
         match &placeholder {
@@ -432,6 +440,7 @@ fn control(
         }
         Widget::Checkbox => {
             control.checked = match current {
+                Some(_) if listed.is_some() => listed.is_some_and(|members| !members.is_empty()),
                 Some(Atom::Text(text)) => {
                     matches!(text.trim_matches(d3rs::py_str::is_py_space).to_lowercase().as_str(), "true" | "yes" | "1")
                 }
@@ -453,22 +462,21 @@ fn control(
                     variable.step.map_or(defaults.default_step, Number::get),
                 )
             });
-            // A slider always shows a position; with nothing committed that is the low end.
             let at = match current {
-                None => min,
+                None | Some(Atom::Date(_)) => min,
                 Some(Atom::Int(n)) => *n as f64,
                 Some(Atom::Float(n)) => *n,
-                Some(_) => {
-                    return Err(Diagnostic::refused(refuse!(
-                        "a slider whose value is not a number is not supported"
-                    )))
-                }
+                Some(Atom::Bool(b)) => f64::from(u8::from(*b)),
+                Some(Atom::Text(text)) => crate::display_text::python_float(text).unwrap_or(min),
             };
             let shown = current.map_or_else(|| float_repr(min), text_of);
-            control.value = shown.clone();
+            // `format_variable_display_value`.
+            control.value = if shown.is_empty() { placeholder.clone().unwrap_or_default() } else { shown.clone() };
             control.committed = shown;
             let fraction = if max <= min {
                 0.0
+            } else if at.is_nan() {
+                return Err(Diagnostic::refused(refuse!("a slider whose value is NaN is not supported")));
             } else {
                 ((at - min) / (max - min)).clamp(0.0, 1.0)
             };
@@ -707,6 +715,20 @@ fn member_text(member: &Option<&Atom>) -> String {
     member.map_or_else(|| "None".to_string(), text_of)
 }
 
+/// Python's `str` of a list: each member's `repr`, a date's as `datetime.date`.
+fn list_repr(members: &[Option<Atom>]) -> String {
+    let repr = |member: &Option<Atom>| match member {
+        None => "None".to_string(),
+        Some(Atom::Text(text)) => diagnostic::py_str_repr(text),
+        Some(Atom::Date(iso)) => match iso_date(iso) {
+            Some(date) => format!("datetime.date({}, {}, {})", date.year(), date.month(), date.day()),
+            None => diagnostic::py_str_repr(iso),
+        },
+        Some(atom) => text_of(atom),
+    };
+    format!("[{}]", members.iter().map(repr).collect::<Vec<_>>().join(", "))
+}
+
 /// `committed_text` of a list: `json.dumps` with its defaults, so `", "` between members and every
 /// non-ASCII code point a `\uXXXX` escape (an astral one a surrogate pair).
 fn committed_list(members: &[Option<&Atom>]) -> String {
@@ -833,8 +855,10 @@ fn options_queried(variable: &Variable) -> bool {
 /// options, so only what they would do to the control is kept: no options at all read as none.
 fn query_option_values(name: &str, variable: &Variable, run: &RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Vec<String>, Diagnostic> {
     let mut values: Vec<String> = Vec::new();
-    for cell in query_option_cells(name, variable, run, queries)? {
-        let text = option_text(cell)?;
+    let Some((_, dataset, column)) = option_column(name, variable, run, queries)? else { return Ok(values) };
+    for (at, row) in dataset.rows.iter().enumerate() {
+        let Some(cell) = row.get(column).filter(|cell| !cell.is_null()) else { continue };
+        let text = option_text(cell, (dataset, at, column))?;
         if !values.contains(&text) {
             values.push(text);
         }
@@ -842,8 +866,8 @@ fn query_option_values(name: &str, variable: &Variable, run: &RunResult, queries
     Ok(values)
 }
 
-/// An option cell as Python's `str` spells it.
-fn option_text(cell: &serde_json::Value) -> Result<String, Diagnostic> {
+/// An option cell as Python's `str` spells it; a list or struct cell, which Python holds as a list or dict, as its `repr`.
+fn option_text(cell: &serde_json::Value, (dataset, at, column): (&Dataset, usize, &str)) -> Result<String, Diagnostic> {
     Ok(match cell {
         serde_json::Value::String(text) => text.clone(),
         serde_json::Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
@@ -853,7 +877,15 @@ fn option_text(cell: &serde_json::Value) -> Result<String, Diagnostic> {
             (None, None, None) => return Err(diag::err_internal(format!("the option {n} is not a number"))),
         },
         serde_json::Value::Bool(b) => text_of(&Atom::Bool(*b)),
-        _ => return Err(Diagnostic::refused(refuse!("a select option that is not a plain value is not supported"))),
+        serde_json::Value::Null => return Err(diag::err_internal("a null option reached its text")),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+            let declared = dataset.schema.get(column).map_err(diag::err_internal)?;
+            let value = crate::py_cell::cell_value(cell, declared, dataset.cell_text.get(at).and_then(|tags| tags.get(column)));
+            if let Some(crate::py_cell::Unreadable(why)) = value.downcast_object_ref::<crate::py_cell::Unreadable>() {
+                return Err(Diagnostic::refused(refuse!("a select option holding {why} is not supported")));
+            }
+            crate::py_order::py_str(&value).ok_or_else(|| diag::err_internal(format!("option cell {cell} has no Python `str`")))?
+        }
     })
 }
 
@@ -906,31 +938,31 @@ fn option_rows<'a>(name: &str, variable: &Variable, run: &'a RunResult, queries:
 /// `option_value_column`. A variable whose options no query answers has none.
 pub fn query_option_cells<'a>(name: &str, variable: &Variable, run: &'a RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Vec<&'a serde_json::Value>, Diagnostic> {
     // No options at all: `_refine` reads none, so the select stays a select.
-    let Some((key, dataset)) = option_rows(name, variable, run, queries)? else { return Ok(Vec::new()) };
-    let Some(first) = dataset.rows.first() else {
-        return Ok(Vec::new());
-    };
+    let Some((_, dataset, column)) = option_column(name, variable, run, queries)? else { return Ok(Vec::new()) };
+    Ok(dataset.rows.iter().filter_map(|row| row.get(column)).filter(|cell| !cell.is_null()).collect())
+}
+
+/// The key, rows and value column of a select's options query; none with no query or no row.
+fn option_column<'a>(name: &str, variable: &Variable, run: &'a RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Option<(String, &'a Dataset, &'a str)>, Diagnostic> {
+    let Some((key, dataset)) = option_rows(name, variable, run, queries)? else { return Ok(None) };
+    let Some(first) = dataset.rows.first() else { return Ok(None) };
     let columns: Vec<&str> = first.keys().map(String::as_str).collect();
     let declared = variable.options.as_ref().and_then(|o| o.column.as_deref());
     let column = option_value_column(&columns, &key, name, declared)?
         .ok_or_else(|| diag::err_internal(format!("the options query {key} of variable {name} returned a row with no columns")))?;
-    Ok(dataset.rows.iter().filter_map(|row| row.get(column)).filter(|cell| !cell.is_null()).collect())
+    Ok(Some((key, dataset, column)))
 }
 
 /// Each option's count from `options.count_column`, aligned with the options `query_option_values` reads (`resolve_options`):
 /// a repeated option keeps its last row's count, and the text is the board's `integer` format.
 fn query_option_counts(name: &str, variable: &Variable, run: &RunResult, queries: &BTreeMap<String, QueryId>, style: &Style) -> Result<Vec<(i64, String)>, Diagnostic> {
     let Some(count_column) = variable.options.as_ref().and_then(|o| o.count_column.as_deref()) else { return Ok(Vec::new()) };
-    let Some((key, dataset)) = option_rows(name, variable, run, queries)? else { return Ok(Vec::new()) };
-    let Some(first) = dataset.rows.first() else { return Ok(Vec::new()) };
-    let columns: Vec<&str> = first.keys().map(String::as_str).collect();
+    let Some((key, dataset, value_key)) = option_column(name, variable, run, queries)? else { return Ok(Vec::new()) };
+    let columns: Vec<&str> = dataset.rows[0].keys().map(String::as_str).collect();
     let count_key = crate::column_refs::match_column(count_column, &columns, &format!("variable {}", diagnostic::py_str_repr(name)))?
         .ok_or_else(|| diag::err_variable_count_column_missing(name, count_column, key.as_str(), columns.join(", ")))?;
-    let declared = variable.options.as_ref().and_then(|o| o.column.as_deref());
-    let value_key = option_value_column(&columns, &key, name, declared)?
-        .ok_or_else(|| diag::err_internal(format!("the options query {key} of variable {name} returned a row with no columns")))?;
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
-    for row in &dataset.rows {
+    for (at, row) in dataset.rows.iter().enumerate() {
         let option = &row[value_key];
         if option.is_null() {
             continue;
@@ -940,7 +972,7 @@ fn query_option_counts(name: &str, variable: &Variable, run: &RunResult, queries
             serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)),
             _ => None,
         };
-        let text = option_text(option)?;
+        let text = option_text(option, (dataset, at, value_key))?;
         let count = whole.ok_or_else(|| diag::err_variable_count_not_a_number(name, count_column, text.as_str(), cell.clone()))?;
         counts.insert(text, count);
     }
@@ -955,6 +987,111 @@ fn query_option_counts(name: &str, variable: &Variable, run: &RunResult, queries
             Ok((count, crate::formats::format_value(count as f64, &integer, formats, &locale)?))
         })
         .collect()
+}
+
+/// What variable `name` adds to the filters of a chart with nothing to show: the text its control displays for the value it
+/// holds, or `None` when the variable is unset or holds its default (no filter). A scalar widget handed a list is refused.
+pub fn filter_text(name: &str, variable: &Variable, run: &RunResult) -> Result<Option<String>, Diagnostic> {
+    let Engine::Value(input) = &variable.input else {
+        return Err(diag::err_internal(format!("variable `{name}` reached the empty filters with `input: auto`, which compile settles")));
+    };
+    // A value the caller did not set is the variable's default.
+    if !run.overridden.contains(name) {
+        return Ok(None);
+    }
+    let held = run.variables.get(name);
+    if *input == InputType::Multiselect {
+        let chosen: Vec<String> = selection(held).iter().map(member_text).collect();
+        if chosen.is_empty() || chosen == default_members(variable.default.as_ref()) {
+            return Ok(None);
+        }
+        return Ok(Some(chosen.join(", ")));
+    }
+    let placeholder = variable.placeholder.as_deref().filter(|p| !p.is_empty());
+    let unset_label = |id: &str| -> Result<String, Diagnostic> {
+        match placeholder {
+            Some(hint) => Ok(hint.to_string()),
+            None => tr(id, None, &[]).map_err(diag::err_internal),
+        }
+    };
+    if *input == InputType::Daterange {
+        let committed_default = match (run.presets.get(name), &variable.default, held) {
+            (Some(id), Some(DefaultValue::Text(default)), _) => id == default,
+            (_, Some(DefaultValue::List(ends)), Some(VariableValue::Daterange { start, end })) => {
+                let text = |end: &Option<Atom>| end.as_ref().map(text_of);
+                matches!(ends.as_slice(), [first, second] if Some(default_text(first)) == text(start) && Some(default_text(second)) == text(end))
+            }
+            _ => false,
+        };
+        let open = matches!(held, None | Some(VariableValue::Unset | VariableValue::EmptyRange))
+            || matches!(held, Some(VariableValue::Daterange { start, end }) if start.as_ref().is_none_or(|a| text_of(a).is_empty()) && end.as_ref().is_none_or(|a| text_of(a).is_empty()));
+        if open || committed_default {
+            return Ok(None);
+        }
+        return daterange_text(name, variable, run, unset_label("controls.all_dates")?).map(|(label, _)| Some(label));
+    }
+    let listed;
+    let atom = match held {
+        None | Some(VariableValue::Unset) => return Ok(None),
+        Some(VariableValue::One(atom)) => atom,
+        // A list a scalar widget holds reads as Python's `str` of it, as its control shows it.
+        Some(VariableValue::Multiselect(members)) if !matches!(input, InputType::Select | InputType::Radio) => {
+            listed = Atom::Text(list_repr(members));
+            &listed
+        }
+        Some(_) => {
+            return Err(diag::err_variable_value_invalid(name, format!("a `{}` variable takes one value, not a list or a date range", input.as_str())));
+        }
+    };
+    if matches!(atom, Atom::Text(text) if text.is_empty()) || default_matches(atom, variable.default.as_ref()) {
+        return Ok(None);
+    }
+    Ok(Some(match input {
+        InputType::Checkbox => {
+            let checked = match atom {
+                Atom::Text(text) => matches!(text.trim_matches(d3rs::py_str::is_py_space).to_lowercase().as_str(), "true" | "yes" | "1"),
+                Atom::Bool(on) => *on,
+                Atom::Int(n) => *n != 0,
+                Atom::Float(n) => *n != 0.0,
+                Atom::Date(_) => true,
+            };
+            tr(if checked { "controls.yes" } else { "controls.no" }, None, &[]).map_err(diag::err_internal)?
+        }
+        InputType::Date | InputType::Datepicker => date_label(&text_of(atom))?,
+        _ => text_of(atom),
+    }))
+}
+
+/// A multiselect default as the members it chooses, as text: unset, blank text or `null` choose none.
+fn default_members(default: Option<&DefaultValue>) -> Vec<String> {
+    match default {
+        None | Some(DefaultValue::Null) => Vec::new(),
+        Some(DefaultValue::List(members)) => members.iter().map(default_text).collect(),
+        Some(DefaultValue::Text(text)) if text.trim_matches(d3rs::py_str::is_py_space).is_empty() => Vec::new(),
+        Some(one) => vec![default_text(one)],
+    }
+}
+
+fn default_text(default: &DefaultValue) -> String {
+    match default {
+        DefaultValue::Null => "None".to_string(),
+        DefaultValue::Bool(true) => "True".to_string(),
+        DefaultValue::Bool(false) => "False".to_string(),
+        DefaultValue::Number(n) => n.as_f64().filter(|_| n.is_f64()).map_or_else(|| n.to_string(), float_repr),
+        DefaultValue::Text(text) | DefaultValue::Date(text) | DefaultValue::DateTime(text) => text.clone(),
+        DefaultValue::List(_) | DefaultValue::Map(_) => String::new(),
+    }
+}
+
+/// Whether the value a variable holds is its declared default (Python's `current == default`).
+fn default_matches(atom: &Atom, default: Option<&DefaultValue>) -> bool {
+    match (atom, default) {
+        (Atom::Text(a) | Atom::Date(a), Some(DefaultValue::Text(d) | DefaultValue::Date(d))) => a == d,
+        (Atom::Bool(a), Some(DefaultValue::Bool(d))) => a == d,
+        (Atom::Int(a), Some(DefaultValue::Number(d))) => Some(*a as f64) == d.as_f64(),
+        (Atom::Float(a), Some(DefaultValue::Number(d))) => Some(*a) == d.as_f64(),
+        _ => false,
+    }
 }
 
 /// Python's `str(value)` of a variable's value.

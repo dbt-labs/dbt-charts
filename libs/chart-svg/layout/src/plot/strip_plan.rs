@@ -74,6 +74,7 @@ pub(crate) fn style_of(style: &SupportStyle) -> Result<SupportTableStyle, Diagno
         let weight = weight_value(&font.weight)?;
         Ok(Font {
             family: Some(font.family.as_ref().to_string()),
+            features: font.features.iter().map(|tag| tag.as_ref().to_string()).collect(),
             color: Some(font.color.as_ref().to_string()),
             size: Some(font.size),
             weight: Some(weight),
@@ -104,19 +105,22 @@ pub(crate) fn style_of(style: &SupportStyle) -> Result<SupportTableStyle, Diagno
 }
 
 /// `first_datum_links`: the link of the first row at each category, when the chart's marks link. Datums stand in row order,
-/// one per row, and the x of a band or point datum is its slot in the domain.
+/// one per row; the x of a band or point datum is its slot in the domain, a time datum's the text whose instant it is, as production keys links by the row's text.
 pub(crate) fn first_datum_links(plane: &Plane, domain: &[String]) -> Result<Option<HashMap<(String, String), String>>, Diagnostic> {
     let mut links = HashMap::new();
     let mut datums: Vec<_> = plane.layers().iter().flat_map(|layer| layer.panels.iter().flatten()).collect();
     datums.sort_by_key(|datum| datum.row.0);
     for datum in datums {
-        match (&datum.x, &datum.href) {
-            (Pos::Band(slot), Some(href)) => {
-                links.entry((domain[*slot].clone(), String::new())).or_insert_with(|| href.as_str().to_string());
-            }
-            (Pos::Time(_), Some(_)) => return Err(diag::err_internal("a strip's category axis is a band or a point scale")),
-            _ => {}
-        }
+        let (category, href) = match (&datum.x, &datum.href, &plane.x().kind) {
+            (_, None, _) => continue,
+            (Pos::Band(slot), Some(href), _) => (domain[*slot].clone(), href),
+            (Pos::Time(instant), Some(href), ScaleKind::Time(time)) => match domain.iter().find(|text| time.axis.get(text.as_str()).is_some_and(|at| at.at == instant.at)) {
+                Some(text) => (text.clone(), href),
+                None => return Err(diag::err_internal(format!("no strip column stands on the time datum at {}", instant.at))),
+            },
+            (x, ..) => return Err(diag::err_internal(format!("a strip's datum stands at {x:?}, on no category"))),
+        };
+        links.entry((category, String::new())).or_insert_with(|| href.as_str().to_string());
     }
     Ok((!links.is_empty()).then_some(links))
 }

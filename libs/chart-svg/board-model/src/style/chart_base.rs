@@ -24,7 +24,7 @@ use crate::style::axis::{
 use crate::style::board::{ChartTitleStyle, PaddingStyle};
 use crate::style::font::FontStyle;
 use crate::style::key::{BarKeyStyle, LegendOnlyKeyStyle, LineAreaKeyStyle, PieKeyStyle};
-use crate::style::marks::{BasemapStyle, TotalStyle};
+use crate::style::marks::TotalStyle;
 use crate::style::table::SupportTableStyle;
 use crate::unit::Fraction;
 use model_core::Patch;
@@ -213,7 +213,4 @@ pub struct GeoChartStyle {
     /// Chart card border style.
     #[model(inherit_slot = "Style.charts.border")]
     pub border: BorderStyle,
-    /// Background map layer; no source = no topo layer.
-    #[model(default_empty)]
-    pub basemap: BasemapStyle,
 }

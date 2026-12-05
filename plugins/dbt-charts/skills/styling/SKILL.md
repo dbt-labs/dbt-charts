@@ -20,7 +20,7 @@ For no border, omit `border`; `border: none` is rejected.
 - `background`: Working-surface background color (board and card fills)
 - `accent`: Accent color token cascaded to focus rings
 - `font` (mapping): Root font: literal family, size, weight, color; never a `fonts` name
-- `fonts` (map of mapping|text): Named fonts as `<name>: {family, size, weight, color}`, never a bare family string; other font slots reference one as `font: <name>` or `font: {extends: <name>, ...}`. `heading` carries the H1–H6 ramp in `sizes` and `section` the H2–H6 section-title sizes. Any other entry no slot references paints nothing
+- `fonts` (map of mapping|text): Named fonts as `<name>: {family, size, weight, color}`, never a bare family string; other font slots reference one as `font: <name>` or `font: {extends: <name>, ...}`. `heading` carries the H1–H6 ramp in `sizes`, `section` the H2–H6 section-title sizes and `chart_title` a chart title's, by title level. Any other entry no slot references paints nothing
 - `formats` (map of mapping|text): Format alias map
 - `palettes` (map of name): Theme palette role assignments: role name to a built-in palette name, never a color. Custom colors go in `charts.color.categorical.palette: [hex, ...]`. Default seed: chrome, info, negative, positive, warning, category, sequence, diverge
 - `border` (text|{width, color, radius, dash_array, line_cap, dash_offset}): Frame drawn around the whole board: `{width, color, radius}` or `'2px solid #333'`. Omit the key for no border
@@ -43,14 +43,14 @@ Also exist: `min_height`.
 - `size` (number, default 11.0): Font size in pixels
 - `weight` (text|number, default 400): How heavy the type is drawn (e.g., 'bold', 400, 700)
 - `color`: Text color as a CSS color string
-Also exist: `style`, `decoration`, `case`, `line_height`, `emoji`.
+Also exist: `features`, `style`, `decoration`, `case`, `line_height`, `emoji`.
 
 `style.fonts.<name>`:
 - `family`: Font family or CSS stack; single-quote multiword names: "'Source Serif 4', serif"
 - `size` (number): Font size in pixels
 - `weight` (text|number): How heavy the type is drawn (e.g., 'bold', 400, 700)
 - `color`: Text color as a CSS color string
-Also exist: `extends`, `style`, `decoration`, `case`, `line_height`, `sizes`.
+Also exist: `extends`, `features`, `style`, `decoration`, `case`, `line_height`, `sizes`.
 
 `style.footer`:
 - `visible` (bool): Show the footer attribution line
@@ -86,7 +86,7 @@ Also exist: `sign_placement`, `repeat`.
 - `default_table_height` (number): Placeholder table height in pixels
 - `marks` (mapping): Global mark defaults (tier-1 of the marks cascade)
 - `font` (mapping|text): Chart-level font overrides
-Also exist: `preferred_width`, `padding`, `background`, `aspect_ratio`, `min_height`, `max_height`, `color`, `title`, `hover_emphasis`, `dashes`, `label_usable_ratio`, `axis`, `axis_x`, `axis_y`, `axis_quantitative`, `axis_band`, `view`, `bar`, `funnel`, `line`, `area`, `scatter`, `histogram`, `heatmap`, `geoshape`, `point_map`, `pie`, `donut`, `key`, `kpi`, `table`, `spark_bar`, `support_table`, `callout`.
+Also exist: `preferred_width`, `padding`, `background`, `aspect_ratio`, `min_height`, `max_height`, `color`, `title`, `hover_emphasis`, `dashes`, `label_usable_ratio`, `axis`, `axis_x`, `axis_y`, `axis_quantitative`, `axis_band`, `plot`, `bar`, `funnel`, `line`, `area`, `scatter`, `histogram`, `heatmap`, `geoshape`, `point_map`, `pie`, `donut`, `key`, `kpi`, `table`, `spark_bar`, `support_table`, `callout`.
 
 `style.charts.bar, a bar chart's style`:
 - `background`: Chart-local background color override
@@ -130,7 +130,7 @@ Also exist: `grid`, `line`, `ticks`, `labels`, `title`, `scale`, `position`, `fi
 - `values` (list of any): Explicit tick values for the scale
 - `nice` (bool): Round the axis domain to nice values
 - `headroom` (number): Fractional breathing room at measure-axis edges, exact (never nice-rounded)
-Also exist: `round`, `clamp`, `padding`, `continuous`.
+Also exist: `round`, `clamp`, `padding`, `include`, `continuous`, `y_reverse`.
 
 `axis_y.scale.continuous`:
 - `type` (linear|log|pow|sqrt|symlog|temporal): Scale type override; a bar rejects 'log', so use 'symlog'

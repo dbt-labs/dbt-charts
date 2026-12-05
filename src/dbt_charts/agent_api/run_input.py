@@ -28,8 +28,12 @@ from dbt_charts.core.render.engine_router import (
     capturing_run_input,
 )
 
-RUN_BUNDLE_VERSION = 1
+RUN_BUNDLE_VERSION = 2
 """The shape of a stored `BoardRunInput`: a reader of a different version has no bundle."""
+
+RUN_BUNDLE_MAX_BYTES = 10 * 1024 * 1024
+"""The most row bytes a browser engine's run is assembled from: a board with more is drawn
+by the server."""
 
 
 class RowsRef(BaseModel):
@@ -241,3 +245,22 @@ def assemble_run_input(
         else {"kind": "rows", "datasets": rows(bundle.default_datasets)},
     }
     return AssembledRun(run, min(fresh_for, default=None))
+
+
+def assemble_run_wire(
+    bundle: BoardRunInput, cache: QueryResultCache, *, max_bytes: int, now: datetime
+) -> JsonDict:
+    """*bundle* with its assembled `run` (rows read from *cache*) and `fresh_for_seconds`
+    (None: no age bound), the wire a browser engine draws from.
+
+    Raises:
+        RunUnavailable: As `assemble_run_input`.
+    """
+    assembled = assemble_run_input(bundle, cache, max_bytes=max_bytes, now=now)
+    return {
+        **bundle.model_dump(
+            mode="json", exclude={"version", "run", "datasets", "default_datasets"}
+        ),
+        "run": assembled.run,
+        "fresh_for_seconds": assembled.fresh_for_seconds,
+    }

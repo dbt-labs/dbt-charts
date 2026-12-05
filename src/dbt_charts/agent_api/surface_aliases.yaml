@@ -75,15 +75,15 @@ columns_query_example:
 
 check_step:
   tool: "Check each board you write with `render_board(yaml_content=<yaml>)`{{#if_tool write_file}} (or `render_board(path=<board>)` once saved){{/if_tool}}: it runs the board's queries and returns what each chart draws and the board's problems. Fix everything it reports in one edit; run it again until it reports no errors."
-  dct: "Run `dct serve --detach --port 8080`: it checks every board, prints their problems, then each board's URL with `ok` or its error and warning counts. Fix everything it prints in one edit; run it again until no board shows errors."
+  dct: "Check the boards you wrote with `dct render <board>... --format text`: it runs only those boards' queries and prints what each chart draws and the boards' problems. Fix everything it prints in one edit; run it again until it prints no errors."
 
 style_recheck:
   tool: "run `render_board(yaml_content=<yaml>)`{{#if_tool write_file}} (or `render_board(path=<board>)` once saved){{/if_tool}} and fix what it reports until it reports no errors."
-  dct: "run `dct serve --detach --port 8080` and fix what it prints until no board shows errors."
+  dct: "run `dct render <board>... --format text` on the boards you changed and fix what it prints until it prints no errors."
 
 finish_reply:
   tool: "Hand over every board you wrote, a dark variant included: the preview URL `render_board` returned for it (never a server root), plus a line on what the data says and what you assumed."
-  dct: "Hand over `http://localhost:8080/<board>/` for every board you wrote, a dark variant included (each board URL, never the server root), plus a line on what the data says and what you assumed."
+  dct: "Run `dct serve --detach --port 8080` once, then hand over `http://localhost:8080/<board>/` for every board you wrote, a dark variant included (each board URL, never the server root), plus a line on what the data says and what you assumed."
 
 # ---- Code-block examples (whole fenced block, surface-specific) -----------
 

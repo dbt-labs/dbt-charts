@@ -4,8 +4,8 @@ line — not just the vertical single-series path.
 
 Two charts pinned to the same authored domain must read on one ruler
 regardless of orientation or emit path. Renders a real board end to end
-(compile -> render -> SVG) and reads the tick-label text nodes Vega's own SVG
-renderer emits, rather than inspecting an intermediate VL spec dict.
+(compile -> render -> SVG) and reads the tick-label text nodes the engine
+emits, rather than inspecting an intermediate payload.
 """
 
 from __future__ import annotations
@@ -48,9 +48,9 @@ def test_multi_metric_line_authored_ladder_floor_above_data_does_not_clip() -> N
     """Regression: an authored ``axis_quantitative.scale.values`` ladder
     whose bottom rung sits above the data floor must not pin a multi-metric
     line's domain floor either. Reads the drawn Y-axis domain straight from
-    Vega's own accessibility label (``aria-label="Y-axis ... values from X
+    the axis group's accessibility label (``aria-label="Y-axis ... values from X
     to Y"``, which states the scale's actual rendered bounds) rather than an
-    intermediate VL dict — a line mark carries no clip, so a wrongly-pinned
+    intermediate payload — a line mark carries no clip, so a wrongly-pinned
     floor doesn't drop the point, it paints it outside the plot over the
     axis chrome, which only the drawn domain (not mark count) reveals.
     """

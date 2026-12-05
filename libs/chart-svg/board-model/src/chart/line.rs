@@ -14,7 +14,7 @@ pub struct LineChart {
     #[flatten]
     pub cartesian: CartesianChartFields,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable, role = patch)]
+    #[model(filled, nullable, role = patch)]
     pub style: LineChartStyle,
     /// Column whose order the line follows, instead of x.
     #[model(absent = "the line follows x")]

@@ -75,14 +75,8 @@ style:
             assert ' data-dct-role="footer-text"' in run.group(0), content
 
     def test_run_positions_are_snapped_to_whole_pixels(self):
-        """Snapping is what makes the Python and Rust engines byte-equal.
-
-        The two measure the same variable font face instanced at 600 but
-        interpolate ~0.004px apart, so the board sweep's exact chrome-byte
-        comparison only holds because the emitted position is an integer.
-        Remove the snap and the ordering assertions still pass while the
-        sweep breaks, which is why this pins the integer directly.
-        """
+        """Footer runs sit on whole pixels, so their position does not drift with
+        sub-pixel differences in how the variable font face is interpolated."""
         svg = render_board_to_svg()
         for content in ("made with", "dbt Charts"):
             run = re.search(rf'<text x="([\d.]+)"[^>]*>{content}</text>', svg)

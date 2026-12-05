@@ -172,7 +172,7 @@ macro_rules! zero_false {
     ($axis_y:expr) => {
         matches!(
             $axis_y,
-            Tri::Value(a) if matches!(&a.scale, Tri::Value(s) if matches!(&s.continuous, Tri::Value(c) if matches!(&c.zero, Tri::Value(model_core::Engine::Value(false)))))
+            Tri::Value(a) if matches!(&a.scale, Tri::Value(s) if matches!(&s.base.continuous, Tri::Value(c) if matches!(&c.zero, Tri::Value(model_core::Engine::Value(false)))))
         )
     };
 }

@@ -43,14 +43,15 @@ pub struct Axis {
     pub values: Option<Vec<f64>>,
     /// `scale.domain`, in authored order (a reversed domain stays reversed).
     pub domain: Option<(f64, f64)>,
+    /// `scale.include`: values joined to the data's extent before the axis fits, rounds and takes headroom.
+    pub include: Vec<f64>,
     /// The format's fixed-decimal step floor; `None` when the axis is not a measure.
     pub min_step: Option<f64>,
     /// `multiples.scale: independent`.
     pub independent: bool,
     /// `scale.nice`: absent leaves the default rule, a bool forces it.
     pub nice: Option<bool>,
-    /// The authored `scale.nice`. A line or area whose domain is pinned reads only `nice` (chart-renderer's baked-domain arm
-    /// never reads the authored leaf); every other measure axis lets it override `nice`.
+    /// The authored `scale.nice`. A line or area whose domain is pinned reads only `nice`; every other measure axis lets it override `nice`.
     pub authored_nice: Option<bool>,
     /// The low end an anchored ranged bar's domain fits instead of the zero its ladder reaches: the base rows' own lowest end.
     pub floor: Option<f64>,
@@ -116,6 +117,13 @@ pub fn linear(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Valu
     if values.is_empty() && axis.independent {
         return empty_panel(axis, text).map(Some);
     }
+    let included: Vec<f64>;
+    let values = if axis.include.is_empty() || values.is_empty() {
+        values
+    } else {
+        included = values.iter().chain(&axis.include).copied().collect();
+        &included
+    };
     let (Some(lo), Some(hi)) = (
         values.iter().copied().reduce(f64::min),
         values.iter().copied().reduce(f64::max),
@@ -347,7 +355,7 @@ pub struct LogShape<'a> {
 /// The domain of a log axis over `values` at `base`, with the rungs Vega draws on it. The engine
 /// bakes no ladder for a log axis, so there are no pins and no headroom: the bounds are the authored
 /// pair verbatim (a descending one keeps its direction; `nice: true` rounds it out), else the data extent (as is under `nice: false`) rounded out to powers
-/// of the base (`LogAxis::new`, `chart-renderer/src/families/scatter.rs`). The rungs are d3's
+/// of the base (`LogAxis::new`). The rungs are d3's
 /// loggish ticks (or the authored `rungs` inside the bounds) over those bounds at `count` (`scale.ticks(count)`), all printed
 /// together by `text`; layout picks which show by cadence unless the values are authored. The caller
 /// has refused non-positive values.
@@ -471,7 +479,7 @@ const END_TICK_MIN_GAP: f64 = 0.08;
 /// each authored end that is not already one, so a `[20, 1]` rank axis shows both 1
 /// and 20. An end within `END_TICK_MIN_GAP` of the span from a neighboring tick stays
 /// unlabeled. The result runs in the domain's direction (d3 hands a descending
-/// domain's ticks back reversed). A line or an area draws these (`Mark::Plotted`); chart-renderer's line layout calls this one.
+/// domain's ticks back reversed). A line or an area draws these (`Mark::Plotted`).
 pub fn with_authored_end_ticks(ticks: Vec<f64>, a: f64, b: f64) -> Vec<f64> {
     let span = (b - a).abs();
     let eps = span * 1e-9;
@@ -618,7 +626,7 @@ mod tests {
     }
 
     fn axis(zero: Zero) -> Axis {
-        Axis { scale: ValueScale::Linear, zero, headroom: 0.0, percent: false, count: None, values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, floor: None, empty_base: false, mark: Mark::Bar }
+        Axis { scale: ValueScale::Linear, zero, headroom: 0.0, percent: false, count: None, values: None, domain: None, include: Vec::new(), min_step: None, independent: false, nice: None, authored_nice: None, floor: None, empty_base: false, mark: Mark::Bar }
     }
 
     fn rung_values(domain: &ValueDomain) -> Vec<f64> {
@@ -626,6 +634,15 @@ mod tests {
             Ladder::Fixed(fixed) => fixed.rungs().iter().map(|r| r.value).collect(),
             other => panic!("not a fixed ladder: {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_included_value_stretches_the_axis_and_data_beyond_it_still_does() {
+        let plain = Axis { count: Some(Count::Auto), headroom: 0.1, ..axis(Zero::Free) };
+        let top = |axis: &Axis, values: &[f64]| linear(axis, values, &digits).unwrap().unwrap().bounds.extent.hi();
+        let kept = Axis { include: vec![500.0], ..plain };
+        assert!(top(&kept, &[100.0, 200.0]) >= 500.0, "an included value past the data stays in view");
+        assert!(top(&kept, &[100.0, 900.0]) >= 900.0, "data past an included value still grows the axis");
     }
 
     #[test]
@@ -788,7 +805,7 @@ mod tests {
         let expected = d3rs::ticks::d3_nice(18400.0, 41600.0, 10);
         assert_eq!(bounds(&domain), (expected.0, expected.1, BoundsReason::Niced));
         for mark in [Mark::Bar, Mark::Points] {
-            let pinned = Axis { mark, values: None, ..line };
+            let pinned = Axis { mark, values: None, include: Vec::new(), ..line };
             let domain = linear(&pinned, &[20000.0, 40000.0], &digits).unwrap().unwrap();
             assert_eq!(bounds(&domain), (18400.0, 41600.0, BoundsReason::Pinned));
         }

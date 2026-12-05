@@ -1,0 +1,3 @@
+kind: Breaking changes
+body: A variable in a query's setup_sql is now inserted as an escaped value, never as SQL text, so it can no longer name a table, column or function there. Pick a table from a variable in sql with identifier() instead.
+time: 2026-12-04T14:15:48.546842-08:00

@@ -84,7 +84,7 @@ class TestOneChartPlacedTwiceIsStillOneChart:
     `_placed_charts` walks layout items, and a board may place the same chart
     in two slots. Counting each placement let a single-chart board bind — the
     exact case `_MIN_CHARTS_FOR_BINDING` exists to decline — which re-seats
-    its colors from Vega-Lite's sorted domain to board first-seen order.
+    its colors from the sorted domain to board first-seen order.
     """
 
     _QUERIES = """

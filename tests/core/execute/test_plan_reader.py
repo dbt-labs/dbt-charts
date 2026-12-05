@@ -13,9 +13,12 @@ from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.plan_reader import (
     board_clock,
+    cleared_plan,
     plan_variables,
     resolve_planned_source,
+    with_derived_query,
 )
+from dbt_charts.core.execute.query_plan import PlannedCache
 from dbt_charts.core.execute.source_resolver import DbtContext, DefaultSourceResolver
 from dbt_charts.core.sources.models import (
     CsvSourceConfig,
@@ -49,6 +52,19 @@ def test_a_multiselect_and_a_daterange_decode_to_lists() -> None:
         "regions": ["a", None],
         "span": [date(2026, 1, 1), None],
         "gone": None,
+    }
+
+
+def test_a_derived_query_caches_like_its_base_but_never_prefetches() -> None:
+    cache: PlannedCache = {"enabled": True, "ttl": 600, "prefetch": True}
+    plan = plan_of({"base": sql_entry("SELECT 1 AS a", cache=cache)})
+
+    derived = with_derived_query(plan, "d", "base", lambda inner: inner)
+
+    assert derived["queries"]["d"]["cache"] == {
+        "enabled": True,
+        "ttl": 600,
+        "prefetch": False,
     }
 
 
@@ -204,3 +220,23 @@ def test_a_host_builtin_the_plan_echoes_untagged_passes_through() -> None:
     plan = plan_of({}, variables={"dir": "a/b", "depth": 2})
 
     assert plan_variables(plan) == {"dir": "a/b", "depth": 2}
+
+
+def test_a_cleared_plan_unsets_only_its_variable_and_its_preset() -> None:
+    plan = plan_of(
+        {},
+        variables={
+            "a": {"kind": "text", "value": "x"},
+            "b": {"kind": "text", "value": "y"},
+        },
+    )
+    plan["variables"]["presets"] = {"a": "last_7_days", "b": "last_30_days"}
+
+    cleared = cleared_plan(plan, "a")
+
+    assert cleared["variables"]["query"] == {
+        "a": {"kind": "unset"},
+        "b": {"kind": "text", "value": "y"},
+    }
+    assert cleared["variables"]["presets"] == {"b": "last_30_days"}
+    assert plan["variables"]["query"]["a"] == {"kind": "text", "value": "x"}

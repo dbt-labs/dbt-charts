@@ -705,7 +705,7 @@ fn text(v: &Value) -> String {
 }
 
 /// `str.format` over the rule's message: `{key}` is the value at that key of the model, `{key!r}`
-/// its `repr`; `{set}`, `{item}`, `{dup}`, `{first}` and `{second}` are what the rule found.
+/// its `repr`; `{set}`, `{item}`, `{dup}`, `{first}`, `{second}` and `{pair}` ("both A and B", or "A twice" for a repeat inside one list) are what the rule found.
 fn render(template: &str, c: &Constraint, doc: &Doc) -> Result<String, Unanswerable> {
     let mut out = String::new();
     let mut chars = template.chars().peekable();
@@ -743,11 +743,13 @@ fn placeholder(name: &str, c: &Constraint, doc: &Doc) -> Result<Value, Unanswera
     Ok(match name {
         "set" => Value::Array(set_keys(c, doc)?.into_iter().map(Value::from).collect()),
         "item" => bad_item(c, doc)?.unwrap_or(Value::Null),
-        "dup" | "first" | "second" => match clash(c, doc)? {
+        "dup" | "first" | "second" | "pair" => match clash(c, doc)? {
             Some(found) => match name {
                 "dup" => found.value,
                 "first" => Value::from(found.first),
-                _ => Value::from(found.second),
+                "second" => Value::from(found.second),
+                _ if found.first == found.second => Value::from(format!("{} twice", found.first)),
+                _ => Value::from(format!("both {} and {}", found.first, found.second)),
             },
             None => Value::Null,
         },

@@ -94,7 +94,7 @@ def planned(
 
 def test_a_plan_carries_the_queries_and_the_values_a_run_binds() -> None:
     plan = planned({"region": "west"}, False)
-    assert plan["version"] == 3
+    assert plan["version"] == 4
     assert plan["queries"]["q"]["type"] == "values"
     assert plan["queries"]["q"]["spec"] == {"rows": [{"n": 1}]}
     assert plan["queries"]["q"]["schema"] == {

@@ -1,4 +1,4 @@
-//! The `email` / `url` formats on a table column (`chart-renderer/src/families/table/text_format.rs`): the column prints its cells as written, a blank cell is a
+//! The `email` / `url` formats on a table column: the column prints its cells as written, a blank cell is a
 //! null (the null dash, never a link: a blank string would link a bare `mailto:`), and the link the name implies
 //! is the column's `link`, below an authored one and the filter link.
 

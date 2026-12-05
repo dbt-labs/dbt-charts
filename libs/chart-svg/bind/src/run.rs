@@ -40,6 +40,45 @@ pub struct TextListings {
     pub folders: IndexMap<String, Vec<FolderListing>>,
 }
 
+/// What the host read for a bar's linked legend: the distinct values of its color field with the linked variable cleared,
+/// or why it has none.
+#[derive(Debug, Clone)]
+pub enum LinkedLegend {
+    Rows(Dataset),
+    OverCap { cap: usize },
+    /// `detail` is the host's own text for the cause: the source's or warehouse's error, or the query's shape.
+    Refused { refusal: Refusal, detail: Option<String> },
+}
+
+/// Why the host read no linked legend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    NotSql,
+    SemanticLayer,
+    ComposesCachedRows,
+    SourceUnreadable,
+    Unwrappable,
+    ReadFailed,
+}
+
+impl Refusal {
+    /// The warning's reason, `detail` after a colon.
+    pub fn reason(self, detail: Option<&str>) -> String {
+        let reason = match self {
+            Refusal::NotSql => "its query is not a SQL query",
+            Refusal::SemanticLayer => "its query reads a semantic layer",
+            Refusal::ComposesCachedRows => "its query composes cached rows",
+            Refusal::SourceUnreadable => "its source cannot be read",
+            Refusal::Unwrappable => "its query cannot be wrapped as a subquery",
+            Refusal::ReadFailed => "its distinct values could not be read",
+        };
+        match detail {
+            Some(detail) => format!("{reason}: {detail}"),
+            None => reason.to_string(),
+        }
+    }
+}
+
 /// The run of a board's queries under one variable state.
 #[derive(Debug, Clone)]
 pub struct RunResult {
@@ -57,6 +96,9 @@ pub struct RunResult {
     /// a filter never reshuffles them (the plan's `default_view`). A query it holds none for, or no
     /// default view at all (the render runs under the defaults), ranks from the rows it draws.
     pub default_datasets: IndexMap<QueryId, Dataset>,
+    /// For each bar whose link sets a held choice variable from its color, by public chart id, what the host read for its
+    /// legend; a chart with no entry read none.
+    pub linked_legends: IndexMap<String, LinkedLegend>,
     /// The resolved variable values, as `plan` returned them: the board's visible variables and the
     /// hidden ones normalize generates for tabs and details, each at its default unless set, in
     /// declaration order (a toggle link carries every one).
@@ -76,13 +118,12 @@ pub struct RunResult {
     /// The charts whose query failed, each with its execute error: that chart's card.
     pub chart_errors: IndexMap<ChartId, Diagnostic>,
     /// For each chart, by its public id, that can draw empty, the filters that reach it and hold a value: the variable bar's label and the
-    /// text it displays, as the host resolved them. A chart with no entry names none.
+    /// text it displays, as the engine decides them from the run's variables and each chart's variable dependencies
+    /// (`bind::variables::filter_text`). A chart with no entry names none.
     pub empty_filters: IndexMap<String, Vec<(String, String)>>,
-    /// For each chart, by its public id, the link the host resolved for it at run time (an
-    /// authored `link:`, or the one the project's data source synthesizes when the chart authors none,
-    /// `automatic_link.py`), as its template. A chart with no entry has none. The engine reads it only
-    /// for a chart that authors no `link:` (`links::chart_link`). Run input: the compiled board cannot
-    /// know the synthesized one.
+    /// For each chart, by its public id, the link the engine decides for it when it authors none
+    /// (`auto_link::decide`, over the facts the host gathered about the project's data source), as its template. A chart with no entry has none. The engine reads it only
+    /// for a chart that authors no `link:` (`links::chart_link`).
     pub automatic_links: IndexMap<String, String>,
     /// For each query, the first and last day (ISO dates) each of its columns is proven filtered to
     /// (`execute.date_range_axis.x_date_ranges`: sqlglot's proof over the SQL its `filter_date_range()` rendered into, which the host
@@ -90,9 +131,8 @@ pub struct RunResult {
     /// (`bar/time_x.rs::range_domain`); no other chart draws from it. A column with no entry has no proof. Run input: the
     /// compiled board cannot know the dates a variable held, and keyed by query, it holds whatever a chart draws.
     pub x_date_ranges: IndexMap<QueryId, IndexMap<String, [String; 2]>>,
-    /// For each table, by its public id, the drill link of each column that declares a foreign key (`automatic_link.fk_column_links`,
-    /// less the identity key the column materialization protects), as its template. The host resolves them from the
-    /// query's base table at run time on a `links.auto` board, so the compiled board cannot know them; a column that
+    /// For each table, by its public id, the drill link of each column that declares a foreign key (`auto_link::decide`,
+    /// less the identity key the column materialization protects), as its template, on a `links.auto` board; a column that
     /// authors its own `link:` keeps it. A table with no entry has none.
     pub fk_column_links: IndexMap<String, IndexMap<String, String>>,
     /// The geo sources the host resolved, by the source a chart names: its descriptor and document
@@ -119,7 +159,7 @@ pub struct RunResult {
     /// same name shadows one. Empty for a host that adds none.
     pub builtins: serde_json::Map<String, serde_json::Value>,
     /// Each daterange preset's window today, `[start, end]` ISO dates with an open end `""`, by preset id
-    /// (`DaterangePreset.window(clock)`): the date math stays the host's, and a live range's menu lists them so the
+    /// (`normalize::daterange::window`, computed by the engine from the board's clock), and a live range's menu lists them so the
     /// runtime does none. Empty for a host that opens no menu.
     pub preset_windows: BTreeMap<String, [String; 2]>,
     pub env: RenderEnv,
@@ -166,7 +206,7 @@ impl RunResult {
 
 /// One query's `{rows, schema}` from the host's wire: the one place the wire's cell markers
 /// (`rows::decode_cells`) are decoded, so every family reads plain numbers, `cell_text` keeps
-/// the text the markers carried and `lost` says where one was read as `null`.
+/// the text the markers carried.
 pub fn dataset_of(wire: serde_json::Value) -> Result<Dataset, String> {
     decoded_dataset(serde_json::from_value(wire).map_err(|e| e.to_string())?)
 }
@@ -180,7 +220,6 @@ pub fn dataset_from_str(wire: &str) -> Result<Dataset, String> {
 pub fn decoded_dataset(mut dataset: Dataset) -> Result<Dataset, String> {
     let decoded = crate::rows::decode_cells(&mut dataset.rows, &dataset.schema)?;
     dataset.cell_text = decoded.text;
-    dataset.lost = decoded.lost;
     Ok(dataset)
 }
 

@@ -12,7 +12,7 @@ use board_model::style::font::{FontSlant, LetterCase};
 use board_model::style::charts::ChartsStyle;
 use board_model::style::style::Style;
 use diagnostic::{diag, Diagnostic};
-use display_text::font::family_is_tabular;
+use display_text::font::font_is_tabular;
 use model_core::{DropNulls, Engine, Patch, Resolved, Tri};
 
 use super::axis::{AxisLadder, AxisName, AxisRung, TicksShown};
@@ -158,18 +158,19 @@ impl AxisLadder<'_> {
     /// tabular one.
     fn ruler_face(&self, scope: &Resolved<Style>) -> Option<Patch<BaseAxisStyle>> {
         let charts = &scope.total.charts;
-        let shared = &charts.axis.labels.font.family;
+        let shared = &charts.axis.labels.font;
         let by_axis = match self.axis {
-            AxisName::X => charts.axis_x.labels.label.font.family.as_ref(),
-            AxisName::Y => charts.axis_y.labels.label.font.family.as_ref(),
+            AxisName::X => &charts.axis_x.labels.label.font,
+            AxisName::Y => &charts.axis_y.labels.label.font,
         };
-        let by_type = (self.channel == ChannelType::Quantitative)
-            .then_some(charts.axis_quantitative.base.labels.font.family.as_ref())
-            .flatten();
-        let handed = by_type.or(by_axis).unwrap_or(shared);
-        family_is_tabular(handed.as_ref()).then(|| {
+        let by_type = (self.channel == ChannelType::Quantitative).then_some(&charts.axis_quantitative.base.labels.font);
+        // Each leaf takes the most specific tier that sets it, as the cascade does.
+        let family = by_type.and_then(|f| f.family.as_ref()).or(by_axis.family.as_ref()).unwrap_or(&shared.family);
+        let features = by_type.and_then(|f| f.features.as_ref()).or(by_axis.features.as_ref()).unwrap_or(&shared.features);
+        font_is_tabular(family.as_ref(), features).then(|| {
             let mut swap = BaseAxisStylePatch::default();
-            swap.labels.font.family = Some(shared.clone());
+            swap.labels.font.family = Some(shared.family.clone());
+            swap.labels.font.features = Some(shared.features.clone());
             swap
         })
     }
@@ -236,7 +237,7 @@ impl AxisLadder<'_> {
         let resolved = self.laid(scope, horizontal_ruler)?;
         let labels = &resolved.total.charts.axis.labels;
         let font_family = labels.font.family.as_ref().to_string();
-        let tabular = family_is_tabular(&font_family);
+        let tabular = font_is_tabular(&font_family, &labels.font.features);
         let side = match side {
             Some(side) => side,
             None => self.side(y_auto_right, family)?,
@@ -380,6 +381,7 @@ fn face(font: &board_model::style::font::FontStyle) -> Face {
     Face {
         italic: font.style == FontSlant::Italic,
         family: font.family.as_ref().to_string(),
+        features: font.features.iter().map(|tag| tag.as_ref().to_string()).collect(),
         size: font.size,
         weight: font.weight.clone(),
         color: font.color.as_ref().to_string(),

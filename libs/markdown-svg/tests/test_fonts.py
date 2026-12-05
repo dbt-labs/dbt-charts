@@ -181,6 +181,32 @@ class TestPreciseWrapper:
             assert width <= max_width or len(line.split()) == 1
 
 
+class TestFontMeasurerFeatures:
+    """FontMeasurer.measure(features=...) applies the font's single substitutions."""
+
+    def test_tnum_gives_every_digit_one_advance(
+        self, dbt_charts_fonts_dir: Path
+    ) -> None:
+        measurer = FontMeasurer(str(dbt_charts_fonts_dir / "InterVariable.ttf"))
+        proportional = {measurer.measure(d, 16.0) for d in "0123456789"}
+        tabular = {measurer.measure(d, 16.0, ["tnum"]) for d in "0123456789"}
+        assert len(proportional) > 1
+        assert len(tabular) == 1
+
+    def test_a_tag_the_font_lacks_changes_nothing(
+        self, dbt_charts_fonts_dir: Path
+    ) -> None:
+        measurer = FontMeasurer(str(dbt_charts_fonts_dir / "InterVariable.ttf"))
+        assert measurer.measure("1,000", 16.0, ["zzzz"]) == measurer.measure(
+            "1,000", 16.0
+        )
+
+    def test_a_malformed_tag_is_refused(self, dbt_charts_fonts_dir: Path) -> None:
+        measurer = FontMeasurer(str(dbt_charts_fonts_dir / "InterVariable.ttf"))
+        with pytest.raises(ValueError, match="4-character"):
+            measurer.measure("1", 16.0, ["tn"])
+
+
 class TestFontMeasurerWeight:
     """FontMeasurer(weight=...) instances a variable font at that weight."""
 

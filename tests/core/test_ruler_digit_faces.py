@@ -12,13 +12,14 @@ import re
 from ._svg_render import render_board_to_svg
 
 
-def _tick_label_families(
+def _tick_label_faces(
     orientation: str,
     chart_style: str = "",
     *,
     x: str = "name",
     board_style: str = "",
-) -> dict[str, str]:
+) -> dict[str, tuple[str, bool]]:
+    """Each label's text mapped to its family and whether it paints `tnum`."""
     yaml = f"""
 title: T
 {board_style}
@@ -41,38 +42,44 @@ rows:
   - c1
 """
     svg = render_board_to_svg(yaml)
-    families = re.findall(r'font-family="([^"]*)"[^>]*>([^<]*)</text>', svg)
-    return {text: family for family, text in families}
+    tags = re.findall(r'<text ([^>]*font-family="[^"]*"[^>]*)>([^<]*)</text>', svg)
+    faces = {}
+    for attrs, text in tags:
+        family = re.search(r'font-family="([^"]*)"', attrs)
+        assert family is not None
+        faces[text] = (family.group(1), "&apos;tnum&apos;" in attrs)
+    return faces
 
 
 def test_horizontal_bar_value_ruler_is_proportional() -> None:
-    labels = _tick_label_families("horizontal")
+    labels = _tick_label_faces("horizontal")
     assert labels["500"] == labels["Alpha"]
+    assert not labels["500"][1]
 
 
 def test_vertical_bar_value_ruler_stays_tabular() -> None:
-    labels = _tick_label_families("vertical")
-    assert "Tabular" in labels["500"]
+    labels = _tick_label_faces("vertical")
+    assert labels["500"][1]
 
 
 def test_horizontal_bar_numeric_category_stays_tabular() -> None:
     """Numeric categories stack in a column down the side."""
-    labels = _tick_label_families("horizontal", x="num")
-    assert "Tabular" in labels["10"]
-    assert "Tabular" not in labels["1,000"]
+    labels = _tick_label_faces("horizontal", x="num")
+    assert labels["10"][1]
+    assert not labels["1,000"][1]
 
 
 def test_horizontal_bar_authored_ruler_font_beats_the_orientation_rule() -> None:
-    labels = _tick_label_families(
+    labels = _tick_label_faces(
         "horizontal",
-        "      axis_y:\n        labels:\n          font:\n            family: dbt Sans Tabular\n",
+        "      axis_y:\n        labels:\n          font:\n            family: Inter Variable\n            features: [tnum]\n",
     )
-    assert "Tabular" in labels["500"]
+    assert labels["500"][1]
 
 
 def test_board_level_quantitative_font_beats_the_orientation_rule() -> None:
-    labels = _tick_label_families(
+    labels = _tick_label_faces(
         "horizontal",
         board_style="style:\n  charts:\n    axis_quantitative:\n      labels:\n        font:\n          family: Georgia\n",
     )
-    assert labels["500"].startswith("Georgia") or "Georgia" in labels["500"]
+    assert "Georgia" in labels["500"][0]

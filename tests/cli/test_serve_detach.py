@@ -1,4 +1,4 @@
-"""`dct serve --detach` serves in the background and checks every board."""
+"""`dct serve --detach` serves in the background and prints each board's URL."""
 
 from __future__ import annotations
 
@@ -95,13 +95,13 @@ def started() -> Iterator[list[str]]:
         runner.invoke(app, ["serve", "--stop", "--port", number])
 
 
-def test_clean_board_reports_ok_and_stop_ends_the_server(
+def test_detach_prints_board_urls_and_stop_ends_the_server(
     project: Path, port: int
 ) -> None:
     result = runner.invoke(app, ["serve", "--detach", "--port", str(port)])
 
     assert result.exit_code == 0, result.output
-    assert f"http://localhost:{port}/good/  ok" in result.output
+    assert f"http://localhost:{port}/good/\n" in result.output
     assert f"dct serve --stop --port {port}" in result.output
     assert _status(f"http://localhost:{port}/good/") == 200
 
@@ -112,52 +112,21 @@ def test_clean_board_reports_ok_and_stop_ends_the_server(
     assert not _answers(port)
 
 
-def test_broken_chart_is_listed_with_its_error_and_serves_500(
+def test_detach_runs_no_board_and_lists_broken_ones_too(
     project: Path, port: int
 ) -> None:
     (project / "charts" / "bad.yml").write_text(_BAD)
-
-    result = runner.invoke(app, ["serve", "--detach", "--port", str(port)])
-
-    assert result.exit_code == 1, result.output
-    assert f"http://localhost:{port}/good/  ok" in result.output
-    bad_line = next(
-        (line for line in result.output.splitlines() if f"{port}/bad/" in line),
-        None,
-    )
-    assert bad_line is not None, result.output
-    assert "1 error" in bad_line
-    assert "ERR-" in result.output
-    assert "the server is up" in result.output.lower()
-    assert _status(f"http://localhost:{port}/bad/") == 500
-
-
-def test_a_board_that_is_not_valid_yaml_is_checked_too(
-    project: Path, port: int
-) -> None:
     (project / "charts" / "typo.yml").write_text(
         _GOOD.replace("title: Good", "title: Mix: 2006 vs 2015")
     )
 
     result = runner.invoke(app, ["serve", "--detach", "--port", str(port)])
 
-    assert result.exit_code == 1, result.output
-    typo_line = next(
-        (line for line in result.output.splitlines() if f"{port}/typo/" in line),
-        None,
-    )
-    assert typo_line is not None, result.output
-    assert "1 error" in typo_line
-
-
-def test_describe_flag_prints_the_chart_descriptions(project: Path, port: int) -> None:
-    quiet = runner.invoke(app, ["serve", "--detach", "--port", str(port)])
-    described = runner.invoke(
-        app, ["serve", "--detach", "--describe", "--port", str(port)]
-    )
-
-    assert "(kpi)" not in quiet.output
-    assert "(kpi)" in described.output
+    assert result.exit_code == 0, result.output
+    for stem in ("bad", "good", "typo"):
+        assert f"http://localhost:{port}/{stem}/\n" in result.output
+    assert "ERR-" not in result.output
+    assert _status(f"http://localhost:{port}/bad/") == 500
 
 
 def test_second_detach_reuses_the_running_server(project: Path, port: int) -> None:
@@ -325,60 +294,6 @@ def test_health_probe_address_for_a_bind_host(bind: str, probe: str) -> None:
     from dbt_charts.agent_api.serve import _probe_host
 
     assert _probe_host(bind) == probe
-
-
-def test_check_and_server_get_their_registry_from_the_same_settings(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from fastapi.testclient import TestClient
-
-    from dbt_charts.agent_api import Diagnostic
-    from dbt_charts.agent_api.serve import _check_boards, prepare_serve
-    from dbt_charts.cli.filesystem_project import FilesystemProject
-    from dbt_charts.core.serve import server as server_mod
-
-    seen: list[dict[str, Any]] = []
-    real = server_mod.build_exec_env
-
-    def spy(project: Any, **kwargs: Any) -> Any:
-        seen.append(kwargs)
-        return real(project, **kwargs)
-
-    monkeypatch.setattr(server_mod, "build_exec_env", spy)
-    monkeypatch.setenv("DBT_TARGET", "prod")
-    fs_project = FilesystemProject(project)
-
-    _check_boards(fs_project, {}, settings=_settings(fs_project), describe=False)
-    setup = prepare_serve(
-        fs_project,
-        port=_free_port(),
-        host="localhost",
-        dialect=None,
-        target=None,
-        max_workers=None,
-        no_cache=False,
-        cache_path=None,
-    )
-    assert not isinstance(setup, Diagnostic)
-    with TestClient(setup.app):
-        pass
-
-    assert seen[0] == seen[-1]
-    assert seen[0]["target"] == "prod"
-
-
-def _settings(project: Any) -> Any:
-    from dbt_charts.agent_api.serve import resolve_serve_settings
-
-    settings, _ = resolve_serve_settings(
-        project,
-        dialect=None,
-        target=None,
-        max_workers=None,
-        no_cache=False,
-        cache_path=None,
-    )
-    return settings
 
 
 def test_stop_returns_only_once_the_port_is_released(

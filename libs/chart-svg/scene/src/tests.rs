@@ -241,3 +241,21 @@ fn an_arc_measures_its_sweep() {
     let half = PathData::new().move_to(0.0, 0.0).arc_to(10.0, true, 20.0, 0.0);
     assert!((half.length() - 10.0 * std::f64::consts::PI).abs() < 1e-3, "{}", half.length());
 }
+
+#[test]
+fn a_font_slot_s_features_paint_as_one_font_feature_settings_style_and_none_paint_nothing() {
+    let none: [&str; 0] = [];
+    assert_eq!(Attrs::new().font_features(&none), Attrs::new());
+    let painted = Attrs::new().font_features(&["tnum", "onum"]);
+    assert_eq!(painted.get("style"), Some("font-feature-settings: 'tnum' 1, 'onum' 1"));
+}
+
+#[test]
+fn a_second_style_merges_into_the_first_so_an_element_never_carries_two() {
+    let merged = Attrs::new().font_features(&["tnum"]).quick("style", "font-variant-numeric: tabular-nums;");
+    assert_eq!(
+        merged.get("style"),
+        Some("font-feature-settings: 'tnum' 1; font-variant-numeric: tabular-nums;")
+    );
+    assert_eq!(merged.iter().filter(|(name, ..)| *name == "style").count(), 1);
+}

@@ -148,7 +148,7 @@ def legend_label_order(svg: str) -> list[str]:
     """Rendered color-legend label text, in SVG document (top-to-bottom) order.
 
     Mirrors ``chart_interactivity.js``'s ``legendSeriesOrder`` — the DOM order
-    a real browser (or the JS tooltip runtime) sees. Vega's own SVG renderer
+    a real browser (or the JS tooltip runtime) sees. The engine
     marks each legend label group with the ``role-legend-label`` class
     (unrelated to the JS runtime's aria-label role markers).
     """

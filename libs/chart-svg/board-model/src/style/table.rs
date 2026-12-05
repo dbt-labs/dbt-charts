@@ -20,7 +20,7 @@
 //! - `PixelWidth` is a pixel count or a CSS width.
 
 use crate::chart::conditional_formatting::Predicate;
-use crate::facet::{Color, ColorOrColumn, DisplayText, FontFamily, FontWeightValue};
+use crate::facet::{Color, ColorOrColumn, DisplayText, FontFamily, FontFeature, FontWeightValue};
 use crate::primitives::{
     BorderStyle, ColumnPalette, CornerStyle, DividerStyle, FormatSpec, GlyphText,
     GradientColorStyle, LineLimit, LinkSpec, ScaleTargetRest, SpacingValues, StrokeStyle, Tone,
@@ -816,6 +816,9 @@ pub struct ColumnFontStyle {
     /// Font family or CSS stack; single-quote multiword names: "'Source Serif 4', serif".
     #[model(absent = "the table font's family")]
     pub family: Option<FontFamily>,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    #[model(absent = "the table font's features")]
+    pub features: Option<Vec<FontFeature>>,
     /// Text color (CSS color string), or a column ID: a value matching a query
     /// column name uses that row's value in the named column.
     #[model(absent = "the table font's color")]

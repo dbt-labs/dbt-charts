@@ -1,7 +1,7 @@
 //! A geoshape's base map: every region of its source drawn in one neutral fill under the chart's
 //! title, in the box the size stage gives the card.
 //!
-//! The rules are `chart-renderer/src/families/geo/geoshape.rs`'s `layout` (`render`), on the clean
+//! The rules are the map layout's, on the clean
 //! fit (quirk class Q2a): the plot is the fixed point of `plot = area - ink(plot)`, where the ink is the
 //! fitted projection's bounds grown by the stroke (`boundStroke`), so a map whose stroke or reach
 //! overhangs its fit takes the overhang out of its plot. A projection the author placed (`scale` or

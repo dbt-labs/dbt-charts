@@ -1,7 +1,7 @@
 """A stacked bar's legend yields to the marks once it would collapse them.
 
-At a narrow card width, Vega-Lite's ``autosize:fit`` divides the card's total
-height between the legend and the plot. Past some series count the legend's
+At a narrow card width, the legend and the plot share the card's total
+height. Past some series count the legend's
 demand leaves nothing for the stacked segments to draw into, and the chart
 raises ERR-CHART-PAINTED-NO-MARKS instead of drawing a thin-but-honest stack.
 The legend yields, the marks always survive.

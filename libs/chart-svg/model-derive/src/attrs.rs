@@ -31,8 +31,11 @@ pub struct FieldAttrs {
     pub cascade: bool,
     pub nested_drop: bool,
     pub nullable: bool,
-    pub fill: Option<String>,
-    /// `fill = "line"`, `fill = false`, `fill = 3`: a constant instead of a function.
+    /// `fill = fill_empty`: a total value left unset builds `Default`.
+    pub fill_empty: bool,
+    /// `filled`: the document may leave the field out, and a pass the model does not own fills it.
+    pub filled: bool,
+    /// `fill = "line"`, `fill = false`, `fill = 3`: a constant.
     pub fill_value: Option<TokenStream>,
     pub accept: Option<Type>,
     pub directive: bool,
@@ -91,6 +94,7 @@ pub fn field(attrs: &[Attribute]) -> Result<FieldAttrs> {
                     "omit" => a.omit = Some(string(&m)?),
                     "color_keywords" => a.color_keywords = Some(string(&m)?),
                     "default_empty" => a.default_empty = true,
+                    "filled" => a.filled = true,
                     "exclusive" => a.exclusive = Some(string(&m)?),
                     "inherit" => a.inherit = Some(string(&m)?),
                     "inherit_slot" => a.inherit_slot = Some(string(&m)?),
@@ -127,12 +131,19 @@ pub fn field(attrs: &[Attribute]) -> Result<FieldAttrs> {
                                 other => {
                                     return Err(Error::new_spanned(
                                         other,
-                                        "`fill` takes a function path or a string, bool, int or float literal",
+                                        "`fill` takes `fill_empty` or a string, bool, int or float literal",
                                     ))
                                 }
                             });
                         } else {
-                            a.fill = Some(path(&v.parse::<Path>()?));
+                            let name = v.parse::<Ident>()?;
+                            if name != "fill_empty" {
+                                return Err(syn::Error::new(
+                                    name.span(),
+                                    "`fill` takes `fill_empty` or a literal; a field a later pass fills is `filled`",
+                                ));
+                            }
+                            a.fill_empty = true;
                         }
                     }
                     "accept" => a.accept = Some(m.value()?.parse::<Type>()?),
@@ -250,6 +261,11 @@ pub struct Container {
     /// `font_slot = "field"`: the named `#[flatten]` field holds the `extends` and the font fields, and this struct adds font fields
     /// of its own (a `color`) that an upper layer's `extends` replaces too.
     pub font_slot: Option<String>,
+    /// `font_registry = "a, b"`: the model is the registry of named fonts, and `a`, `b` are the fields an entry gives a
+    /// slot that extends it.
+    pub font_registry: Option<String>,
+    /// `palettes = "a, b"`: the fields that hold a palette, a name or a list of colors, resolved to its stops.
+    pub palettes: Option<String>,
     /// `shorthand_items = PATH`: the `TypeExpr` of the fixed-length list `shorthand_with` widens.
     pub shorthand_items: Option<String>,
     /// `complete`: every key is required even under an inherit slot.
@@ -562,6 +578,14 @@ pub fn container(attrs: &[Attribute]) -> Result<Container> {
                 out.font_slot = Some(string(&m)?);
                 return Ok(());
             }
+            if m.path.is_ident("font_registry") {
+                out.font_registry = Some(string(&m)?);
+                return Ok(());
+            }
+            if m.path.is_ident("palettes") {
+                out.palettes = Some(string(&m)?);
+                return Ok(());
+            }
             if m.path.is_ident("shorthand") {
                 out.shorthand = Some(string(&m)?);
                 return Ok(());
@@ -592,7 +616,7 @@ pub fn container(attrs: &[Attribute]) -> Result<Container> {
             }
             if !m.path.is_ident("constraint") {
                 return Err(m.error(
-                    "a struct or enum takes only `constraint(..)`, `complete`, `bare_number`, `read_under = \"..\"`, `shorthand = \"..\"`, `tag = \"..\"` or, with a tag, `fill = fn`, `explicit = \"..\"` and `refuse = fn`",
+                    "a struct or enum takes only `constraint(..)`, `complete`, `bare_number`, `read_under = \"..\"`, `shorthand = \"..\"`, `font_registry = \"..\"`, `palettes = \"..\"`, `tag = \"..\"` or, with a tag, `fill = fn`, `explicit = \"..\"` and `refuse = fn`",
                 ));
             }
             let inner;

@@ -16,7 +16,6 @@ from dbt_charts.core.diagnostics import (
 from dbt_charts.core.diagnostics.codes_render import (
     ERR_COLOR_NULL_SERIES,
     ERR_ENGINE_REFUSED,
-    ERR_GAP_FILL_BUCKET_COLLISION,
 )
 from dbt_charts.core.render.render_result import RenderResult
 
@@ -58,14 +57,7 @@ class TestCompositeSeries:
         }
         assert _codes(_render(chart, _DATA)) == set()
         without_color = {k: v for k, v in chart.items() if k != "color"}
-        # A bar over dates buckets its x before it checks for duplicates, so two
-        # rows in one bucket are the bucket collision there.
-        refused = (
-            ERR_GAP_FILL_BUCKET_COLLISION
-            if chart_type == "bar"
-            else ERR_BAR_DUPLICATE_ROWS
-        )
-        assert refused.code in _codes(_render(without_color, _DATA))
+        assert ERR_BAR_DUPLICATE_ROWS.code in _codes(_render(without_color, _DATA))
 
     def test_single_measure_list_still_crosses_the_dimension(self):
         """``y: [a]`` is wide (the emitters branch on shape, not length), so

@@ -1,6 +1,5 @@
 //! A scatter with `style.frame: range`: each axis a line from its least to its greatest value with a tick and a label at each
-//! end, the y title over the plot, a canvas-colored ring (`halo`) around every point. `chart-renderer/src/families/scatter/frame.rs`
-//! is the law; this reads what it reads off the bound [`Plane`] and the axes' ladders, and refuses by name the shapes it draws
+//! end, the y title over the plot, a canvas-colored ring (`halo`) around every point. This reads the bound [`Plane`] and the axes' ladders, and refuses by name the shapes it draws
 //! no frame for.
 //!
 //! The axis ends and their labels are data facts, decided here: the domain is d3's `nice` at count 10 over the framed values,
@@ -253,7 +252,7 @@ fn series_ink(id: &str, plane: &Plane, symbols: Option<&[ScatterSeriesSymbol]>, 
     }
     let per_series = (0..plane.series().len()).map(symbol_of).collect::<Result<Vec<_>, Diagnostic>>()?;
     let font = &base.label.element.font;
-    let face = Face { family: font.family.as_str().to_string(), size: font.size, weight: font.weight.clone(), color: font.color.as_str().to_string(), italic: font.style == board_model::style::font::FontSlant::Italic };
+    let face = Face { family: font.family.as_str().to_string(), features: font.features.iter().map(|tag| tag.as_ref().to_string()).collect(), size: font.size, weight: font.weight.clone(), color: font.color.as_str().to_string(), italic: font.style == board_model::style::font::FontSlant::Italic };
     let entries = legend.entries.iter().map(|entry| (entry.series, entry.label.clone())).collect();
     Ok((per_series, Some(FrameKey { entries, face })))
 }

@@ -1,16 +1,7 @@
-"""Regression tests: support_table strip height, positioning, and dx computation.
+"""support_table strip height: a strip never inflates a chart past its slot.
 
-Covers:
-  - _align_cols_heights must not inflate height for support_table charts.
-  - Strip top must reserve vertical space for two-line x-axis labels.
-  - _compute_support_table_entry_dx correctness: has_time_unit gating, numeric
-    formatting, aggregate format field, empty-data → None sentinel.
-
-Charts with support_table switch to autosize:pad so the strip renders below the plot
-without shrinking it. Under pad mode, spec.height is the *inner* plot rect — Vega-Lite
-adds strip height + axis padding on top of that, making the outer SVG taller than
-target_height. _align_cols_heights must compensate by passing a corrected height
-(target_height - overhead) so the outer SVG fits within the allocated slot.
+Covers a titled top strip leaving `cols:` siblings the same rendered height, and
+a bottom strip adding no second x-label band.
 """
 
 from __future__ import annotations
@@ -20,26 +11,15 @@ import re
 from .._svg_render import render_board_to_svg
 
 # =============================================================================
-# _compute_support_table_entry_dx unit tests
-# =============================================================================
-
-
-# =============================================================================
-# title.offset vs padding.top for position:top support_table
+# A titled position:top support_table strip
 # =============================================================================
 
 
 def test_titled_support_table_cols_card_heights_equal() -> None:
-    """Both cols: siblings have equal rendered SVG height after support_table calibration.
+    """Both cols: siblings have equal rendered SVG height with a support_table strip.
 
-    A titled position:top support_table chart re-renders with a corrected
-    title.offset.  That offset change also shifts the outer SVG height.
-    The sizing pass must correct back to the row target so both siblings
-    produce the same outer height.
-
-    Pre-fix: the support_table chart overshot its target by ~strip_h, so the
-    two SVGs differed by that amount.
-    Post-fix: both land within 2px of each other.
+    A titled position:top support_table chart must still land on the row
+    target, so both siblings produce the same outer height (within 2px).
     """
     _YAML = """
 title: Height Equality Test

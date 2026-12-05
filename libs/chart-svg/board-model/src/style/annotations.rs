@@ -14,7 +14,7 @@
 //! expands into, so an annotation font's `color` comes after its other fields, where the Python
 //! model's comes second.
 
-use crate::facet::{Color, Facet, FontFamily};
+use crate::facet::{Color, Facet, FontFamily, FontFeature};
 use crate::rule::Auto;
 use crate::string_enum;
 use crate::style::font::FontSlant;
@@ -258,6 +258,8 @@ pub struct FontSlot {
     pub extends: Option<String>,
     /// Font family or CSS stack; single-quote multiword names: "'Source Serif 4', serif".
     pub family: FontFamily,
+    /// OpenType features to turn on, as four-letter tags (tnum, onum).
+    pub features: Vec<FontFeature>,
     /// Font size in pixels.
     pub size: f64,
     /// How heavy the type is drawn: a number such as 400 or 700, or normal, bold,

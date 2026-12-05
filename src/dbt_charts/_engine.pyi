@@ -1,6 +1,6 @@
 """Type stub for the PyO3 extension `dbt_charts._engine` (crate at libs/chart-svg/python)."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NotRequired, Protocol, TypedDict
 
@@ -264,6 +264,24 @@ class DefaultView:
     class Rows(DefaultView):
         def __init__(self, datasets: Datasets) -> None: ...
 
+class LinkedRows:
+    """The distinct values of a linked legend's color field, from the `Rows` `load_rows` parsed."""
+
+    def __init__(self, rows: Rows) -> None: ...
+
+class LinkedLegend:
+    """What the host read for a bar's linked legend: the distinct values of its color field, more
+    than `cap` of them, or why it has none."""
+
+    class Rows(LinkedLegend):
+        def __init__(self, rows: LinkedRows) -> None: ...
+
+    class OverCap(LinkedLegend):
+        def __init__(self, cap: int) -> None: ...
+
+    class Refused(LinkedLegend):
+        def __init__(self, refusal: str, detail: str | None) -> None: ...
+
 class Clock:
     def __init__(
         self, *, rendered_at: str, data_as_of: DataAsOf
@@ -313,14 +331,14 @@ class QueryCut:
 
 class RunFacts:
     """What the host measured about one render. `truncations` is `{plan key: QueryCut}`; `chart_errors` is `{chart id: execute error}`;
-    `empty_filters` `{chart id: [(label, text)]}`; `automatic_links` `{chart id: link}`; `x_date_ranges` `{plan key: {column: (start, end)}}` ISO dates of the range each query column is proven filtered to;
+    `link_facts` `{chart id: LinkFacts}` what the engine decides each chart's automatic link from; `x_date_ranges` `{plan key: {column: (start, end)}}` ISO dates of the range each query column is proven filtered to;
     `images` / `image_failures` the project images the board's text writes and why the others failed;
     `truncations` the queries the host cut, `{query name: {kept_row_count, reason, upstreams}}` in its order;
     `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
     `query_errors` `{plan key: why the query failed}`, which a variable's options query reads; `listings` `{board id: TextListings}` what each board's `glob_boards` / `glob_folders` calls return, resolved against the directory its text was written in; `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
-    `preset_windows` each daterange preset's `(start, end)` today; `geo` the geo sources the board's maps draw,
+    `geo` the geo sources the board's maps draw,
     `{source a chart names: GeoInput}` as JSON text; `focused_item` the top-level layout item the board was narrowed to (a markdown fence). A `PreparedBoard` draws each
-    chart with its own `empty_filters` and `automatic_link`."""
+    chart over it."""
 
     variables: RunVariables
 
@@ -330,10 +348,8 @@ class RunFacts:
         datasets: Datasets,
         truncations: Mapping[str, QueryCut],
         chart_errors: Mapping[str, Mapping[str, Any]],
-        empty_filters: Mapping[str, list[tuple[str, str]]],
-        automatic_links: Mapping[str, str],
+        link_facts: Mapping[str, Mapping[str, Any]],
         x_date_ranges: Mapping[str, Mapping[str, tuple[str, str]]],
-        fk_column_links: Mapping[str, Mapping[str, str]],
         variables: RunVariables,
         clock: Clock,
         link_context: LinkContext,
@@ -342,9 +358,9 @@ class RunFacts:
         image_failures: Mapping[str, str],
         builtins: Mapping[str, Any],
         derived_formats: Mapping[str, Mapping[str, str]],
-        preset_windows: Mapping[str, Sequence[str]],
         geo: str,
         default_view: DefaultView,
+        linked_legends: Mapping[str, LinkedLegend],
         focused_item: int | None = None,
         query_errors: Mapping[str, str] | None = None,
         listings: Mapping[str, Mapping[str, Any]] | None = None,
@@ -399,8 +415,6 @@ class PreparedBoard:
     def draw(
         self,
         placement: str,
-        empty_filters: list[tuple[str, str]],
-        automatic_link: str | None,
         width: float,
         height: float | None,
         inset: tuple[float, float, float, float],
@@ -410,9 +424,7 @@ class PreparedBoard:
         """The chart placed as `placement` (`RenderedBoard.boxes`' keys) drawn in the host's
         cell: `width` and `height` (`None`: the chart's own) inside the padding `inset`
         (left, right, top, bottom) the slot was shrunk by, under the cols-row
-        `title_shift` (`title_dy`, `body_dy`), naming
-        `empty_filters` when it has nothing to show, and `automatic_link` the link production
-        resolved for it (read only for a chart that authors none). `images` holds the `data:` URI of each
+        `title_shift` (`title_dy`, `body_dy`), `images` holds the `data:` URI of each
         project image the chart's text writes, by that reference: the engine reads no
         files. The chart draws at the larger of the cell's height and its natural one, and
         `RenderedCell.height` is that height.
@@ -481,7 +493,7 @@ def set_board_values(
     ],
 ) -> str: ...
 def migrate_yaml_text(
-    text: str, stop_target: str | None, file: str | None
+    text: str, stop_target: str | None, file: str | None, meta: bool
 ) -> tuple[
     Any, ...
 ]: ...  # type-state: explicit_any — ("current",) | ("written", text, changes, notices) | (error_kind, message)

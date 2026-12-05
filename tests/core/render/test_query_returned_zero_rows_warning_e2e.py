@@ -1,11 +1,11 @@
-"""End-to-end: WARN-QUERY-RETURNED-ZERO-ROWS surfaces from render() on the engine exactly as main's
-Python detector gave it: every chart whose query came back empty, except a result truncated to nothing."""
+"""End-to-end: WARN-QUERY-RETURNED-ZERO-ROWS surfaces from render(): every chart whose query came back empty,
+except a result truncated to nothing."""
 
 from __future__ import annotations
 
 import pytest
 
-from ._oracle_table import Case, found, recorded
+from ._warning_recording import Case, assert_recorded, found
 
 _CODE = "WARN-QUERY-RETURNED-ZERO-ROWS"
 
@@ -77,5 +77,5 @@ rows:
 
 
 @pytest.mark.parametrize("case", sorted(_TABLE))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    assert found(_TABLE[case], _CODE) == recorded("query_returned_zero_rows")[case]
+def test_the_warning_matches_its_recording(case: str) -> None:
+    assert_recorded("query_returned_zero_rows", case, found(_TABLE[case], _CODE))

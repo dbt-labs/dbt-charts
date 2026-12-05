@@ -4,16 +4,14 @@
 //! `layout` decides the mode, solves the wheel the box lets it draw (`d3rs::radial_fit`), composes
 //! the table and draws the nodes under the chart's root `<svg>`.
 //!
-//! The rules are `chart-renderer/src/families/pie.rs` (`pie_layout_classified`, `candidate`) and
-//! `pie/layout.rs` (`solve_wheel`, `wheel`, `attached_wheel`) with the attachment planning
-//! (`plan_attachment`, `choose_table_placement`, `build_attached_table_columns`), cited at each law.
+//! The rules are cited at each law.
 //!
 //! The size stage decides the mode at one box (`pie_layout_classified`, [`PieBoxes::mode`], never the cell
 //! the pie ends up in): the labeled mode the data allows (`Pie::labeled`) stands when its wheel keeps 0.6
 //! of the bare wheel's radius and its hole holds the center total, else the pie is drawn as the table of
 //! every slice (`Pie::full`), which always stands; a hidden key (`PieLabeled::Bare`) is the wheel whatever
 //! the box holds. The mode is a [`PieDecisions`] with what it places (the table's placement and columns),
-//! and a `Fill` pass takes it frozen. The table modes draw the wheel at the theme's view height beside,
+//! and a `Fill` pass takes it frozen. The table modes draw the wheel at the theme's plot height beside,
 //! above or under the table, which the table family lays out; the canvas takes its height from them. The
 //! authored `key.legend.position` places the table (`choose_table_placement`, `decide_table_align`); a table side the card is
 //! too narrow for is placed under the wheel with a warning.
@@ -103,16 +101,18 @@ pub struct PieFace {
     weight: Weight,
     italic: bool,
     color: String,
+    features: Vec<String>,
 }
 
 impl PieFace {
-    fn of(family: &str, size: f64, weight: &board_model::facet::FontWeightValue, italic: bool, color: &str) -> Self {
+    fn of(family: &str, size: f64, weight: &board_model::facet::FontWeightValue, italic: bool, color: &str, features: &[board_model::facet::FontFeature]) -> Self {
         Self {
             family: family.to_string(),
             size,
             weight: Weight::of(weight),
             italic,
             color: color.to_string(),
+            features: features.iter().map(|feature| feature.as_str().to_string()).collect(),
         }
     }
 
@@ -120,14 +120,14 @@ impl PieFace {
     /// is how the attached table's columns are sized.
     fn column_advance(&self, book: &FontBook, text: &str) -> Result<f64, Diagnostic> {
         let axis = measure::fonts::css_weight_axis(&self.weight.attr()).map_err(diag::err_internal)?;
-        book.painted_advance(text, &self.family, self.size, axis).map_err(diag::err_internal)
+        book.painted_advance(text, &self.family, self.size, axis, &self.features).map_err(diag::err_internal)
     }
 
     /// The width of `text` at this face's painted weight, as the weighted measurer reads it
     /// (`measure_at_css_weight`): a width baked into the pie's own layout, never Vega's shaped one.
     fn width(&self, book: &FontBook, text: &str) -> Result<f64, Diagnostic> {
         let axis = measure::fonts::css_weight_axis(&self.weight.attr()).map_err(diag::err_internal)?;
-        book.painted_advance(text, measure::stand_in_family(&self.family), self.size, axis).map_err(diag::err_internal)
+        book.painted_advance(text, measure::stand_in_family(&self.family), self.size, axis, &self.features).map_err(diag::err_internal)
     }
 
     fn attrs(&self, anchor: &str) -> Attrs {
@@ -138,6 +138,7 @@ impl PieFace {
             .set("font-style", if self.italic { "italic" } else { "normal" })
             .set("font-weight", self.weight.attr())
             .set("fill", self.color.as_str())
+            .font_features(&self.features)
     }
 }
 
@@ -244,7 +245,7 @@ pub struct Attached {
     laid: Vec<Node>,
     table_width: f64,
     wheel_width: f64,
-    /// The theme's view height the wheel is drawn at (`view.continuous_height`), plus the table's room
+    /// The theme's plot height the wheel is drawn at (`plot.continuous_height`), plus the table's room
     /// when the table sits above it.
     wheel_height: f64,
     /// Where the table starts and ends across or down its side (`decide_table_align`).
@@ -263,7 +264,7 @@ pub struct Attached {
     overridden: Option<LegendEdge>,
 }
 
-/// Which of a wheel's ink groups a solve makes room for (`Parts` in `chart-renderer`).
+/// Which of a wheel's ink groups a solve makes room for.
 #[derive(Clone, Copy)]
 struct Parts {
     labels: bool,
@@ -323,9 +324,9 @@ fn faces(card: &PieCard) -> Faces {
     let (value, caption) = (&card.style.total.value.slot.font, &card.style.total.label.font);
     let italic = |slant: &str| slant == "italic";
     Faces {
-        label: PieFace::of(labels.family.as_str(), labels.size, &labels.weight, italic(labels.style.as_str()), ""),
-        value: PieFace::of(value.family.as_str(), value.size, &value.weight, italic(value.style.as_str()), value.color.as_str()),
-        caption: PieFace::of(caption.family.as_str(), caption.size, &caption.weight, italic(caption.style.as_str()), caption.color.as_str()),
+        label: PieFace::of(labels.family.as_str(), labels.size, &labels.weight, italic(labels.style.as_str()), "", &labels.features),
+        value: PieFace::of(value.family.as_str(), value.size, &value.weight, italic(value.style.as_str()), value.color.as_str(), &value.features),
+        caption: PieFace::of(caption.family.as_str(), caption.size, &caption.weight, italic(caption.style.as_str()), caption.color.as_str(), &caption.features),
     }
 }
 
@@ -673,7 +674,7 @@ fn attach(card: &PieCard, book: &FontBook, listed: &PieTable, width: f64, card_p
     style.row.stripe = None;
     let faces = TableFaces::of(&style, card.placed, None, None, width, &listed.table.pins).map_err(rekeyed)?;
     let font = &style.font;
-    let face = PieFace::of(font.family.as_str(), font.size, &font.weight, font.style.as_str() == "italic", "");
+    let face = PieFace::of(font.family.as_str(), font.size, &font.weight, font.style.as_str() == "italic", "", &font.features);
     let pad = style.column_layout.cell_padding;
     let mut table = listed.table.clone();
     let [swatch, share, name, value] = table.columns.as_mut_slice() else {
@@ -718,7 +719,7 @@ fn attach(card: &PieCard, book: &FontBook, listed: &PieTable, width: f64, card_p
     let block = heading.as_ref().map_or(0.0, |heading| heading.size + 2.0 + HYBRID_HEADING_GAP);
     let height = table_height + block;
     // A table above the wheel adds its height and the gap to the wheel's view (`placement == "top"`).
-    let wheel_height = card.placed.charts.view.continuous_height + if placement == Placement::Top { height + ATTACHED_TABLE_GAP } else { 0.0 };
+    let wheel_height = card.placed.charts.plot.continuous_height + if placement == Placement::Top { height + ATTACHED_TABLE_GAP } else { 0.0 };
     // A table above the wheel lands below the title block, which the shifted wheel clears (`top_table_y`); one
     // below it once the wheel is solved.
     let table_y = match placement {
@@ -738,7 +739,7 @@ fn refuse_shift(chart_id: &str, shift: TitleShift) -> Result<(), Diagnostic> {
 }
 
 impl PieCard<'_> {
-    /// `WARN-PIE-SIZED-MODE-MISSES-GUARD` (chart-renderer's `warn_when_sized_mode_starves_wheel`): a labeled mode decided in one
+    /// `WARN-PIE-SIZED-MODE-MISSES-GUARD`: a labeled mode decided in one
     /// box and drawn in the `card` box keeps its mode, and its wheel `r` there sits below `WHEEL_DOMINANCE_MIN_RATIO` of the bare
     /// wheel in the whole card. A diagnostic never fails the render it describes: a card whose bare wheel finds no room reports nothing.
     fn sized_mode_warning(&self, book: &FontBook, mode: &'static str, r: f64, card: (f64, f64), pad: (f64, f64, f64, f64)) -> Option<Diagnostic> {
@@ -920,7 +921,7 @@ impl Family for PieCard<'_> {
     /// The pie in the mode the natural pass decides in the size stage's box (`PieBoxes::mode`); a later
     /// pass takes it from `frozen`. A wheel alone is drawn at the natural height `PieBoxes::natural` or
     /// the `Fill` height, at least its `min_height`. A table pie composes its own canvas, the wheel at the
-    /// theme's view height beside, above or under the table: that is its natural height and its
+    /// theme's plot height beside, above or under the table: that is its natural height and its
     /// `min_height`, and a taller `Fill` leaves it that height, as the board's slot sizes it. The
     /// `band` is the `cols` row's title shift (`title_shift.rs::shift_vega_payload`); a shift with no
     /// title to move is an internal error and a table pie takes none. The `align` is honored in none of

@@ -68,6 +68,6 @@ pub struct SparkBarChart {
     #[model(absent = "auto-detected from the query columns")]
     pub y: Option<LabelColumn>,
     /// Appearance overrides for this chart alone.
-    #[model(fill = fill_style, nullable, role = patch)]
+    #[model(filled, nullable, role = patch)]
     pub style: SparkBarChartStyle,
 }

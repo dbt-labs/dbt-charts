@@ -7,7 +7,7 @@ use board_model::chart::Chart;
 use board_model::facet::DisplayText;
 use board_model::style::board::ChartTitleStyle;
 use board_model::style::style::Style;
-use model_core::{Patch, Tri};
+use model_core::Patch;
 use diagnostic::{codes, diag, refuse, Code, Diagnostic, Level};
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -155,8 +155,7 @@ pub fn title(id: &board_model::ids::ChartId, chart: &Chart, run: &crate::run::Ru
 }
 
 /// The title face a failed chart draws in over `scope` (`own_title_fonts`): the scope's `charts.title`
-/// with each leaf taken from the chart's own tier, then its family's, their named fonts expanded. A
-/// donut's title (which tier a donut's own or family title merges from is not walked) is refused by name.
+/// with each leaf taken from the chart's own tier, then its family's, their named fonts expanded.
 pub fn title_style(chart: &Chart, own: &Patch<Style>, scope: &Style, public_id: &str) -> Result<ChartTitleStyle, Diagnostic> {
     let charts = &scope.charts;
     let (own_title, family_title) = match chart {
@@ -168,16 +167,9 @@ pub fn title_style(chart: &Chart, own: &Patch<Style>, scope: &Style, public_id: 
         Chart::Line(_) => (set(&own.charts.line.cartesian.titled.title), charts.line.cartesian.titled.title.as_ref()),
         Chart::Scatter(_) => (set(&own.charts.scatter.cartesian.titled.title), charts.scatter.cartesian.titled.title.as_ref()),
         Chart::Heatmap(_) => (set(&own.charts.heatmap.cartesian.titled.title), charts.heatmap.cartesian.titled.title.as_ref()),
-        Chart::Donut(_) => {
-            let sets = !matches!(own.charts.pie.titled.title, Tri::Unset)
-                || charts.pie.titled.title.is_some()
-                || matches!(own.charts.donut.as_ref(), Tri::Value(d) if !matches!(d.titled.title, Tri::Unset))
-                || charts.donut.as_ref().is_some_and(|d| !matches!(d.titled.title, Tri::Unset));
-            if sets {
-                return Err(Diagnostic::refused(refuse!("a failed chart whose own or family style sets its title is not supported")));
-            }
-            (None, None)
-        }
+        // A donut's own style folds into `charts.pie`; its family is the scope's `charts.donut`, which holds the scope's
+        // `charts.pie` copied in (`family_reaches_recipe`), over `charts.pie` (`donut_over_pie`).
+        Chart::Donut(_) => (set(&own.charts.pie.titled.title), charts.donut.as_ref().and_then(|donut| set(&donut.titled.title)).or(charts.pie.titled.title.as_ref())),
         _ => (None, None),
     };
     let tiers = Tiers { own: Tier { title: own_title, ..Tier::default() }, family: Tier { title: family_title, ..Tier::default() }, charts };

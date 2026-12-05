@@ -143,6 +143,6 @@ pub struct CustomChart {
     #[model(fill = fill_empty)]
     pub options: indexmap::IndexMap<String, OptionValue>,
     /// Sizing overrides for this chart alone.
-    #[model(fill = fill_style, nullable, role = patch)]
+    #[model(filled, nullable, role = patch)]
     pub style: CustomChartStyle,
 }

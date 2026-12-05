@@ -1,6 +1,6 @@
 //! The ERR codes the engine raises while it builds a cartesian x axis (and a scatter's or a heatmap's y
 //! gate), decided from the resolved x type (`x_type::resolve_cartesian_x_type`) and the authored axis, in
-//! the order `build_cartesian_x_encoding` raises them. Every family's bind and chart-renderer's payload
+//! the order `build_cartesian_x_encoding` raises them. Every family's bind
 //! adapter call [`check`] with the [`XFacts`] they read off their chart.
 
 use std::borrow::Cow;

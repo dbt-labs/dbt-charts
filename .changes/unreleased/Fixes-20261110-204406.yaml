@@ -1,0 +1,3 @@
+kind: Fixes
+body: Rotating a source's private key passphrase or SSL key no longer invalidates its cached query results, and sources that authenticate with a bearer token cache per token.
+time: 2026-11-10T20:44:06.018635712Z

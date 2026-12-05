@@ -1,5 +1,5 @@
 //! The tick marks of a value axis and the label an above-gridline tick carries: a threshold rule's
-//! continued tick and the span it joins, the baseline over a rule, the ink a theme must supply. Moved from chart-renderer
+//! continued tick and the span it joins, the baseline over a rule, the ink a theme must supply.
 //! (D-45); it imports them back.
 
 use scene::{Node, Role};

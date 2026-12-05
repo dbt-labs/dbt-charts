@@ -1,5 +1,5 @@
-//! A point map's size legend: Vega's circle legend over a size scale, as `chart-renderer/src/families/legend.rs`
-//! lays and draws it (`size_legend_grid`, `SizeLegend::new`, `SizeLegend::nodes`; cited by function, since a line number
+//! A point map's size legend: Vega's circle legend over a size scale, laid and drawn by
+//! (`size_legend_grid`, `SizeLegend::new`, `SizeLegend::nodes`; cited by function, since a line number
 //! moves).
 //!
 //! A title over one row per labeled value, bottom of the domain first. Each row is as tall as its own circle and its
@@ -14,7 +14,7 @@ use measure::baseline_shift;
 use scene::{Attrs, Node, PathData, Role};
 
 use super::cartesian::Ink;
-use super::legend::{ink, ROW_PADDING, STROKE, TITLE_PADDING};
+use super::legend::{ink, ROW_PADDING, SizeFootnote, STROKE, TITLE_PADDING};
 use crate::contract::legend_label_attrs;
 use crate::scene_path::scene_path;
 
@@ -33,6 +33,8 @@ pub struct SizeLegend {
     title: Option<(Ink, String)>,
     labels: Ink,
     rows: Vec<Row>,
+    /// A non-proportional scale's note under the rows: its face, text and the y the rows end at.
+    footnote: Option<SizeFootnote>,
     /// The circles' column center and the labels' x.
     symbol_x: f64,
     label_x: f64,
@@ -70,6 +72,8 @@ impl SizeLegend {
         let box_width = widths.iter().map(|w| label_x + w).fold(0.0, f64::max);
         let band = title.as_ref().map_or(0.0, |(face, _)| face.size + TITLE_PADDING);
         let title_width = title.as_ref().map(|(face, text)| advance(text, face)).transpose()?.unwrap_or(0.0);
+        let footnote = key.footnote.as_ref().map(|note| SizeFootnote::lay_out(labels.inked(&note.ink), note.text.clone(), band + box_height, &advance)).transpose()?;
+        let (note_width, note_band) = footnote.as_ref().map_or((0.0, 0.0), |note| (note.width, SizeFootnote::band(size)));
         let rows = key
             .labels
             .iter()
@@ -77,7 +81,7 @@ impl SizeLegend {
             .zip(cs.iter().zip(&ys))
             .map(|((label, &area), (&c, &y))| Row { label: label.clone(), glyph: scene_path(&VegaSymbol::Circle.draw(area)), y, c })
             .collect();
-        Ok(Self { title, labels, rows, symbol_x, label_x, paint: key.paint.clone(), band, width: title_width.max(box_width).ceil(), height: band + box_height })
+        Ok(Self { title, labels, rows, footnote, symbol_x, label_x, paint: key.paint.clone(), band, width: title_width.max(box_width).max(note_width).ceil(), height: band + box_height + note_band })
     }
 
     /// The box `(width, height)`.
@@ -102,6 +106,7 @@ impl SizeLegend {
             let text = Node::text(Role::Legend, (x + self.label_x, at + row.c + baseline_shift("middle", self.labels.size)), self.labels.attrs(None), row.label.as_str());
             nodes.push(Node::group(Role::Legend, legend_label_attrs(None, false), vec![text]));
         }
+        nodes.extend(self.footnote.as_ref().map(|note| note.node((x, y))));
         nodes
     }
 }

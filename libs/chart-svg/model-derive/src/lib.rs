@@ -24,7 +24,7 @@
 //! `merge = override | deep | by_key`, `inherit = ".."`, `inherit_slot = ".."`
 //! with `links(leaf = "path", ..)`, `link_at(to = "a.b", from = "path")` and
 //! `fill_at(to = "a.b", value = <literal>)` (a link or fill for a node below the field at this
-//! mount only: one shared type mounted at different tiers), `local`, `cascade`, `nested = drop`, `fill = fn` or `fill = <literal>` (a constant the schema states as `default`),
+//! mount only: one shared type mounted at different tiers), `local`, `cascade`, `nested = drop`, `filled` (a later pass fills it), `fill = fill_empty` or `fill = <literal>` (a constant the schema states as `default`),
 //! `accept = Type`, `directive`, `keys`, `arm_pattern`, `nullable`, `role = ..`; a bare `#[flatten]`
 //! composes a mixin. A struct or enum takes `#[model(constraint(kind(key, ..)))]`
 //! with kind `requires | forbids | value_in | items_match | range | unique |
@@ -45,7 +45,7 @@
 //! whose twins are `T`'s own, so an authored `null` is refused as for any plain field; `absent` is
 //! the field whose `null` is a value. `default_empty` on a map, a list or a model builds empty when unset; a model must build from an empty patch (`Schema::of` refuses one with a key nothing fills), and a `Patch` slot is its own empty overlay.
 //! Anything else is a compile error. All are recorded in the field table;
-//! `keys`, `flatten`, `accept`, `shorthand`, `tag` and `fill = fn` (an absent tag, inferred from the keys
+//! `keys`, `flatten`, `accept`, `shorthand`, `tag` and `fill = fn` on a type (an absent tag, inferred from the keys
 //! present) also drive the generated `FromNode`; the rest wait for the passes that read them.
 
 #![deny(

@@ -1,5 +1,5 @@
 //! The data half of a legend: how an authored `legend.values` resolves against a color domain and where
-//! `symbolLimit` folds the entries. Symbols, grids and drawing are chart-renderer's `families::legend`.
+//! `symbolLimit` folds the entries.
 
 use board_model::style::legend::LegendEdge;
 use board_model::rule::Auto;
@@ -206,7 +206,7 @@ pub fn wide_entries(measures: &[String], dimension: Option<&str>, rows: &[serde_
     Ok(crate::wide::wide_series_names(measures, dimension, rows).into_iter().map(|raw| (crate::wide::wide_series_display(&raw, &labels.labels), raw)).collect())
 }
 
-/// An unlayered chart's warning, the one law the bind of a chart the engine refuses and chart-renderer's bind of a line or area read: the
+/// An unlayered chart's warning, the one law the bind of a chart the engine refuses reads: the
 /// authored `legend.values` against the series the legend lists (`wide_series_names`, shown by `wide_series_display`, each answering to its raw name).
 pub fn series_warning(chart_id: &str, authored: &[String], source: &SeriesSource<'_>) -> Result<Option<Diagnostic>, Diagnostic> {
     match source {

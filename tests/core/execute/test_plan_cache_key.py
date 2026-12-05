@@ -69,16 +69,6 @@ CONFIGS = [
         ),
         {"private_key": "-----BEGIN PRIVATE KEY-----zzz"},
     ),
-    (
-        DatabricksSourceConfig(
-            type="databricks",
-            host="h",
-            http_path=HTTP_PATH,
-            token="t",
-            catalog="main",
-        ),
-        {"token": "dapi-secret-token"},
-    ),
 ]
 
 
@@ -91,6 +81,17 @@ def test_a_secret_neither_appears_in_nor_changes_a_key(
     assert not any(value in part for part in key for value in secrets.values())
     rotated = {name: f"{value}-rotated" for name, value in secrets.items()}
     assert key_of(declared(config, **rotated)) == key
+
+
+def test_a_bearer_token_is_fingerprinted_not_stored_in_a_key() -> None:
+    config = DatabricksSourceConfig(
+        type="databricks", host="h", http_path=HTTP_PATH, token="t", catalog="main"
+    )
+    key = key_of(declared(config, token="dapi-secret-token"))
+
+    assert not any("dapi-secret-token" in part for part in key)
+    assert key != key_of(declared(config, token="dapi-other-token"))
+    assert key == key_of(declared(config, token="dapi-secret-token"))
 
 
 def test_an_identity_field_still_changes_a_key() -> None:

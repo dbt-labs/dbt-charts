@@ -143,7 +143,7 @@ pub fn check_layers(id: &ChartId, board: &Board, host: &Host<'_>, layers: &[Laye
     }
 }
 
-/// A layer with no `y:` fails the engine's payload parse after every check above (chart-renderer reads a layer's `y` as a
+/// A layer with no `y:` fails the engine's payload parse after every check above
 /// string): that chart's own error card. An area is its line family there.
 fn untyped_y(host: &Host<'_>, layers: &[Layer<'_>]) -> Result<(), Diagnostic> {
     if layers.iter().all(|layer| layer.base().y.is_some()) {

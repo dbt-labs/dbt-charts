@@ -178,11 +178,11 @@ fn outside(from: usize, to: usize, segments: usize) -> String {
     format!("segments {from}..{to} are outside a run of {segments} segments")
 }
 
-/// The curve `curve` draws through `run`, cut at its points. `Basis` is an error: a B-spline
-/// does not pass through its points, so there is no point to cut at. So is a repeated point
-/// under a spline, which d3 drops and which would shift every later segment.
+/// The curve `curve` draws through `run`, cut at its points; a `Basis` spline is cut at its knots, where it stands at each
+/// point. A repeated point under a spline is an error: d3 drops it, which would shift every later segment.
 pub fn line_segments(run: &[(f64, f64)], curve: Curve) -> Result<LineSegments, String> {
-    Ok(LineSegments { points: run.to_vec(), pieces: pieces_of(run, curve, Edge::Bare)? })
+    let (points, pieces) = pieces_of(run, curve, Edge::Bare)?;
+    Ok(LineSegments { points, pieces })
 }
 
 /// [`LineSegments`] for a filled area: each segment owns its top-edge piece and the matching
@@ -258,23 +258,22 @@ impl AreaSegments {
 pub fn area_segments(run: &[(f64, f64, f64)], curve: Curve) -> Result<AreaSegments, String> {
     let top: Vec<(f64, f64)> = run.iter().map(|&(x, top, _)| (x, top)).collect();
     let bottom: Vec<(f64, f64)> = run.iter().rev().map(|&(x, _, bottom)| (x, bottom)).collect();
-    let bottom_pieces = pieces_of(&bottom, curve.toggled_for_area_bottom(), Edge::AreaBottom)?;
+    let (bottom_points, bottom_pieces) = pieces_of(&bottom, curve.toggled_for_area_bottom(), Edge::AreaBottom)?;
+    let (top_points, top_pieces) = pieces_of(&top, curve, Edge::AreaTop)?;
     Ok(AreaSegments {
-        top: LineSegments { pieces: pieces_of(&top, curve, Edge::AreaTop)?, points: top },
-        bottom: LineSegments { pieces: bottom_pieces, points: bottom },
+        top: LineSegments { pieces: top_pieces, points: top_points },
+        bottom: LineSegments { pieces: bottom_pieces, points: bottom_points },
     })
 }
 
-/// One edge's pieces. A spline or a polyline draws exactly one command per segment after its
-/// opening one; a step's risers are written out per segment, with the centered step's flat run
-/// split at the point so each side belongs to its own segment.
-fn pieces_of(points: &[(f64, f64)], curve: Curve, edge: Edge) -> Result<Vec<Vec<Command>>, String> {
+/// One edge's pieces, and the points they run between. A spline or a polyline draws exactly one command per segment after its
+/// opening one, between the run's own points; a step's risers are written out per segment, with the centered step's flat run
+/// split at the point so each side belongs to its own segment. A basis spline does not pass through its points, so it is cut where
+/// it stands at each of them, its knot `(p[k-1] + 4 p[k] + p[k+1]) / 6` (the run's ends are their own): those knots are the points.
+fn pieces_of(points: &[(f64, f64)], curve: Curve, edge: Edge) -> Result<Pieces, String> {
     let segments = points.len().saturating_sub(1);
     if let Some(t) = step_position(curve) {
-        return Ok(points.iter().zip(points.iter().skip(1)).map(|(&p, &q)| step_riser(p, q, t)).collect());
-    }
-    if curve == Curve::Basis {
-        return Err("curve basis does not pass through its points".into());
+        return Ok((points.to_vec(), points.iter().zip(points.iter().skip(1)).map(|(&p, &q)| step_riser(p, q, t)).collect()));
     }
     let mut path = Path::new();
     append_edge(&mut path, points, curve, edge);
@@ -283,12 +282,53 @@ fn pieces_of(points: &[(f64, f64)], curve: Curve, edge: Edge) -> Result<Vec<Vec<
         commands.pop_if(|command| *command == Command::ClosePath);
     }
     if segments == 0 {
-        return Ok(Vec::new());
+        return Ok((points.to_vec(), Vec::new()));
+    }
+    let Some((_, drawing)) = commands.split_first() else { return Err("a run drew no commands".into()) };
+    if curve == Curve::Basis {
+        return basis_pieces(points, drawing);
     }
     if commands.len() != segments + 1 {
         return Err(format!("a run of {} points drew {} commands: it repeats a point", points.len(), commands.len()));
     }
-    Ok(commands.iter().skip(1).map(|&command| vec![command]).collect())
+    Ok((points.to_vec(), drawing.iter().map(|&command| vec![command]).collect()))
+}
+
+/// A run cut at its points: the points, and the commands drawn from each to the next.
+type Pieces = (Vec<(f64, f64)>, Vec<Vec<Command>>);
+
+/// A basis edge's drawing commands (after its opening one), cut after the command that ends on each interior knot.
+fn basis_pieces(points: &[(f64, f64)], commands: &[Command]) -> Result<Pieces, String> {
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return Err("an empty run has no knots".into()) };
+    let mut knots = vec![first];
+    knots.extend(points.windows(3).filter_map(|window| match window {
+        [a, b, c] => Some(((a.0 + 4.0 * b.0 + c.0) / 6.0, (a.1 + 4.0 * b.1 + c.1) / 6.0)),
+        _ => None,
+    }));
+    knots.push(last);
+    let ends = |command: &Command| match *command {
+        Command::LineTo(x, y) | Command::BezierCurveTo(_, _, _, _, x, y) => Some((x, y)),
+        _ => None,
+    };
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() <= 1e-9 * (1.0 + b.0.abs()) && (a.1 - b.1).abs() <= 1e-9 * (1.0 + b.1.abs());
+    let interior = knots.len().saturating_sub(2);
+    let mut targets = knots.iter().skip(1).take(interior);
+    let mut target = targets.next();
+    let (mut pieces, mut piece) = (Vec::with_capacity(points.len()), Vec::new());
+    for &command in commands {
+        piece.push(command);
+        if let (Some(&knot), Some(end)) = (target, ends(&command)) {
+            if near(end, knot) {
+                pieces.push(std::mem::take(&mut piece));
+                target = targets.next();
+            }
+        }
+    }
+    pieces.push(piece);
+    if pieces.len() + 1 != points.len() {
+        return Err("a basis curve has no command at a knot".into());
+    }
+    Ok((knots, pieces))
 }
 
 fn step_position(curve: Curve) -> Option<f64> {
@@ -789,11 +829,22 @@ mod tests {
         assert_path(&cut.outline_without_top(|_| false).unwrap(), "M0,1L1,2L2,3L2,9L1,9L0,9L0,1");
     }
 
+    /// A basis spline stands off its points, so it is cut at its knots: every segment's piece joins the next, and the whole run is the curve.
     #[test]
-    fn a_curve_that_misses_its_points_cannot_be_cut() {
-        assert!(line_segments(&ORACLE_PTS, Curve::Basis).unwrap_err().contains("basis"));
+    fn a_basis_curve_is_cut_at_its_knots_and_the_cuts_stitch_into_the_whole_curve() {
+        for take in [2, 3, 4, ORACLE_PTS.len()] {
+            let points = &ORACLE_PTS[..take];
+            let cut = line_segments(points, Curve::Basis).unwrap();
+            assert_eq!(cut.segments(), take - 1);
+            assert_eq!(cut.path(0, take - 1).unwrap(), line_path(&one_run(points), Curve::Basis), "{take} points");
+            if take > 2 {
+                let at = |k: usize| (points[k - 1].0 + 4.0 * points[k].0 + points[k + 1].0) / 6.0;
+                assert_eq!(cut.path(1, take - 1).unwrap()[0], Command::MoveTo(at(1), (points[0].1 + 4.0 * points[1].1 + points[2].1) / 6.0));
+            }
+        }
         let run: Vec<(f64, f64, f64)> = ORACLE_PTS.iter().map(|&(x, y)| (x, y, 177.0)).collect();
-        assert!(area_segments(&run, Curve::Basis).is_err());
+        let cut = area_segments(&run, Curve::Basis).unwrap();
+        assert_eq!(cut.path(0, 6).unwrap(), stacked_area_path(std::slice::from_ref(&run), Curve::Basis));
     }
 
     #[test]

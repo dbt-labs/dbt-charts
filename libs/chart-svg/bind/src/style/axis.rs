@@ -16,7 +16,7 @@ use board_model::primitives::{AffixRepeat, FormatConfig, Notation, SignPlacement
 use board_model::rule::Auto;
 use board_model::style::axis::{
     AxisDomain, AxisLabelStyle, AxisTitleStyle, AxisXStyle, AxisYStyle, BandAxisStyle, BaseAxisGridStyle, BaseAxisStyle, BaseAxisStylePatch, BaseScaleStyle, DomainBound, FillMode, LabelDates,
-    QuantitativeAxisStyle, ScaleContinuousStyle, ScaleLogStyle, ScalePowStyle, ScaleSymlogStyle, ScaleType, TickValue, TicksRest, TimeUnit, XAxisPosition, XAxisType, XScaleStylePatch,
+    QuantitativeAxisStyle, ScaleContinuousStyle, ScaleLogStyle, ScalePowStyle, ScaleSymlogStyle, ScaleType, TickValue, TicksRest, TimeUnit, XAxisPosition, XAxisType, XScaleStylePatch, YScaleStylePatch,
 };
 use diagnostic::{diag, Diagnostic};
 use crate::bound::{TickCadence, ValueScale};
@@ -163,7 +163,8 @@ impl AxisPatch {
             }
             AxisName::Y => {
                 let mut y = Patch::<AxisYStyle>::default();
-                (y.grid, y.line, y.ticks, y.title, y.labels.label, y.scale) = (grid, line, ticks, title, labels, scale);
+                (y.grid, y.line, y.ticks, y.title, y.labels.label) = (grid, line, ticks, title, labels);
+                y.scale = map(scale, |base| YScaleStylePatch { base, ..Default::default() });
                 AxisPatch::Y(y)
             }
         }
@@ -271,7 +272,7 @@ impl AxisPatch {
     pub(super) fn scale(&self) -> Tri<&Patch<BaseScaleStyle>> {
         match self {
             AxisPatch::X(p) => then(p.scale.as_ref(), |scale| Tri::Value(&scale.base)),
-            AxisPatch::Y(p) => p.scale.as_ref(),
+            AxisPatch::Y(p) => then(p.scale.as_ref(), |scale| Tri::Value(&scale.base)),
         }
     }
 }
@@ -421,8 +422,16 @@ impl Merged {
         self.scaled(|s| then(s.continuous.as_ref(), |c| then(c.symlog.as_ref(), |symlog| symlog.constant.as_ref())))
     }
 
-    fn x_reverse(&self) -> Option<&bool> {
-        self.x(|p| then(p.scale.as_ref(), |s| s.x_reverse.as_ref()))
+    fn include(&self) -> Option<&Vec<f64>> {
+        self.scaled(|s| s.include.as_ref())
+    }
+
+    /// The axis's own reversal: `x_reverse` on an x axis, `y_reverse` on a y axis.
+    fn reverse(&self) -> Option<&bool> {
+        match &self.axis {
+            AxisPatch::X(p) => tri_value(then(p.scale.as_ref(), |s| s.x_reverse.as_ref())),
+            AxisPatch::Y(p) => tri_value(then(p.scale.as_ref(), |s| s.y_reverse.as_ref())),
+        }
     }
 
     pub(super) fn position_x(&self) -> Option<&XAxisPosition> {
@@ -496,6 +505,7 @@ fn seed(total: &BaseAxisStyle) -> Patch<BaseAxisStyle> {
         p.nice = owned(&s.nice);
         p.values = owned(&s.values);
         p.padding = owned(&s.padding);
+        p.include = owned(&s.include);
         p.continuous = nested(&s.continuous, |c: &ScaleContinuousStyle, p: &mut Patch<ScaleContinuousStyle>| {
             p.zero = owned(&c.zero);
             p.r#type = owned(&c.r#type);
@@ -540,7 +550,7 @@ fn numeric(min: Option<&DomainBound>, max: Option<&DomainBound>) -> Option<(f64,
 /// rank where 1 is best).
 pub fn runs_backwards(axis_y: Option<&Patch<AxisYStyle>>) -> bool {
     let Some(Tri::Value(scale)) = axis_y.map(|axis| &axis.scale) else { return false };
-    let Tri::Value(continuous) = &scale.continuous else { return false };
+    let Tri::Value(continuous) = &scale.base.continuous else { return false };
     let Tri::Value(domain) = &continuous.domain else { return false };
     numeric(tri_value(domain.min.as_ref()), tri_value(domain.max.as_ref())).is_some_and(|(low, high)| low > high)
 }
@@ -792,9 +802,14 @@ impl<'a> AxisLadder<'a> {
         self.merged.round().is_some_and(|round| *round)
     }
 
-    /// `scale.x_reverse`: a horizontal bar's value axis runs from its high end (`horizontal.rs`); every other family draws it as if unset.
-    pub fn x_reverse(&self) -> bool {
-        self.merged.x_reverse().is_some_and(|reversed| *reversed)
+    /// `scale.include`: the values the axis keeps in view beside the data's extent.
+    pub fn include(&self) -> &[f64] {
+        self.merged.include().map_or(&[], Vec::as_slice)
+    }
+
+    /// This axis's own `scale.x_reverse` or `scale.y_reverse`: the value axis runs from its high end.
+    pub fn reverse(&self) -> bool {
+        self.merged.reverse().is_some_and(|reversed| *reversed)
     }
 
     /// `scale.nice`: an authored bool forces the scale's rounding on or off.

@@ -222,7 +222,7 @@ pub struct SqlQuery {
     pub base: QueryBase,
     /// The SQL to run, as Jinja2. `{{ queries.base }}` inlines another query of the same source as a subquery already aliased to its name (add no `AS`), so base reruns inside every query that reads it; a bare `FROM base` fails. `{{ queries.base.cache }}` runs base once and composes over its cached rows in DuckDB (write DuckDB SQL or set `dialect:`): use it when several charts read one expensive base. Variables go in through `filter()`, `filter_date_range()` or `{{ name }}`.
     pub sql: String,
-    /// Non-nestable SQL preamble executed before the main query (e.g., CREATE TEMP FUNCTION).
+    /// Statements run before `sql` on the same connection: `CREATE TEMP TABLE`, `VIEW` or `FUNCTION`, or a DuckDB `CREATE MACRO`. Port procedural or multi-statement SQL by building each step as a temp table here and selecting from the last one in `sql`. Variables in it are values, never SQL text.
     #[model(absent = "no preamble")]
     pub setup_sql: Option<String>,
     /// Warehouse dialect the SQL is written in, translated to the source's.
@@ -312,7 +312,7 @@ pub struct ValuesQuery {
     #[flatten]
     pub base: QueryBase,
     /// Inline data rows (list of row dicts). Use the compact columns-and-values form instead when row values are positional.
-    #[model(fill = rows_from_values)]
+    #[model(filled)]
     pub rows: Vec<Row>,
     /// Column names for the compact syntax. Every compact values query also requires values.
     #[model(absent = "the rows' own keys, in first-seen order")]

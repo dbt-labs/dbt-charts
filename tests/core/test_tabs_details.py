@@ -469,10 +469,10 @@ class TestInactiveTabDataAwareResolution:
 
     def test_inactive_tab_wide_chart_does_not_warn_at_width_zero(self, local_project):
         """HIGH regression: an inactive tab's chart must not be judged by
-        warning detectors at width 0 — it is never laid out (no vl-convert
+        warning detectors at width 0 — it is never laid out (no engine
         measurement for a tab nobody is looking at), so its layout width
         stays 0.0. Uses ``bar``, not a ``NON_ASPECT_RATIO_TYPES`` family —
-        table/kpi/spark_bar/callout skip the vega_spec warning path
+        table/kpi/spark_bar/callout skip the chart warning path
         entirely, which would make this test pass for the wrong reason.
 
         Positive control: ``active_chart`` also has a placement in the
@@ -723,7 +723,7 @@ tabs:
         single catalog entry, which can hold a different placement's baked
         width entirely. Judging geometry off the catalog either uses the
         wrong width (the original bug) or, if the mismatch is detected and
-        skipped instead, silently drops the detection-pass VL render that
+        skipped instead, silently drops the detection-pass render that
         ``WARN-CHART-TITLE-TRUNCATED`` depends on — both silence a warning
         for a pie the user is actually looking at."""
         from dbt_charts.core.diagnostics import (

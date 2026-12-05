@@ -1,13 +1,14 @@
 //! The text of a value label, shared by every family that prints one: which marks `labels.visible`
 //! anchors pick ([`anchored_points`]), what a `labels.field` prints ([`field_text`]) and a
-//! `labels.template`'s one line ([`template_line`]). chart-renderer's families read these too.
+//! `labels.template`'s one line ([`template_line`]).
 
 use std::collections::{HashMap, HashSet};
 
 use board_model::style::marks::LabelAnchor;
+use diagnostic::{diag, Diagnostic};
 use serde_json::{Map, Value};
 
-use crate::label_template::{owned_by, RowScope, Template};
+use crate::label_template::{owned_by, RowScope, Template, TemplateError};
 
 /// The `(series, axis position)` each anchor picks from `points`, the non-null
 /// `(series, axis position, value)` of a chart. Every series answers for itself,
@@ -59,19 +60,26 @@ pub fn field_text(cell: Option<&Value>, field: &str, is_text: bool, paint: impl 
     }
 }
 
-/// A `labels.template`'s lines over `row` and `names` (`value`, and a funnel's percents), or the
-/// error naming `owner`.
-pub fn template_lines(owner: &str, source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<Vec<String>, String> {
-    let own = |e| owned_by(owner, e);
-    Template::parse(source).map_err(own)?.render(&RowScope { row, names }).map_err(own)
+/// A `labels.template`'s lines over `row` and `names` (`value`, and a funnel's percents).
+pub fn template_lines(source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<Vec<String>, TemplateError> {
+    Template::parse(source)?.render(&RowScope { row, names })
 }
 
-/// A `labels.template`'s one line, or the engine's error naming `owner`.
-pub fn template_line(owner: &str, source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<String, String> {
-    let mut lines = template_lines(owner, source, row, names)?;
+/// A `labels.template`'s one line; `owner` is the chart type the error names.
+pub fn template_line(owner: &str, source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<String, TemplateError> {
+    let mut lines = template_lines(source, row, names)?;
     match lines.len() {
         1 => Ok(lines.remove(0)),
-        _ => Err(format!("{owner}: label template {source:?} prints {} lines; a {owner} label is one line", lines.len())),
+        _ => Err(TemplateError::Unmodeled(format!("{source:?} prints {} lines; a {owner} label is one line", lines.len()))),
+    }
+}
+
+/// The chart's error for a template that does not fill: the author's `ERR-LABELS-TEMPLATE-INVALID`, else the engine's
+/// refusal naming `owner`.
+pub fn template_failure(owner: &str, chart_id: &str, error: TemplateError) -> Diagnostic {
+    match error {
+        TemplateError::Raised(why) => diag::err_labels_template_invalid(chart_id, why),
+        unmodeled => Diagnostic::refused(owned_by(owner, unmodeled)),
     }
 }
 
@@ -217,7 +225,7 @@ impl LabelMarks {
     }
 }
 
-/// `value_labels_crowd_width`'s anchor, the one copy engine and chart-renderer both read: the `style.marks.<mark>.labels` the judged
+/// `value_labels_crowd_width`'s anchor, the one copy: the `style.marks.<mark>.labels` the judged
 /// labels of chart `chart_id` (or of its authored layer `layer`) were switched on under, and the column they print (the label style's own
 /// `field`, else `measure`, which is none for a wide chart: its `y` is the folded column no author wrote).
 pub fn labels_site(chart_id: &str, layer: Option<usize>, marks: &LabelMarks, measure: Option<&str>) -> (diagnostic::ModelPath, Option<String>) {

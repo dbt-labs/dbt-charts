@@ -1,0 +1,27 @@
+{
+ "the theme default": [],
+ "ticks on over a band bar": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Set `axis_x.ticks.visible: false` in the chart's style.",
+   "message": "axis_x.ticks.visible is on, so a tick sits under every bar and repeats what the bars already mark. Set axis_x.ticks.visible: false to turn the ticks off.",
+   "path": "charts.c.style.axis_x.ticks.visible"
+  }
+ ],
+ "ticks on over a histogram": [],
+ "ticks on over a horizontal bar": [],
+ "ticks on over a line": [],
+ "ticks on over a numeric x": [],
+ "ticks on over date text": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Set `axis_x.ticks.visible: false` in the chart's style.",
+   "message": "axis_x.ticks.visible is on, so a tick sits under every bar and repeats what the bars already mark. Set axis_x.ticks.visible: false to turn the ticks off.",
+   "path": "charts.c.style.axis_x.ticks.visible"
+  }
+ ]
+}

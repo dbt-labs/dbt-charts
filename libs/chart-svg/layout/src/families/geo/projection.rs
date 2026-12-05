@@ -11,6 +11,7 @@ use d3rs::geo::projection::fit::Fit;
 use d3rs::geo::stream::GeoStream;
 use super::vega::{by_vega_name, FitObjects, VegaParams, VegaProjection};
 use d3rs::geojson::GeoJson;
+use diagnostic::Diagnostic;
 use serde_json::{Map, Value};
 use std::cell::Cell;
 
@@ -88,7 +89,7 @@ impl<'a> Fitter<'a> {
 
     /// The projected bounds of layer 0 drawn over `view`: the ink the layout fits the plot around.
     /// The last view's answer is kept, since the padding passes settle on one size and ask it again.
-    pub fn layer_bounds(&self, view: (f64, f64)) -> Result<[[f64; 2]; 2], String> {
+    pub fn layer_bounds(&self, view: (f64, f64)) -> Result<[[f64; 2]; 2], Diagnostic> {
         if let Some((at, bounds)) = self.drawn.get() {
             if at == view {
                 return Ok(bounds);
@@ -101,12 +102,12 @@ impl<'a> Fitter<'a> {
 
     /// The projection over a view of `view` = `(width, height)`.
     ///
-    /// A name the registry lacks is refused, never replaced by another projection;
+    /// A name the registry lacks is an internal error, never replaced by another projection;
     /// a param Vega does not read is an error naming it.
-    pub fn at(&self, view: (f64, f64)) -> Result<Fitted, String> {
+    pub fn at(&self, view: (f64, f64)) -> Result<Fitted, Diagnostic> {
         let name = self.name;
         let mut projection = by_vega_name(&name.to_lowercase())
-            .map_err(|_| diagnostic::refuse!("projection type {name:?} is not supported"))?;
+            .map_err(|_| diagnostic::diag::err_internal(format!("the projection registry has no type {name:?}")))?;
         let authored = self.params.cloned().unwrap_or_default();
         let mut params: VegaParams = serde_json::from_value(Value::Object(authored))
             .map_err(|e| format!("projection {name:?} params: {e}"))?;
@@ -114,7 +115,7 @@ impl<'a> Fitter<'a> {
         let in_context = |e: String| format!("projection {name:?}: {e}");
         if params.scale.is_none() && params.translate.is_none() {
             if self.layer_data.is_empty() {
-                return Err(format!("projection {name:?} has no layer data to fit"));
+                return Err(format!("projection {name:?} has no layer data to fit").into());
             }
             // The fit is applied below from the measured bounds, not by Vega's `fit` and `size` params.
             params.fit = None;
@@ -235,9 +236,9 @@ mod tests {
     }
 
     #[test]
-    fn a_projection_the_registry_lacks_is_refused_by_name() {
+    fn a_projection_the_registry_lacks_is_an_internal_error_naming_it() {
         let err = Fitter::new("nowhere", None, vec![square(0.0, 0.0, 1.0, 1.0)]).at((10.0, 10.0)).err().unwrap();
-        assert!(err.contains("\"nowhere\"") && err.ends_with("not supported"), "{err}");
+        assert!(err.code == "ERR-INTERNAL" && err.contains("nowhere"), "{err}");
     }
 
     #[test]

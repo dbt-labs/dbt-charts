@@ -5,7 +5,6 @@
 //! the key rows, links and tooltips join on. The axis sorts a domain by instant, so no family orders
 //! or compares dates as text. A value that parses as no date is [`Unreadable`], which every family
 //! raises as `ERR-X-VALUE-NOT-A-DATE`. The per-chart `TimeAxis` is shared with
-//! `chart-renderer` (see its `AGENTS.md`).
 
 use std::collections::HashMap;
 

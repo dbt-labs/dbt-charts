@@ -133,8 +133,7 @@ rows:
 def test_pie_total_exceeds_inner_radius_uses_layout_height() -> None:
     """1,000,000 formatted as integer ('1,000,000' ~86px) overflows the hole
     (~64.8px) in a 150px-wide, 120px-tall slot (min(150,120)*0.9*0.6=64.8px).
-    The detector must fire using the layout item height from
-    ctx.layout_chart_heights (ResolvedLayoutItem.height), not from vega_specs.
+    The detector must fire using the slot's layout height.
     """
     executor = _make_executor(_DONUT_NARROW_SLOT_YAML, [{"amount": 1_000_000}])
 
@@ -143,8 +142,7 @@ def test_pie_total_exceeds_inner_radius_uses_layout_height() -> None:
     codes = {w.code for w in render_result.warnings}
     assert "WARN-PIE-TOTAL-EXCEEDS-INNER-RADIUS" in codes, (
         "donut_chart has '1,000,000' (~86px) overflowing the hole in a "
-        "150px-wide slot — the detector must fire reading height from "
-        "layout_chart_heights (ResolvedLayoutItem.height), not vega_specs"
+        "150px-wide slot — the detector must fire from the slot's layout height"
     )
 
 
@@ -384,9 +382,9 @@ queries:
 
 def test_no_fire_on_dense_single_series_horizontal_bar() -> None:
     """500 daily categories in an 80px-tall authored slot: no color channel,
-    so there is no yOffset sub-band to collapse. vega_lite.py's own
-    min_height_for_horizontal_bar_categories floor grows the real rendered
-    height well past the authored 80px, exactly the way it would for the
+    so there is no yOffset sub-band to collapse. the engine's own
+    minimum-height floor for horizontal-bar categories grows the real rendered
+    height well past the authored 80px, exactly the way it would for a
     live chart, so BAR_BAND_WIDTH_TOO_NARROW must stay silent here (a
     too-small authored height is WARN-PLOT-HEIGHT-BELOW-MINIMUM's concern,
     not this detector's).
@@ -784,7 +782,7 @@ tabs:
 """
 
 
-def test_strict_override_of_a_hidden_tab_variable_checks_its_options(
+def test_strict_override_of_a_tab_variable_under_an_all_queries_plan_checks_options(
     tmp_path: Path,
 ) -> None:
     executor = Run(
@@ -795,6 +793,26 @@ def test_strict_override_of_a_hidden_tab_variable_checks_its_options(
     rendered = render(executor.ctx, executor.ledger, variables={"country": "US"})
 
     assert rendered.board_error is None, rendered.board_error
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_hidden_tab_variables_value_does_not_read_its_unplanned_options(
+    tmp_path: Path, strict: bool
+) -> None:
+    env = build_exec_env(FilesystemProject(tmp_path))
+    variables = {"country": "US"}
+    planned = plan_of(_HIDDEN_TAB_YAML, env, utc_now(), variables, active_tab_only=True)
+
+    rendered = render(
+        make_context(planned, env),
+        Ledger(),
+        variables=variables,
+        strict_variables=strict,
+    )
+
+    assert rendered.board_error is None, rendered.board_error
+    assert isinstance(rendered.output, str)
+    assert "tab a" in rendered.output
 
 
 _FORMAT_HIT_YAML = """

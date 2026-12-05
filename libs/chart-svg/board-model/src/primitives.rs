@@ -432,7 +432,7 @@ const fn palette_choice_expr() -> TypeExpr {
     )
 }
 
-/// A palette: a name, or the colors themselves.
+/// A palette: a name, or at least one color.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaletteChoice {
     Name(Palette),
@@ -442,7 +442,15 @@ pub enum PaletteChoice {
 impl ReadScalar for PaletteChoice {
     fn read(node: &Node, cx: &mut Cx) -> Option<Self> {
         if matches!(node.to_json(), serde_json::Value::Array(_)) {
-            return <Vec<Color>>::whole(node, cx).map(Self::Colors);
+            let colors = <Vec<Color>>::whole(node, cx)?;
+            if colors.is_empty() {
+                cx.invalid(
+                    node.span,
+                    "a palette must be a palette name or a non-empty list of colors, got []; delete the key to use the theme's palette",
+                );
+                return None;
+            }
+            return Some(Self::Colors(colors));
         }
         Palette::read(node, cx).map(Self::Name)
     }
@@ -456,33 +464,8 @@ impl Spell for PaletteChoice {
     }
 }
 
-union_leaf!(PaletteChoice, palette_choice_expr());
-
-/// The ink a chart with no color column uses: a palette name or at least one color.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SeriesInk(pub PaletteChoice);
-
-impl ReadScalar for SeriesInk {
-    fn read(node: &Node, cx: &mut Cx) -> Option<Self> {
-        let choice = PaletteChoice::read(node, cx)?;
-        if matches!(&choice, PaletteChoice::Colors(c) if c.is_empty()) {
-            cx.invalid(
-                node.span,
-                "single_series_palette must be a palette name or a non-empty list of colors, got []",
-            );
-            return None;
-        }
-        Some(Self(choice))
-    }
-}
-impl Spell for SeriesInk {
-    fn spell(&self) -> Value {
-        self.0.spell()
-    }
-}
-
 union_leaf!(
-    SeriesInk,
+    PaletteChoice,
     TypeExpr::Keyed(
         &model_core::Keywords::at_least_items(1),
         &palette_choice_expr()
@@ -744,12 +727,13 @@ pub struct GradientColorStyle {
 
 /// Categorical palette config: per-series colors and single-series ink list.
 #[derive(Debug, Clone, PartialEq, Model)]
+#[model(palettes = "palette, single_series_palette")]
 pub struct CategoricalColorStyle {
     /// Palette name, or a list of colors, even one: ['#2E6B4F'].
     #[model(fill = "category", local)]
     pub palette: PaletteChoice,
     /// Ink without a color column: palette name, or colors list, even one: ['#2E6B4F'].
-    pub single_series_palette: SeriesInk,
+    pub single_series_palette: PaletteChoice,
 }
 
 /// Unified chart color config: categorical palette and gradient scale.

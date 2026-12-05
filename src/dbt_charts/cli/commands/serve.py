@@ -30,17 +30,12 @@ def _log_engine_warnings() -> None:
     logging.getLogger("dbt_charts.core.render.engine_router").addHandler(handler)
 
 
-def _count_noun(n: int, noun: str) -> str:
-    return f"no {noun}s" if n == 0 else f"{n} {noun}{'' if n == 1 else 's'}"
-
-
 def _detached(
     project: FilesystemProject,
     *,
     port: int | None,
     host: str,
     stop: bool,
-    describe: bool,
     dialect: str | None,
     target: str | None,
     max_workers: int | None,
@@ -68,7 +63,6 @@ def _detached(
             max_workers=max_workers,
             no_cache=no_cache,
             cache_path=cache_path,
-            describe=describe,
         )
     except DetachedServeError as exc:
         typer.echo(str(exc), err=True)
@@ -76,26 +70,13 @@ def _detached(
 
     if server.replaced is not None:
         typer.echo(f"Replaced the server for {server.replaced} on port {server.port}.")
-    for board in server.boards:
-        if board.description is not None:
-            typer.echo(board.description)
-    print_diagnostics([d for b in server.boards for d in (*b.warnings, *b.errors)])
-    for board in server.boards:
-        status = (
-            f"{_count_noun(len(board.errors), 'error')}, "
-            f"{_count_noun(len(board.warnings), 'warning')}"
-            if board.errors or board.warnings
-            else "ok"
-        )
-        typer.echo(f"{board.url}  {status}")
+    for url in server.board_urls:
+        typer.echo(url)
     verb = "reusing" if server.reused else "started"
     typer.echo(
         f"Server {verb} (pid {server.pid}); stop with: "
         f"dct serve --stop --port {server.port}"
     )
-    if any(board.errors for board in server.boards):
-        typer.echo("The server is up; the boards above have errors.")
-        raise typer.Exit(1)
 
 
 @with_project
@@ -111,7 +92,6 @@ def serve_command(
     cache_path: Path | None = None,
     detach: bool = False,
     stop: bool = False,
-    describe: bool = False,
     port_file: Path | None = None,
 ) -> None:
     """Start unified dbt charts server.
@@ -131,10 +111,9 @@ def serve_command(
         dialect: SQL dialect (auto-detected from dbt profile, or duckdb)
         target: dbt target name (defaults to DBT_TARGET env var, then profile default)
         no_cache: Skip the query-result cache entirely.
-        detach: Serve in a background process, check every board, print each
-            board's URL and status, and return; the server keeps running.
+        detach: Serve in a background process, print each board's URL, and
+            return; the server keeps running.
         stop: Stop the server ``--detach`` left on ``port``.
-        describe: With ``detach``, also print what each chart draws.
         port_file: Write the bound port here once the listener is bound.
         cache_path: Persist the query-result cache to this DuckDB file (created
             if absent). None (the default) falls through to the project's
@@ -153,7 +132,6 @@ def serve_command(
             port=port,
             host=host,
             stop=stop,
-            describe=describe,
             dialect=dialect,
             target=target,
             max_workers=max_workers,

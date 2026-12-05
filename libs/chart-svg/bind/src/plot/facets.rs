@@ -123,12 +123,12 @@ pub enum ViewScale {
     Discrete,
 }
 
-/// The width a panel takes in a card the facet chrome leaves none: `view.continuous_width` for a linear or time x,
-/// `view.discrete_width` for a band or point one.
+/// The width a panel takes in a card the facet chrome leaves none: `plot.continuous_width` for a linear or time x,
+/// `plot.discrete_width` for a band or point one.
 pub fn view_width(style: &Style, scale: ViewScale) -> ViewWidth {
     match scale {
-        ViewScale::Continuous => ViewWidth { width: Some(style.charts.view.continuous_width), key: "continuous_width" },
-        ViewScale::Discrete => ViewWidth { width: style.charts.view.discrete_width, key: "discrete_width" },
+        ViewScale::Continuous => ViewWidth { width: Some(style.charts.plot.continuous_width), key: "continuous_width" },
+        ViewScale::Discrete => ViewWidth { width: style.charts.plot.discrete_width, key: "discrete_width" },
     }
 }
 
@@ -225,7 +225,7 @@ mod tests {
 
     fn keys(rows: &[Map<String, Value>], field: &str, declared: ColumnType) -> Vec<Key> {
         let schema = ColumnTypes(HashMap::from([(field.to_string(), declared)]));
-        decode(&Dataset { truncation: None, rows: rows.to_vec().into(), schema, cell_text: Vec::new(), lost: Vec::new() }).unwrap().keys(field).unwrap().to_vec()
+        decode(&Dataset { truncation: None, rows: rows.to_vec().into(), schema, cell_text: Vec::new() }).unwrap().keys(field).unwrap().to_vec()
     }
 
     fn facets<'a>(rows: Option<FacetAxis<'a>>, columns: Option<FacetAxis<'a>>) -> Facets<'a> {

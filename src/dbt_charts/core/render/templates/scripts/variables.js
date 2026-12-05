@@ -96,17 +96,22 @@
     /*{# The drawn state is kept on the tablist itself: it dies with the board #}*/
     /*{# that is replaced. #}*/
     var TAB_INK = ['fill', 'font-weight'];
+    /*{# An underline or pill mark is a rect: it moves and resizes along the bar. #}*/
+    var TAB_MARK_RECT = ['x', 'y', 'width', 'height'];
     var TAB_PANE_GLYPH_DROP = 96;
     function showTabSwitch(tab) {
         var list = tab.closest('[role="tablist"]');
         var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
-        var rule = list.querySelector(':scope > path[stroke]');
+        var mark = list.querySelector(':scope > [data-dbt-tab-mark]');
+        var folder = mark.getAttribute('data-dbt-tab-mark') === 'folder';
         /*{# The open pane's background, drawn up into its tab. The pane is #}*/
         /*{# blanked below, and the clicked tab's own is not known yet. #}*/
         var fill = list.querySelector(':scope > path:not([stroke])');
         if (fill) fill.setAttribute('visibility', 'hidden');
         if (!list.__dbtDrawnTabs) {
-            var drawnRule = rule.getAttribute('d');
+            var drawnMark = folder
+                ? mark.getAttribute('d')
+                : TAB_MARK_RECT.map(function(attr) { return mark.getAttribute(attr); });
             var drawn = tabs.map(function(each) {
                 var text = each.querySelector('text');
                 return [each.getAttribute('aria-selected')].concat(TAB_INK.map(function(attr) {
@@ -114,7 +119,8 @@
                 }));
             });
             list.__dbtDrawnTabs = function() {
-                rule.setAttribute('d', drawnRule);
+                if (folder) mark.setAttribute('d', drawnMark);
+                else TAB_MARK_RECT.forEach(function(attr, i) { mark.setAttribute(attr, drawnMark[i]); });
                 if (fill) fill.removeAttribute('visibility');
                 tabs.forEach(function(each, i) {
                     each.setAttribute('aria-selected', drawn[i][0]);
@@ -129,8 +135,15 @@
         var vertical = list.getAttribute('aria-orientation') === 'vertical';
         var from = tabCell(active, vertical);
         var to = tabCell(tab, vertical);
-        rule.setAttribute('d', movedTabRule(
-            rule.getAttribute('d'), vertical, to.start - from.start, to.size - from.size));
+        var shift = to.start - from.start;
+        var grow = to.size - from.size;
+        if (folder) {
+            mark.setAttribute('d', movedTabRule(mark.getAttribute('d'), vertical, shift, grow));
+        } else {
+            var along = vertical ? ['y', 'height'] : ['x', 'width'];
+            mark.setAttribute(along[0], parseFloat(mark.getAttribute(along[0])) + shift);
+            mark.setAttribute(along[1], parseFloat(mark.getAttribute(along[1])) + grow);
+        }
         active.setAttribute('aria-selected', 'false');
         tab.setAttribute('aria-selected', 'true');
         TAB_INK.forEach(function(attr) {

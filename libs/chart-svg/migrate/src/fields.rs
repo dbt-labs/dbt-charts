@@ -288,12 +288,27 @@ impl Fields {
         out
     }
 
-    /// Every key path at which the root holds the root (`*` for a map or list level).
+    /// Every key path at which the root holds a board (`*` for a map or list level): the root itself, or, where no
+    /// path ever holds the root, the nested-board model the grammar defines apart from it (`NestedBoard`, what
+    /// `tabs` holds).
     #[cfg(test)]
     pub fn board_nesting_prefixes(&mut self) -> Vec<Path> {
+        let found = self.nesting_to(BTreeSet::from([0]));
+        if !found.is_empty() {
+            return found;
+        }
+        let mut boards = BTreeSet::from([0]);
+        if let Some(tabs) = self.properties(0).iter().position(|(name, _)| *name == "tabs") {
+            boards.extend(self.held_by(0, tabs).iter().map(|(held, _)| *held));
+        }
+        self.nesting_to(boards)
+    }
+
+    #[cfg(test)]
+    fn nesting_to(&mut self, boards: BTreeSet<usize>) -> Vec<Path> {
         let mut found = Vec::new();
         let mut closures = HashMap::new();
-        self.nest(0, &[], &BTreeSet::from([0]), &mut found, &mut closures);
+        self.nest(0, &[], &boards, &BTreeSet::from([0]), &mut found, &mut closures);
         let mut seen = BTreeSet::new();
         found.retain(|p| seen.insert(p.clone()));
         found
@@ -304,6 +319,7 @@ impl Fields {
         &mut self,
         model: usize,
         prefix: &[String],
+        boards: &BTreeSet<usize>,
         seen: &BTreeSet<usize>,
         found: &mut Vec<Path>,
         closures: &mut HashMap<usize, BTreeSet<usize>>,
@@ -312,17 +328,17 @@ impl Fields {
         for (i, (name, _)) in props.iter().enumerate() {
             for (nested, suffix) in self.held_by(model, i).iter() {
                 let path = [prefix, &[name.to_string()][..], suffix].concat();
-                if *nested == 0 {
+                if boards.contains(nested) {
                     found.push(path);
                 } else if !seen.contains(nested)
-                    && closures
+                    && !closures
                         .entry(*nested)
                         .or_insert_with(|| self.closure(*nested))
-                        .contains(&0)
+                        .is_disjoint(boards)
                 {
                     let mut deeper = seen.clone();
                     deeper.insert(*nested);
-                    self.nest(*nested, &path, &deeper, found, closures);
+                    self.nest(*nested, &path, boards, &deeper, found, closures);
                 }
             }
         }

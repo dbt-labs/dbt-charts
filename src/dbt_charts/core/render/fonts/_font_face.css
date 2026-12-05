@@ -14,13 +14,6 @@
   font-display: swap;
 }
 @font-face {
-  font-family: 'dbt Sans Tabular';
-  src: url('/static/fonts/DBTSansTabular-Regular.woff2') format('woff2-variations');
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
   font-family: 'Source Serif 4';
   src: url('/static/fonts/SourceSerif4Variable.woff2') format('woff2-variations');
   font-weight: 200 900;
@@ -57,15 +50,5 @@
 @font-face {
   font-family: 'Source Code Pro';
   src: url('/static/fonts/SourceCodePro-Regular.woff2') format('woff2');
-  font-display: swap;
-}
-@font-face {
-  font-family: 'dbt Serif Oldstyle Tabular';
-  src: url('/static/fonts/DBTSerifOldstyleTabular-Regular.woff2') format('woff2');
-  font-display: swap;
-}
-@font-face {
-  font-family: 'dbt Serif Oldstyle Proportional';
-  src: url('/static/fonts/DBTSerifOldstyleProportional-Regular.woff2') format('woff2');
   font-display: swap;
 }

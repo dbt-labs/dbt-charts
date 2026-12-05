@@ -117,12 +117,8 @@ pub struct Datasets(IndexMap<String, Dataset>);
 impl Datasets {
     #[new]
     fn new(rows: IndexMap<String, Bound<'_, Rows>>) -> Self {
-        Self(rows.into_iter().map(|(key, rows)| (key, dataset_of(&rows.get().0))).collect())
+        Self(rows.into_iter().map(|(key, rows)| (key, rows.get().0.clone())).collect())
     }
-}
-
-fn dataset_of(loaded: &chart_renderer::loaded_rows::LoadedRows) -> Dataset {
-    Dataset { truncation: loaded.truncation, rows: loaded.rows.clone(), schema: loaded.schema.clone(), cell_text: loaded.cell_text.as_ref().clone(), lost: loaded.lost.as_ref().clone() }
 }
 
 /// A query a row or byte limit cut short: `reason` is `max_rows` or `max_result_bytes`, `kept_row_count` the rows that survived and
@@ -164,6 +160,29 @@ pub enum LinkContext {
 pub enum DefaultView {
     SameAsRun {},
     Rows { datasets: Datasets },
+}
+
+/// The distinct values of a linked legend's color field, from the `Rows` `load_rows` parsed.
+#[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
+#[derive(Clone)]
+pub struct LinkedRows(Dataset);
+
+#[pymethods]
+impl LinkedRows {
+    #[new]
+    fn new(rows: &Bound<'_, Rows>) -> Self {
+        Self(rows.get().0.clone())
+    }
+}
+
+/// What the host read for a bar's linked legend: the `Rows` of its color field's distinct values, more than `cap` of them, or why it has none.
+#[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
+#[derive(Clone)]
+pub enum LinkedLegend {
+    Rows { rows: LinkedRows },
+    OverCap { cap: usize },
+    /// `refusal` is a `run_input::Refusal` by its wire name.
+    Refused { refusal: String, detail: Option<String> },
 }
 
 /// When the render ran: `rendered_at` is an RFC 3339 instant.
@@ -226,13 +245,12 @@ impl RunVariables {
     }
 }
 
-/// What the host measured about one render. `truncations` is `{plan key: QueryCut}`, `chart_errors` is `{chart id: execute error}`, `empty_filters` `{chart id: [(label, text)]}`,
-/// `automatic_links` `{chart id: link template}`, `x_date_ranges` `{plan key: {column: (start, end)}}` the ISO dates each query column is proven filtered to, `images` the project images a callout or the board's text writes, `{reference: data URI}`,
+/// What the host measured about one render. `truncations` is `{plan key: QueryCut}`, `chart_errors` is `{chart id: execute error}`,
+/// `link_facts` `{chart id: LinkFacts}` what the host found for each chart's automatic link (the engine decides it), `x_date_ranges` `{plan key: {column: (start, end)}}` the ISO dates each query column is proven filtered to, `images` the project images a callout or the board's text writes, `{reference: data URI}`,
 /// `image_failures` why the host could not read each other one the board's text writes, `{reference: reason}` `builtins` the host's
 /// directory variables a custom chart's template reads (`{name: JSON value}`), `derived_formats` `{plan key: {column: format}}` the formats the host
-/// read off the dbt columns each query selects, `preset_windows` each daterange preset's `(start, end)` today, and `geo` the geo sources the board's maps
-/// draw as JSON text, `{source a chart names: GeoInput}` ([`bind::geo_source::geo_inputs`]; `{}` for a board that draws no map). A `PreparedBoard` draws each chart
-/// with its own `empty_filters` and `automatic_link`.
+/// read off the dbt columns each query selects, and `geo` the geo sources the board's maps
+/// draw as JSON text, `{source a chart names: GeoInput}` ([`bind::geo_source::geo_inputs`]; `{}` for a board that draws no map). A `PreparedBoard` draws each chart over it.
 #[pyclass(frozen, module = "dbt_charts._engine")]
 pub struct RunFacts {
     facts: host::RunFacts,
@@ -243,16 +261,14 @@ pub struct RunFacts {
 #[pymethods]
 impl RunFacts {
     #[new]
-    #[pyo3(signature = (*, datasets, truncations, chart_errors, empty_filters, automatic_links, x_date_ranges, fk_column_links, variables, clock, link_context, host, images, image_failures, builtins, derived_formats, preset_windows, geo, default_view, focused_item=None, query_errors=None, listings=None))]
+    #[pyo3(signature = (*, datasets, truncations, chart_errors, link_facts, x_date_ranges, variables, clock, link_context, host, images, image_failures, builtins, derived_formats, geo, default_view, focused_item=None, query_errors=None, listings=None, linked_legends))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         datasets: Datasets,
         truncations: IndexMap<String, QueryCut>,
         chart_errors: &Bound<'_, pyo3::types::PyDict>,
-        empty_filters: IndexMap<String, Vec<(String, String)>>,
-        automatic_links: IndexMap<String, String>,
+        link_facts: &Bound<'_, pyo3::types::PyDict>,
         x_date_ranges: IndexMap<String, IndexMap<String, [String; 2]>>,
-        fk_column_links: IndexMap<String, IndexMap<String, String>>,
         variables: Py<RunVariables>,
         clock: Clock,
         link_context: LinkContext,
@@ -261,21 +277,19 @@ impl RunFacts {
         image_failures: std::collections::BTreeMap<String, String>,
         builtins: &Bound<'_, pyo3::types::PyDict>,
         derived_formats: IndexMap<String, IndexMap<String, String>>,
-        preset_windows: std::collections::BTreeMap<String, [String; 2]>,
         geo: &str,
         default_view: DefaultView,
         focused_item: Option<usize>,
         query_errors: Option<IndexMap<String, String>>,
         listings: Option<&Bound<'_, pyo3::types::PyDict>>,
+        linked_legends: IndexMap<String, LinkedLegend>,
     ) -> PyResult<Self> {
         let input = RunInput {
             datasets: datasets.0,
             truncations: truncations.into_iter().map(|(key, cut)| (key, cut.0)).collect(),
             chart_errors: object_of(chart_errors)?,
-            empty_filters,
-            automatic_links,
+            link_facts: serde_json::from_value(Value::Object(object_of(link_facts)?)).map_err(|e| PyValueError::new_err(format!("link_facts: {e}")))?,
             x_date_ranges,
-            fk_column_links,
             variables: variables.get().0.clone(),
             clock: clock.0,
             link_context: match link_context {
@@ -287,7 +301,6 @@ impl RunFacts {
             image_failures,
             builtins: object_of(builtins)?,
             derived_formats,
-            preset_windows,
             geo: bind::geo_source::geo_inputs(geo).map_err(PyValueError::new_err)?,
             default_view: match default_view {
                 DefaultView::SameAsRun {} => run_input::DefaultView::SameAsRun,
@@ -295,6 +308,20 @@ impl RunFacts {
             },
             focused_item,
             query_errors,
+            linked_legends: linked_legends
+                .into_iter()
+                .map(|(chart, legend)| {
+                    let legend = match legend {
+                        LinkedLegend::Rows { rows } => run_input::LinkedLegend::Rows { rows: rows.0 },
+                        LinkedLegend::OverCap { cap } => run_input::LinkedLegend::OverCap { cap },
+                        LinkedLegend::Refused { refusal, detail } => run_input::LinkedLegend::Refused {
+                            refusal: serde_json::from_value(Value::String(refusal)).map_err(|e| PyValueError::new_err(format!("linked legend {chart}: {e}")))?,
+                            detail,
+                        },
+                    };
+                    Ok((chart, legend))
+                })
+                .collect::<PyResult<_>>()?,
             listings: listings
                 .map(object_of)
                 .transpose()?
@@ -477,21 +504,18 @@ impl PreparedBoard {
         Ok(Self { board: std::sync::Mutex::new(board), fonts })
     }
 
-    /// `draw(placement, empty_filters, automatic_link, width, height, inset, title_shift, images)`: the chart placed as
+    /// `draw(placement, width, height, inset, title_shift, images)`: the chart placed as
     /// `placement` (`id`, then `id#2`, as `RenderedBoard.boxes` is keyed) drawn in the host's cell, as
     /// `render_native` takes it: `width` and `height` inside the padding `inset` (left, right, top,
     /// bottom) the slot was shrunk by, `height` `None` for the chart's own, under the cols-row
-    /// `title_shift` (`title_dy`, `body_dy`). `empty_filters` are the `(label, text)`
-    /// filters the chart names when it has nothing to show, `automatic_link` the link the host synthesized for it, and `images` the `data:` URI of each project
+    /// `title_shift` (`title_dy`, `body_dy`), and `images` the `data:` URI of each project
     /// image its text writes, by that reference. A refusal raises `RenderDiagnosticError`;
     /// no other part of the board is laid out. The GIL is released while drawing.
-    #[pyo3(signature = (placement, empty_filters, automatic_link, width, height, inset, title_shift, images))]
+    #[pyo3(signature = (placement, width, height, inset, title_shift, images))]
     fn draw(
         &self,
         py: Python<'_>,
         placement: &str,
-        empty_filters: Vec<(String, String)>,
-        automatic_link: Option<String>,
         width: f64,
         height: Option<f64>,
         inset: (f64, f64, f64, f64),
@@ -503,7 +527,7 @@ impl PreparedBoard {
         let cell = host::Cell { width, height, inset, title_shift: host::TitleShift { title_dy, body_dy } };
         let drawn = py.detach(|| {
             let mut board = self.board.lock().map_err(|_| "a draw of this board panicked".to_string())?;
-            board.draw(book, placement, empty_filters, automatic_link, cell, &images)
+            board.draw(book, placement, cell, &images)
         });
         let drawn = drawn.map_err(PyValueError::new_err)?.map_err(|d| coded_error(py, &d))?;
         let diagnostics = drawn
@@ -522,6 +546,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Format>()?;
     m.add_class::<LinkContext>()?;
     m.add_class::<DefaultView>()?;
+    m.add_class::<LinkedRows>()?;
+    m.add_class::<LinkedLegend>()?;
     m.add_class::<Clock>()?;
     m.add_class::<Host>()?;
     m.add_class::<RunVariables>()?;

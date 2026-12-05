@@ -1,0 +1,25 @@
+{
+ "a long color value on a line": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Shorten the color values, widen the chart, or set style.key.type: legend to keep the series names in the legend.",
+   "message": "Chart 'c': 1 series label from 'color' was truncated in the endpoint-label rail, which is capped at a fraction of the chart's width: 'Enterprise Cloud Data Integration Platform — North America West'.",
+   "path": "charts.c.color"
+  }
+ ],
+ "a long color value on a wide board": [],
+ "a long color value on an area": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Shorten the color values, widen the chart, or set style.key.type: legend to keep the series names in the legend.",
+   "message": "Chart 'c': 1 series label from 'color' was truncated in the endpoint-label rail, which is capped at a fraction of the chart's width: 'Enterprise Cloud Data Integration Platform — North America West'.",
+   "path": "charts.c.color"
+  }
+ ],
+ "a short color value": [],
+ "a wide-form area": []
+}

@@ -13,10 +13,6 @@ from dbt_charts.core.models.primitives import (
     RegionalLocale,
     TimeLocale,
 )
-from dbt_charts.core.render.variables_resolve import (
-    format_date_label,
-    format_daterange_label,
-)
 from dbt_charts.core.text.format_d3 import (
     TimeLocaleName,
     portable_strftime,
@@ -56,7 +52,7 @@ def test_an_authored_time_locale_needs_seven_days_and_twelve_months() -> None:
         TimeLocale.model_validate({**authored, "months": definition["months"][:11]})
 
 
-def test_an_authored_time_locale_reaches_vega_as_a_d3_definition() -> None:
+def test_an_authored_time_locale_reaches_the_engine_as_a_d3_definition() -> None:
     definition = time_locale_definition("fr-FR")
     authored = TimeLocale.model_validate(
         {
@@ -165,7 +161,7 @@ def _authored_time(**overrides: object) -> dict[str, object]:
 
 
 @pytest.mark.parametrize("field", ["date_time", "date", "time"])
-def test_a_pattern_with_a_directive_vega_paints_differently_is_rejected(
+def test_a_pattern_with_a_directive_d3_formats_differently_is_rejected(
     field: str,
 ) -> None:
     with pytest.raises(ValidationError, match=r"\['k'\]"):
@@ -239,20 +235,6 @@ rows:
 _NESTED_UNSTATED_TIME = _NESTED.replace("    time: de-DE\n", "").replace(
     "    number: de-DE\n", "    number: en-US\n"
 )
-
-
-def test_date_variable_labels_use_the_time_locale() -> None:
-    regional = Regional(locale=RegionalLocale(time="de-DE"))
-    with regional_scope(
-        regional.format_locale,
-        regional.time_locale,
-        regional.week_start,
-        regional.zone,
-        language=regional.resolved_language,
-    ):
-        assert format_date_label("2023-03-05") == "5. Mrz 2023"
-        assert format_daterange_label("2023-03-05", "2023-10-09").startswith("5. Mrz")
-    assert format_date_label("2023-03-05") == "5 Mar 2023"
 
 
 def test_the_looping_locale_is_rejected_at_parse() -> None:

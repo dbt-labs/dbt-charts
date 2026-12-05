@@ -1,5 +1,5 @@
-"""End-to-end: WARN-TEMPORAL-SINGLE-POINT surfaces from render() on the engine exactly as main's
-Python detector gave it: a line or area chart whose temporal x holds exactly one row."""
+"""End-to-end: WARN-TEMPORAL-SINGLE-POINT surfaces from render(): a line or area chart whose temporal x holds
+exactly one row."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from ._oracle_table import Case, found, recorded
+from ._warning_recording import Case, assert_recorded, found
 
 _CODE = "WARN-TEMPORAL-SINGLE-POINT"
 
@@ -53,5 +53,5 @@ _TABLE: dict[str, Case] = {
 
 
 @pytest.mark.parametrize("case", sorted(_TABLE))
-def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    assert found(_TABLE[case], _CODE) == recorded("temporal_single_point")[case]
+def test_the_warning_matches_its_recording(case: str) -> None:
+    assert_recorded("temporal_single_point", case, found(_TABLE[case], _CODE))

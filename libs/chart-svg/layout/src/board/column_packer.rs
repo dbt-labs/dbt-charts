@@ -1,8 +1,7 @@
 //! `column_packer`'s packer: where a run of prose lines breaks across columns. Every
 //! candidate break carries a cost and the assignment of least total cost wins, so widow avoidance,
 //! keep-with-next and balance resolve by arithmetic instead of by precedence: balance is a cost
-//! term, never a constraint. `fixtures/column_packer_battery.json` holds the recorded answers and
-//! `tests/it/column_packer.rs` replays them.
+//! term, never a constraint. `tests/it/column_packer.rs` replays a recorded battery of runs.
 
 use d3rs::py_float::py_fsum;
 

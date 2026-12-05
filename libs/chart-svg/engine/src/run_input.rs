@@ -36,14 +36,10 @@ pub struct RunInput {
     /// `{public chart id: execute error}`: the error's wire object (see [`host::failure`]).
     #[cfg_attr(feature = "schema", schemars(with = "Map<String, Value>"))]
     pub chart_errors: Map<String, Value>,
-    /// `{chart id: [[label, text]]}`: the filters that reach a chart that draws empty.
-    pub empty_filters: IndexMap<String, Vec<(String, String)>>,
-    /// `{chart id: link template}`: the link the host synthesized for a chart.
-    pub automatic_links: IndexMap<String, String>,
+    /// `{chart id: facts}`: what the host found for the chart's automatic link on a `links.auto` board (`auto_link::LinkFacts`).
+    pub link_facts: IndexMap<String, crate::auto_link::LinkFacts>,
     /// `{plan key: {column: [start, end]}}`: the ISO dates each query column is proven filtered to.
     pub x_date_ranges: IndexMap<String, IndexMap<String, [String; 2]>>,
-    /// `{query: {column: link template}}`: the foreign-key drill the host resolved for a table's columns.
-    pub fk_column_links: IndexMap<String, IndexMap<String, String>>,
     pub variables: Variables,
     pub clock: Clock,
     /// Where the host serves boards; absent for a host that does not.
@@ -59,13 +55,15 @@ pub struct RunInput {
     pub builtins: Map<String, Value>,
     /// `{plan key: {column: format}}`: the formats the host read off the dbt columns each query selects.
     pub derived_formats: IndexMap<String, IndexMap<String, String>>,
-    /// Each daterange preset's `[start, end]` today.
-    pub preset_windows: BTreeMap<String, [String; 2]>,
     /// The geo sources the board's maps draw, `{source a chart names: descriptor and document}` (`bind::geo_source::GeoInput`; `{}` for a board that draws no map).
     #[serde(deserialize_with = "geo")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "schema::geo"))]
     pub geo: IndexMap<String, GeoInput>,
     pub default_view: DefaultView,
+    /// `{public chart id: what the host read for its linked legend}`; `{}` for a board that reads none.
+    #[serde(deserialize_with = "linked_legends")]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "schema::linked_legends"))]
+    pub linked_legends: IndexMap<String, LinkedLegend>,
     #[serde(default)]
     pub focused_item: Option<usize>,
     /// `{plan key: the host's error text}`.
@@ -89,6 +87,51 @@ pub enum DefaultView {
         #[cfg_attr(feature = "schema", schemars(schema_with = "schema::datasets"))]
         datasets: IndexMap<String, Dataset>,
     },
+}
+
+/// A bar's linked legend as the host read it: the distinct values of its color field (`rows`, a rows document), more than `cap` of
+/// them, or the reason it was not read.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LinkedLegend {
+    Rows { rows: Dataset },
+    OverCap { cap: usize },
+    Refused { refusal: Refusal, detail: Option<String> },
+}
+
+/// `bind::run::Refusal` on the wire.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    NotSql,
+    SemanticLayer,
+    ComposesCachedRows,
+    SourceUnreadable,
+    Unwrappable,
+    ReadFailed,
+}
+
+impl From<Refusal> for bind::run::Refusal {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::NotSql => Self::NotSql,
+            Refusal::SemanticLayer => Self::SemanticLayer,
+            Refusal::ComposesCachedRows => Self::ComposesCachedRows,
+            Refusal::SourceUnreadable => Self::SourceUnreadable,
+            Refusal::Unwrappable => Self::Unwrappable,
+            Refusal::ReadFailed => Self::ReadFailed,
+        }
+    }
+}
+
+fn linked_legends<'de, D: Deserializer<'de>>(deserializer: D) -> Result<IndexMap<String, LinkedLegend>, D::Error> {
+    IndexMap::<String, LinkedLegend>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(chart, legend)| match legend {
+            LinkedLegend::Rows { rows } => decoded_dataset(rows).map(|rows| (chart.clone(), LinkedLegend::Rows { rows })).map_err(|e| D::Error::custom(format!("linked legend {chart}: {e}"))),
+            other => Ok((chart, other)),
+        })
+        .collect()
 }
 
 /// The values `plan` returned, its `variables.presets`, the names the caller set and the names whose value the host dropped as outside their options.
@@ -140,17 +183,26 @@ impl RunInput {
             DefaultView::SameAsRun => IndexMap::new(),
             DefaultView::Rows { datasets } => datasets,
         };
+        facts.linked_legends = self
+            .linked_legends
+            .into_iter()
+            .map(|(chart, legend)| {
+                let legend = match legend {
+                    LinkedLegend::Rows { rows } => bind::run::LinkedLegend::Rows(rows),
+                    LinkedLegend::OverCap { cap } => bind::run::LinkedLegend::OverCap { cap },
+                    LinkedLegend::Refused { refusal, detail } => bind::run::LinkedLegend::Refused { refusal: refusal.into(), detail },
+                };
+                (chart, legend)
+            })
+            .collect();
         facts.chart_errors = self.chart_errors;
-        facts.empty_filters = self.empty_filters;
-        facts.automatic_links = self.automatic_links;
+        facts.link_facts = self.link_facts;
         facts.x_date_ranges = self.x_date_ranges;
-        facts.fk_column_links = self.fk_column_links;
         facts.variables = self.variables.values;
         facts.presets = self.variables.presets;
         facts.overridden = self.variables.overridden;
         facts.dropped = self.variables.dropped;
         facts.derived_formats = self.derived_formats;
-        facts.preset_windows = self.preset_windows;
         facts.geo = self.geo;
         facts.images = self.images;
         facts.image_failures = self.image_failures;
@@ -313,6 +365,20 @@ mod schema {
         root: String,
         current_board_slug: String,
         origin: String,
+    }
+
+    pub fn linked_legends(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "object",
+            "description": "`{public chart id: legend}`: each legend is `{\"kind\": \"rows\", \"rows\": <rows document, as `datasets` values>}`, `{\"kind\": \"over_cap\", \"cap\": n}` or `{\"kind\": \"refused\", \"refusal\": why, \"detail\": text}`.",
+            "additionalProperties": {
+                "oneOf": [
+                    { "type": "object", "required": ["kind", "rows"], "properties": { "kind": { "const": "rows" }, "rows": { "type": "object", "required": ["rows", "schema"] } } },
+                    { "type": "object", "required": ["kind", "cap"], "properties": { "kind": { "const": "over_cap" }, "cap": { "type": "integer" } } },
+                    { "type": "object", "required": ["kind", "refusal"], "properties": { "kind": { "const": "refused" }, "refusal": { "enum": ["not_sql", "semantic_layer", "composes_cached_rows", "source_unreadable", "unwrappable", "read_failed"] }, "detail": { "type": ["string", "null"] } } }
+                ]
+            }
+        })
     }
 
     pub fn datasets(_: &mut SchemaGenerator) -> Schema {

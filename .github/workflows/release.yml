@@ -105,7 +105,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.13.13"
 
       - uses: ./.github/actions/setup-rust
 
@@ -159,7 +159,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.13.13"
 
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b  # v1.51.0
         with:
@@ -200,7 +200,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.13.13"
 
       - run: uv publish --trusted-publishing always dist/*
 
@@ -224,7 +224,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.13.13"
 
       - name: Refuse anything but one dev version
         # Each job stamps its own version, so one that saw a fresh tag builds stable.

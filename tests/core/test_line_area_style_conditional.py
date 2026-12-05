@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 
 from dbt_charts._engine import CompileError
-from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
 
 from .._run import planned
 from ._dash import is_stretched
@@ -359,20 +358,14 @@ def _flatten(d: str) -> list[tuple[float, float]]:
     return [*kept, pts[-1]]
 
 
-def test_a_curve_that_misses_its_points_is_refused_by_name() -> None:
-    result = render_chart_result(
-        _authored(
-            "line",
-            _stroke_rule(color=GRAY),
-            style={"marks": {"line": {"curve": "basis"}}},
-        ),
-        _RUN_ROWS,
-        width=600,
+def test_a_basis_curve_draws_the_run_it_cuts_at_the_knots() -> None:
+    svg = _svg(
+        "line",
+        _stroke_rule(color=GRAY),
+        data=_RUN_ROWS,
+        style={"marks": {"line": {"curve": "basis"}}},
     )
-
-    assert result.board_error is not None
-    assert result.board_error.code == ERR_ENGINE_REFUSED.code
-    assert re.search("basis curve is not supported", result.board_error.message)
+    assert _runs(svg, GRAY)
 
 
 def _fills(svg: str, color: str) -> list[str]:

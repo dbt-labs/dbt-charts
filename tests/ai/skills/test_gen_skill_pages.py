@@ -104,7 +104,7 @@ def test_pages_serve_both_surfaces(name: str) -> None:
     assert "dct " not in tool.body
     assert "dct " not in tool.description
     assert "render_board" in tool.body
-    assert "dct serve --detach" in cli.body
+    assert "dct render <board>... --format text" in cli.body
 
 
 def test_chart_page_teaches_serve_detach_and_custom_charts() -> None:

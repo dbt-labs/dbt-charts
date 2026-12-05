@@ -1,6 +1,6 @@
 """Object title renderers apply ``style.title.font.case`` consistently.
 
-Chart, table, and spark titles share the case transform. Pre-fix, Vega chart
+Chart, table, and spark titles share the case transform. Pre-fix, chart
 titles ran ``apply_case`` via ``set_chart_title`` but table titles called
 ``prepare_title_text`` directly and skipped it — adjacent chart/table titles
 disagreed on casing in any theme that set ``style.title.font.case``.
@@ -38,7 +38,7 @@ class TestTableTitleCaseTransform:
         painted = [t.text for t in svg_texts(self._render("hello world", "upper"))]
         assert "HELLO WORLD" in painted, (
             "Table title must uppercase when style.title.font.case=='upper'. "
-            "The Vega chart path applies this via apply_case in set_chart_title; "
+            "The chart path applies this via apply_case in set_chart_title; "
             "the table path must agree."
         )
         assert "hello world" not in painted, (

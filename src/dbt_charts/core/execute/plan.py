@@ -50,6 +50,7 @@ from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
 from dbt_charts.core.dialects import DIALECTS
 from dbt_charts.core.engine.host_facts import HostFacts, parse_host_facts
 from dbt_charts.core.execute.backends.base import BackendRegistry
+from dbt_charts.core.execute.cache_keys import ephemeral_fingerprint_key
 from dbt_charts.core.execute.dbt_jinja import has_dbt_jinja
 from dbt_charts.core.execute.dbt_utils import source_target_path
 from dbt_charts.core.execute.duckdb_cache import keyed, keyed_other, relevant_to
@@ -587,6 +588,11 @@ def cache_key(
         declarations(ctx),
         version,
         TimeZoneName(ctx.plan["time_zone"]),
+        (
+            ephemeral_fingerprint_key
+            if ctx.result_cache is None
+            else ctx.result_cache.fingerprint_key
+        ),
     )
 
 

@@ -32,8 +32,6 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("terminal_layouts.py", "render_layout"),
         # terminal_charts.py
         ("terminal_charts.py", "_color_field"),
-        # variables_resolve.py
-        ("variables_resolve.py", "display_text"),
         # engine.py: the engine emitting a non-error code as an error, or a
         # warning with no sink, is an engine/registry contract break, never
         # author input.

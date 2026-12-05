@@ -1,0 +1,3 @@
+kind: Features
+body: A point or bubble map names its background regions with `geo_source`, the same key a filled-region map reads, and colors them with `style.basemap.fill` and `stroke`, which a theme or board sets for every point map. `dct migrate` moves a chart's `basemap:` block there and drops `style.basemap.source` and a point map's `geo`, `lookup` and `value`, none of which were ever drawn.
+time: 2026-12-04T12:00:00.000000000Z

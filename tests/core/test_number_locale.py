@@ -48,9 +48,9 @@ rows:
 """
 
 
-def test_fr_fr_separators_on_vega_and_python_surfaces() -> None:
+def test_fr_fr_separators_on_axis_and_python_surfaces() -> None:
     svg = render_board_to_svg(_BOARD)
-    assert "2\xa0000\xa0000" in svg  # Vega axis tick
+    assert "2\xa0000\xa0000" in svg  # axis tick
     assert "1\xa0234\xa0567,50" in svg  # Python table cell
     assert "1\xa0234\xa0567,5" in svg  # Python KPI
     assert "1,234,567" not in svg
@@ -106,7 +106,7 @@ rows:
 
 def test_a_named_locale_abbreviates_magnitudes_in_its_language() -> None:
     texts = re.findall(r">([^<>]+)<", render_board_to_svg(_MAGNITUDE_BOARD))
-    assert "1\xa0Mio." in texts  # Vega axis tick
+    assert "1\xa0Mio." in texts  # axis tick
     assert "Mio." in texts  # KPI suffix lane
     assert not [t for t in texts if re.search(r"(^|\d\s?)(M|m)$", t)], texts
 
@@ -181,5 +181,5 @@ def test_a_custom_locale_paints_its_own_words() -> None:
         '      narrative: ["tsd", "mio", "mrd", "bio"]\n',
     )
     texts = re.findall(r">([^<>]+)<", render_board_to_svg(board))
-    assert "1mio" in texts  # Vega axis tick that repeats its unit
+    assert "1mio" in texts  # axis tick that repeats its unit
     assert "mio" in texts  # KPI suffix lane

@@ -150,6 +150,43 @@
     "other": "{n} séries"
   },
   "spark.item": "Élément {n}",
+  "summary.all_equal": "Chaque catégorie est à {value}.",
+  "summary.categories": {
+    "one": "{n} catégorie",
+    "many": "{n} catégories",
+    "other": "{n} catégories"
+  },
+  "summary.extremes": "Le maximum est de {max} en {max_x} et le minimum de {min} en {min_x}.",
+  "summary.fell": "{measure} a diminué de {percent} pour cent, de {first} en {first_x} à {last} en {last_x}.",
+  "summary.fell_plain": "{measure} a diminué, de {first} en {first_x} à {last} en {last_x}.",
+  "summary.flat": "{measure} est resté stable, de {first} en {first_x} à {last} en {last_x}.",
+  "summary.largest": "{top} est le plus élevé avec {top_value}, soit {share} pour cent du total de {total} ; {bottom} est le plus faible avec {bottom_value}.",
+  "summary.largest_unshared": "{top} est le plus élevé avec {top_value} ; {bottom} est le plus faible avec {bottom_value}.",
+  "summary.list_separator": " ; ",
+  "summary.other_item": "{name} : {value}",
+  "summary.others": "Les autres valeurs : {list}.",
+  "summary.points": {
+    "one": "{n} point",
+    "many": "{n} points",
+    "other": "{n} points"
+  },
+  "summary.range_all": "Les valeurs vont de {min} à {max}.",
+  "summary.rose": "{measure} a augmenté de {percent} pour cent, de {first} en {first_x} à {last} en {last_x}.",
+  "summary.rose_plain": "{measure} a augmenté, de {first} en {first_x} à {last} en {last_x}.",
+  "summary.scope_categories": "{type} de {count}.",
+  "summary.scope_series": "{type} de {series} sur {points}.",
+  "summary.scope_time": "{type} de {count}, de {first_x} à {last_x}.",
+  "summary.series": {
+    "one": "{n} série",
+    "many": "{n} séries",
+    "other": "{n} séries"
+  },
+  "summary.series_end": "{top} termine le plus haut avec {top_value} ; {bottom} termine le plus bas avec {bottom_value}.",
+  "summary.series_total": "{top} a le total le plus élevé avec {top_value} ; {bottom} le plus faible avec {bottom_value}.",
+  "summary.type_area": "Graphique en aires",
+  "summary.type_bar": "Graphique à barres",
+  "summary.type_line": "Graphique linéaire",
+  "summary.type_pie": "Graphique en secteurs",
   "tab.title": "Onglet {n}",
   "table.metric": "Indicateur",
   "table.value": "Valeur",
@@ -169,5 +206,7 @@
   "unit.hour": "h",
   "unit.minute": "min",
   "unit.points": "pts",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Échelle logarithmique",
+  "legend.size_scale_sqrt": "Échelle racine carrée"
 }

@@ -256,18 +256,18 @@ def test_modifier_on_composite_directive_passes_through_unchanged() -> None:
         assert portable_strftime(d, fmt) == d.strftime(fmt)
 
 
-def test_quarter_directive_matches_vega() -> None:
+def test_quarter_directive_matches_d3() -> None:
     """%q: 1-indexed quarter number, no padding. Pinned against
-    ``utcFormat(1684328645006, '%q')`` == '2' (2023-05-17, Q2) via vl-convert.
+    ``utcFormat(1684328645006, '%q')`` == '2' (2023-05-17, Q2) in d3-time-format's `utcFormat`.
     """
     assert portable_strftime(datetime(2023, 5, 17), "%q") == "2"
     assert portable_strftime(datetime(2023, 1, 1), "%q") == "1"
     assert portable_strftime(datetime(2023, 12, 31), "%q") == "4"
 
 
-def test_milliseconds_directive_matches_vega() -> None:
+def test_milliseconds_directive_matches_d3() -> None:
     """%L: 3-digit zero-padded milliseconds. Pinned against
-    ``utcFormat(..., '%L')`` via vl-convert: 6000us -> '006', 0 -> '000'.
+    ``utcFormat(..., '%L')`` in d3-time-format: 6000us -> '006', 0 -> '000'.
     """
     assert portable_strftime(datetime(2023, 5, 17, microsecond=6000), "%L") == "006"
     assert portable_strftime(datetime(2023, 5, 17, microsecond=0), "%L") == "000"
@@ -275,13 +275,11 @@ def test_milliseconds_directive_matches_vega() -> None:
     assert portable_strftime(date(2023, 5, 17), "%L") == "000"
 
 
-def test_milliseconds_directive_padding_modifiers_match_vega() -> None:
+def test_milliseconds_directive_padding_modifiers_match_d3() -> None:
     """%-L strips padding; %_L space-pads to width 3 like %-e/%_e (the d3
     pad table is ``{"-": "", "_": " ", "0": "0"}`` -- underscore is a fill
-    character swap, not a strip). Pinned against the real d3-computed value
-    (``utcFormat``'s own string, read via a Vega ``aria-label`` so an
-    unrelated SVG-serialization whitespace trim on the rendered glyphs
-    doesn't corrupt the comparison).
+    character swap, not a strip). Pinned against d3-time-format's own
+    ``utcFormat`` string.
     """
     d = datetime(2023, 5, 17, microsecond=7000)
     assert portable_strftime(d, "%-L") == "7"
@@ -294,9 +292,9 @@ def test_milliseconds_directive_padding_modifiers_match_vega() -> None:
     assert portable_strftime(hundred, "%_L") == "100"
 
 
-def test_epoch_millis_directive_matches_vega() -> None:
+def test_epoch_millis_directive_matches_d3() -> None:
     """%Q: milliseconds since the Unix epoch. Pinned against
-    ``utcFormat(1684328645006, '%Q')`` == '1684328645006' via vl-convert.
+    ``utcFormat(1684328645006, '%Q')`` == '1684328645006' in d3-time-format.
     """
     d = datetime(2023, 5, 17, 13, 4, 5, 6000)
     assert portable_strftime(d, "%Q") == "1684328645006"
@@ -304,7 +302,7 @@ def test_epoch_millis_directive_matches_vega() -> None:
 
 def test_epoch_millis_directive_ignores_padding_modifiers() -> None:
     """d3 ignores -/_/0 on %Q (the value is never padded) -- pinned against
-    ``utcFormat(..., '%-Q' | '%0Q' | '%_Q')`` via vl-convert (all identical
+    ``utcFormat(..., '%-Q' | '%0Q' | '%_Q')`` in d3-time-format (all identical
     to the bare directive).
     """
     d = datetime(2023, 5, 17, 13, 4, 5, 6000)
@@ -317,7 +315,7 @@ def test_epoch_millis_directive_on_date_only_is_midnight_utc() -> None:
     assert portable_strftime(d, "%Q") == "1684281600000"
 
 
-def test_unsupported_time_directives_flags_directives_vega_paints_differently() -> None:
+def test_unsupported_time_directives_flags_directives_d3_formats_differently() -> None:
     """%Z is real d3 grammar portable_strftime cannot render identically
     (a naive-datetime divergence).
     """
@@ -330,7 +328,7 @@ def test_unsupported_time_directives_flags_directives_vega_paints_differently() 
 
 
 def test_unsupported_time_directives_flags_letters_d3_does_not_define() -> None:
-    """%v/%z/%C are not d3-time-format grammar at all -- Vega paints the
+    """%v/%z/%C are not d3-time-format grammar at all -- d3 prints the
     literal letter while portable_strftime computes a real (divergent) value.
     """
     from dbt_charts.core.text.format_d3 import unsupported_time_directives

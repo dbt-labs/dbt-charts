@@ -1,5 +1,4 @@
-//! Which table cells paint in the numeral face (`chart-renderer/src/families/table/bind.rs` held these before the engine
-//! shared them): a number, any cell of a column that authors a `format` and a date's text. A boolean cell is the one
+//! Which table cells paint in the numeral face: a number, any cell of a column that authors a `format` and a date's text. A boolean cell is the one
 //! exception a format makes, and a column's null dash follows its format.
 
 use column_types::ColumnType;

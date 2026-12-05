@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Literal, TypedDict
 
-QUERY_PLAN_VERSION = 3
+QUERY_PLAN_VERSION = 4
 
 # JSON the engine spells and Python passes through unread: a values query's keys, a variable
 # value ({"kind": ..., "value": ...}).
@@ -90,6 +90,16 @@ class ChartQueries(TypedDict):
     layers: list[str | None]
 
 
+class LinkedLegend(TypedDict):
+    """A bar's linked legend: the distinct values of `field` over `query` with `variable`
+    cleared, at most `cap`."""
+
+    variable: str
+    field: str
+    query: str
+    cap: int
+
+
 class VariableQueries(TypedDict):
     """The plan keys of a variable's `query:`, `options.query:` and `enabled:` probe query, each
     null when it has none, and what a query binding it needs of its declaration."""
@@ -130,6 +140,8 @@ class QueryPlan(TypedDict):
     #: order met: a shown chart's own query when the chart can take category colors or reads
     #: a variable.
     default_view: list[str]
+    #: By public chart id, for each shown bar whose link sets a held choice variable from its color.
+    linked_legends: dict[str, LinkedLegend]
     queries: dict[str, PlannedQuery]
     variables: PlanVariables
     sources: PlanSources

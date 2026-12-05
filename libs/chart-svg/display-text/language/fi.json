@@ -142,6 +142,40 @@
     "other": "{n} sarjaa"
   },
   "spark.item": "Kohde {n}",
+  "summary.all_equal": "Jokaisen luokan arvo on {value}.",
+  "summary.categories": {
+    "one": "{n} luokka",
+    "other": "{n} luokkaa"
+  },
+  "summary.extremes": "Suurin arvo oli {max} ({max_x}) ja pienin {min} ({min_x}).",
+  "summary.fell": "{measure} väheni {percent} prosenttia arvosta {first} ({first_x}) arvoon {last} ({last_x}).",
+  "summary.fell_plain": "{measure} väheni arvosta {first} ({first_x}) arvoon {last} ({last_x}).",
+  "summary.flat": "{measure} pysyi lähes ennallaan: {first} ({first_x}) ja {last} ({last_x}).",
+  "summary.largest": "{top} on suurin arvolla {top_value}, {share} prosenttia kokonaismäärästä {total}; {bottom} on pienin arvolla {bottom_value}.",
+  "summary.largest_unshared": "{top} on suurin arvolla {top_value}; {bottom} on pienin arvolla {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Muut arvot: {list}.",
+  "summary.points": {
+    "one": "{n} piste",
+    "other": "{n} pistettä"
+  },
+  "summary.range_all": "Arvot vaihtelevat välillä {min}–{max}.",
+  "summary.rose": "{measure} kasvoi {percent} prosenttia arvosta {first} ({first_x}) arvoon {last} ({last_x}).",
+  "summary.rose_plain": "{measure} kasvoi arvosta {first} ({first_x}) arvoon {last} ({last_x}).",
+  "summary.scope_categories": "{type}: {count}.",
+  "summary.scope_series": "{type}: {series}, {points}.",
+  "summary.scope_time": "{type}: {count}, {first_x}–{last_x}.",
+  "summary.series": {
+    "one": "{n} sarja",
+    "other": "{n} sarjaa"
+  },
+  "summary.series_end": "{top} päättyy korkeimmalle arvoon {top_value}; {bottom} matalimmalle arvoon {bottom_value}.",
+  "summary.series_total": "{top} on summaltaan suurin ({top_value}); {bottom} pienin ({bottom_value}).",
+  "summary.type_area": "Aluekaavio",
+  "summary.type_bar": "Pylväskaavio",
+  "summary.type_line": "Viivakaavio",
+  "summary.type_pie": "Ympyräkaavio",
   "tab.title": "Välilehti {n}",
   "table.metric": "Mittari",
   "table.value": "Arvo",
@@ -161,5 +195,7 @@
   "unit.hour": "t",
   "unit.minute": "min",
   "unit.points": "pist.",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Logaritminen asteikko",
+  "legend.size_scale_sqrt": "Neliöjuuriasteikko"
 }

@@ -1,4 +1,4 @@
-//! Off-the-chart bars (`bar/off_chart.rs`, whose measuring runs on chart-renderer's font book,
+//! Off-the-chart bars (`bar/off_chart.rs`, whose measuring runs on the font book,
 //! which layout has not: the two copies stay apart until it is deleted): a bar past a value-axis
 //! maximum runs to its card's top
 //! edge (a horizontal bar's, the right one) and ends in a torn edge, so the outlier never shrinks the plot. Its value reads upward inside the bar from just
@@ -153,7 +153,7 @@ impl<'a> OffChart<'a> {
         for bar in &self.bars {
             let name = texts.iter().find(|(value, _)| *value == bar.value).map(|(_, text)| text).ok_or_else(|| diag::err_internal(format!("an off-chart bar at {} with no label text", bar.value)))?;
             let text = format!("{name} \u{2192}");
-            let length = fonts.weighted_advance(&text, &Font { family: &style.family, size, weight: Some(BOLD), italic: false }).map_err(diag::err_internal)?;
+            let length = fonts.weighted_advance(&text, &Font { family: &style.family, size, weight: Some(BOLD), italic: false, features: &[] }).map_err(diag::err_internal)?;
             if self.horizontal {
                 // It reads along its bar, its arrow just inside the tear.
                 let at = (self.top - bar.depth - TEAR_GAP, (bar.x.0 + bar.x.1) / 2.0 + measure::baseline_shift("middle", size));
@@ -317,7 +317,7 @@ pub fn measured_bounds(node: &Node, fonts: &FontBook, fit_ink: bool) -> Result<O
             };
             let mut union: Option<scene::Bounds> = None;
             for (text, (x, y)) in text_lines(*at, runs) {
-                let width = fonts.raw_advance(&text, &Font { family, size, weight: None, italic: false }).map_err(diag::err_internal)?;
+                let width = fonts.raw_advance(&text, &Font { family, size, weight: None, italic: false, features: &[] }).map_err(diag::err_internal)?;
                 let left = match node.attrs.get("text-anchor") {
                     Some("middle") => x - width / 2.0,
                     Some("end") => x - width,

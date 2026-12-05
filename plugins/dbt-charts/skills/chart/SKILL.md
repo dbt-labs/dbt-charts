@@ -55,7 +55,8 @@ Also exist: `tags`, `aliases`, `chart_focus`, `links`, `regional`, `notes`, `htm
 - `source`: Source name reference, or an inline file path (e.g. `./data/sales.csv`)
 - `notes`: What this query returns; handed to tooling with its results, never drawn
 - `formats` (map of name|text): A column's format, set once on its query, only where the default would misread (currency, percent, a unit); counts and plain numbers need none. Every chart showing the column follows it; a chart sets its own only to differ. A d3 spec needs a `style.formats` name. No entry leaves the column on the default for its kind
-Also exist: `ignore`, `cache`, `incremental`, `setup_sql`, `dialect`, `type`.
+- `setup_sql`: Statements run before `sql` on the same connection: `CREATE TEMP TABLE`, `VIEW` or `FUNCTION`, or a DuckDB `CREATE MACRO`. Port procedural or multi-statement SQL by building each step as a temp table here and selecting from the last one in `sql`. Variables in it are values, never SQL text
+Also exist: `ignore`, `cache`, `incremental`, `dialect`, `type`.
 Other query types: `values` (inline data: rows as mappings, or `columns` plus positional `values`), `schema` (dbt source schema query).
 
 Jinja helpers in query SQL:
@@ -81,7 +82,7 @@ Jinja helpers in query SQL:
 - `width` (int|number): Chart width in pixels
 - `height` (int|number): Explicit chart height in pixels
 - `style` (mapping): Appearance overrides for this chart alone
-Also exist: `tooltip`, `id`, `notes`, `link`, `visible`, `warnings_ignore`, `support_table`, `pattern`, `y_start`, `group`, `annotations`, `type`.
+Also exist: `tooltip`, `id`, `notes`, `alt`, `link`, `visible`, `warnings_ignore`, `support_table`, `pattern`, `y_start`, `group`, `annotations`, `type`.
 
 Name the SQL column as it should read (`AS weight_lbs` reads "Weight (lb)", in the axis unit) or rename it with `field_labels`. Bar, line and area draw an axis title only from `x_label` or `y_label`; `style.axis_y.title.visible`: `false` hides a drawn one.
 

@@ -1,3 +1,3 @@
 kind: Fixes
-body: Charts the engine could not draw report a named error code with its own docs page instead of ERR-ENGINE-REFUSED, and a pie with a zero total fails only its own card
+body: Charts the engine could not draw report a named error code with its own docs page instead of ERR-ENGINE-REFUSED, a label template that cannot be filled included, and a pie with a zero total fails only its own card
 time: 2026-12-03T14:02:57.475099-08:00

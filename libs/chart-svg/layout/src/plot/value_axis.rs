@@ -157,8 +157,6 @@ const ESTIMATE_COUNTS: [usize; 7] = [3, 4, 5, 6, 8, 10, 12];
 ///   horizontal bar's category axis), or a facet panel (the facet composer paints that ghost);
 /// - a mirror beside an endpoint-label rail or any `*_RAIL_CONCAT` rule;
 /// - an axis offset (`ax_off_y`), which is added to both edges;
-/// - `labels.font.case`, which applies to ghost labels, so a [`Mirror::Relabel`] ghost
-///   would measure uncased text;
 /// - a [`Mirror::Relabel`] ghost with a `format` on a ruled axis (rejected upstream);
 /// - a dual-axis layer pinned to a side (rejected upstream).
 #[derive(Debug, Clone, Copy)]
@@ -211,7 +209,7 @@ pub struct ValueLabels<'a> {
     /// `labels.font.case`, which the painted and measured text wears after any `expr` (Vega's `upper`/`lower` over `labelExpr`).
     pub case: board_model::style::font::LetterCase,
     /// A left axis authored `labels.align: right` with a mirror: the ghost copies the align, and its labels end a gutter
-    /// measured over them past the plot (`mirror_axis.py`, chart-renderer's `ghost_aligned`).
+    /// measured over them past the plot (`mirror_axis.py`).
     pub ghost_aligned: bool,
     pub title: Option<AxisTitle<'a>>,
 }
@@ -530,11 +528,11 @@ impl<'a> ValueAxis<'a> {
         match &rung.pad {
             None => Ok(rung.text.clone()),
             Some(Pad::Suffix { at, word }) => {
-                let reservation = measure::reservation::compose_suffix_reservation(&self.book.stack_measurer(family), word, family).map_err(diag::err_internal)?;
+                let reservation = measure::reservation::compose_suffix_reservation(&self.book.stack_measurer(family), word, family, self.labels.font.features).map_err(diag::err_internal)?;
                 Ok(format!("{}{reservation}{}", &rung.text[..*at], &rung.text[*at..]))
             }
             Some(Pad::Decimals { precision }) => {
-                let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&self.book.stack_measurer(family), family).map_err(diag::err_internal)?;
+                let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&self.book.stack_measurer(family), family, self.labels.font.features).map_err(diag::err_internal)?;
                 let table = d3rs::numeral_pad::build_decimal_pad_table(*precision, &digit_unit, &dot_unit);
                 Ok(format!("{}{}", rung.text, crate::chrome::axis_ladder::axis_decimal_pad(&table, &rung.text)))
             }
@@ -700,7 +698,7 @@ impl<'a> ValueAxis<'a> {
             let text = self.paint(value)?;
             // The cover estimate is measured in the stand-in face (`estimated_tick_label_gutter`).
             let font = self.labels.font;
-            let stand_in = Font { family: measure::stand_in_family(font.family), size: font.size, weight: None, italic: false };
+            let stand_in = Font { family: measure::stand_in_family(font.family), size: font.size, weight: None, italic: false, features: &[] };
             let advance = self.book.raw_advance(&text, &stand_in).map_err(diag::err_internal)?;
             widest = widest.max(advance);
         }
@@ -739,10 +737,11 @@ impl<'a> ValueAxis<'a> {
             (None, Some(format)) => format.paint_tick(self.labels.locale, *value)?,
             (None, None) => text.clone(),
         };
-        match expr {
-            None => Ok(base),
-            Some(src) => crate::labels_expr::speak_value("y", src, *value, &base, index, texts.len(), &crate::labels_expr::env()).map_err(Diagnostic::refused),
-        }
+        let spoken = match expr {
+            None => base,
+            Some(src) => crate::labels_expr::speak_value("y", src, *value, &base, index, texts.len(), &crate::labels_expr::env()).map_err(Diagnostic::refused)?,
+        };
+        self.cased(&spoken)
     }
 
     /// The ghost's labels, each slid onto the column's decimal marks were it left-aligned, the widest of them capped at the
@@ -857,7 +856,7 @@ impl<'a> ValueAxis<'a> {
         // A right axis's labels end at the gutter baked as their `labelPadding`: the drawn
         // ladder's widest label in the raw advances of the Inter stand-in (`measured_off`,
         // `scatter/layout.rs`; `gutter_of`, `bar/vertical.rs` and `line/layout.rs`).
-        let stand_in = Font { family: measure::stand_in_family(font.family), size: font.size, weight: None, italic: false };
+        let stand_in = Font { family: measure::stand_in_family(font.family), size: font.size, weight: None, italic: false, features: &[] };
         // A layer's re-nice comes after that measure: a domain that states its gutter bounds sizes it over those rungs.
         let gutter_rungs = if self.hidden { None } else { self.gutter_rungs()? };
         let sized: Vec<&str> = match &gutter_rungs {
@@ -1427,8 +1426,8 @@ pub(crate) fn side_title_band(title: Option<AxisTitle>) -> f64 {
 }
 
 /// A left or right axis title, turned a quarter and centered on the plot's height, `label_edge` the
-/// plot-local x of the labels' far edge. It sits `padding` plus the turn's nudge past it
-/// (`chart-renderer/src/common.rs::axis_title_rotated`, its band `y_title_extra`). A wrapped title's lines after
+/// plot-local x of the labels' far edge. It sits `padding` plus the turn's nudge past it.
+/// A wrapped title's lines after
 /// the first step toward the plot, so the first stands as many `lineHeight`s further out; its plot never
 /// bounds it: a title longer than the plot overflows it.
 pub(crate) fn place_rotated_title(book: &FontBook, title: AxisTitle, plot: Size, label_edge: f64, left: bool) -> Result<PlacedTitle, Diagnostic> {

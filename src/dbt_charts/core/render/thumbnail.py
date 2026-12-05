@@ -11,8 +11,8 @@ Tables are recognized by the ``data-chart-type="table"`` hook on the chart
 wrapper; cells carry ``data-col`` (column index) and numeric cells
 ``data-value`` (the raw number), so no formatted string is ever re-parsed.
 Text with no font-family of its own (tab labels, ``details`` disclosures) is
-measured in the typeface the root declares in ``data-dbt-font-family``, and text
-the renderer set in the tabular numeric typeface is measured in it too.
+measured in the typeface the root declares in ``data-dbt-font-family``, and a
+run's ``font-feature-settings`` are measured as painted.
 
 Tuning knobs live in ``rendering.thumbnail`` (``default_config.yml``).
 """
@@ -37,11 +37,8 @@ from dbt_charts.core.colors import (
 from dbt_charts.core.config import get_rendering_config
 from dbt_charts.core.diagnostics import ERR_INPUT_INVALID
 from dbt_charts.core.font_measure import (
-    FontMeasurer,
-    get_font_measurer,
     get_weighted_font_measurer,
 )
-from dbt_charts.core.fonts import DBT_SANS_TABULAR_FONT_FAMILY, registry_family
 from dbt_charts.core.render.errors import RenderError
 
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -350,6 +347,7 @@ class _Part:
     size: float
     family: str
     weight: int
+    features: tuple[str, ...]
     glyph_fill: str | None
 
 
@@ -429,6 +427,7 @@ def _lines(text: ET.Element, ctx: _Ctx) -> list[_Line]:
                 size,
                 _family(owner, ctx),
                 _weight(owner, ctx),
+                _features(owner, ctx),
                 None if owner is text else owner.get("fill"),
             )
         )
@@ -438,7 +437,12 @@ def _lines(text: ET.Element, ctx: _Ctx) -> list[_Line]:
     for chunk in chunks:
         chunk.parts[-1].text = chunk.parts[-1].text.rstrip()
         parts = [p for p in chunk.parts if p.text]
-        widths = [_measurer(p.family, p.weight).measure(p.text, p.size) for p in parts]
+        widths = [
+            get_weighted_font_measurer(p.family, p.weight).measure(
+                p.text, p.size, p.features
+            )
+            for p in parts
+        ]
         total = sum(p.lead + w for p, w in zip(parts, widths, strict=True))
         if total <= 0:
             continue
@@ -468,17 +472,8 @@ def _lines(text: ET.Element, ctx: _Ctx) -> list[_Line]:
     return lines
 
 
-def _measurer(family: str, weight: int) -> FontMeasurer:
-    """The measurer the renderer laid this text out with: the tabular numeric
-    typeface for the stack it emits on numeric table cells, the weighted body typeface
-    otherwise."""
-    if registry_family(family) == DBT_SANS_TABULAR_FONT_FAMILY:
-        return get_font_measurer(family, numeric=True)
-    return get_weighted_font_measurer(family, weight)
-
-
 def _metrics(part: _Part) -> tuple[float, float]:
-    measurer = _measurer(part.family, part.weight)
+    measurer = get_weighted_font_measurer(part.family, part.weight)
     return measurer.ascent_em * part.size, measurer.descent_em * part.size
 
 
@@ -514,6 +509,14 @@ def _weight(el: ET.Element, ctx: _Ctx) -> int:
         return round(float(raw))
     except ValueError as exc:
         raise _invalid(f"unsupported font-weight {raw!r}") from exc
+
+
+def _features(el: ET.Element, ctx: _Ctx) -> tuple[str, ...]:
+    raw = ctx.prop(el, "font-feature-settings")
+    if raw is None:
+        return ()
+    settings = re.findall(r"['\"](\w{4})['\"](?:\s+(\w+))?", raw)
+    return tuple(tag for tag, value in settings if value not in ("0", "off"))
 
 
 # ---- drawing ----------------------------------------------------------------

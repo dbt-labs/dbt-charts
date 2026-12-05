@@ -13,13 +13,13 @@ All business logic lives in ``dbt_charts.core.pack``.
 from __future__ import annotations
 
 import posixpath
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
 from pydantic import BaseModel, ConfigDict
 
+from dbt_charts.agent_api.source_bundle import slug
 from dbt_charts.core.execute.env import ExecEnv, build_exec_env
 from dbt_charts.core.execute.plan_sources import list_sql_sources
 from dbt_charts.core.inspect.resolver import LayeredSchemaResolver
@@ -45,11 +45,6 @@ class ScaffoldResult(BaseModel):
     created_files: list[Path] = []
     skipped_files: list[Path] = []
     errors: list[str] = []
-
-
-def _slugify(text: str) -> str:
-    """Convert a string to a filesystem-safe slug."""
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "proposal"
 
 
 # Schema name segments that identify dbt-internal or warehouse-internal schemas
@@ -254,9 +249,14 @@ def propose_pack(
         )
 
     # Write to target/dbt-charts/proposals/<slug>/proposal.yml
-    slug = _slugify("-".join(proposal.detected_sources))
+    proposal_dir = slug("-".join(proposal.detected_sources), fallback="proposal")
     out_path = (
-        project_dir / "target" / "dbt-charts" / "proposals" / slug / "proposal.yml"
+        project_dir
+        / "target"
+        / "dbt-charts"
+        / "proposals"
+        / proposal_dir
+        / "proposal.yml"
     )
     dump_proposal(proposal, out_path)
 

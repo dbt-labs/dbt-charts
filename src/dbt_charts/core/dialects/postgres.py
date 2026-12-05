@@ -12,6 +12,7 @@ from dbt_charts.core.dialects.base import (
     SQLDialect,
     ansi_information_schema_columns_sql,
     ansi_information_schema_tables_sql,
+    error_chain,
 )
 
 
@@ -62,8 +63,14 @@ class PostgresDialect(SQLDialect):
         return f"SET statement_timeout = '{seconds}s'"
 
     def is_statement_timeout_error(self, exc: Exception) -> bool:
-        """Return True when Postgres cancelled the statement due to statement_timeout."""
-        return "statement timeout" in str(exc).lower()
+        """Return True when Postgres cancelled the statement (SQLSTATE 57014).
+
+        Postgres gives a timeout and ``pg_cancel_backend`` the same SQLSTATE. A
+        render's own interrupt terminates the session instead (57P01).
+        """
+        from psycopg2.errors import QueryCanceled  # noqa: PLC0415 — optional extra
+
+        return any(isinstance(error, QueryCanceled) for error in error_chain(exc))
 
     def session_reset_statements(self) -> tuple[str, ...]:
         """Drop session-scoped temp objects, keeping the connection's own settings.

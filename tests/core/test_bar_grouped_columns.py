@@ -2,7 +2,7 @@
 
 When a bar chart has a color field and stack is not authored (None), the
 renderer defaults to side-by-side grouped columns via xOffset (vertical) or
-yOffset (horizontal) instead of VL's stacked default.
+yOffset (horizontal) instead of a stacked default.
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ class TestGroupedBarOverlap:
     """style.bar.overlap controls within-group bar spacing.
 
     Gap/touch (fraction ≤ 0) and vertical overlap emit a band-relative bar width;
-    horizontal overlap emits a ``bandwidth('yOffset')`` size expression (Vega
+    horizontal overlap emits a ``bandwidth('yOffset')`` size expression (the engine
     clamps height band > 1, so the band shorthand can't overlap horizontal
     bars — the expression form isn't clamped and needs no panel dimensions).
     Positive overlap is restricted to exactly 2 series.

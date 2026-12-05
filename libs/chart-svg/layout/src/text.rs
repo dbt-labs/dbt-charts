@@ -1,6 +1,6 @@
 //! Multi-line labels: [`LINE_SEP`]-joined lines, their count and height, and the
 //! text node that paints a `tspan` per line. Measuring them is the `measure`
-//! crate's. Moved from chart-renderer (D-45); it imports them back.
+//! crate's.
 
 use measure::LINE_SEP;
 use scene::{Attrs, Chars, Escape, Node, Role, Run, Shape};

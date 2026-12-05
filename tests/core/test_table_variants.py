@@ -248,39 +248,43 @@ class TestClassicSerifNumerals:
         assert "Source Serif" in chart, (
             "Expected Source Serif in numeric cell font-family"
         )
-        assert "dbt Sans Tabular" not in chart, (
-            "Classic numeric cells must not use the dbt Sans Tabular stack"
+        numeral_tags = re.findall(
+            r"<text [^>]*font-feature-settings[^>]*>", chart
+        )  # a cell painted from the numeral slot carries its features
+        assert numeral_tags, "the numeric cell paints the numeral slot's features"
+        assert all("Source Serif" in tag for tag in numeral_tags), (
+            "Classic numeric cells must not use the sans numeral stack"
         )
 
     def test_classic_tabular_nums_css_present(self):
         """Classic variant: tabular-nums CSS is still emitted for digit alignment."""
         data = [{"Company": "Apex Technologies", "Revenue": 24730000}]
         svg = _table_svg(_style_with(**_CLASSIC), data)
-        assert "font-variant-numeric: tabular-nums lining-nums" in svg, (
-            "tabular-nums CSS must be emitted so Source Serif digits align in columns"
+        assert "font-feature-settings: &apos;tnum&apos; 1" in svg, (
+            "the numeral slot's tnum must be emitted so Source Serif digits align in columns"
         )
 
     def test_default_variant_still_uses_sans_tabular(self):
         """Default (Inter) variant: numeric cells still use the curated sans stack."""
         data = [{"Company": "Apex Technologies", "Revenue": 24730000}]
         svg = _table_svg({}, data)  # default font — Inter
-        assert "dbt Sans Tabular" in svg, (
-            "Default-font numeric cells must use the curated dbt Sans Tabular stack"
+        assert "font-feature-settings: &apos;tnum&apos; 1" in svg, (
+            "Default-font numeric cells must paint the numeral slot's tabular figures"
         )
 
     def test_serif_table_font_leaves_digits_on_the_numeral_font(self):
         """A serif table font sets text cells only; digits follow ``fonts.numeral``."""
         data = [{"Name": "Alice", "Score": 95}]
         svg = _table_svg({"font": {"family": "'Source Serif 4', Georgia, serif"}}, data)
-        assert "dbt Sans Tabular" in svg, (
+        assert "font-feature-settings: &apos;tnum&apos; 1" in svg, (
             "Numeric cells should use the default numeral stack, not the serif"
         )
         assert "Source Serif 4" in svg
 
     def test_default_font_still_uses_sans_numeric_stack(self):
-        """When font_family is default (Inter), numeric cells use dbt Sans Tabular."""
+        """When font_family is default (Inter), numeric cells paint tabular figures."""
         svg = _table_svg({}, [{"Name": "Alice", "Score": 95}])  # default font
-        assert "dbt Sans Tabular" in svg
+        assert "font-feature-settings: &apos;tnum&apos; 1" in svg
 
 
 class TestAdjacentPerColumnRuleGap:

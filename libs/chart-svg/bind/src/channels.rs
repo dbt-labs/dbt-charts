@@ -65,8 +65,8 @@ fn authored(chart: &Chart) -> Authored<'_> {
         Chart::Scatter(c) => cartesian(&c.cartesian, true),
         Chart::Heatmap(c) => colored(&c.cartesian.color),
         Chart::Pie(c) | Chart::Donut(c) => colored(&c.radial.color),
-        Chart::Geoshape(c) | Chart::Map(c) => colored(&c.geo.color),
-        Chart::PointMap(c) | Chart::BubbleMap(c) => colored(&c.geo.color),
+        Chart::Geoshape(c) | Chart::Map(c) => colored(&c.map.color),
+        Chart::PointMap(c) | Chart::BubbleMap(c) => colored(&c.map.color),
         Chart::Kpi(_)
         | Chart::SparkBar(_)
         | Chart::Table(_)

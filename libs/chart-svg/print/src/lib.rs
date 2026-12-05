@@ -240,17 +240,6 @@ pub fn xml_escape(s: &str) -> Cow<'_, str> {
     escape_with(s, xml_reference)
 }
 
-/// Text content escaped the way Python's bare `html.escape(text)` does:
-/// `xml_escape` plus both quote characters, and no whitespace references — a
-/// text node keeps its literal newline, an attribute value does not.
-pub fn html_escape(s: &str) -> Cow<'_, str> {
-    escape_with(s, |c| match c {
-        '"' => Some("&quot;"),
-        '\'' => Some("&#x27;"),
-        _ => xml_reference(c),
-    })
-}
-
 /// The one attribute-value escaper (`html.escape(s, quote=True)` semantics, then newline, CR, and
 /// tab as numeric character references). Every authored string that lands in an attribute
 /// value goes through it; character data never needs the quotes escaped, so it
@@ -669,7 +658,6 @@ mod tests {
         assert_eq!(xml_escape("a\"'\n"), "a\"'\n");
         assert!(matches!(xml_escape("plain"), Cow::Borrowed(_)));
         assert_eq!(xml_escape("&<>"), "&amp;&lt;&gt;");
-        assert_eq!(html_escape("a\"'\n&"), "a&quot;&#x27;\n&amp;");
     }
 
     #[test]

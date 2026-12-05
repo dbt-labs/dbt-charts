@@ -72,21 +72,13 @@ struct Colored {
     of_row: Vec<usize>,
 }
 
-/// The palette a histogram's `color:` series paint from, and whether they take its slots in
-/// alphabetical order rather than ranked.
-struct Seating {
-    colors: Vec<String>,
-    alphabetical: bool,
-}
-
 /// The series of a nominal `color:`, whose cell in each row is `cells` and x is `xs`. Series are ranked by
 /// their row count over every row with a color,
-/// highest first, the name breaking a tie; that order stacks them from the base and seats them in `palette`,
-/// unless it seats them alphabetically.
+/// highest first, the name breaking a tie; that order stacks them from the base and seats them in `palette`.
 /// A null color is a series of its own at the base, unfilled (its paint is transparent and bins print it as
 /// none), when a row that lands in a bin carries one. The legend lists the other series top of the stack
 /// first, or the authored `legend.values`.
-fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &Seating, derived: &DerivedChart, title: String, board_ink: Option<&str>) -> Result<Colored, Diagnostic> {
+fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &[String], derived: &DerivedChart, title: String, board_ink: Option<&str>) -> Result<Colored, Diagnostic> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for name in cells.iter().flatten() {
         *counts.entry(name).or_default() += 1;
@@ -94,12 +86,7 @@ fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &Seating, 
     let mut ranked: Vec<(&str, usize)> = counts.into_iter().collect();
     ranked.sort_by(|(a, na), (b, nb)| nb.cmp(na).then_with(|| a.cmp(b)));
     let names: Vec<String> = ranked.iter().map(|(name, _)| name.to_string()).collect();
-    let mut seats = names.clone();
-    if palette.alphabetical {
-        seats.sort();
-    }
-    let seat_fills = series_colors(&seats, &palette.colors, None)?;
-    let fills: Vec<&String> = names.iter().map(|name| &seat_fills[seats.iter().position(|seat| seat == name).expect("every series has a seat")]).collect();
+    let fills = series_colors(&names, palette, None)?;
     let canvas = hex(derived.frame.canvas);
     let mut series = Vec::new();
     let has_null = cells.iter().zip(xs).any(|(cell, x)| cell.is_none() && x.is_some());
@@ -108,7 +95,7 @@ fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &Seating, 
     }
     let base = series.len();
     for (name, fill) in names.iter().zip(fills) {
-        let paint = color::parse_css_color(fill).map_err(diag::err_internal)?;
+        let paint = color::parse_css_color(&fill).map_err(diag::err_internal)?;
         let ink = color::label_ink(&hex(paint), &canvas, board_ink).map_err(diag::err_internal)?;
         series.push(Series {
             key: SeriesKey::Value(Key::Text(name.clone())),
@@ -171,8 +158,8 @@ fn ordinal_color(cells: &[Option<&str>], xs: &[Option<f64>], derived: &DerivedCh
     Ok(Colored { title: title.clone(), drawn: vec![true; series.len()], series, gradient: None, hinge_problem: None, legend: Some(Legend { folds: true, title: Some(title), entries, sections: Vec::new(), circles: Vec::new(), toggle: None, stamps_series: false }), of_row })
 }
 
-/// A number `color:`, or any under an authored `style.color.gradient`, as the engine's continuous stack
-/// (`chart-renderer/src/families/histogram/bind.rs::stack_color`): one series per distinct value among the rows
+/// A number `color:`, or any under an authored `style.color.gradient`, as the engine's continuous stack:
+/// one series per distinct value among the rows
 /// with an x, the highest at the base, each painted by `scale` and printed `as_text`; a null stacks last and draws
 /// nothing. `values` is each row's finite color, `xs` its x.
 fn continuous_color(values: &[Option<f64>], xs: &[Option<f64>], scale: &ContinuousColor, as_text: impl Fn(f64) -> Result<String, Diagnostic>, derived: &DerivedChart, title: String, board_ink: Option<&str>) -> Result<Colored, Diagnostic> {
@@ -325,10 +312,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     let colored = match typed_color {
         Some((field, vega_type)) => {
             let own = effective_palette(&placed.own.charts.bar.cartesian.painted.color.categorical, |own| own.palette.as_ref(), p.style)?;
-            // An empty palette of the chart's own paints from the board's, seated in the alphabetical domain.
-            let alphabetical = own.is_empty();
-            let colors = crate::series_palette(own, p.style)?;
-            let palette = Seating { colors, alphabetical };
+            let palette = own;
             let title = field_display_text(field, &chart.cartesian.labels.field_labels, derived.legend.base.title.element.font.case.as_str())?;
             let keys = decoded.keys(field)?;
             Some(match vega_type {
@@ -366,7 +350,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                             Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, color_format)?, hinge_problem, ..colored }
                         }
                         None => {
-                            let scale = ContinuousColor::blues(kept.0, kept.1);
+                            let scale = ContinuousColor::sequence(placed.style, kept.0, kept.1)?;
                             let colored = continuous_color(&values, &xs, &scale, |v| painted(v, Ok(d3rs::js_math::js_number_string(v))), &derived, title.clone(), placed.ink())?;
                             Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, color_format)?, ..colored }
                         }
@@ -489,7 +473,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         pattern: None,
         view: None,
         held: None,
-        mark_style: MarkStyle { points: None, bars: None, bins: Some(BinStyle { radius, band_width, border: bar.border.color.as_ref().to_string(), link_open: link.map_or(LinkOpen::Page, |(_, open)| open), paints_nothing }) },
+        mark_style: MarkStyle { points: None, bars: None, link: None, bins: Some(BinStyle { radius, band_width, border: bar.border.color.as_ref().to_string(), link_open: link.map_or(LinkOpen::Page, |(_, open)| open), paints_nothing }) },
     })
     .map_err(bound::Invalid::within("histogram plot"))?;
     Ok(bound::Chart { title, subtitle, frame, family: Ok(bound::Family::Cartesian(bound::Cartesian::Plane(Box::new(plot)))) })

@@ -15,16 +15,6 @@ trimmed-decimal column has equal rendered advance.
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
-# decimal_reservation_pad unit tests
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# compose_decimal_units tests
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # Axis side: quantitative_tick_labels decimal alignment
 # ---------------------------------------------------------------------------
 
@@ -46,14 +36,14 @@ class TestAxisDecimalAlignment:
     _TOLERANCE_PX = 0.6
 
     def _measure(self, labels: list[str], size: float = 12.0) -> list[float]:
-        # The decimal units are composed from dbt Sans Tabular (via
+        # The decimal units are composed from Inter with tnum (via
         # compose_decimal_units), so we must measure with the same font
-        # to verify alignment. numeric=True resolves to dbt Sans Tabular.
+        # and features to verify alignment.
         from dbt_charts.core.font_measure import get_font_measurer
-        from dbt_charts.core.fonts import DBT_SANS_TABULAR_FONT_FAMILY
+        from dbt_charts.core.fonts import INTER_VARIABLE_FONT_FAMILY
 
-        measurer = get_font_measurer(DBT_SANS_TABULAR_FONT_FAMILY, numeric=True)
-        return [measurer.measure(label, size) for label in labels]
+        measurer = get_font_measurer(INTER_VARIABLE_FONT_FAMILY)
+        return [measurer.measure(label, size, ["tnum"]) for label in labels]
 
 
 # ---------------------------------------------------------------------------
@@ -102,8 +92,3 @@ class TestTableDecimalAlignment:
             f"whole-number cell must be padded beyond bare '{bare_whole}'; "
             f"tspan contents: {padded_strs!r}"
         )
-
-
-# ---------------------------------------------------------------------------
-# Vega labelExpr side: _decimal_pad_vega_expr with non-empty pad table
-# ---------------------------------------------------------------------------

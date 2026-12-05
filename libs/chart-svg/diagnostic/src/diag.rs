@@ -234,6 +234,10 @@ pub fn err_cache_prefetch_needs_cache(scope: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_CACHE_PREFETCH_NEEDS_CACHE, [("scope", scope.into())])
 }
 
+pub fn err_cache_source_type_unknown(source_type: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_CACHE_SOURCE_TYPE_UNKNOWN, [("source_type", source_type.into())])
+}
+
 pub fn err_cache_sql_failed(detail: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_CACHE_SQL_FAILED, [("detail", detail.into())])
 }
@@ -542,6 +546,14 @@ pub fn err_file_source_unsupported_type(table_name: impl Into<Value>, detail: im
     Diagnostic::new(&codes::ERR_FILE_SOURCE_UNSUPPORTED_TYPE, [("table_name", table_name.into()), ("detail", detail.into())])
 }
 
+pub fn err_fill_between_line_turns_back(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_FILL_BETWEEN_LINE_TURNS_BACK, [("chart_id", chart_id.into())])
+}
+
+pub fn err_fill_between_needs_two_series(chart_id: impl Into<Value>, series_count: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_FILL_BETWEEN_NEEDS_TWO_SERIES, [("chart_id", chart_id.into()), ("series_count", series_count.into())])
+}
+
 pub fn err_filter_date_range_timestamp() -> Diagnostic {
     Diagnostic::new(&codes::ERR_FILTER_DATE_RANGE_TIMESTAMP, [])
 }
@@ -640,6 +652,14 @@ pub fn err_geo_projection_required(chart_id: impl Into<Value>, chart_type: impl 
 
 pub fn err_geo_source_unavailable(source: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_GEO_SOURCE_UNAVAILABLE, [("source", source.into()), ("reason", reason.into())])
+}
+
+pub fn err_geoshape_link_placeholder(chart_id: impl Into<Value>, placeholder: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_GEOSHAPE_LINK_PLACEHOLDER, [("chart_id", chart_id.into()), ("placeholder", placeholder.into())])
+}
+
+pub fn err_geoshape_mapping_value_not_text(key: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_GEOSHAPE_MAPPING_VALUE_NOT_TEXT, [("key", key.into())])
 }
 
 pub fn err_geoshape_shading_without_lookup(value_field: impl Into<Value>, field_path: impl Into<Value>, geo_join_key: impl Into<Value>) -> Diagnostic {
@@ -806,6 +826,10 @@ pub fn err_labels_field_not_found(chart_id: impl Into<Value>, field: impl Into<V
     Diagnostic::new(&codes::ERR_LABELS_FIELD_NOT_FOUND, [("chart_id", chart_id.into()), ("field", field.into()), ("source", source.into()), ("available", available.into())])
 }
 
+pub fn err_labels_template_invalid(chart_id: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_LABELS_TEMPLATE_INVALID, [("chart_id", chart_id.into()), ("reason", reason.into())])
+}
+
 pub fn err_layer_axis_position_endpoint_labels(chart_id: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_LAYER_AXIS_POSITION_ENDPOINT_LABELS, [("chart_id", chart_id.into())])
 }
@@ -894,6 +918,10 @@ pub fn err_line_connect_null(chart_id: impl Into<Value>, field: impl Into<Value>
     Diagnostic::new(&codes::ERR_LINE_CONNECT_NULL, [("chart_id", chart_id.into()), ("field", field.into()), ("row", row.into())])
 }
 
+pub fn err_line_x_not_plottable(x_field: impl Into<Value>, found: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_LINE_X_NOT_PLOTTABLE, [("x_field", x_field.into()), ("found", found.into())])
+}
+
 pub fn err_line_y_not_numeric(chart_id: impl Into<Value>, y_field: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_LINE_Y_NOT_NUMERIC, [("chart_id", chart_id.into()), ("y_field", y_field.into())])
 }
@@ -936,6 +964,10 @@ pub fn err_log_scale_requires_positive_x_data(chart_id: impl Into<Value>, x_fiel
 
 pub fn err_log_size_scale_requires_positive_data(chart_id: impl Into<Value>, size_field: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_LOG_SIZE_SCALE_REQUIRES_POSITIVE_DATA, [("chart_id", chart_id.into()), ("size_field", size_field.into())])
+}
+
+pub fn err_map_lookup_key_duplicate(chart_id: impl Into<Value>, lookup_field: impl Into<Value>, duplicate_keys: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_MAP_LOOKUP_KEY_DUPLICATE, [("chart_id", chart_id.into()), ("lookup_field", lookup_field.into()), ("duplicate_keys", duplicate_keys.into())])
 }
 
 pub fn err_map_lookup_key_mismatch(chart_id: impl Into<Value>, lookup_field: impl Into<Value>, geo_source: impl Into<Value>, geo_key: impl Into<Value>, expected_format: impl Into<Value>, expected_samples: impl Into<Value>, query_samples: impl Into<Value>) -> Diagnostic {
@@ -1132,6 +1164,10 @@ pub fn err_pie_theta_invalid(chart_id: impl Into<Value>, reason: impl Into<Value
 
 pub fn err_pie_total_without_hole(field_path: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_PIE_TOTAL_WITHOUT_HOLE, [("field_path", field_path.into())])
+}
+
+pub fn err_point_map_color_list(field: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_POINT_MAP_COLOR_LIST, [("field", field.into())])
 }
 
 pub fn err_project_config_schema(message: impl Into<Value>) -> Diagnostic {
@@ -1834,6 +1870,10 @@ pub fn warn_chart_title_truncated(chart_id: impl Into<Value>, authored_field: im
     Diagnostic::new(&codes::WARN_CHART_TITLE_TRUNCATED, [("chart_id", chart_id.into()), ("authored_field", authored_field.into()), ("authored_text", authored_text.into())])
 }
 
+pub fn warn_color_blind_lookalike(chart_id: impl Into<Value>, first: impl Into<Value>, first_color: impl Into<Value>, second: impl Into<Value>, second_color: impl Into<Value>, reader: impl Into<Value>, difference: impl Into<Value>, floor: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_COLOR_BLIND_LOOKALIKE, [("chart_id", chart_id.into()), ("first", first.into()), ("first_color", first_color.into()), ("second", second.into()), ("second_color", second_color.into()), ("reader", reader.into()), ("difference", difference.into()), ("floor", floor.into())])
+}
+
 pub fn warn_column_check_unavailable(adapter_type: impl Into<Value>, mechanism: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_COLUMN_CHECK_UNAVAILABLE, [("adapter_type", adapter_type.into()), ("mechanism", mechanism.into())])
 }
@@ -1990,8 +2030,16 @@ pub fn warn_link_target_not_found(link: impl Into<Value>, field_path: impl Into<
     Diagnostic::new(&codes::WARN_LINK_TARGET_NOT_FOUND, [("link", link.into()), ("field_path", field_path.into()), ("slug", slug.into())])
 }
 
+pub fn warn_linked_legend_dropped(chart_id: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_LINKED_LEGEND_DROPPED, [("chart_id", chart_id.into()), ("reason", reason.into())])
+}
+
 pub fn warn_local_time_label_expr_on_bucketed_axis(chart_id: impl Into<Value>, accessor: impl Into<Value>, time_unit: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_LOCAL_TIME_LABEL_EXPR_ON_BUCKETED_AXIS, [("chart_id", chart_id.into()), ("accessor", accessor.into()), ("time_unit", time_unit.into())])
+}
+
+pub fn warn_low_mark_contrast(chart_id: impl Into<Value>, subject: impl Into<Value>, verb: impl Into<Value>, color: impl Into<Value>, background: impl Into<Value>, ratio: impl Into<Value>, pronoun: impl Into<Value>, key: impl Into<Value>, floor: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_LOW_MARK_CONTRAST, [("chart_id", chart_id.into()), ("subject", subject.into()), ("verb", verb.into()), ("color", color.into()), ("background", background.into()), ("ratio", ratio.into()), ("pronoun", pronoun.into()), ("key", key.into()), ("floor", floor.into())])
 }
 
 pub fn warn_low_text_contrast(element: impl Into<Value>, ink: impl Into<Value>, background: impl Into<Value>, ratio: impl Into<Value>, floor: impl Into<Value>, size: impl Into<Value>, key: impl Into<Value>) -> Diagnostic {

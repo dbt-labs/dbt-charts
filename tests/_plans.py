@@ -45,7 +45,7 @@ def plan_of(
     chart_queries: dict[str, ChartQueries] | None = None,
 ) -> QueryPlan:
     return {
-        "version": 3,
+        "version": 4,
         "board_id": "b",
         "time_zone": "America/New_York",
         "today": "2026-11-10",
@@ -53,6 +53,7 @@ def plan_of(
         "fiscal_year_start_month": 1,
         "prefetch": [],
         "default_view": [],
+        "linked_legends": {},
         "reads": list(queries),
         "chart_queries": chart_queries or {},
         "variable_queries": {},

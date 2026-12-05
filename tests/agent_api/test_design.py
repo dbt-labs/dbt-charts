@@ -1166,8 +1166,8 @@ _RENDER_FIXTURES = {
         "        mirror: true\n"
     ),
     # Pinned to `orientation: vertical`: bar's renderer default is horizontal,
-    # which puts the category on VL's own y encoding — the mirror ghost reads
-    # that literal VL y, not dbt charts' axis_y/measure convention, so a
+    # which puts the category on the chart's y channel — the mirror ghost reads
+    # that literal y channel, not dbt charts' axis_y/measure convention, so a
     # default-orientation bar here would mirror `month` instead of `revenue`
     # and the engine's label-format gate would correctly refuse a percent format on it.
     "bar-mirrored-object": (
@@ -1498,7 +1498,7 @@ def test_a_chart_offers_no_type_control() -> None:
 
 def test_a_union_with_a_model_arm_projects_to_no_control() -> None:
     """`projection: str | Projection | None` is the lossy case `_widget_for`
-    exists to refuse — but `Projection` is a Vega-Lite contract, not an authored
+    exists to refuse — but `Projection` is a nested wire shape, not an authored
     model, so the IR reports no nested model and the `list[`/`dict[` guard could
     not see it. A text box showed an authored object as empty, and one keystroke
     would have replaced it with a string."""
@@ -1823,7 +1823,7 @@ def test_a_nested_style_group_is_reachable_from_a_chart_target() -> None:
     board. Per-path builds one, so font size is reachable — and the reason it
     was not is gone rather than worked around.
 
-    Targets the board's kpi rather than its line chart: the Vega-Lite families
+    Targets the board's kpi rather than its line chart: the plot-drawing chart families
     have no per-chart card, so they no longer carry `style.font` at all. The
     nesting this test is about is the same either way.
     """
@@ -2377,8 +2377,6 @@ _CHANNELS_BY_FAMILY = {
     "    value: revenue\n": {"color", "lookup", "value"},
     "type: point_map\n    query: q\n    latitude: lat\n    longitude: lon\n": {
         "color",
-        "lookup",
-        "value",
         "latitude",
         "longitude",
         "size",
@@ -3382,7 +3380,7 @@ class TestFontFamilySuggestions:
         assert family.enum_values
         assert "Inter Variable" in family.enum_values
         assert "Source Serif 4" in family.enum_values
-        # Internal weight-alias faces are vl-convert plumbing, never an offer.
+        # Internal weight-alias faces are font-registry plumbing, never an offer.
         assert not any("SemiBold" in str(v) for v in family.enum_values)
 
 

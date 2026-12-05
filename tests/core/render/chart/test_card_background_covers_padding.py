@@ -1,6 +1,6 @@
 """A chart-local ``style.background`` paints the whole card on every family.
 
-A Vega chart bakes ``frame.card_padding`` into its spec and renders at the
+A plot chart bakes ``frame.card_padding`` into its layout and renders at the
 outer size, so its background fills the card edge to edge. The SVG families
 (KPI, table) render at the padding-shrunk inner size and are translated back in
 by the wrapper — their card rect must reach back out over that padding, or the

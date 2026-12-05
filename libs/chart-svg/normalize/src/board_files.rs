@@ -154,7 +154,13 @@ fn read(
             cycle.join(" -> "),
         ))));
     }
-    let (path, mut node) = external.open_board(name, &dir, name)?;
+    let (path, mut node) = external
+        .open_board(name, &dir, name)
+        .map_err(|e| match chain.len() {
+            // A path in the root file only: a range is resolved against it alone.
+            1 => crate::external::located(e, path_here.to_string()),
+            _ => e,
+        })?;
     if crate::shape::refuse(&node).is_err() || crate::names::refuse(&node, false).is_err() {
         return Ok(None);
     }

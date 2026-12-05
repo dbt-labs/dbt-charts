@@ -1,0 +1,35 @@
+{#---
+description: Scatter of one symbol per row, the symbol chosen by a category column. A key under the plot names each symbol.
+channels:
+  x:
+    description: Column holding each point's horizontal measure.
+  y:
+    description: Column holding each point's vertical measure.
+  shape:
+    description: Column naming each point's category; each category gets its own symbol.
+options:
+  size:
+    type: number
+    default: 90
+    description: Area of each symbol in square pixels.
+---#}
+{% set kinds = ["circle", "square", "diamond", "triangle", "cross", "star"] %}
+{% set names = rows | map(attribute=channels.shape) | unique | sort | list %}
+{% if names | length > kinds | length %}{{ raise_error("symbols draws at most " ~ (kinds | length) ~ " categories, not " ~ (names | length) ~ ".") }}{% endif %}
+{% set lab = style.charts.axis.labels.font %}
+{% set key_h = lab.size + 14 %}
+{% set xs = rows | map(attribute=channels.x) | map("float") | list %}
+{% set ys = rows | map(attribute=channels.y) | map("float") | list %}
+{% set x = d3.scale_linear([xs | min, xs | max], [12, width - 12]).nice(5) %}
+{% set y = d3.scale_linear([ys | min, ys | max], [height - key_h - 12, 12]).nice(5) %}
+<g font-family="{{ lab.family }}" font-size="{{ lab.size }}">
+{% for r in rows %}
+  {% for name in names if name == r[channels.shape] %}
+  <path d="{{ d3.symbol(kinds[loop.index0], options.size) }}" transform="translate({{ x(r[channels.x] | float) | round(2) }}, {{ y(r[channels.y] | float) | round(2) }})" fill="{{ style.font.color }}" fill-opacity="0.8"><title>{{ name }}</title></path>
+  {% endfor %}
+{% endfor %}
+{% for name in names %}
+  <path d="{{ d3.symbol(kinds[loop.index0], 60) }}" transform="translate({{ 6 + loop.index0 * 110 }}, {{ height - key_h / 2 }})" fill="{{ style.font.color }}"/>
+  <text x="{{ 16 + loop.index0 * 110 }}" y="{{ height - key_h / 2 }}" dy="0.35em" fill="{{ style.font.color }}">{{ name }}</text>
+{% endfor %}
+</g>

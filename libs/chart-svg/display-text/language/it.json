@@ -150,6 +150,43 @@
     "other": "{n} serie"
   },
   "spark.item": "Elemento {n}",
+  "summary.all_equal": "Ogni categoria è a {value}.",
+  "summary.categories": {
+    "one": "{n} categoria",
+    "many": "{n} categorie",
+    "other": "{n} categorie"
+  },
+  "summary.extremes": "Il massimo è {max} in {max_x} e il minimo {min} in {min_x}.",
+  "summary.fell": "{measure} è diminuito del {percent} per cento, da {first} in {first_x} a {last} in {last_x}.",
+  "summary.fell_plain": "{measure} è diminuito, da {first} in {first_x} a {last} in {last_x}.",
+  "summary.flat": "{measure} è rimasto stabile, da {first} in {first_x} a {last} in {last_x}.",
+  "summary.largest": "{top} è il più alto con {top_value}, il {share} per cento del totale di {total}; {bottom} è il più basso con {bottom_value}.",
+  "summary.largest_unshared": "{top} è il più alto con {top_value}; {bottom} è il più basso con {bottom_value}.",
+  "summary.list_separator": "; ",
+  "summary.other_item": "{name}: {value}",
+  "summary.others": "Gli altri valori: {list}.",
+  "summary.points": {
+    "one": "{n} punto",
+    "many": "{n} punti",
+    "other": "{n} punti"
+  },
+  "summary.range_all": "I valori vanno da {min} a {max}.",
+  "summary.rose": "{measure} è aumentato del {percent} per cento, da {first} in {first_x} a {last} in {last_x}.",
+  "summary.rose_plain": "{measure} è aumentato, da {first} in {first_x} a {last} in {last_x}.",
+  "summary.scope_categories": "{type} di {count}.",
+  "summary.scope_series": "{type} di {series} su {points}.",
+  "summary.scope_time": "{type} di {count}, da {first_x} a {last_x}.",
+  "summary.series": {
+    "one": "{n} serie",
+    "many": "{n} serie",
+    "other": "{n} serie"
+  },
+  "summary.series_end": "{top} termina più in alto con {top_value}; {bottom} termina più in basso con {bottom_value}.",
+  "summary.series_total": "{top} ha il totale maggiore con {top_value}; {bottom} il minore con {bottom_value}.",
+  "summary.type_area": "Grafico ad area",
+  "summary.type_bar": "Grafico a barre",
+  "summary.type_line": "Grafico a linee",
+  "summary.type_pie": "Grafico a torta",
   "tab.title": "Scheda {n}",
   "table.metric": "Metrica",
   "table.value": "Valore",
@@ -169,5 +206,7 @@
   "unit.hour": "h",
   "unit.minute": "min",
   "unit.points": "pt",
-  "unit.second": "s"
+  "unit.second": "s",
+  "legend.size_scale_log": "Scala logaritmica",
+  "legend.size_scale_sqrt": "Scala a radice quadrata"
 }

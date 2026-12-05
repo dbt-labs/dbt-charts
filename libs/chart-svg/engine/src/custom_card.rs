@@ -30,6 +30,7 @@ pub(crate) struct Inputs {
     pub style: CustomStyle,
     specs: BTreeMap<String, String>,
     family: String,
+    numeral_features: Vec<String>,
     scope: String,
     suffix: String,
     board_ink: Option<String>,
@@ -44,6 +45,7 @@ impl Inputs {
             style: style_of(placed, width, pad)?,
             specs: sub_unit_specs(placed)?,
             family: placed.charts.font.family.as_str().to_string(),
+            numeral_features: placed.fonts.get("numeral").and_then(|font| font.features.as_ref()).ok_or_else(|| diag::err_internal("style.fonts.numeral.features is unset after the theme cascade"))?.iter().map(|tag| tag.as_ref().to_string()).collect(),
             scope: layout::knockout::placed_scope(id, placement),
             suffix: if placement == 0 { String::new() } else { format!(".placed{placement}") },
             board_ink: board_ink.map(str::to_string),
@@ -52,7 +54,7 @@ impl Inputs {
 
     /// The run of one draw, with `budget` bytes of template output left.
     pub fn run<'a>(&'a self, variables: &'a Map<String, Json>, link_context: Option<&'a bind::links::LinkContext>, budget: u64) -> CustomRun<'a> {
-        CustomRun { variables, link_context, family: &self.family, sub_unit_specs: &self.specs, board_ink: self.board_ink.as_deref(), budget, scope: &self.scope, placement_suffix: &self.suffix }
+        CustomRun { variables, link_context, family: &self.family, numeral_features: &self.numeral_features, sub_unit_specs: &self.specs, board_ink: self.board_ink.as_deref(), budget, scope: &self.scope, placement_suffix: &self.suffix }
     }
 }
 

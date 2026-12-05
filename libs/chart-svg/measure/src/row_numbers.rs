@@ -1,6 +1,6 @@
 //! The width of a table's row-number column.
 
-use crate::Measure;
+use crate::{Measure, Typeface};
 
 impl Measure<'_> {
     /// [`row_number_column_by`] measured with this handle's fonts.
@@ -8,16 +8,16 @@ impl Measure<'_> {
         &self,
         header: &str,
         total_rows: usize,
-        body_family: &str,
-        header_family: &str,
+        body: Typeface,
+        header_face: Typeface,
         font_size: f64,
         cell_padding: f64,
     ) -> Result<f64, String> {
         row_number_column_by(
-            |text, family, size| self.fonts.measure(text, family, size),
+            |text, face, size| self.fonts.measure_in(text, face, size),
             header,
             total_rows,
-            (body_family, header_family),
+            (body, header_face),
             font_size,
             cell_padding,
         )
@@ -26,13 +26,13 @@ impl Measure<'_> {
 
 /// Sized from the digits of the total row count, never the page's, so the
 /// column is the same width on every page: the wider of that many nines
-/// and the header label, plus both cell paddings. `advance(text, family,
+/// and the header label, plus both cell paddings. `advance(text, face,
 /// size)` is the caller's measurer.
 pub fn row_number_column_by(
-    advance: impl Fn(&str, &str, f64) -> Result<f64, String>,
+    advance: impl Fn(&str, Typeface, f64) -> Result<f64, String>,
     header: &str,
     total_rows: usize,
-    (body_family, header_family): (&str, &str),
+    (body, header_face): (Typeface, Typeface),
     font_size: f64,
     cell_padding: f64,
 ) -> Result<f64, String> {
@@ -41,7 +41,7 @@ pub fn row_number_column_by(
         .to_string()
         .len()
         .max(header.chars().count());
-    let text_w = advance(&"9".repeat(digits), body_family, font_size)?
-        .max(advance(header, header_family, font_size)?);
+    let text_w = advance(&"9".repeat(digits), body, font_size)?
+        .max(advance(header, header_face, font_size)?);
     Ok(text_w + cell_padding.trunc() * 2.0)
 }

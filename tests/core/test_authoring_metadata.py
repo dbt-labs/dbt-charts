@@ -151,8 +151,8 @@ def _first_ink_offset_x(svg: str, authored_path: str) -> float:
     tag = re.search(rf'data-authored-path="{re.escape(authored_path)}"[^>]*>', svg)
     assert tag, f"no tagged group for authored path {authored_path!r}"
     rest = svg[tag.end() :]
-    # A subtitled chart's wrapper leads with its <desc>.
-    if description := re.match(r"<desc>[^<]*</desc>", rest):
+    # A described chart's wrapper leads with its <desc>.
+    if description := re.match(r"<desc\b[^>]*>[^<]*</desc>", rest):
         rest = rest[description.end() :]
     while True:
         boundary_rect = re.match(
@@ -182,8 +182,8 @@ def test_tagged_box_starts_outside_its_own_ink_by_the_padding_it_was_handed(
 ) -> None:
     """A tagged box always contains the block's padding, never sits inside it.
 
-    This always held for Vega families (bar), which bake padding into the VL
-    spec. It did not hold for table, KPI, or prose: their tag sat on the
+    This always held for chart families (bar), which bake padding into their
+    plot box. It did not hold for table, KPI, or prose: their tag sat on the
     padding-excluded inner box while the padding lived in an enclosing
     transform the tag never saw, which is what put a host's selection mark on
     a table's own first and last rows.
@@ -265,7 +265,7 @@ rows:
 def test_axis_titles_carry_editable_label_kinds() -> None:
     """The first X- and Y-axis title runs are tagged as `x_label`/`y_label`
     leaves — the same double-click-to-edit vocabulary as `title`/`subtitle`.
-    `pointer-events` stays exactly as vl_convert painted it (Cloud re-enables
+    `pointer-events` stays exactly as the engine painted it (Cloud re-enables
     it in CSS), so stamped output normalizes identically for the goldens."""
     svg = render_board_to_svg(
         """
@@ -305,7 +305,7 @@ def _stamp_follows_axis(svg: str, kind: str) -> str:
 
 def test_a_horizontal_chart_stamps_the_authored_key_not_the_layout_channel() -> None:
     """A horizontal bar draws the authored `x` on the visual Y axis —
-    vl_convert's aria text names the layout channel, so trusting it wrote
+    the axis `aria-label` names the layout channel, so trusting it wrote
     `y_label` onto the authored `x_label` title: silent YAML corruption on
     the exact double-click this exists to enable."""
     svg = render_board_to_svg(
@@ -389,7 +389,7 @@ rows:
     )
 
     # Title plus both charts — a KPI and a table get the same selection
-    # boundary as a Vega chart does: one outer (mark) rect and one inner
+    # boundary as a chart does: one outer (mark) rect and one inner
     # (pointer-target) rect per authored block.
     assert svg.count('class="dbt-box-outer"') == 3
     assert svg.count('class="dbt-box-inner"') == 3

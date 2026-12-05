@@ -37,11 +37,16 @@ pub struct Estimate<'a> {
 /// `width` wide: it needs more height than
 /// the plot has once the subtitle and the axis title take theirs. Only a vertical stack's legend yields.
 pub fn yields(height: &PlotHeight, width: f64, vertical: bool, columns: Option<usize>) -> Result<bool, Diagnostic> {
-    if !height.stacked || height.series == 0 || !vertical {
+    if !can_yield(height, vertical) {
         return Ok(false);
     }
     let required = wrapped_rows(height.series, None, columns) as f64 * LEGEND_ROW_HEIGHT_PX + LEGEND_CHROME_HEIGHT_PX;
     Ok(required > height.sizing.content_height(width)? - subtitle_cost(height) - height.axis_title)
+}
+
+/// Whether a legend can yield at all: only a vertical stack's names its series.
+pub fn can_yield(height: &PlotHeight, vertical: bool) -> bool {
+    height.stacked && height.series > 0 && vertical
 }
 
 fn subtitle_cost(height: &PlotHeight) -> f64 {

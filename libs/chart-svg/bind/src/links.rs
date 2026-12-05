@@ -418,6 +418,15 @@ pub fn choice_variable<'a>(body: &'a BoardBody, name: &str) -> Option<&'a board_
         })
 }
 
+/// How a link's `{{ x }}` prints the x column: a date column links its `%Y-%m-%d`, whatever scale draws it
+/// (`temporal` for a time scale, a labeled bucket, or a standard date text).
+pub fn x_link_text(temporal: bool, dataset: &column_types::Dataset, x_field: &str) -> Result<LinkText, Diagnostic> {
+    let texts: Vec<String> = dataset.rows.iter().map(|row| crate::rows::row_str(row, x_field)).collect();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let dated = temporal || crate::temporal::has_labeled_bucket(&dataset.rows, x_field) || crate::temporal::x_is_standard_date(&dataset.schema, x_field, &texts).map_err(diag::err_internal)?;
+    Ok(if dated { LinkText::Date } else { LinkText::Raw })
+}
+
 /// How a link channel prints its column: `'' + datum[field]`, or `timeFormat(datum[field], '%Y-%m-%d')` for a
 /// date field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

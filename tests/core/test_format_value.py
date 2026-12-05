@@ -650,7 +650,7 @@ class TestNotationFamilies:
 
     def test_format_value_follows_a_bare_alias_names_own_notation(self):
         """A bare alias name's own notation must reach format_value the same way
-        resolve_format_parts (every Vega painter's own resolver) already follows it.
+        resolve_format_parts (every chart painter's own resolver) already follows it.
         """
         formats = {
             "eur": FormatConfig(spec=".3~s", notation="narrative", prefix="EUR ")
@@ -1151,7 +1151,7 @@ class TestSiSubUnitFloor:
 class TestSubUnitFloorVote:
     """resolve_format_parts_for_values: the chart-painted analog of TestSiSubUnitFloor.
 
-    Vega paints per-datum inside its own runtime, so the per-value floor
+    The engine paints per-datum, so the per-value floor
     format_value/format_kpi_parts apply cannot run there -- this decides the
     register once, at resolve, from the values a slot will paint. Per-set
     semantics: any value in the sub-$1 band pulls the whole set to the

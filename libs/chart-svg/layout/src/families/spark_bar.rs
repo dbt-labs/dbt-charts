@@ -2,7 +2,7 @@
 //! tabular count column. Its natural pass decides the card's width floor and each label's cut; a
 //! later pass freezes them and draws in the height it is given, never below the card's natural one.
 //!
-//! The rules are `chart-renderer/src/families/spark_bar.rs`'s (`vertical`, `layout`), cited at
+//! The rules are cited at
 //! each constant; the card's `<svg>` is part of the DOM contract and is emitted here.
 
 use bind::bound::SparkBar;
@@ -94,8 +94,8 @@ impl Heading {
         let title = title
             .filter(|text| !text.is_empty())
             .map(|text| {
-                // The board title's case, not the chart title slot's: chart-renderer spark_bar.rs:`bind` reads
-                // `board_style.title_case`, which engine.py fills from `board_style.title.font.case`.
+                // The board title's case, not the chart title slot's: the board style's
+                // `title.font.case`.
                 let text = display_text::case::apply_case(text, placed.title.font.case.as_str()).map_err(diag::err_internal)?;
                 Ok::<_, Diagnostic>(TitleLine { text, size, weight: Weight::of(&weight).attr(), slant: placed.charts.title.font.style.as_str().to_string(), family })
             })
@@ -159,7 +159,7 @@ impl Heading {
 /// The face every label and count paints in: the family's body font.
 pub fn face_of(style: &SparkBarChartStyle) -> Face {
     let font = &style.font;
-    Face::of(font.family.as_str(), font.size, &font.weight, font.color.as_str())
+    Face::of(font.family.as_str(), &font.features, font.size, &font.weight, font.color.as_str())
 }
 
 /// The bar fill: the chart's own color, else the first stop of the board's single-series palette.
@@ -258,9 +258,11 @@ fn draw(card: &SparkBarCard, decided: &Decisions, more: Option<MoreNote>, shift:
             false => (share * bar_area, track_x),
         };
         let baseline = y + bar_height / 2.0 + TEXT_BASELINE_OFFSET;
-        let ink = || Attrs::new().num("font-size", face.size).quick("fill", face.color.as_str()).quick("font-family", face.family.as_str());
+        let ink = || Attrs::new().num("font-size", face.size).quick("fill", face.color.as_str()).quick("font-family", face.family.as_str()).font_features(&face.features);
         if style.label.visible {
-            nodes.push(text(Role::Label, (0.0, baseline), ink(), label));
+            let full = (*label != row.label).then(|| Run::Title(Chars::new(&row.label, Escape::Quick)));
+            let runs = full.into_iter().chain([Run::Chars(Chars::new(label, Escape::Quick))]).collect();
+            nodes.push(Node::new(Role::Label, ink(), Shape::Text { at: (0.0, baseline), bounds: None, runs }));
         }
         nodes.push(rect(Role::Chrome, track_x, y, bar_area, style.bar.background.as_str()));
         if width > 0.0 {
@@ -274,7 +276,7 @@ fn draw(card: &SparkBarCard, decided: &Decisions, more: Option<MoreNote>, shift:
     }
     if let Some(note) = &more {
         let at = (decided.width / 2.0, top + card.spark.rows.len() as f64 * row_height + MORE_ROWS_OFFSET_Y);
-        let attrs = Attrs::new().num("font-size", note.size).quick("fill", note.color.as_str()).quick("text-anchor", "middle").quick("font-style", note.slant).quick("font-family", face.family.as_str()).quick("style", TABULAR_NUMS);
+        let attrs = Attrs::new().num("font-size", note.size).quick("fill", note.color.as_str()).quick("text-anchor", "middle").quick("font-style", note.slant).quick("font-family", face.family.as_str()).font_features(&face.features).quick("style", TABULAR_NUMS);
         nodes.push(text(Role::Label, at, attrs, &format!("+{}", card.spark.more)));
     }
     let extent = Extent { width: decided.width, height };

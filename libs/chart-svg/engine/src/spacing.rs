@@ -39,7 +39,7 @@ fn element(tag: &str, attrs: Attrs, children: Vec<Child>) -> Element {
 /// fits, upward along a tall thin one, else centered on an opaque pill kept on the page, drawn after
 /// every box so no neighbor covers it.
 pub(crate) fn draw(boxes: &[SpaceBox], (width, height): (f64, f64), family: &str, book: &FontBook) -> Result<Node, Diagnostic> {
-    let font = Font { family, size: LABEL_SIZE, weight: Some(400.0), italic: false };
+    let font = Font { family, size: LABEL_SIZE, weight: Some(400.0), italic: false, features: &[] };
     let veil = Attrs::new()
         .set("class", "dbt-debug-spacing-veil")
         .geom("x", 0.0)

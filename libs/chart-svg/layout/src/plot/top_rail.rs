@@ -12,7 +12,7 @@ use crate::plot::endpoint_rail::Face;
 use crate::plot::points::linear;
 use crate::plot::value_axis::pixel;
 
-/// The strip's vertical geometry: the one law the engine's [`TopRail`] and `chart-renderer`'s horizontal bar share.
+/// The strip's vertical geometry: the one law the engine's [`TopRail`] shares.
 pub struct RailStrip {
     pub height: f64,
     pub spacing: f64,

@@ -83,6 +83,9 @@ pub struct ChartStyles {
     /// palette name, `None` for a color list. A placement that authors none has no entry. The cascade drops a name, and
     /// `WARN-PALETTE-UNSUPPORTED` reads it.
     pub own_palette_names: BTreeMap<ItemId, Option<String>>,
+    /// The colors each placement's chart types in its own `style:`, read before the cascade resolves tokens: a typed hex is
+    /// told from the theme's by this alone.
+    pub own_typed: BTreeMap<ItemId, crate::visibility::Typed>,
     /// The funnels whose own `style:` authors a `preferred_width`: a funnel's own tier in `own` holds its whole recipe, so the
     /// authored pin is read here, before the recipe is folded under it.
     pub own_width_pinned: std::collections::BTreeSet<ItemId>,
@@ -528,11 +531,6 @@ fn refused_legend_values(placed: &Placed<'_>, chart: &Chart, dataset: &column_ty
         Chart::Area(c) => &c.layers,
         _ => &[][..],
     };
-    // A line or area names its series on the end rail or in a legend as the card's width decides, which only chart-renderer's bind of the
-    // payload sees: it speaks for those, layered or not.
-    if crate::owner::speaker(codes::WARN_LEGEND_VALUES_UNRESOLVED.id, family(chart), true) == crate::owner::Speaker::ChartRenderer {
-        return Ok(None);
-    }
     let derived = placed.derive()?;
     let Some(authored) = derived.legend.base.values.as_deref().filter(|_| derived.key_visible) else {
         return Ok(None);
@@ -577,7 +575,7 @@ fn refused_layered_legend_values(placed: &Placed<'_>, chart: &Chart, fields: &bo
     for layer in layers::drawn_layers(cartesian_layers) {
         let base = layer.base();
         let Some(layer_y) = base.y.as_deref() else { continue };
-        let color = layers::color_ask(layers::layer_dataset(id, layer, dataset, run)?, base.color.as_ref().map(board_model::chart::ColorColumn::as_str))?;
+        let color = layers::color_ask(placed.style, layers::layer_dataset(id, layer, dataset, run)?, base.color.as_ref().map(board_model::chart::ColorColumn::as_str))?;
         let label = placed.layer_label(id, base.label.as_deref(), run)?;
         entries.push(crate::legend::LayerEntry { label: layers::layer_name(label.as_deref(), layer_y, &labels)?, y: layer_y, legend: base.key, own_values: layers::own_values(&color) });
     }
@@ -896,7 +894,7 @@ fn refused_y_domain(placed: &Placed<'_>, chart: &Chart) -> Result<Option<(f64, f
 }
 
 /// `layered_chart_shared_y_axis_scale_mismatch` for a chart the engine did not draw, over the data's own extent: the one law (`layer_axis::crushed_series`)
-/// the family binds read over the axis they draw, fed from the rows (`plot::layered_scale::detect`, which chart-renderer's payload feeds too).
+/// the family binds read over the axis they draw, fed from the rows (`plot::layered_scale::detect`).
 fn layered_y_scale(public: &str, id: &ChartId, chart: &Chart, run: &crate::run::RunResult) -> Result<Option<Diagnostic>, Diagnostic> {
     use crate::plot::layered_scale::{detect, Base, Layer};
     let (fields, layers) = match chart {
@@ -1054,13 +1052,12 @@ fn geoshape_scale(chart: &Chart, placed: &Placed<'_>, public: &str) -> Option<Sc
     let Chart::Geoshape(chart) = chart else {
         return None;
     };
-    let geo = &chart.geo;
-    geo.lookup.as_ref()?;
-    let field = geo
+    chart.lookup.as_ref()?;
+    let field = chart
         .value
         .as_ref()
         .map(|value| value.as_str())
-        .or_else(|| geo.color.as_ref().map(|color| color.as_str()))?;
+        .or_else(|| chart.map.color.as_ref().map(|color| color.as_str()))?;
     let gradient = placed.style.charts.geoshape.geo.color.gradient.as_ref()?;
     Some(ScaleBinding {
         path: Some(format!("charts.{public}.style.color.gradient")),
@@ -1207,6 +1204,10 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
     let mut resolved_warned = BTreeSet::new();
     let mut drawn_ids = BTreeSet::new();
     let mut palette_warned = BTreeSet::new();
+    let pin_colors: Vec<(String, String)> = crate::authored_pins(board)?
+        .iter()
+        .flat_map(|(field, values)| values.values().filter_map(move |c| crate::visibility::typed_hex(c).map(|hex| (hex, format!("style.charts.category_colors.{field}")))))
+        .collect();
     let mut held_legends = IndexMap::new();
     let placed = drawn.charts(board);
     for (at, id) in placed {
@@ -1461,7 +1462,9 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
         }
         // `palette_unsupported` reads the chart's style, not its rows, so a failed chart keeps it.
         if palette_warned.insert(id.clone()) {
-            diagnostics.extend(crate::palette_warning::of(&placement(board, styles, &at, chart_named(board, id)?)?, &at));
+            let placed = placement(board, styles, &at, chart_named(board, id)?)?;
+            diagnostics.extend(crate::palette_warning::of(&placed, &at));
+            diagnostics.extend(crate::visibility::of(&placed, &at, &bound, &pin_colors));
         }
         // The engine decides a legend's width fallback at resolve, so a plot that fails at render, or draws no rows, still carries it.
         let held = match &bound.family {
@@ -1545,7 +1548,7 @@ pub fn held_legend(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartI
 /// Whether `bind_chart`'s error fails its chart alone: [`refuses_the_chart`], or a code bar and line card as their own
 /// chart error that another family raises where it binds.
 pub fn fails_its_bind(error: &Diagnostic) -> bool {
-    refuses_the_chart(error) || [codes::ERR_LABELS_ANCHOR_UNSUPPORTED.id, codes::ERR_LINK_CHANNEL_NOT_ENCODED.id].contains(&error.code)
+    refuses_the_chart(error) || [codes::ERR_GEOSHAPE_LINK_PLACEHOLDER.id, codes::ERR_LABELS_ANCHOR_UNSUPPORTED.id, codes::ERR_LINK_CHANNEL_NOT_ENCODED.id].contains(&error.code)
 }
 
 /// Whether `error` fails its chart alone, as the engine's refusal does: the refusal, or a user error a family raises
@@ -1559,13 +1562,17 @@ pub fn refuses_the_chart(error: &Diagnostic) -> bool {
         &codes::ERR_CONDITIONAL_RULE_INVALID,
         &codes::ERR_DATE_AXIS_VALUE_UNPARSED,
         &codes::ERR_GEO_OPTION_CONFLICT,
+        &codes::ERR_GEOSHAPE_MAPPING_VALUE_NOT_TEXT,
         &codes::ERR_GEOSHAPE_SOURCE_MISSING,
         &codes::ERR_HEATMAP_PATTERN_COLOR_MISMATCH,
+        &codes::ERR_LABELS_TEMPLATE_INVALID,
         &codes::ERR_LAYER_STYLE_INVALID,
+        &codes::ERR_LINE_X_NOT_PLOTTABLE,
         &codes::ERR_LINK_PLACEHOLDER_UNKNOWN,
         &codes::ERR_MULTIPLES_DUAL_AXIS_LAYER,
         &codes::ERR_PALETTE_UNUSABLE,
         &codes::ERR_PIE_THETA_INVALID,
+        &codes::ERR_POINT_MAP_COLOR_LIST,
         &codes::ERR_RIBBON_LABEL_MULTILINE,
         &codes::ERR_SCALE_PALETTE_UNRESOLVED,
         &codes::ERR_TABLE_SHAPE_INVALID,

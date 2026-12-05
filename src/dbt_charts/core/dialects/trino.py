@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from dbt_charts.core.dialects.athena import AthenaDialect
+from dbt_charts.core.dialects.base import error_chain
 
 # https://trino.io/docs/current/admin/properties.html#duration
 _DURATION = re.compile(r"\s*(\d+(?:\.\d+)?)\s*(ns|us|ms|s|m|h|d)\s*")
@@ -88,4 +89,10 @@ class TrinoDialect(AthenaDialect):
 
     def is_statement_timeout_error(self, exc: Exception) -> bool:
         """Return True when Trino stopped the query at ``query_max_run_time``."""
-        return "EXCEEDED_TIME_LIMIT" in str(exc)
+        from trino.exceptions import TrinoQueryError  # noqa: PLC0415 — optional extra
+
+        return any(
+            isinstance(error, TrinoQueryError)
+            and error.error_name == "EXCEEDED_TIME_LIMIT"
+            for error in error_chain(exc)
+        )

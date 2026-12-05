@@ -2,9 +2,8 @@
 
 Block boxes are laid out correctly — what drifts is the gap between a block's
 box and its first painted ink. A chart carrying a ``color:`` series wraps into
-an ``hconcat`` for the endpoint-label rail, and Vega-Lite only honors
-``padding`` at a spec's root: on a concat it is dropped and Vega falls back to
-its own default, so the multi-series chart's ink sat 11px higher in its cell
+an ``hconcat`` for the endpoint-label rail, and a concat drops the
+root ``padding`` and falls back to a default, so the multi-series chart's ink sat 11px higher in its cell
 than its single-series neighbor's.
 """
 
@@ -97,7 +96,7 @@ rows:
 def _title_baselines(svg: str) -> dict[str, float]:
     """Absolute y of each chart title's text baseline, by authored path.
 
-    Vega emits the title deep inside the chart's own nested ``<svg>``, so the
+    The engine emits the title deep inside the chart's own nested ``<svg>``, so the
     offset that places it is the whole ``translate(...)`` chain from the page
     root down to the text — walking the tree is the only way to sum exactly
     that chain and nothing else.
@@ -131,14 +130,14 @@ def test_charts_in_a_row_agree_on_their_title_inset() -> None:
 
     assert insets["charts.paired"] == insets["charts.lone"], (
         "charts in one row disagree on the inset from their box to their title: "
-        f"{insets} — a concat spec drops root padding and falls back to Vega's own"
+        f"{insets} — a concat drops root padding and falls back to a default"
     )
 
 
 def test_the_gutter_between_two_charts_belongs_to_neither() -> None:
     """``dbt-box-inner`` insets the pointer target by the block's own padding so
     the gap between two blocks is dead space rather than belonging to whichever
-    chart abuts it. Vega families were handed a zero inset, which made the inner
+    chart abuts it. Plot families were handed a zero inset, which made the inner
     box the whole cell.
     """
     svg = render_board_to_svg(_PAIRED_ROW_BOARD)
@@ -163,8 +162,8 @@ def test_a_full_bleed_card_claims_no_inset_it_does_not_have() -> None:
     """The inner box describes where the ink is, so a card that paints to its
     own edge must declare the whole cell.
 
-    A ``callout`` is not a Vega family and is not one of the padding-shrunk SVG
-    families either, so it reaches the same branch as a Vega chart while its
+    A ``callout`` is not a plot family and is not one of the padding-shrunk SVG
+    families either, so it reaches the same branch as a plot chart while its
     card is returned full-bleed. Insetting it there put a 60px card's pointer
     target on a 4px strip of its own ink.
     """
@@ -180,7 +179,7 @@ def test_a_composed_companion_table_claims_no_inset_it_does_not_have() -> None:
     """A pie that outgrows its own slice labels composes a companion table, and
     that composite is padded above but flush below.
 
-    The wheel is a Vega render carrying the padding; the table underneath it
+    The wheel is a plot render carrying the padding; the table underneath it
     sits on the composite's own bottom edge. The block therefore has no single
     inset to claim, and claiming one puts its pointer target on the table's
     last row — the same defect a `callout` had, one composition further out.

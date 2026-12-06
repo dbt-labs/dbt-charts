@@ -1,0 +1,3 @@
+kind: Features
+body: A line's value label at a peak now sits above its point and one at a trough below it, and a label pushed out to clear a nearby line or label sits as close to its point as the gap allows. A run of equal values counts as one peak or trough.
+time: 2026-12-06T09:00:00.000000000Z

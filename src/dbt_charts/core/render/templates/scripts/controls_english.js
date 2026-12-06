@@ -31,5 +31,7 @@ window.dbtControlsEnglish = {
     "sort_count_descending": "Sort by count, high → low",
     "filter_by_range": "Filter by date range",
     "filter_by_values": "Filter by values",
-    "page_range": "{first}–{last} / {total}"
+    "page_range": "{first}–{last} / {total}",
+    "rows_shown": "{shown} of {total} rows",
+    "clear_filters": "× Clear filters"
 };

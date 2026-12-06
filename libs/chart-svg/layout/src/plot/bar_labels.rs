@@ -681,6 +681,34 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
     Ok(placed)
 }
 
+/// `layer` and its `sites` as they paint: where its labels do not fit their columns (one wider than its vertical bar, or two
+/// overlapping) and it names the ones to keep (`kept`), only those, past their bars' ends; then, from the last rank up, a
+/// label that overlaps another kept one drops, the later of two first. The first rank always stays.
+pub fn thinned<'l, 'a>(layer: &'l BarLabels, horizontal: bool, sites: Vec<Site<'a>>, at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, book: &FontBook) -> Result<(std::borrow::Cow<'l, BarLabels>, Vec<Site<'a>>), Diagnostic> {
+    let Some(ranked) = &layer.kept else { return Ok((std::borrow::Cow::Borrowed(layer), sites)) };
+    let placed = place(layer, horizontal, &sites, at, size, torn, book)?;
+    if crowded_worst(placed.iter().filter_map(|label| label.ink.map(|ink| (ink, (!horizontal).then_some(label.site.bar_width))))).is_none() {
+        return Ok((std::borrow::Cow::Borrowed(layer), sites));
+    }
+    let above = BarLabels { position: BarLabelPosition::Above, ..layer.clone() };
+    let rank = |site: &Site| ranked.iter().find(|(row, _)| *row == site.label.row).map(|&(_, rank)| rank);
+    let sites: Vec<Site<'a>> = sites.into_iter().filter(|site| rank(site).is_some()).collect();
+    let inks: Vec<Option<Bounds>> = place(&above, horizontal, &sites, at, size, torn, book)?.iter().map(|label| label.ink.filter(|ink| ink.x2 > ink.x1)).collect();
+    let ranks: Vec<usize> = sites.iter().map(|site| rank(site).unwrap_or(0)).collect();
+    let overlap = |a: &Bounds, b: &Bounds| a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
+    let mut kept = vec![true; sites.len()];
+    for last in (1..=ranks.iter().copied().max().unwrap_or(0)).rev() {
+        for i in (0..sites.len()).rev().filter(|&i| ranks[i] == last) {
+            let Some(ink) = &inks[i] else { continue };
+            if (0..sites.len()).any(|j| j != i && kept[j] && inks[j].as_ref().is_some_and(|other| overlap(ink, other))) {
+                kept[i] = false;
+            }
+        }
+    }
+    let sites = sites.into_iter().zip(kept).filter_map(|(site, kept)| kept.then_some(site)).collect();
+    Ok((std::borrow::Cow::Owned(above), sites))
+}
+
 /// How far the labels' `inks` reach past each edge of a plot of `size`: every label's ink is unioned into the
 /// autosize fit (`label_ink_at`), so the plot's margin grows on each edge a label crosses. On the category axis's edge
 /// the reach is also the hang the category labels clear ([`category_clearance`]).

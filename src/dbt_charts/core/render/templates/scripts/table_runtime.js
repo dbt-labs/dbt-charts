@@ -338,6 +338,7 @@
         _markAffixes(state, onPage);
         /*{# The pager counts data rows: a summary row takes no number. #}*/
         var isData = function(row) { return !row.summary; };
+        _layoutFilterNote(state, ordered.length, dataRows.length);
         _layoutPager(state, all.filter(isData).length, pages,
             all.slice(0, first).filter(isData).length, onPage.filter(isData).length);
     }
@@ -418,47 +419,126 @@
         });
     }
 
-    /*{# A header's marks are one run of tspans after its label: they inherit the #}*/
-    /*{# label's ink. The filter dot is set smaller so it reads as a badge, not a #}*/
-    /*{# second glyph as loud as the label. #}*/
-    function _addMark(run, kind, text) {
-        if (!text) return;
-        var mark = document.createElementNS(SVG_NS, 'tspan');
-        mark.setAttribute('data-dbt-mark', kind);
-        if (kind === 'filter') mark.setAttribute('font-size', '0.6em');
-        mark.textContent = text;
-        run.appendChild(mark);
+    /*{# A header's state is one mark hung off the end of its label's last line: #}*/
+    /*{# a dot for a filter, an arrow for the sort. The arrow's head is the same #}*/
+    /*{# everywhere, a fixed reach from the dot's center, so a header's dot and head #}*/
+    /*{# never move between states: a filter adds the dot, a lone sort adds a #}*/
+    /*{# square-cut shaft from the dot's far edge, and both draw the dot and the #}*/
+    /*{# head alone. Geometry is for a 13px header; k scales it. The mark is not #}*/
+    /*{# inside the label, so a centered label stays put. Measured on each marking: #}*/
+    /*{# a web font can land after the table is bound. A mark that would reach the #}*/
+    /*{# header rule (`data-dbt-header-rule`) is raised as a whole, every state alike, #}*/
+    /*{# so its ink stays MARK_CLEAR above the rule's top edge. #}*/
+    var MARK_DOT = 2.5, MARK_CX = 4.5, MARK_CY = -4.2, MARK_STROKE = 1.6, MARK_CLEAR = 1;
+    var MARK_HEAD_W = 2.7, MARK_HEAD_D = 2.2, MARK_GAP = 0.55;
+    var MARK_REACH = MARK_DOT + MARK_GAP + MARK_HEAD_D;
+    var MARK_HINT_REACH = 5.2, MARK_HINT_HEAD = 2, MARK_HINT_STROKE = 1.4;
+
+    function _svgEl(name, attrs) {
+        var el = document.createElementNS(SVG_NS, name);
+        Object.keys(attrs).forEach(function(key) { el.setAttribute(key, String(attrs[key])); });
+        return el;
     }
 
-    /*{# Run on from a centered or right-aligned line, the marks would widen it #}*/
-    /*{# and slide the label off its anchor. There the run is its own text chunk, #}*/
-    /*{# starting at the right edge of the label's last line. Measured on each #}*/
-    /*{# marking: a web font can land after the table is bound. #}*/
-    function _placeMarks(label, run) {
-        var anchor = label.getAttribute('text-anchor');
-        if (anchor !== 'middle' && anchor !== 'end') return;
-        var lines = label.querySelectorAll('tspan');
-        var line = lines.length ? lines[lines.length - 1] : label;
-        var x = Number(label.getAttribute('x'));
-        if (anchor === 'middle') x += line.getComputedTextLength() / 2;
-        run.setAttribute('x', String(Math.round(x * 100) / 100));
-        run.setAttribute('text-anchor', 'start');
+    function _markStroke(d, ink, width, cap) {
+        return _svgEl('path', {
+            d: d, fill: 'none', stroke: ink, 'stroke-width': width,
+            'stroke-linecap': cap, 'stroke-linejoin': 'round',
+        });
+    }
+
+    function _round(n) {
+        return Math.round(n * 100) / 100;
     }
 
     function _markHeaders(state) {
-        Object.keys(state.headers).forEach(function(col) {
-            var label = state.headers[col].querySelector('text');
-            var old = label.querySelector('[data-dbt-marks]');
-            if (old) old.remove();
-            var run = document.createElementNS(SVG_NS, 'tspan');
-            run.setAttribute('data-dbt-marks', '');
-            var sorted = state.sort && state.sort.col === col;
-            _addMark(run, 'sort', sorted ? (state.sort.dir > 0 ? ' \u25B2' : ' \u25BC') : '');
-            _addMark(run, 'filter', state.filters[col] || state.ranges[col] ? ' \u25CF' : '');
-            if (!run.firstChild) return;
-            _placeMarks(label, run);
-            label.appendChild(run);
+        var cols = Object.keys(state.headers);
+        if (!cols.length) return;
+        var rule = _numberHook(state.table, 'data-dbt-header-rule');
+        cols.forEach(function(col) {
+            var header = state.headers[col];
+            header.querySelectorAll('[data-dbt-mark], [data-dbt-mark-hint]').forEach(function(old) { old.remove(); });
+            var label = header.querySelector('text');
+            var sortDir = state.sort && state.sort.col === col ? state.sort.dir : 0;
+            var filtered = Boolean(state.filters[col] || state.ranges[col]);
+            var k = Number(label.getAttribute('font-size')) / 13;
+            var lines = label.querySelectorAll('tspan');
+            var line = lines.length ? lines[lines.length - 1] : label;
+            var anchor = label.getAttribute('text-anchor');
+            var end = Number(line.getAttribute('x') || label.getAttribute('x'));
+            if (anchor === 'start') end += line.getComputedTextLength();
+            else if (anchor === 'middle') end += line.getComputedTextLength() / 2;
+            var baseline = Number(line.getAttribute('y') || label.getAttribute('y'));
+            var lift = Math.max(0, (MARK_CY + MARK_REACH) * k + MARK_STROKE * k / 2 - (rule - MARK_CLEAR - baseline));
+            var cx = MARK_CX * k, cy = MARK_CY * k - lift, r = MARK_DOT * k, reach = MARK_REACH * k;
+            var ink = label.getAttribute('fill');
+            var at = 'translate(' + _round(end + 2 * k) + ' ' + _round(baseline) + ')';
+            function group(name) {
+                var g = _svgEl('g', { transform: at });
+                g.setAttribute(name, '');
+                header.appendChild(g);
+                return g;
+            }
+            var dot = function() { return _svgEl('circle', { cx: cx, cy: cy, r: r, fill: ink }); };
+            if (sortDir) {
+                var up = sortDir > 0;
+                var tip = cy + (up ? -reach : reach);
+                var back = (up ? 1 : -1) * MARK_HEAD_D * k, wing = MARK_HEAD_W * k;
+                var mark = group('data-dbt-mark');
+                if (!filtered) {
+                    mark.appendChild(_markStroke('M' + cx + ' ' + (cy + (up ? r : -r)) + 'V' + tip, ink, MARK_STROKE * k, 'butt'));
+                }
+                mark.appendChild(_markStroke('M' + (cx - wing) + ' ' + (tip + back) + 'L' + cx + ' ' + tip
+                    + 'L' + (cx + wing) + ' ' + (tip + back), ink, MARK_STROKE * k, 'round'));
+                if (filtered) mark.appendChild(dot());
+                return;
+            }
+            if (filtered) group('data-dbt-mark').appendChild(dot());
+            var top = cy - MARK_HINT_REACH * k, bottom = cy + MARK_HINT_REACH * k, h = MARK_HINT_HEAD * k;
+            var from = filtered ? r + MARK_GAP * k : 0;
+            var hint = group('data-dbt-mark-hint');
+            hint.appendChild(_markStroke('M' + cx + ' ' + (cy - from) + 'V' + top + 'M' + cx + ' ' + (cy + from) + 'V' + bottom,
+                'currentColor', MARK_HINT_STROKE * k, filtered ? 'butt' : 'round'));
+            hint.appendChild(_markStroke('M' + (cx - h) + ' ' + (top + h) + 'L' + cx + ' ' + top + 'L' + (cx + h) + ' ' + (top + h)
+                + 'M' + (cx - h) + ' ' + (bottom - h) + 'L' + cx + ' ' + bottom + 'L' + (cx + h) + ' ' + (bottom - h),
+                'currentColor', MARK_HINT_STROKE * k, 'round'));
         });
+    }
+
+    function _clearFilters(state) {
+        state.filters = {};
+        state.ranges = {};
+        state.page = 1;
+        _layout(state);
+    }
+
+    /*{# The note sits in the card title's line, drawn hidden by the engine; a #}*/
+    /*{# table without a title draws none. #}*/
+    function _layoutFilterNote(state, shown, total) {
+        var note = state.table.querySelector('[data-dbt-filter-note]');
+        if (!note) return;
+        note.textContent = '';
+        if (!_filterActive(state)) {
+            note.setAttribute('display', 'none');
+            note.removeAttribute('tabindex');
+            note.removeAttribute('role');
+            return;
+        }
+        var clear = _svgEl('tspan', { 'data-dbt-filter-clear': '' });
+        clear.textContent = _word(state.table, 'clear_filters');
+        if (note.getAttribute('data-dbt-filter-note') === 'short') {
+            note.append(clear);
+        } else {
+            var count = document.createElementNS(SVG_NS, 'tspan');
+            count.textContent = _word(state.table, 'rows_shown').replace(/\{(\w+)\}/g, function(_, name) {
+                return { shown: shown, total: total }[name];
+            });
+            clear.setAttribute('dx', 10);
+            note.append(count, clear);
+        }
+        note.removeAttribute('display');
+        note.setAttribute('tabindex', '0');
+        note.setAttribute('role', 'button');
     }
 
     /*{# ── Header menu ─────────────────────────────────────────────────────── #}*/
@@ -747,6 +827,10 @@
             header.setAttribute('aria-expanded', 'false');
         });
         _markAffixes(state, state.onPage);
+        _markHeaders(state);
+        /*{# Bound before its web font lands, or inside a hidden tab, a label measures #}*/
+        /*{# short and the hover hint sits on its letters: measure again before a hover. #}*/
+        table.addEventListener('pointerenter', function() { _markHeaders(state); });
         /*{# Compact-only pagers open unlabeled: size them to the open page now. #}*/
         if (!state.perPagePagers && _children(table, 'data-dbt-pager').length) _layout(state);
         table.addEventListener('click', function(event) {
@@ -760,6 +844,10 @@
                 if (!row) throw new Error('table runtime: no pooled row ' + index + ' for a list toggle');
                 _setOpen(row, !row.open);
                 _layout(state);
+                return;
+            }
+            if (event.target.closest('[data-dbt-filter-clear]')) {
+                _clearFilters(state);
                 return;
             }
             var header = event.target.closest('[data-dbt-sortable]');
@@ -779,6 +867,11 @@
             _layout(state);
         });
         table.addEventListener('keydown', function(event) {
+            if (event.target.closest('[data-dbt-filter-note]') && (event.key === 'Enter' || event.key === ' ')) {
+                event.preventDefault();
+                _clearFilters(state);
+                return;
+            }
             var header = event.target.closest('[data-dbt-sortable]');
             if (header && (event.key === 'Enter' || event.key === ' ')) {
                 event.preventDefault();

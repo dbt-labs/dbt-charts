@@ -27,7 +27,7 @@ use crate::vega_bounds::Bounds;
 use crate::contract::{aria_attrs, ghost_layer, ghost_rule, linked, linked_receded, mark_group, GhostRule, GhostRun, ItemRole};
 use crate::geom::{bar_corner_radius, Insets, Size};
 use crate::chrome::font::weight_css;
-use crate::plot::bar_labels::{band_thickness, weight_value, grouped_column, label_center, place, sub_band_start, value_labels, zero_layer_drawn, Site};
+use crate::plot::bar_labels::{band_thickness, weight_value, grouped_column, label_center, place, sub_band_start, thinned, value_labels, zero_layer_drawn, Site};
 use std::collections::HashMap;
 use crate::plot::cartesian::Painted;
 use crate::plot::rules::{layer_rule, Rules};
@@ -865,7 +865,8 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     diagnostics.extend(band_warning);
     let mut labeled = false;
     for (layer, sites) in label_layers(plot, panel, datums, &spots, style, size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))? {
-        let (group, crowded, printed) = value_labels(layer, horizontal, &sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut captions, book, (chart_id, style.link_open))?;
+        let (layer, sites) = thinned(layer, horizontal, sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), book)?;
+        let (group, crowded, printed) = value_labels(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut captions, book, (chart_id, style.link_open))?;
         labeled |= printed;
         labels.extend(group);
         diagnostics.extend(crowded);
@@ -1147,8 +1148,8 @@ pub fn value_label_inks(plot: &Plane, panel: usize, size: Size, cell: Size, book
     // A label's ink never reads its bar's paint, so the bars' plain hues stand in for their tiles.
     let plain = crate::plot::patterns::series_paints(&crate::pattern::PatternPlan::default(), plot)?;
     for (layer, parts) in label_layers(plot, panel, datums, &spots, style, size, cell, &at, &plain, &HashMap::new(), &|_| None)? {
-        let sites = sites_of(&parts);
-        for label in place(layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), book)? {
+        let (layer, sites) = thinned(layer, horizontal, sites_of(&parts), &at, size, torn.as_ref().map(|(law, _)| law), book)?;
+        for label in place(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), book)? {
             let Some(ink) = label.ink else { continue };
             // Only a horizontal bar's category clearance reads the band; a bar standing at its number has none.
             inks.push((match by_row[&label.site.label.row.0].x { Pos::Band(slot) => Some(slot), _ => None }, ink));

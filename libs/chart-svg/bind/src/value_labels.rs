@@ -45,6 +45,24 @@ pub fn anchored_points(anchors: &[LabelAnchor], points: &[(String, usize, f64)])
     picked
 }
 
+/// The places among `marks` (`(place in order, value)` of one series) that hold `extreme`, thinned to the earliest and then
+/// each later one at least a quarter of the series' span after the last kept. A tie within that reach of a place another
+/// anchor already prints (`printed`, the first or last) is told there, so it prints nothing more.
+pub fn tied_spread(marks: &[(usize, f64)], extreme: f64, printed: &[usize]) -> Vec<usize> {
+    let span = marks.iter().map(|m| m.0).max().unwrap_or(0) - marks.iter().map(|m| m.0).min().unwrap_or(0);
+    let near = |a: usize, b: usize| (a.abs_diff(b) as f64) < span as f64 / 4.0;
+    let told: Vec<usize> = marks.iter().filter(|m| m.1 == extreme && printed.contains(&m.0)).map(|m| m.0).collect();
+    let mut tied: Vec<usize> = marks.iter().filter(|m| m.1 == extreme).map(|m| m.0).collect();
+    tied.sort_unstable();
+    let mut picked: Vec<usize> = Vec::new();
+    for at in tied {
+        if !told.iter().any(|&end| end != at && near(at, end)) && picked.last().is_none_or(|&last| !near(at, last)) {
+            picked.push(at);
+        }
+    }
+    picked
+}
+
 /// `labels_draw_text`: `field`'s column prints verbatim when any of its non-null cells is not a number.
 pub fn field_is_text<'a>(rows: impl IntoIterator<Item = &'a Map<String, Value>>, field: &str) -> bool {
     !rows.into_iter().filter_map(|row| row.get(field)).filter(|v| !v.is_null()).all(Value::is_number)
@@ -183,7 +201,22 @@ fn has_nonzero_digit(text: &str) -> bool {
 
 #[cfg(test)]
 mod span_tests {
-    use super::span_rises_only;
+    use super::{span_rises_only, tied_spread};
+
+    #[test]
+    fn of_tied_marks_the_earliest_is_kept_and_a_later_one_only_a_quarter_span_on() {
+        let marks = [(0, 1.0), (1, 9.0), (2, 9.0), (7, 9.0)];
+        assert_eq!(tied_spread(&marks, 9.0, &[]), [1, 7]);
+        assert_eq!(tied_spread(&marks, 1.0, &[]), [0]);
+    }
+
+    #[test]
+    fn a_tie_near_a_printed_end_that_holds_the_extreme_is_told_there() {
+        let marks = [(0, 1.0), (7, 9.0), (8, 9.0)];
+        assert_eq!(tied_spread(&marks, 9.0, &[0, 8]), [8]);
+        assert_eq!(tied_spread(&marks, 9.0, &[0]), [7]);
+        assert_eq!(tied_spread(&[(0, 9.0), (8, 9.0)], 9.0, &[0, 8]), [0, 8]);
+    }
 
     #[test]
     fn a_row_missing_an_end_does_not_make_a_span_run_backwards() {

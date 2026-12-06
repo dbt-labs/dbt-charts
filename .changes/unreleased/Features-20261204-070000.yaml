@@ -1,0 +1,3 @@
+kind: Features
+body: A zero-stacked area takes `marks.area.total_label`, the stack total printed over the stack's top at every date (`true`) or at listed anchors such as `[first, last, max]`; a tied peak beside a printed first or last date prints once, there.
+time: 2026-12-04T07:00:00.000000000Z

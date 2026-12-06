@@ -65,6 +65,8 @@
   "controls.show_all": "Visa alla",
   "controls.show_only_selected": "Visa endast valda ({n})",
   "controls.options_truncated": "Visar {shown} av {total}. Sök för att hitta fler.",
+  "controls.rows_shown": "{shown} av {total} rader",
+  "controls.clear_filters": "× Rensa filter",
   "controls.sort_count_ascending": "Sortera efter antal, låg → hög",
   "controls.sort_count_descending": "Sortera efter antal, hög → låg",
   "controls.sort_date_ascending": "Äldst först",

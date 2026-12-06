@@ -65,6 +65,8 @@
   "controls.show_all": "Tout afficher",
   "controls.show_only_selected": "Afficher la sélection ({n})",
   "controls.options_truncated": "{shown} sur {total} affichés. Recherchez pour en trouver d’autres.",
+  "controls.rows_shown": "{shown} sur {total} lignes",
+  "controls.clear_filters": "× Effacer les filtres",
   "controls.sort_count_ascending": "Trier par nombre, croissant",
   "controls.sort_count_descending": "Trier par nombre, décroissant",
   "controls.sort_date_ascending": "Du plus ancien au plus récent",

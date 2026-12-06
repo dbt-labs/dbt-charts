@@ -65,6 +65,8 @@
   "controls.show_all": "Vis alle",
   "controls.show_only_selected": "Vis kun valgte ({n})",
   "controls.options_truncated": "Viser {shown} af {total}. Søg for at finde flere.",
+  "controls.rows_shown": "{shown} af {total} rækker",
+  "controls.clear_filters": "× Ryd filtre",
   "controls.sort_count_ascending": "Sortér efter antal, lav → høj",
   "controls.sort_count_descending": "Sortér efter antal, høj → lav",
   "controls.sort_date_ascending": "Ældste først",

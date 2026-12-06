@@ -65,6 +65,8 @@
   "controls.show_all": "Показать все",
   "controls.show_only_selected": "Показать только выбранные ({n})",
   "controls.options_truncated": "Показано {shown} из {total}. Используйте поиск, чтобы найти остальные.",
+  "controls.rows_shown": "{shown} из {total} строк",
+  "controls.clear_filters": "× Сбросить фильтры",
   "controls.sort_count_ascending": "Сортировать по количеству, по возрастанию",
   "controls.sort_count_descending": "Сортировать по количеству, по убыванию",
   "controls.sort_date_ascending": "Сначала старые",

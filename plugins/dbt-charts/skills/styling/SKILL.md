@@ -152,7 +152,7 @@ Also exist: `color`, `padding`, `size`, `gap`, `min_size`, `max_size`, `opacity`
 - `format` ({spec, prefix, suffix, notation, sign_placement, repeat}|name|text): Value label format: a name or d3 spec
 - `position` (above|top|middle|middle_aligned|bottom, default top): Label position: `above` (past the bar's end), `top` (inside the end), `middle`, `middle_aligned` (all at one height), `bottom` (inside the start)
 - `field`: Column whose text labels each mark; `''` where unlabeled, never NULL
-Also exist: `dx`, `dy`, `font`, `stacked`, `template`.
+Also exist: `dx`, `dy`, `font`, `stacked`, `preferred`, `template`.
 
 `marks.line`:
 - `stroke` ({color, width, cap, join, dasharray}): Line stroke style
@@ -168,7 +168,7 @@ With a `size:` column, `style.size` sizes the points and `marks.point.size` is i
 - `range` (list of any): Mark area in px² for the smallest and largest value, as [low, high] with 0 <= low < high (same unit as `style.marks.point.size`)
 - `type` (linear|sqrt|log): How a value maps onto the area range
 
-`marks.area`: `color`, `opacity`, `curve`, `backdrop`, `stacked`.
+`marks.area`: `color`, `opacity`, `curve`, `backdrop`, `stacked`, `total_label`.
 
 ### Key and color
 

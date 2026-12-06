@@ -1,0 +1,3 @@
+kind: Features
+body: "Bar labels take `preferred`, the anchors (such as `[first, last, max, min]`) whose labels `visible: auto` keeps when value labels do not fit their columns. With it set, `auto` labels every bar, and a kept label that still collides drops, the last-listed anchor first."
+time: 2026-12-04T00:00:00.000000000Z

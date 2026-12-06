@@ -182,17 +182,26 @@ impl<'a> Placed<'a> {
     /// them in the chart's scope (its color tokens resolve there, and its `theme.background` is the chart's canvas, as
     /// `with_canvas_tokens` substitutes a layer's style) where it authors one. `lay` puts the layer's marks at its
     /// family's slot of a style patch, `read` takes them back out of the resolved style.
+    ///
+    /// A layer's value labels are its own to ask for: the labels the theme, the board or the chart turn on label the chart's
+    /// own marks, so a label `visible` the layer's own style leaves unset is off (`unasked_labels_off`).
     pub fn layer_marks<P, M: Clone>(&self, own: Option<&P>, lay: impl FnOnce(&mut StylePatch, &P), read: impl Fn(&Style) -> &M) -> Result<M, Diagnostic> {
-        let Some(own) = own else { return Ok(read(self.style).clone()) };
         let mut upper = StylePatch::default();
-        lay(&mut upper, own);
-        let canvas = crate::families::cartesian::hex(self.derive()?.frame.canvas);
-        let scope = self
-            .scope
-            .apply(self.own)
-            .and_then(|chart| chart.apply_on(&upper, Some(&canvas)))
-            .map_err(|e| diag::err_internal(format!("a layer's style failed to lay over its scope: {e:?}")))?;
-        Ok(read(&scope.total).clone())
+        let mut total = match own {
+            None => self.style.clone(),
+            Some(own) => {
+                lay(&mut upper, own);
+                let canvas = crate::families::cartesian::hex(self.derive()?.frame.canvas);
+                let scope = self
+                    .scope
+                    .apply(self.own)
+                    .and_then(|chart| chart.apply_on(&upper, Some(&canvas)))
+                    .map_err(|e| diag::err_internal(format!("a layer's style failed to lay over its scope: {e:?}")))?;
+                (*scope.total).clone()
+            }
+        };
+        unasked_labels_off(&mut total, &upper);
+        Ok(read(&total).clone())
     }
 
     /// The legend as this chart draws it: each leaf from the chart's own tier, its
@@ -600,4 +609,21 @@ impl<'a> Placed<'a> {
         let ink = colors(own_ink.unwrap_or(&family.unwrap_or(board).single_series_palette))?;
         parse(&ink[rhythm_slot()? as usize % ink.len()])
     }
+}
+
+/// Each value-label `visible` a layer reads (`Placed::layer_marks`) turned off in `total` where the layer's own `layer` leaves it unset.
+fn unasked_labels_off(total: &mut Style, layer: &StylePatch) {
+    use board_model::style::marks::LabelVisible;
+    let off = |visible: &mut Engine<LabelVisible, Auto>, asked: &Option<Engine<LabelVisible, Auto>>| {
+        if asked.is_none() {
+            *visible = Engine::Value(LabelVisible::Off);
+        }
+    };
+    let (charts, asked) = (&mut *total.charts, &*layer.charts);
+    off(&mut charts.line.marks.line.labels.base.visible, &asked.line.marks.line.labels.base.visible);
+    off(&mut charts.line.marks.point.labels.base.visible, &asked.line.marks.point.labels.base.visible);
+    off(&mut charts.area.marks.line.labels.base.visible, &asked.area.marks.line.labels.base.visible);
+    off(&mut charts.area.marks.point.labels.base.visible, &asked.area.marks.point.labels.base.visible);
+    off(&mut charts.bar.marks.bar.labels.labels.base.visible, &asked.bar.marks.bar.labels.labels.base.visible);
+    off(&mut charts.scatter.marks.point.point.labels.base.visible, &asked.scatter.marks.point.point.labels.base.visible);
 }

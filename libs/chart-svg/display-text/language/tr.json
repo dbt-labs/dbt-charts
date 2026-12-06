@@ -65,6 +65,8 @@
   "controls.show_all": "Tümünü göster",
   "controls.show_only_selected": "Yalnızca seçilenleri göster ({n})",
   "controls.options_truncated": "{total} değerden {shown} tanesi gösteriliyor. Daha fazlası için arayın.",
+  "controls.rows_shown": "{total} satırın {shown} tanesi",
+  "controls.clear_filters": "× Filtreleri temizle",
   "controls.sort_count_ascending": "Sayıya göre sırala, düşük → yüksek",
   "controls.sort_count_descending": "Sayıya göre sırala, yüksek → düşük",
   "controls.sort_date_ascending": "Önce en eski",

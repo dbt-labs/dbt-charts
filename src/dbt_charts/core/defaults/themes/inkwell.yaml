@@ -153,12 +153,19 @@ style:
           radius: 0
           width: 1
         labels:
-          visible: true
+          visible: auto
+          preferred: [first, last, max, min]
           stacked: false
           font:
             weight: 500
         total_label:
           visible: true
+          font:
+            weight: 500
+      area:
+        total_label:
+          visible: [first, last, max]
+          dy: -6
           font:
             weight: 500
       line:

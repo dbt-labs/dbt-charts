@@ -65,6 +65,8 @@
   "controls.show_all": "Zobrazit vše",
   "controls.show_only_selected": "Zobrazit jen vybrané ({n})",
   "controls.options_truncated": "Zobrazeno {shown} z {total}. Další najdete vyhledáváním.",
+  "controls.rows_shown": "{shown} z {total} řádků",
+  "controls.clear_filters": "× Zrušit filtry",
   "controls.sort_count_ascending": "Seřadit podle počtu, od nejmenšího",
   "controls.sort_count_descending": "Seřadit podle počtu, od největšího",
   "controls.sort_date_ascending": "Od nejstarších",

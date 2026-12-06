@@ -1,0 +1,3 @@
+kind: Features
+body: 'Interactive table headers show their state with one small mark after the label: a dot when the column is filtered, and an arrow, growing out of the dot when both apply, when it is sorted. Hovering a header tints it and shows a faint ↕ instead of underlining the label. While a filter is on, the title line reads "7 of 10 rows" with × Clear filters to remove every filter.'
+time: 2026-12-04T16:15:00.000000Z

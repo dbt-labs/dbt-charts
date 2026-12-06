@@ -546,12 +546,37 @@ pub struct BarLabelsStyle {
     /// Label each segment of a stacked bar; 'auto' labels them.
     #[model(fill = "auto")]
     pub stacked: Engine<bool, Auto>,
+    /// The anchors per series whose labels `visible: auto` keeps, past each bar's end,
+    /// when the labels do not fit their columns; a label that collides drops, the last
+    /// anchor listed first. With it set, `auto` labels every bar.
+    #[model(absent = "auto labels no bar")]
+    pub preferred: Option<Vec<LabelAnchor>>,
     /// Jinja2 label template, like a pie's. Its names are the row's columns and `value`,
     /// the bar's measure; on bars joined by ribbons `percent_of_first` is the value as a
     /// share of the first stage's and `percent_of_previous` as a share of the stage before's
     /// (the first stage's own). `value` and the percents replace a same-named column.
     #[model(absent = "the value, formatted")]
     pub template: Option<String>,
+}
+
+static EVERY_LABEL: Engine<LabelVisible, Auto> = Engine::Value(LabelVisible::All);
+
+impl BarLabelsStyle {
+    /// The labels drawn: `auto` draws every one where `preferred` names those to keep, else none.
+    pub fn visible(&self) -> &Engine<LabelVisible, Auto> {
+        match (&self.labels.base.visible, &self.preferred) {
+            (Engine::Rule(_), Some(_)) => &EVERY_LABEL,
+            (visible, _) => visible,
+        }
+    }
+
+    /// The anchors kept where the labels crowd: `preferred`, read under `auto` alone.
+    pub fn preferred(&self) -> Option<&[LabelAnchor]> {
+        match self.labels.base.visible {
+            Engine::Rule(_) => self.preferred.as_deref(),
+            Engine::Value(_) => None,
+        }
+    }
 }
 
 /// Point and line mark value-label config.
@@ -680,6 +705,30 @@ pub struct AreaStackedMarkStyle {
     pub halo_multiplier: f64,
 }
 
+/// Stack total label style for area marks.
+///
+/// Prints the sum of every series at an x. Only a `zero` stack takes one.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct AreaTotalLabelStyle {
+    /// Where stack totals print: `true` at every x, a list of anchors (`first`, `last`,
+    /// `min`, `max`) at those, `false` or 'auto' nowhere. Of totals tied for the highest or
+    /// lowest, the earliest prints, and a later one only far enough after it.
+    #[model(fill = "auto")]
+    pub visible: Engine<LabelVisible, Auto>,
+    /// Number format string for stack total labels.
+    #[model(absent = "the measure axis format")]
+    pub format: Option<NumberTimeFormatSpec>,
+    /// Horizontal pixel offset for stack total labels; 'auto' uses the default.
+    #[model(fill = "auto")]
+    pub dx: Engine<i32, Auto>,
+    /// Vertical pixel offset for stack total labels; 'auto' uses the default.
+    #[model(fill = "auto")]
+    pub dy: Engine<i32, Auto>,
+    /// Stack total label font style overrides; cascade fills missing fields from charts.font.
+    #[model(inherit_slot = "Style.charts.font")]
+    pub font: FontStyle,
+}
+
 /// Area mark fill opacity and shape. The edge line is `LineMarkStyle`.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct AreaMarkStyle {
@@ -698,6 +747,9 @@ pub struct AreaMarkStyle {
     pub backdrop: bool,
     /// Recipe override applied when the chart is stacked or has a single series.
     pub stacked: AreaStackedMarkStyle,
+    /// Stack total label style. Only a `zero` stack takes one.
+    #[model(cascade)]
+    pub total_label: AreaTotalLabelStyle,
 }
 
 /// Point mark style (data-point markers on scatter, point, line and area charts).

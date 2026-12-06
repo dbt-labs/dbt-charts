@@ -2774,6 +2774,8 @@ pub struct AreaStyle {
     /// A bar's area layer whose scale leaves its zero baseline out of the domain (`layer_clip`): the fill, placed unclamped,
     /// is cut at the plot where it leaves it, instead of growing the view.
     pub clip: bool,
+    /// A stack's `total_label`, where it prints (`None` where `visible` draws none): bind turns it into the edge's labels.
+    pub total: Option<Box<board_model::style::marks::AreaTotalLabelStyle>>,
 }
 
 /// The color of a line's stroke where it is not the series' own.
@@ -3758,6 +3760,10 @@ pub struct BarLabels {
     pub sites: Vec<LabelSite>,
     /// The labels are a run beside a house SI value axis, which layout repaints once it draws the axis's ladder.
     pub run: Option<LabelRun>,
+    /// The rows whose labels may stay, past their bars' ends, when the labels do not fit their columns, each with its rank: the
+    /// place in the theme's anchor list of the first anchor that picks it. Labels that still collide drop from the last rank up.
+    /// `None` keeps every label where it is.
+    pub kept: Option<Vec<(RowRef, usize)>>,
 }
 
 /// A run of value labels on every mark, with no format of their own, beside a value axis whose house SI format declares

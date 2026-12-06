@@ -65,6 +65,8 @@
   "controls.show_all": "Vis alle",
   "controls.show_only_selected": "Vis bare valgte ({n})",
   "controls.options_truncated": "Viser {shown} av {total}. Søk for å finne flere.",
+  "controls.rows_shown": "{shown} av {total} rader",
+  "controls.clear_filters": "× Fjern filtre",
   "controls.sort_count_ascending": "Sorter etter antall, lav → høy",
   "controls.sort_count_descending": "Sorter etter antall, høy → lav",
   "controls.sort_date_ascending": "Eldste først",

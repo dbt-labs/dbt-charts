@@ -65,6 +65,8 @@
   "controls.show_all": "모두 표시",
   "controls.show_only_selected": "선택 항목만 표시 ({n})",
   "controls.options_truncated": "{total}개 중 {shown}개 표시. 더 찾으려면 검색하세요.",
+  "controls.rows_shown": "{total}개 중 {shown}개 행",
+  "controls.clear_filters": "× 필터 지우기",
   "controls.sort_count_ascending": "개수순 정렬, 낮은 → 높은",
   "controls.sort_count_descending": "개수순 정렬, 높은 → 낮은",
   "controls.sort_date_ascending": "오래된 순 정렬",

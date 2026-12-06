@@ -940,16 +940,20 @@ fn label_marks(
         drawn: labels_drawn(&base.visible),
         field: base.field.clone(),
     };
+    let bar = |labels: &board_model::style::marks::BarLabelsStyle| MarkLabels {
+        drawn: labels_drawn(labels.visible()),
+        field: labels.labels.base.field.clone(),
+    };
     let line_or_point = |line: &MarkLabelsBase, point: &MarkLabelsBase| LabelMarks::LineOrPoint {
         line: of(line),
         point: of(point),
     };
     let charts = &placed.style.charts;
     let (labels, layers) = match chart {
-        Chart::Bar(c) => (LabelMarks::Bar(of(&charts.bar.marks.bar.labels.labels.base)), &c.layers),
+        Chart::Bar(c) => (LabelMarks::Bar(bar(&charts.bar.marks.bar.labels)), &c.layers),
         Chart::Histogram(_) | Chart::Funnel(_) => {
             return Ok((
-                Some(LabelMarks::Bar(of(&charts.bar.marks.bar.labels.labels.base))),
+                Some(LabelMarks::Bar(bar(&charts.bar.marks.bar.labels))),
                 Vec::new(),
             ))
         }

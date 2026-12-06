@@ -911,7 +911,7 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
             let cell_token = token;
             let token = token.max(header_token);
             let header_word = (header_token > 0.0 && header_token >= cell_token).then(|| header_word.to_string());
-            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { measure.width(&column.header, true, header_size)? } else { 0.0 }, word_floor: token + 2.0 * pad, cell_floor: cell_token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None };
+            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { measure.width(&column.header, true, header_size)? + if sortable(poolable(card), column) { SORT_MARK_SLOT * header_size / 13.0 } else { 0.0 } } else { 0.0 }, word_floor: token + 2.0 * pad, cell_floor: cell_token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None };
             // layout.rs:`column_inputs`: a `spark.value` column asks for its value lane and its mark's width, and never narrows past
             // the lane and the mark's authored width (else the minimum).
             if let Some((spark, lane)) = column.spark.as_ref().and_then(|spark| spark.value_lane.map(|lane| (spark, lane))) {
@@ -925,6 +925,19 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
         })
         .collect()
 }
+
+/// A pooled header the runtime can sort: a swatch has nothing to sort, and a linked header or a spark is no sort control.
+fn sortable(pooled: bool, column: &bind::bound::TableColumn) -> bool {
+    pooled && !column.swatch && column.header_link.is_none() && column.spark.is_none()
+}
+
+/// The page runtime pools a table's rows (layout.rs:`lay_out`): it ships, the rows fit the pool, and no summary row sits among the value rows.
+fn poolable(card: &TableCard) -> bool {
+    card.table.page_runtime && card.table.rows() <= ROW_POOL_CAP && summary_layout(&card.table.row_roles).0
+}
+
+/// The room, at a 13px header, the runtime's sort and filter mark takes after a sortable header's label.
+const SORT_MARK_SLOT: f64 = 5.0;
 
 /// The auto columns' [`Natural`] widths (`width::natural_auto_widths`), in order.
 fn natural_widths(columns: &[Column], headroom: f64, pad: f64) -> Vec<Natural> {
@@ -2111,8 +2124,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     // follows a value row, so the rule above it does not crowd the last one; every later row of its page sits that much lower.
     let mut gap_unit = (row_height * 0.4).trunc();
     // layout.rs:`lay_out`'s row pool is for a table whose summary rows all lead or trail its value rows.
-    let (summary_runs, _) = summary_layout(roles);
-    let poolable = runtime && n_rows <= ROW_POOL_CAP && summary_runs;
+    let poolable = poolable(card);
     // layout.rs:`lay_out`'s list pass: a list cell paints one value per line, wrap or not, and its row opens to the most any
     // of its lists holds. A table the page runtime pools draws them shut for the runtime to open; any other render opens them.
     let list_lines: Vec<usize> = (0..n_rows).map(|row| card.table.columns.iter().map(|column| if let TableCell::List(items) = &column.cells[row] { items.len() } else { 0 }).max().unwrap_or(0)).collect();
@@ -2662,7 +2674,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
         let (tx, anchor) = if column.align == CellAlign::Center || (column.has_lane() && !column.is_left_run()) { (x + w / 2.0, "middle") } else { (x + pad, "start") };
         // layout.rs:`emit_header_labels`: a pooled header the runtime can sort is its whole cell: the group takes the click and
         // the menu's anchor, so its focus ring frames the cell rather than the label's glyphs. A swatch has nothing to sort, and a linked header is no sort control, nor is a spark.
-        let sortable = plan.pool.is_some() && !column.swatch && column.header_link.is_none() && column.spark.is_none();
+        let sortable = sortable(plan.pool.is_some(), column);
         let attrs = Attrs::new()
             .quick("data-dct-role", "table-header")
             .set_if(plan.pool.is_some() && !sortable, "data-col", (col + first_col).to_string())
@@ -3078,9 +3090,9 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             if !plan.runtime {
                 content.push(script(table_scroll_script()));
             }
-            pool_root(card, plan, cut, content)?
+            pool_root(card, book, plan, cut, content)?
         }
-        None => pool_root(card, plan, cut, nodes.into_iter().chain(header).chain(rows).chain(tail).collect())?,
+        None => pool_root(card, book, plan, cut, nodes.into_iter().chain(header).chain(rows).chain(tail).collect())?,
     };
     let children = background
         .into_iter()
@@ -3097,7 +3109,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
 
 /// layout.rs:`pool_runtime_words`: the words `table_runtime.js` prints, by the last segment of their `controls.*` catalog id.
 /// The page has no catalog, so a pool's root carries them in the board's language; the page range keeps its placeholders.
-const POOL_RUNTIME_WORDS: [&str; 18] = [
+const POOL_RUNTIME_WORDS: [&str; 20] = [
     "sort_text_ascending",
     "sort_text_descending",
     "sort_number_ascending",
@@ -3116,6 +3128,8 @@ const POOL_RUNTIME_WORDS: [&str; 18] = [
     "calendar_header",
     "calendar_day",
     "page_range",
+    "rows_shown",
+    "clear_filters",
 ];
 
 fn pool_runtime_words(cut: Option<pager::PagerCut>) -> Result<String, Diagnostic> {
@@ -3128,6 +3142,7 @@ fn pool_runtime_words(cut: Option<pager::PagerCut>) -> Result<String, Diagnostic
         }
         let args: &[(&str, &str)] = match word {
             "calendar_header" => &[("month", "{month}"), ("year", "{year}")],
+            "rows_shown" => &[("shown", "{shown}"), ("total", "{total}")],
             "calendar_day" => &[("weekday", "{weekday}"), ("day", "{day}"), ("month", "{month}"), ("year", "{year}")],
             _ => &[],
         };
@@ -3148,13 +3163,66 @@ fn calendar_time_locale() -> Result<String, Diagnostic> {
     .to_string())
 }
 
+/// The room the runtime's filter note keeps clear of the text on its line.
+const FILTER_NOTE_GAP: f64 = 12.0;
+/// The `dx` the runtime opens between the note's count and its clear action.
+const FILTER_NOTE_DX: f64 = 10.0;
+
+/// The baseline of the first title or subtitle line (title lines first) that leaves room for the widest filter note, and
+/// whether the note is the full form; with no such line, the baseline of the line with the most room, short.
+fn filter_note_line(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(f64, bool), Diagnostic> {
+    let faces = card.faces;
+    let measure_in = |text: &str, face: &Face, size: f64| {
+        book.raw_width(text, measure::stand_in_family(&paint_family(&face.family)), size).map_err(diag::err_internal)
+    };
+    let total = plan.ranks.last().expect("a pooled table has a rank per row and one past").to_string();
+    let count = display_text::language::tr("controls.rows_shown", None, &[("shown", total.as_str()), ("total", total.as_str())])?;
+    let clear = display_text::language::tr("controls.clear_filters", None, &[])?;
+    let need = measure_in(&count, &faces.filters, faces.filters.size)? + measure_in(&clear, &faces.filters, faces.filters.size)? + FILTER_NOTE_DX + FILTER_NOTE_GAP;
+    let limit = plan.width - 2.0 * plan.outer;
+    let title = faces.title.as_ref().map(|title| (&plan.title_lines, &title.face, title.face.size.trunc(), plan.title_baseline));
+    let subtitle = faces.subtitle.as_ref().map(|subtitle| (&plan.subtitle_lines, &subtitle.face, subtitle.face.size, plan.subtitle_baseline));
+    let mut roomiest = (f64::NEG_INFINITY, 0.0);
+    for (lines, face, size, first) in title.into_iter().chain(subtitle) {
+        for (i, line) in lines.lines.iter().enumerate() {
+            let (room, baseline) = (limit - measure_in(line, face, size)?, plan.outer + first + i as f64 * (size + 2.0));
+            if room >= need {
+                return Ok((baseline, true));
+            }
+            if room > roomiest.0 {
+                roomiest = (room, baseline);
+            }
+        }
+    }
+    Ok((roomiest.1, false))
+}
+
 /// layout.rs:`lay_out`'s pool root: the group naming the table, its open page and where its rows sit, which the page runtime
 /// reads to sort, filter and page the rows it pools; a table with no pool is its content.
-fn pool_root(card: &TableCard, plan: &Plan, cut: Option<pager::PagerCut>, content: Vec<Node>) -> Result<Vec<Node>, Diagnostic> {
+fn pool_root(card: &TableCard, book: &FontBook, plan: &Plan, cut: Option<pager::PagerCut>, mut content: Vec<Node>) -> Result<Vec<Node>, Diagnostic> {
     let Some(pool) = &plan.pool else { return Ok(content) };
+    // The runtime fills this empty target with "n of N rows × Clear filters" while a filter is on: at the card's right content
+    // edge, in the subtitle's face, on the first title or subtitle line with room for it. An untitled table has no title line to hold it.
+    if card.faces.title.is_some() {
+        let filters = &card.faces.filters;
+        let (baseline, full) = filter_note_line(card, book, plan)?;
+        let attrs = Attrs::new()
+            .quick("data-dbt-filter-note", if full { "" } else { "short" })
+            .quick("display", "none")
+            .quick("text-anchor", "end")
+            .quick("font-size", filters.size.to_string())
+            .quick("fill", filters.color.as_str())
+            .quick("font-family", paint_family(&filters.family))
+            .font_features(&filters.features);
+        content.push(Node::text(Role::Label, (plan.width - plan.outer, baseline), attrs, ""));
+    }
     let days = card.table.columns.iter().any(|column| column.sort.as_ref().is_some_and(|sort| sort.kind == SortKind::Date));
+    // The runtime keeps the header marks' ink above this edge: the rule's top, or the header cell's bottom when no rule is drawn.
+    let header = &card.style.header;
+    let header_rule = if header.visible && header.divider.divider.visible { plan.header_rule_y } else { plan.leaf_top + plan.header_height };
     let attrs = Attrs::new()
         .quick("data-dbt-table", pool.id.as_str())
+        .quick("data-dbt-header-rule", header_rule.to_string())
         .quick("data-dbt-page-rows", pool.page_rows.to_string())
         .quick("data-dbt-page", pool.open.to_string())
         .quick("data-dbt-rows-y", plan.rows_top.to_string())

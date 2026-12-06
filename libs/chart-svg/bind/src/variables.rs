@@ -214,7 +214,7 @@ pub struct Controls {
 
 /// The catalog words `variables.js` prints (`controls.py::_CONTROLS_RUNTIME_WORDS`), each with the placeholders
 /// the runtime fills in (`_PATTERN_PLACEHOLDERS`).
-const RUNTIME_WORDS: [(&str, &[&str]); 32] = [
+const RUNTIME_WORDS: [(&str, &[&str]); 34] = [
     ("today", &[]),
     ("custom", &[]),
     ("clear", &[]),
@@ -247,6 +247,8 @@ const RUNTIME_WORDS: [(&str, &[&str]); 32] = [
     ("filter_by_range", &[]),
     ("filter_by_values", &[]),
     ("page_range", &["first", "last", "total"]),
+    ("rows_shown", &["shown", "total"]),
+    ("clear_filters", &[]),
 ];
 
 /// `controls.py::controls_language`: `json.dumps` of the runtime words in the board's language.

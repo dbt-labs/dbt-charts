@@ -442,12 +442,21 @@ pub struct Priority {
     /// A series' first, last, highest and lowest label: the news a reader looks for. Only an extreme slides, or
     /// sets its push aside, to keep its label.
     pub extreme: Vec<bool>,
+    /// Whether each label's datum is a peak or a trough of its series.
+    pub turn: Vec<Option<Turn>>,
+}
+
+/// A datum above both neighbors of its series, or below both. A run of equal values turns as one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    Peak,
+    Trough,
 }
 
 impl Priority {
     /// `n` labels placed in their own order, none an extreme: a scatter's.
     pub fn in_order(n: usize) -> Priority {
-        Priority { order: (0..n).collect(), extreme: vec![false; n] }
+        Priority { order: (0..n).collect(), extreme: vec![false; n], turn: vec![None; n] }
     }
 }
 
@@ -472,15 +481,32 @@ pub fn priority_order(series: &[usize], values: &[f64]) -> Priority {
         }
     }
     let extreme = (0..series.len()).map(|i| order.contains(&i)).collect();
-    let turns = |i: &usize| {
-        let own: Vec<usize> = (0..series.len()).filter(|&j| series[j] == series[*i]).collect();
-        let at = own.iter().position(|j| j == i).expect("its own series");
-        at > 0 && at + 1 < own.len() && (values[*i] - values[own[at - 1]]) * (values[*i] - values[own[at + 1]]) > 0.0
-    };
-    let (peaks, slopes): (Vec<usize>, Vec<usize>) = (0..series.len()).filter(|i| !order.contains(i)).partition(turns);
+    let turn: Vec<Option<Turn>> = (0..series.len()).map(|i| turn_at(series, values, i)).collect();
+    let (peaks, slopes): (Vec<usize>, Vec<usize>) = (0..series.len()).filter(|i| !order.contains(i)).partition(|&i| turn[i].is_some());
     order.extend(peaks);
     order.extend(slopes);
-    Priority { order, extreme }
+    Priority { order, extreme, turn }
+}
+
+/// Label `i`'s datum as a turn of its series, the run of equal values around it taken as one; a run at either end is none.
+fn turn_at(series: &[usize], values: &[f64], i: usize) -> Option<Turn> {
+    let own: Vec<usize> = (0..series.len()).filter(|&j| series[j] == series[i]).collect();
+    let at = own.iter().position(|&j| j == i).expect("its own series");
+    let (mut lo, mut hi) = (at, at);
+    while lo > 0 && values[own[lo - 1]] == values[i] {
+        lo -= 1;
+    }
+    while hi + 1 < own.len() && values[own[hi + 1]] == values[i] {
+        hi += 1;
+    }
+    if lo == 0 || hi + 1 == own.len() {
+        return None;
+    }
+    match (values[i] - values[own[lo - 1]], values[i] - values[own[hi + 1]]) {
+        (b, a) if b > 0.0 && a > 0.0 => Some(Turn::Peak),
+        (b, a) if b < 0.0 && a < 0.0 => Some(Turn::Trough),
+        _ => None,
+    }
 }
 
 /// Where each `auto` value label goes, or `None` when it has no acceptable spot
@@ -501,8 +527,12 @@ pub fn priority_order(series: &[usize], values: &[f64]) -> Priority {
 /// wide enough. (A label beside the value axis whose text the tick level with it already
 /// prints never reaches placement: the caller drops it and the tick reads in its stead.)
 ///
-/// A second pass moves each group to the side most of its labels took, where any
-/// acceptable spot there will do. It stands unless it drops more labels.
+/// A peak's label prefers the seat above it and a trough's the seat below, and never
+/// takes the other: it takes any seat on its pointy side, slid while its point
+/// stays under its ink, before one beside it. A second pass moves each group's other labels to the side most of
+/// them took, where any acceptable spot there will do. It stands unless it drops more
+/// labels. Last, each label stepped out past its side's ordinary offset comes back toward
+/// its point as far as it keeps every pad.
 pub fn place_value_labels(reqs: &[LabelReq], priority: &Priority, size: f64, field: &mut Field) -> Vec<Option<CaptionSpot>> {
     place_slid(reqs, priority, size, field).into_iter().map(|placed| placed.map(slid_spot)).collect()
 }
@@ -529,37 +559,102 @@ pub fn place_slid(reqs: &[LabelReq], priority: &Priority, size: f64, field: &mut
     let pass = |reqs: &[LabelReq], comfort: f64, field: &mut Field| {
         let mut placed = spots.clone();
         for &i in priority.order.iter().filter(|&&i| reqs[i].movable) {
-            placed[i] = place_one(&reqs[i], size, comfort, priority.extreme[i], field);
+            placed[i] = place_one(&reqs[i], size, comfort, priority.extreme[i], priority.turn[i], field);
             if let Some(s) = &placed[i] {
                 field.obstacles.push(Obstacle::label(ink(&reqs[i], s)));
             }
         }
         placed
     };
-    let first = pass(reqs, COMFORT, field);
+    let pointed = with_sides(reqs, &priority.turn, &vec![None; reqs.len()]);
+    let first = pass(&pointed, COMFORT, field);
     field.obstacles.truncate(fixed);
-    let sided = with_majority_sides(reqs, &first);
+    let sided = with_sides(reqs, &priority.turn, &first);
     let second = pass(&sided, 0.0, field);
     let drops = |placed: &[Option<(CaptionSpot, f64)>]| placed.iter().filter(|s| s.is_none()).count();
-    if drops(&second) > drops(&first) {
-        return first;
+    let (mut placed, reqs) = if drops(&second) > drops(&first) { (first, &pointed) } else { (second, &sided) };
+    field.obstacles.truncate(fixed);
+    let mut inks: Vec<Option<Bounds>> = reqs.iter().zip(&placed).map(|(r, s)| s.as_ref().map(|s| ink(r, s))).collect();
+    for &i in priority.order.iter().filter(|&&i| reqs[i].movable && !reqs[i].outside) {
+        let Some((spot, _)) = placed[i] else { continue };
+        let held = field.obstacles.len();
+        field.obstacles.extend(inks.iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, b)| b.map(Obstacle::label)));
+        placed[i] = Some(tightened(&reqs[i], size, spot, field));
+        field.obstacles.truncate(held);
+        inks[i] = placed[i].as_ref().map(|s| ink(&reqs[i], s));
     }
-    second
+    field.obstacles.extend(inks.into_iter().flatten().map(Obstacle::label));
+    placed
 }
 
-/// `reqs` with each movable label preferring the side, above or below its datum,
-/// that most of its group's `placed` labels took. A tied group keeps its preference.
-fn with_majority_sides(reqs: &[LabelReq], placed: &[Option<(CaptionSpot, f64)>]) -> Vec<LabelReq> {
+/// `c`, a spot of `r` stepped out past its side's ordinary offset, brought back toward the point in 1px steps to the
+/// nearest that keeps every pad, in the plot; `c` itself when none nearer does. A spot outside the plot stays.
+fn tightened(r: &LabelReq, size: f64, c: CaptionSpot, field: &Field) -> (CaptionSpot, f64) {
+    let room = room(&flat(r, &r.preferred, size), field.plot);
+    let at = drawn(r, &c, size, &room);
+    let center = ((at.x1 + at.x2) / 2.0, (at.y1 + at.y2) / 2.0);
+    if center.0 < 0.0 || center.0 > field.plot.0 {
+        return (c, slide(r, &c, size, &room));
+    }
+    // The ordinary offset is the spot's seat, read from how its text hangs off the point; an axis comes back only
+    // where the spot stands further out along it, so a top or bottom spot's sideways slide and a push toward the
+    // room stay.
+    let push = (r.own_radius - OWN_REF_RADIUS).max(0.0);
+    let (across, up) = (c.align != "center", c.baseline != "middle");
+    let base = if across && up { DIAGONAL } else { value_label_anchor("right").expect("a value-label position").2 } + push;
+    let ox = match c.align {
+        "left" => base,
+        "right" => -base,
+        _ => 0.0,
+    };
+    let oy = match c.baseline {
+        "top" => base,
+        "bottom" => -base,
+        _ => 0.0,
+    };
+    let out = |v: f64, o: f64| if o != 0.0 && (v - o) * o > 0.0 { (v - o).abs() } else { 0.0 };
+    let (rx, ry) = (out(c.dx, ox), out(c.dy, oy));
+    let toward = |v: f64, o: f64, reach: f64, d: f64| if reach == 0.0 { v } else { o + o.signum() * d.min(reach) };
+    let reach = rx.max(ry).floor() as usize;
+    let clear = |t: &CaptionSpot| {
+        let b = drawn(r, t, size, &room);
+        let center = ((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0);
+        b.x1 >= room.x1 - EPS && b.y1 >= room.y1 - EPS && b.x2 <= room.x2 + EPS && b.y2 <= room.y2 + EPS
+            && field.obstacles.iter().filter(|o| o.hard() && !own_marker(o, r.anchor)).all(|o| o.slack(&b) >= -EPS)
+            && !field.obstacles.iter().any(|o| o.hard() && o.parts(r.anchor, center))
+    };
+    let s = (0..reach).map(|d| CaptionSpot { dx: toward(c.dx, ox, rx, d as f64), dy: toward(c.dy, oy, ry, d as f64), ..c }).find(clear).unwrap_or(c);
+    (s, slide(r, &s, size, &room))
+}
+
+/// The box `r`'s label paints at `s`, its slide taken within `room`.
+fn drawn(r: &LabelReq, s: &CaptionSpot, size: f64, room: &Bounds) -> Bounds {
+    let (b, by) = (flat(r, s, size), slide(r, s, size, room));
+    Bounds::new(b.x1 + by, b.y1, b.x2 + by, b.y2)
+}
+
+/// Whether `o` is the marker of the datum at `anchor`: a box centered on it, which the offset clears by its radius instead.
+fn own_marker(o: &Obstacle, anchor: (f64, f64)) -> bool {
+    o.stroke.is_none() && o.pad != RULE_PAD && (o.b.x1 + o.b.x2 - 2.0 * anchor.0).abs() < 1.0 && (o.b.y1 + o.b.y2 - 2.0 * anchor.1).abs() < 1.0
+}
+
+/// `reqs` with each movable label on a turn preferring its pointy side, above a peak and
+/// below a trough, and every other movable label the side, above or below its datum, that
+/// most of its group's `placed` labels off a turn took. A tied group keeps its preference.
+fn with_sides(reqs: &[LabelReq], turn: &[Option<Turn>], placed: &[Option<(CaptionSpot, f64)>]) -> Vec<LabelReq> {
     let lean = |group: usize| -> i32 {
-        let spots = reqs.iter().zip(placed).filter(|(r, _)| r.group == group);
-        spots.filter_map(|(_, s)| s.as_ref()).map(|(s, _)| if s.dx != 0.0 { 0 } else { s.dy.signum() as i32 }).sum()
+        let spots = reqs.iter().zip(placed).zip(turn).filter(|((r, _), t)| r.group == group && t.is_none());
+        spots.filter_map(|((_, s), _)| s.as_ref()).map(|(s, _)| if s.dx != 0.0 { 0 } else { s.dy.signum() as i32 }).sum()
     };
     reqs.iter()
-        .map(|r| {
-            let side = match lean(r.group) {
-                0 => None,
-                l if l < 0 => Some("top"),
-                _ => Some("bottom"),
+        .zip(turn)
+        .map(|(r, t)| {
+            let side = match (t, lean(r.group)) {
+                (Some(Turn::Peak), _) => Some("top"),
+                (Some(Turn::Trough), _) => Some("bottom"),
+                (None, 0) => None,
+                (None, l) if l < 0 => Some("top"),
+                (None, _) => Some("bottom"),
             };
             let preferred = side.filter(|_| r.movable && r.preferred.dx == 0.0).map_or(r.preferred, |position| {
                 let (align, baseline, dx, dy) = value_label_anchor(position).expect("a value-label position");
@@ -570,7 +665,7 @@ fn with_majority_sides(reqs: &[LabelReq], placed: &[Option<(CaptionSpot, f64)>])
         .collect()
 }
 
-fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, field: &Field) -> Option<(CaptionSpot, f64)> {
+fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<Turn>, field: &Field) -> Option<(CaptionSpot, f64)> {
     let push = (r.own_radius - OWN_REF_RADIUS).max(0.0);
     let out = |d: f64| if d == 0.0 { 0.0 } else { d + push * d.signum() };
     let spot = |align, baseline, dx: f64, dy: f64| CaptionSpot { edge: None, align, baseline, dx: out(dx), dy: out(dy) };
@@ -587,19 +682,20 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, field: &Field
         .chain(stepped(preferred).into_iter().chain(anchors).map(|s| (1, s)))
         .chain(anchors.into_iter().flat_map(stepped).map(|s| (2, s)))
         .chain(diagonals.into_iter().map(|s| (3, s)))
+        // A turn's label never takes its blunt side.
+        .filter(|(_, s)| match turn {
+            Some(Turn::Peak) => s.dy <= 0.0,
+            Some(Turn::Trough) => s.dy >= 0.0,
+            None => true,
+        })
         .collect();
     // A bubble's push may not carry a label past what the fit reserved; an outside spot is reserved.
     let room = room(&flat(r, if r.outside { &preferred } else { &r.preferred }, size), field.plot);
     let slid = |s: &CaptionSpot| slide(r, s, size, &room);
-    let ink = |s: &CaptionSpot| {
-        let (b, by) = (flat(r, s, size), slid(s));
-        Bounds::new(b.x1 + by, b.y1, b.x2 + by, b.y2)
-    };
+    let ink = |s: &CaptionSpot| drawn(r, s, size, &room);
     let start = ink(&preferred);
     let (sx, sy) = ((start.x1 + start.x2) / 2.0, (start.y1 + start.y2) / 2.0);
-    // A box centered on the datum is its own marker; the offset clears its radius instead.
-    let own_marker = |o: &Obstacle| o.stroke.is_none() && o.pad != RULE_PAD && (o.b.x1 + o.b.x2 - 2.0 * r.anchor.0).abs() < 1.0 && (o.b.y1 + o.b.y2 - 2.0 * r.anchor.1).abs() < 1.0;
-    let slack_of = |b: &Bounds| field.obstacles.iter().filter(|o| o.hard() && !own_marker(o)).map(|o| o.slack(b)).fold(size, f64::min);
+    let slack_of = |b: &Bounds| field.obstacles.iter().filter(|o| o.hard() && !own_marker(o, r.anchor)).map(|o| o.slack(b)).fold(size, f64::min);
     let rank = |spots: &[(u8, CaptionSpot)]| -> Option<CaptionSpot> {
         // (spot, tier, slack, nearer a foreign series, over a fill, on a gridline, move distance)
         let mut best: Option<(CaptionSpot, u8, f64, bool, bool, bool, f64)> = None;
@@ -666,7 +762,7 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, field: &Field
         best.map(|(s, ..)| s)
     };
     // An extreme with no clear spot slides sideways within reach of its point before it drops.
-    let sideways = || -> Vec<(u8, CaptionSpot)> {
+    let sideways = |spots: &[(u8, CaptionSpot)]| -> Vec<(u8, CaptionSpot)> {
         spots
             .iter()
             .flat_map(|&(_, s)| (1..).map(move |k| k as f64 * SLIDE_STEP).take_while(move |d| *d <= r.width + SLIDE_REACH).flat_map(move |d| [-d, d].map(|d| (4, CaptionSpot { dx: s.dx + d, ..s }))))
@@ -676,7 +772,25 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, field: &Field
             })
             .collect()
     };
-    if let Some(s) = rank(&spots).or_else(|| if extreme { rank(&sideways()) } else { None }) {
+    // A turn takes any seat on its pointy side, slid within reach of its point if it must, before a seat beside it.
+    let pointy: Vec<(u8, CaptionSpot)> = spots
+        .iter()
+        .copied()
+        .filter(|(_, s)| match turn {
+            Some(Turn::Peak) => s.dy < 0.0,
+            Some(Turn::Trough) => s.dy > 0.0,
+            None => false,
+        })
+        .collect();
+    // A turn's slide keeps its point under the label's ink, so it never reads as a neighbor's.
+    let over_its_point = |spots: Vec<(u8, CaptionSpot)>| -> Vec<(u8, CaptionSpot)> {
+        spots.into_iter().filter(|(_, s)| {
+            let b = ink(s);
+            b.x1 <= r.anchor.0 + EPS && r.anchor.0 <= b.x2 + EPS
+        }).collect()
+    };
+    let on_its_side = || if pointy.is_empty() { None } else { rank(&pointy).or_else(|| rank(&over_its_point(sideways(&pointy)))) };
+    if let Some(s) = on_its_side().or_else(|| rank(&spots)).or_else(|| if extreme { rank(&sideways(&spots)) } else { None }) {
         return Some((s, slid(&s)));
     }
     let g = r.gutter?;
@@ -763,7 +877,7 @@ mod tests {
     }
 
     fn place(r: LabelReq, f: &mut Field) -> Option<CaptionSpot> {
-        place_value_labels(&[r], &Priority { order: vec![0], extreme: vec![true] }, 11.0, f)[0]
+        place_value_labels(&[r], &Priority { order: vec![0], extreme: vec![true], turn: vec![None] }, 11.0, f)[0]
     }
 
     #[test]
@@ -1127,7 +1241,7 @@ mod tests {
     #[test]
     fn only_an_extreme_slides() {
         let (r, mut f) = dip_to_the_floor();
-        assert!(place_value_labels(&[r], &Priority { order: vec![0], extreme: vec![false] }, 11.0, &mut f)[0].is_none(), "an ordinary value drops rather than slides");
+        assert!(place_value_labels(&[r], &Priority { order: vec![0], extreme: vec![false], turn: vec![None] }, 11.0, &mut f)[0].is_none(), "an ordinary value drops rather than slides");
     }
 
     /// A peak 9.6 below the plot's top, its marker 3.4 wide, its steep arms falling either side and its neighbors'
@@ -1151,7 +1265,7 @@ mod tests {
     #[test]
     fn an_ordinary_value_keeps_its_push() {
         let (r, mut f) = peak_at_the_top();
-        assert!(place_value_labels(&[r], &Priority { order: vec![0], extreme: vec![false] }, 11.0, &mut f)[0].is_none());
+        assert!(place_value_labels(&[r], &Priority { order: vec![0], extreme: vec![false], turn: vec![None] }, 11.0, &mut f)[0].is_none());
     }
 
     #[test]
@@ -1185,5 +1299,82 @@ mod tests {
         let r = req((100.0, 100.0), 0);
         let spot = place(req((100.0, 100.0), 0), &mut f).expect("a spot");
         assert!(ink(&spot, &r).y2 <= 100.0 + EPS, "{:?}", ink(&spot, &r));
+    }
+
+    /// Each point's label placed on a line through `points`, in `priority_order`.
+    fn on_line(points: &[(f64, f64)], walls: &[Bounds]) -> (Vec<LabelReq>, Vec<Option<CaptionSpot>>) {
+        let strokes = points.windows(2).map(|w| DataMark::Line { points: vec![w[0], w[1]], width: 2.0 });
+        let mut obstacles: Vec<Obstacle> = strokes.flat_map(|stroke| Obstacle::of_mark(&stroke)).collect();
+        obstacles.extend(walls.iter().map(|wall| Obstacle::mark(*wall)));
+        let mut f = field(obstacles, vec![points.to_vec()]);
+        let reqs: Vec<LabelReq> = points.iter().map(|&p| req(p, 0)).collect();
+        let values: Vec<f64> = points.iter().map(|p| -p.1).collect();
+        let spots = place_value_labels(&reqs, &priority_order(&vec![0; points.len()], &values), 11.0, &mut f);
+        (reqs, spots)
+    }
+
+    #[test]
+    fn a_trough_is_labeled_below_and_a_peak_above() {
+        // A shallow trough leaves room above it, as on a gentle slope.
+        let (reqs, spots) = on_line(&[(0.0, 100.0), (100.0, 101.0), (200.0, 100.0)], &[]);
+        assert!(ink(&spots[1].expect("placed"), &reqs[1]).y1 > 101.0, "the trough's label hangs below it");
+        let (reqs, spots) = on_line(&[(0.0, 101.0), (100.0, 100.0), (200.0, 101.0)], &[]);
+        assert!(ink(&spots[1].expect("placed"), &reqs[1]).y2 < 100.0, "the peak's label stands above it");
+    }
+
+    #[test]
+    fn a_trough_with_no_room_below_never_takes_the_seat_above() {
+        let (_, spots) = on_line(&[(0.0, 100.0), (100.0, 101.0), (200.0, 100.0)], &[Bounds::new(60.0, 103.0, 140.0, 200.0)]);
+        assert!(spots[1].is_none_or(|s| s.dy >= 0.0), "dropped or beside, never above: {:?}", spots[1].map(|s| (s.align, s.dy)));
+    }
+
+    #[test]
+    fn a_peak_slides_to_stay_above_before_it_takes_a_seat_beside() {
+        // Walls above-left and above-right leave the seat above clear only slid left, its point still under the
+        // label; the seat to the right stays clear and must lose to it.
+        let points = [(0.0, 90.0), (90.0, 200.0), (100.0, 100.0), (110.0, 200.0), (200.0, 90.0)];
+        let walls = [Bounds::new(107.0, 70.0, 140.0, 90.0), Bounds::new(60.0, 70.0, 80.0, 90.0)];
+        let (reqs, spots) = on_line(&points, &walls);
+        let s = spots[2].expect("placed");
+        let b = ink(&s, &reqs[2]);
+        assert!(s.dy < 0.0 && b.x1 <= 100.0 && 100.0 <= b.x2, "above, over its point: {:?} {b:?}", (s.align, s.dx, s.dy));
+    }
+
+    #[test]
+    fn tightening_leaves_a_slide_alone() {
+        // An extreme's top spot, slid 2px sideways and stepped 8px up: only the step comes back.
+        let r = req((100.0, 100.0), 0);
+        let c = CaptionSpot { dx: 2.0, dy: top().dy - 8.0, ..top() };
+        let (s, _) = tightened(&r, 11.0, c, &field(Vec::new(), vec![vec![(100.0, 100.0)]]));
+        assert_eq!((s.dx, s.dy), (2.0, top().dy));
+    }
+
+    #[test]
+    fn a_raised_plateau_is_a_peak_and_a_sunken_one_a_trough() {
+        let turn = priority_order(&[0; 6], &[1.0, 5.0, 5.0, 2.0, 2.0, 4.0]).turn;
+        assert_eq!(turn, vec![None, Some(Turn::Peak), Some(Turn::Peak), Some(Turn::Trough), Some(Turn::Trough), None]);
+    }
+
+    #[test]
+    fn a_series_side_is_voted_by_its_slopes_and_ends_alone() {
+        // Two troughs took the seat below and the one slope the seat above: the slope keeps above.
+        let reqs = [req((20.0, 100.0), 0), req((60.0, 100.0), 0), req((100.0, 100.0), 0)];
+        let below = CaptionSpot { edge: None, align: "center", baseline: "top", dx: 0.0, dy: 4.0 };
+        let placed = [Some((below, 0.0)), Some((below, 0.0)), Some((top(), 0.0))];
+        let sided = with_sides(&reqs, &[Some(Turn::Trough), Some(Turn::Trough), None], &placed);
+        assert!(sided[2].preferred.dy < 0.0, "the slope keeps its side");
+        assert!(sided[0].preferred.dy > 0.0, "a trough keeps its pointy side");
+    }
+
+    #[test]
+    fn a_label_stepped_out_for_room_comes_back_as_far_as_it_stays_clear() {
+        // A mark under the top spot's corner, half a pixel inside its pad: the seat above clears it 1px further out.
+        let r = req((100.0, 100.0), 0);
+        let top_box = ink(&top(), &r);
+        let mark = Bounds::new(top_box.x2 - 3.0, top_box.y2 + LABEL_PAD - 0.5, top_box.x2 + 2.0, top_box.y2 + LABEL_PAD + 2.5);
+        let mut f = field(vec![Obstacle::mark(mark)], vec![vec![(100.0, 100.0)]]);
+        let spot = place(req((100.0, 100.0), 0), &mut f).expect("a spot");
+        assert_eq!((spot.align, spot.dx, spot.dy), ("center", 0.0, top().dy - 1.0), "1px out, not a whole step");
+        assert!(f.obstacles.iter().any(|o| o.pad == LABEL_GAP && o.b == ink(&spot, &r)), "the field keeps the box drawn");
     }
 }

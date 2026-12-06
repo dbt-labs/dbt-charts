@@ -114,6 +114,8 @@ _CONTROLS_RUNTIME_WORDS = (
     "filter_by_range",
     "filter_by_values",
     "page_range",
+    "rows_shown",
+    "clear_filters",
 )
 
 
@@ -127,6 +129,7 @@ _PATTERN_PLACEHOLDERS = {
     "range": ("start", "end"),
     "range_same_month": ("start_day", "end_day", "month", "year"),
     "page_range": ("first", "last", "total"),
+    "rows_shown": ("shown", "total"),
     "show_only_selected": ("n",),
     "options_truncated": ("shown", "total"),
     "remove_value": ("value",),

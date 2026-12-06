@@ -65,6 +65,8 @@
   "controls.show_all": "Показати всі",
   "controls.show_only_selected": "Показати лише вибрані ({n})",
   "controls.options_truncated": "Показано {shown} з {total}. Скористайтеся пошуком, щоб знайти інші.",
+  "controls.rows_shown": "{shown} із {total} рядків",
+  "controls.clear_filters": "× Скинути фільтри",
   "controls.sort_count_ascending": "Сортувати за кількістю, за зростанням",
   "controls.sort_count_descending": "Сортувати за кількістю, за спаданням",
   "controls.sort_date_ascending": "Спочатку старіші",

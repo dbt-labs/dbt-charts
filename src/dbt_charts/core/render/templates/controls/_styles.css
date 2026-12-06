@@ -974,8 +974,34 @@
   cursor: pointer;
 }
 
-.dbt-chart [data-dbt-sortable]:hover > text {
-  text-decoration: underline;
+{# Hover and keyboard focus tint the header's transparent hit rect and reveal the #}
+{# sort hint; a sorted header draws none. #}
+.dbt-chart [data-dbt-sortable]:hover > rect:first-child,
+.dbt-chart [data-dbt-sortable]:focus-visible > rect:first-child {
+  fill: color-mix(in srgb, var(--dbt-system-text, #333) 7%, transparent);
+}
+
+.dbt-chart [data-dbt-mark-hint] {
+  display: none;
+  color: var(--dbt-system-muted, #6c757d);
+}
+
+.dbt-chart [data-dbt-mark-hint] path {
+  stroke: currentColor;
+}
+
+.dbt-chart [data-dbt-sortable]:hover > [data-dbt-mark-hint],
+.dbt-chart [data-dbt-sortable]:focus-visible > [data-dbt-mark-hint] {
+  display: inline;
+}
+
+.dbt-chart [data-dbt-filter-clear] {
+  cursor: pointer;
+}
+
+.dbt-chart [data-dbt-filter-note]:focus-visible {
+  outline: 2px solid var(--dbt-system-accent, #667eea);
+  outline-offset: 2px;
 }
 
 {# A list row's chevron opens and shuts the row's lists. #}

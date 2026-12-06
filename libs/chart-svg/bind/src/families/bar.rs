@@ -349,6 +349,7 @@ pub(crate) fn layer_value_labels(of: &LayerLabelsOf<'_>, layer: &BarLayer, marks
         stacked: false,
         sites,
         run: None,
+        kept: None,
     }])
 }
 
@@ -409,7 +410,7 @@ fn funnel_errors(chart: &BarChart, placed: &Placed<'_>, orient: Orient) -> Resul
 /// `ValueLabelFeature.apply`: a stacked or span bar has no `middle_aligned` position (a wide chart reads neither). It reads no
 /// row, so a query that returned none raises it too.
 fn middle_aligned_error(chart: &BarChart, placed: &Placed<'_>, wide: bool, spans: bool) -> Result<(), Diagnostic> {
-    if wide || !labels_drawn(&chart.style.marks.bar.labels.labels.base.visible) || chart.style.marks.bar.labels.position != BarLabelPosition::MiddleAligned {
+    if wide || !labels_drawn(chart.style.marks.bar.labels.visible()) || chart.style.marks.bar.labels.position != BarLabelPosition::MiddleAligned {
         return Ok(());
     }
     if spans {
@@ -589,7 +590,7 @@ fn time_bars(chart: &BarChart, p: &Prelude<'_>, grain: XGrain, placed_x: &super:
         XGrain::Calendar(_) => Ok(TimeBars { sizing: TimeSizing::Bucket, pad: padding }),
         // A part's bars span its bucket on the folded cycle (`time_x.rs`: `TimeX::read`); an hour has no bucket, so it sits on its
         // instant once value labels keep it from spanning the hour.
-        XGrain::Part(part) if part != TimePart::HourOfDay || !labels_drawn(&mark.labels.labels.base.visible) => Ok(TimeBars { sizing: TimeSizing::Bucket, pad: padding }),
+        XGrain::Part(part) if part != TimePart::HourOfDay || !labels_drawn(mark.labels.visible()) => Ok(TimeBars { sizing: TimeSizing::Bucket, pad: padding }),
         XGrain::None | XGrain::Part(_) => {
             let width = ContinuousWidth::ladder(mark.size, mark.gap, mark.min_size, mark.max_size);
             // Over several dates the width reads the closest pair's gap (`closest_pair`): the first pair of the
@@ -756,7 +757,7 @@ fn continuous_x(chart: &BarChart, p: &Prelude<'_>, orient: Orient, wide: bool, d
         // A list `y:` colors by measure, so it is drawn on a band, as a `color:` is.
         colorless: chart.cartesian.color.is_none() && !wide,
         stack_none: stack_of(chart) == StackMode::None,
-        labels_off: !labels_drawn(&chart.style.marks.bar.labels.labels.base.visible),
+        labels_off: !labels_drawn(chart.style.marks.bar.labels.visible()),
         x_scale_untouched: p.x_scale == ValueScale::Linear && !p.x_ladder.domain_set() && !matches!(p.x_ladder.x_type(), Some("nominal" | "ordinal")),
         y_right_baked: p.y_ladder.side(true, "bar")? == bound::Side::Right && y_baked,
     };
@@ -1189,6 +1190,11 @@ impl Labeled<'_> {
         }
     }
 
+    /// The series a datum's label is anchored within: its facet panel's, and its color's.
+    fn series_key(&self, datum: &Datum) -> String {
+        format!("{}/{}", self.panel_of_row[datum.row.0], datum.series)
+    }
+
     /// A stacked datum's slot in the pile, baseline first.
     fn slot(&self, datum: &Datum) -> Option<usize> {
         let (order, colors) = (self.stack_order?, self.colors?);
@@ -1306,7 +1312,7 @@ fn label_layers(l: &Labeled, label_format: &LabelFormat<'_>, colored: bool, mixe
     let bar = &l.chart.style.marks.bar;
     let labels = &bar.labels;
     let stacked = l.stack_order.is_some();
-    let visible = &labels.labels.base.visible;
+    let visible = labels.visible();
     let drawn = labels_drawn(visible) && !(stacked && labels.stacked == Engine::Value(false)) && !l.folded;
     let offset = |pixels: &Engine<i32, Auto>| match pixels {
         Engine::Value(pixels) => Some(f64::from(*pixels)),
@@ -1330,6 +1336,7 @@ fn label_layers(l: &Labeled, label_format: &LabelFormat<'_>, colored: bool, mixe
         stacked,
         sites,
         run: None,
+        kept: None,
     };
     let offsets = (offset(&labels.labels.base.dx), offset(&labels.labels.base.dy));
     let anchors = match visible {
@@ -1363,6 +1370,7 @@ fn label_layers(l: &Labeled, label_format: &LabelFormat<'_>, colored: bool, mixe
         });
         let mut sites = Vec::new();
         let mut bands = Vec::new();
+        let mut points = Vec::new();
         for datum in ordered.into_iter().filter(|datum| picked.as_ref().is_none_or(|picked| picked.contains(&(String::new(), l.anchor_at(datum))))) {
             // A ranged bar reads its span: a change prints its size under its sign, a bar from zero its end
             // (`SpanLabel::of`).
@@ -1392,12 +1400,14 @@ fn label_layers(l: &Labeled, label_format: &LabelFormat<'_>, colored: bool, mixe
                 _ => None,
             });
             let segment = segment.or(drawn.filter(|_| l.stages.is_some() && labels.position == BarLabelPosition::Middle));
+            points.push((datum.row, l.series_key(datum), l.anchor_at(datum), value));
             sites.push(LabelSite { row: datum.row, value, segment, outermost: false, anchor, span, text, aria: LabelAria::Bar, mean: l.mean(datum.row.0), off_chart: false });
             bands.push((l.panel_of_row[datum.row.0], l.band(datum) * l.groups + l.group_of_row[datum.row.0]));
         }
         mark_outermost(&mut sites, &bands);
+        let kept = kept_rows(labels.preferred(), points);
         let values = layer(LabelKind::Values, labels.position, offsets, label_face(l.chart, l.placed)?, stacked, sites);
-        layers.push(BarLabels { funnel: l.stages.is_some(), run, ..values });
+        layers.push(BarLabels { funnel: l.stages.is_some(), run, kept, ..values });
     } else if matches!(visible, Engine::Rule(_)) && !stacked && !colored && !mixed_stack && l.chart.layers.is_empty() {
         // The genuine-zero labels' text is never the house register (`label_is_house && !zero_only`).
         let (format, _) = label_format(labels.labels.base.format.as_ref(), true, None)?;
@@ -1413,9 +1423,50 @@ fn label_layers(l: &Labeled, label_format: &LabelFormat<'_>, colored: bool, mixe
         let totals: Vec<f64> = l.piles(|_| true).into_iter().map(|(_, total)| total).collect();
         let (format, run) = label_format(total.format.as_ref(), false, Some(&totals))?;
         let sites = l.total_sites(&format, |_| true)?;
-        layers.push(BarLabels { run, ..layer(LabelKind::Total, BarLabelPosition::Above, (offset(&total.dx), offset(&total.dy)), total_face(l.chart), false, sites) });
+        let kept = kept_rows(labels.preferred(), l.piles(|_| true).into_iter().map(|(datum, total)| (datum.row, l.panel_of_row[datum.row.0].to_string(), l.anchor_at(datum), total)).collect());
+        layers.push(BarLabels { run, kept, ..layer(LabelKind::Total, BarLabelPosition::Above, (offset(&total.dx), offset(&total.dy)), total_face(l.chart), false, sites) });
     }
     Ok(layers)
+}
+
+/// The rows whose labels `preferred` keeps when they do not fit their columns, each with its rank (`BarLabels.kept`), from
+/// each label's row, series, place in order and value; `None` keeps every one. Of marks tied for a series' highest or lowest,
+/// the earliest is picked, and a later one only at least a quarter of the series' span after the last one picked.
+fn kept_rows(preferred: Option<&[LabelAnchor]>, labels: Vec<(RowRef, String, usize, f64)>) -> Option<Vec<(RowRef, usize)>> {
+    let anchors = preferred?;
+    let mut series: HashMap<&str, Vec<(usize, f64)>> = HashMap::new();
+    for (_, name, at, value) in &labels {
+        series.entry(name).or_default().push((*at, *value));
+    }
+    let ends: HashMap<&str, _> = series
+        .iter()
+        .map(|(name, marks)| {
+            let (lo, hi) = marks.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), m| (lo.min(m.1), hi.max(m.1)));
+            let first = marks.iter().map(|m| m.0).min().unwrap_or(0);
+            let last = marks.iter().map(|m| m.0).max().unwrap_or(0);
+            let printed: Vec<usize> = anchors.iter().filter_map(|anchor| match anchor {
+                LabelAnchor::First => Some(first),
+                LabelAnchor::Last => Some(last),
+                LabelAnchor::Min | LabelAnchor::Max => None,
+            }).collect();
+            (*name, (first, last, value_labels::tied_spread(marks, lo, &printed), value_labels::tied_spread(marks, hi, &printed)))
+        })
+        .collect();
+    Some(
+        labels
+            .iter()
+            .filter_map(|(row, name, at, _)| {
+                let (first, last, lows, highs) = &ends[name.as_str()];
+                let rank = anchors.iter().position(|anchor| match anchor {
+                    LabelAnchor::First => at == first,
+                    LabelAnchor::Last => at == last,
+                    LabelAnchor::Min => lows.contains(at),
+                    LabelAnchor::Max => highs.contains(at),
+                })?;
+                Some((*row, rank))
+            })
+            .collect(),
+    )
 }
 
 /// The ribbons joining each bar to the next category's, and their labels (`RibbonDraft::paint`): a bar joins the bar of its
@@ -2011,7 +2062,7 @@ pub fn bars(
     layer_texts.dedup();
     // Value labels retype the field nominal, so ungrained dates stand on a point scale (`time_x.rs`: `Indexed::Point`).
     let point = match (&mut time_placed, &time_bars) {
-        (Some(placed_x), Some(bars)) if labels_drawn(&chart.style.marks.bar.labels.labels.base.visible) => Some(point_dates(chart, (id, &p), (placed_x, bars), filled.resolution.grain, (&x_texts, &layer_texts, &rewritten), &dataset.rows.iter().map(|row| row_num(row, y_field)).collect::<Vec<_>>())?),
+        (Some(placed_x), Some(bars)) if labels_drawn(chart.style.marks.bar.labels.visible()) => Some(point_dates(chart, (id, &p), (placed_x, bars), filled.resolution.grain, (&x_texts, &layer_texts, &rewritten), &dataset.rows.iter().map(|row| row_num(row, y_field)).collect::<Vec<_>>())?),
         _ => None,
     };
     let (time_placed, time_bars) = if point.is_some() { (None, None) } else { (time_placed, time_bars) };
@@ -2084,7 +2135,7 @@ pub fn bars(
     };
     let groups = group_names.len().max(1);
     // The engine refuses grouped date bars under a strip only where they stand on a continuous scale, which value labels turn into a band (`bars_on_band`, drawn or refused by other guards).
-    if time_x && color_field.is_some() && mode == StackMode::None && chart.cartesian.support_table.is_some() && !labels_drawn(&chart.style.marks.bar.labels.labels.base.visible) {
+    if time_x && color_field.is_some() && mode == StackMode::None && chart.cartesian.support_table.is_some() && !labels_drawn(chart.style.marks.bar.labels.visible()) {
         return Err(diag::err_bar_grouped_time_support_table(placed.public_id));
     }
     let sort = chart.cartesian.sort.as_ref().map(|sort| Sort {
@@ -2451,7 +2502,7 @@ pub fn bars(
     let negative = drawn.iter().any(|y| *y < 0.0);
     // A faceted funnel floats each panel on its own tallest stage only while the chart is layered (`facet.rs`: `layered`); otherwise
     // every panel floats on the tallest of them all, as any other centered bar does.
-    let layered = labels_drawn(&chart.style.marks.bar.labels.labels.base.visible) || chart.style.marks.bar.total_label.visible == Engine::Value(true) || !layers.is_empty();
+    let layered = labels_drawn(chart.style.marks.bar.labels.visible()) || chart.style.marks.bar.total_label.visible == Engine::Value(true) || !layers.is_empty();
     // The bars' own color domain, in this chart's ranked order where the board colors the field by slot: a bar layer sharing it stacks over it.
     let base_domain = color_field.map(|field| match &fold {
         Some(_) => color_domain_of(&dataset.rows, field),
@@ -3024,8 +3075,8 @@ pub fn bars(
     // the label's own, the column's declared, then the column's type default), not a reading of the measure ruler.
     let stage_labels = chart.style.marks.bar.ribbons.visible;
     // A cut bar and a cap print in the labels' own format, a run's included.
-    let bar_labels = &chart.style.marks.bar.labels.labels.base;
-    let labels_run = (bar_labels.visible == Engine::Value(LabelVisible::All) && bar_labels.field.is_none()).then(|| drawn.clone());
+    let bar_labels = &chart.style.marks.bar.labels;
+    let labels_run = (*bar_labels.visible() == Engine::Value(LabelVisible::All) && bar_labels.labels.base.field.is_none()).then(|| drawn.clone());
     // A run of labels on every mark beside a measure axis that shows its labels drops the unit that axis declares.
     let axis_labeled = p.y_ladder.labels_visible() != Some(&Engine::Value(false)) && !normalized;
     let label_format = |authored: Option<&board_model::primitives::NumberTimeFormatSpec>, stage: bool, run: Option<&[f64]>| {
@@ -4080,7 +4131,7 @@ pub fn bars(
             .into_iter()
             .chain(crate::restated::hidden_titles(&p, "bar", pinned))
             .chain(crate::checks::one_color_palette(placed, "bar")?)
-            .chain(crate::checks::label_style_without_labels(placed, labels_drawn(&chart.style.marks.bar.labels.labels.base.visible)))
+            .chain(crate::checks::label_style_without_labels(placed, labels_drawn(chart.style.marks.bar.labels.visible())))
             .chain((orient == Orient::Vertical && !numeric_x).then(|| crate::checks::too_many_x_categories(placed.public_id, x_field, &dataset.rows, time_x)).flatten())
             .chain(crate::checks::too_many_color_categories(placed.public_id, match &measures { Some(measures) => Some(crate::checks::Series::Wide { measures, dimension: authored_color }), None => color_field.map(crate::checks::Series::Field) }, if measures.is_some() { source } else { dataset }, palette_len))
             .chain(crate::checks::series_labels_repeat_word(placed.public_id, &chart.cartesian, match &measures { Some(measures) => Some(crate::checks::Series::Wide { measures, dimension: authored_color }), None => color_field.map(crate::checks::Series::Field) }, dataset))

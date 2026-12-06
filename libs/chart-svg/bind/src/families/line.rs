@@ -51,7 +51,7 @@ use board_model::ids::ChartId;
 use board_model::style::bar::{StackMode, SeriesOrder};
 use board_model::chart::tooltip::TooltipField;
 use board_model::style::key::DirectPosition;
-use board_model::style::marks::{labels_drawn, LabelAnchor, LabelVisible, PointLabelsStyle};
+use board_model::style::marks::{labels_drawn, AreaTotalLabelStyle, LabelAnchor, LabelVisible, PointLabelsStyle};
 use board_model::facet::Color;
 use board_model::primitives::{Curve, LineCap, LineJoin, LinkOpen, StrokeStyle};
 use diagnostic::{codes, diag, py_str_repr, Diagnostic};
@@ -485,6 +485,18 @@ fn label_face(labels: &PointLabelsStyle, placed: &Placed<'_>) -> Result<LabelFac
     })
 }
 
+/// The format value labels print in, voted by the `painted` values: the label's own `format`, else the measure axis's (`run`
+/// when the labels are a run beside it).
+fn label_format(own: Option<&board_model::primitives::NumberTimeFormatSpec>, axis_format: &ResolvedFormat, p: &Prelude<'_>, painted: &[f64], run: bool) -> Result<(ResolvedFormat, Option<bound::LabelRun>), Diagnostic> {
+    Ok(match own {
+        None => axis_format.label_fallback(run.then_some(painted))?,
+        Some(authored) => {
+            let authored = authored_over(&[Tri::Value(authored)]).expect("a set `format:` reads as a format");
+            (column_format(FormatKind::Number, Tiers { own: Some(&authored), ..Tiers::default() }, p.formats(), None, None, painted)?, None)
+        }
+    })
+}
+
 /// A single-series line's value labels (`features/value_labels.py`): one per defined datum, in the datums' order, each
 /// printing `labels.field`'s cell or the value in the label's own format over the measure axis's,
 /// voted by the values it paints. The face is the labels' own font over the text mark's. `dots_every` is a line whose every
@@ -494,13 +506,7 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
     let base = &labels.base;
     // Labels on every mark printing the measure beside an axis that shows its labels are a run.
     let run = base.visible == Engine::Value(LabelVisible::All) && base.field.is_none() && p.y_ladder.labels_visible() != Some(&Engine::Value(false));
-    let (format, run) = match &base.format {
-        None => axis_format.label_fallback(run.then_some(painted))?,
-        Some(authored) => {
-            let authored = authored_over(&[Tri::Value(authored)]).expect("a set `format:` reads as a format");
-            (column_format(FormatKind::Number, Tiers { own: Some(&authored), ..Tiers::default() }, p.formats(), None, None, painted)?, None)
-        }
-    };
+    let (format, run) = label_format(base.format.as_ref(), axis_format, p, painted, run)?;
     let field_is_text = base.field.as_ref().is_some_and(|field| crate::value_labels::field_is_text(rows, field));
     let mut sites = Vec::new();
     // A color or a list `y:` labels every datum in row order, each series' marks interleaved as its rows are; one series
@@ -589,6 +595,84 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
         dense_only: dense_dots,
         sites,
         run,
+    })
+}
+
+/// A zero stack's `total_label` as its edge's labels: the sum of every series at each picked x, printed over the stack's
+/// top on the datum that stands there. A panel is its own chart: `visible: true` picks its every x; anchors pick its first,
+/// its last and its lowest or highest total, of which a tie keeps its earliest (`tied_spread`). The labels never move or drop.
+#[allow(clippy::too_many_arguments)]
+fn total_labels(total: &AreaTotalLabelStyle, placed: &Placed<'_>, p: &Prelude<'_>, datums: &[Datum], piled: &Piled, row_panel: &[usize], axis_format: &ResolvedFormat, locale: &crate::formats::locale::NumberLocale) -> Result<bound::LineLabels, Diagnostic> {
+    let totals: Vec<f64> = (0..piled.leads.len()).map(|column| piled.stack.total(column)).collect();
+    let mut tops: Vec<Option<usize>> = vec![None; totals.len()];
+    let mut local = vec![0; datums.len()];
+    let mut held = vec![0; piled.panels.len()];
+    for (index, datum) in datums.iter().enumerate() {
+        local[index] = held[row_panel[datum.row.0]];
+        held[row_panel[datum.row.0]] += 1;
+        let top = &mut tops[piled.columns[datum.row.0]];
+        if top.is_none_or(|held| datums[held].y1 < datum.y1) {
+            *top = Some(index);
+        }
+    }
+    let (format, _) = label_format(total.format.as_ref(), axis_format, p, &totals, false)?;
+    let mut sites = Vec::new();
+    for (panel, columns) in piled.panels.iter().enumerate().filter(|(_, columns)| !columns.is_empty()) {
+        let (first, last) = (columns.start, columns.end - 1);
+        let picked: Vec<usize> = match &total.visible {
+            Engine::Value(LabelVisible::Anchors(anchors)) => {
+                let marks: Vec<(usize, f64)> = columns.clone().map(|column| (column, totals[column])).collect();
+                let ends: Vec<usize> = anchors.iter().filter_map(|anchor| match anchor {
+                    LabelAnchor::First => Some(first),
+                    LabelAnchor::Last => Some(last),
+                    LabelAnchor::Min | LabelAnchor::Max => None,
+                }).collect();
+                let lows = crate::value_labels::tied_spread(&marks, marks.iter().map(|m| m.1).fold(f64::INFINITY, f64::min), &ends);
+                let highs = crate::value_labels::tied_spread(&marks, marks.iter().map(|m| m.1).fold(f64::NEG_INFINITY, f64::max), &ends);
+                columns
+                    .clone()
+                    .filter(|&column| {
+                        anchors.iter().any(|anchor| match anchor {
+                            LabelAnchor::First => column == first,
+                            LabelAnchor::Last => column == last,
+                            LabelAnchor::Min => lows.contains(&column),
+                            LabelAnchor::Max => highs.contains(&column),
+                        })
+                    })
+                    .collect()
+            }
+            _ => columns.clone().collect(),
+        };
+        for column in picked {
+            let Some(datum) = tops[column] else { continue };
+            let text = format.paint_house(locale, totals[column])?;
+            sites.push(bound::LineLabelSite { panel, datum: local[datum], digits: crate::formats::DigitRun::of(&text), text: Some(text), value: totals[column] });
+        }
+    }
+    let font = &total.font;
+    let offset = |pixels: &Engine<i32, Auto>| match pixels {
+        Engine::Value(pixels) => Some(f64::from(*pixels)),
+        Engine::Rule(_) => None,
+    };
+    Ok(bound::LineLabels {
+        position: "top".to_string(),
+        dx: offset(&total.dx),
+        dy: offset(&total.dy),
+        auto: false,
+        asked: false,
+        right: false,
+        family: font.family.as_ref().to_string(),
+        features: font.features.iter().map(|tag| tag.as_ref().to_string()).collect(),
+        size: font.size,
+        color: Some(font.color.as_str().to_string()),
+        neutral: placed.label_ink()?,
+        series_ink: false,
+        weight: Some(font.weight.clone()),
+        slant: Some(font.style),
+        sites,
+        run: None,
+        anchored_only: None,
+        dense_only: false,
     })
 }
 
@@ -701,7 +785,7 @@ fn row_panels_of(panels: &[facets::Panel], rows: usize) -> Vec<usize> {
 }
 
 /// Whether nothing positions the labels (no position, `dx` or `dy`): they start at `top` and may step to a clearer spot.
-fn labels_unplaced(labels: &PointLabelsStyle) -> bool {
+pub(crate) fn labels_unplaced(labels: &PointLabelsStyle) -> bool {
     matches!((&labels.position, &labels.base.dx, &labels.base.dy), (Engine::Rule(_), Engine::Rule(_), Engine::Rule(_)))
 }
 
@@ -2520,6 +2604,12 @@ pub(crate) fn plotted(
         (claimed.series, legends, marks, rail, layer_scales, pin_warnings, header_inks, names)
     };
     let mark = match (mark, labels) {
+        (Mark::Areas(area), _) if area.total.is_some() => {
+            let total = area.total.as_ref().expect("matched above");
+            let piled = piled.as_ref().expect("a total_label is bound on a zero pile");
+            let totals = total_labels(total, placed, &p, &datums, piled, &row_panels_of(&partition.panels, dataset.rows.len()), &y_axis.format, &locale)?;
+            Mark::Areas(bound::AreaStyle { edge: LineStyle { labels: Some(totals), ..area.edge.clone() }, ..area })
+        }
         (Mark::Lines(style), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
             let stepped = style.band_step.is_some() || matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter);

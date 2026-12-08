@@ -14,7 +14,7 @@ use crate::board::{declared_query, ChartStyles};
 use board_model::board::Board;
 use board_model::chart::kpi::{KpiBackground, KpiSupportConfig};
 use board_model::chart::KpiChart;
-use board_model::primitives::ScaleDomainAuthored;
+use board_model::primitives::ScaleDomainPatch;
 use board_model::unit::Number;
 use board_model::facet::{Color, FormatName};
 use board_model::ids::{ChartId, QueryId};
@@ -90,7 +90,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             if !first.contains_key(&column) {
                 columns.sort_unstable();
                 let name = query.map_or_else(String::new, |query| query.name().as_str().to_string());
-                return failure(diag::err_chart_column_not_in_result(styles.public_id(id)?, "background", column, name, diagnostic::py_repr(&json!(columns))));
+                return failure(diag::err_chart_column_not_in_result(styles.public_id(id)?, "background", column, name, pyrepr::py_repr(&json!(columns))));
             }
         }
     }
@@ -200,7 +200,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             }
         }
     }
-    let (prefix, number, suffix, as_text) = match headline(cell, dataset.schema.get(column).map_err(Diagnostic::from)?, crate::rows::tag_at(&dataset.cell_text, 0, column))? {
+    let (prefix, number, suffix, as_text, headline_is_text) = match headline(cell, dataset.schema.get(column).map_err(Diagnostic::from)?, crate::rows::tag_at(&dataset.cell_text, 0, column))? {
         // `kpi_value_text`: any other cell prints as plain text, whatever the format says.
         Headline::Text(text) => {
             // The engine's `good` raises a bare `ValueError` on a cell `coerce_numeric_cell`
@@ -211,12 +211,12 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             if chart.good.is_some() {
                 let declared = dataset.schema.get(column).map_err(Diagnostic::from)?;
                 let got = rejected_by_good(cell, declared, crate::rows::tag_at(&dataset.cell_text, 0, column))?;
-                let got = if cell.is_null() { got.or_else(|| Some(diagnostic::py_repr(cell))) } else { got };
+                let got = if cell.is_null() { got.or_else(|| Some(pyrepr::py_repr(cell))) } else { got };
                 if let Some(got) = got {
                     return good_needs_number("good", column, got);
                 }
             }
-            (String::new(), text.clone(), String::new(), text)
+            (String::new(), text.clone(), String::new(), text, true)
         }
         // `kpi_value_text`: a date or timestamp prints through the time format its tiers name.
         Headline::Moment(text) => {
@@ -228,7 +228,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
                 Ok(painted) => painted,
                 Err(error) => return data_error(error),
             };
-            (String::new(), painted.clone(), String::new(), painted)
+            (String::new(), painted.clone(), String::new(), painted, false)
         }
         Headline::Number(value) => {
             let compact = &kpi.value.compact;
@@ -253,7 +253,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
                 Ok(lanes) => format!("{}{}{}", lanes.prefix, lanes.number, lanes.suffix),
                 Err(error) => return data_error(error),
             };
-            (lanes.prefix, lanes.number, lanes.suffix, whole)
+            (lanes.prefix, lanes.number, lanes.suffix, whole, false)
         }
     };
     let title = crate::display_text::filled_chart_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
@@ -294,13 +294,13 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         (None, None) => (None, LinkOpen::Page),
     };
     let label = title.as_ref().map(|text| cased(text, kpi.label.font.case)).transpose()?;
-    Ok(Ok(Family::Kpi(Box::new(Kpi { glyph, arrow: drawn_by_good, ink: patch.value_color.clone().or(signed.tone_color), value_weight: patch.value_weight.clone(), label_color: patch.label_color.clone(), label_weight: patch.label_weight.clone(), support_weight: patch.support_weight.clone(), prefix, number, suffix, text: as_text, label, title, support, fill: patch.background.clone().or(painted.fill).or(match card_fill(kpi, scope) { Ok(fill) => fill, Err(error) => return internal_error(error) }), link, link_open, hinge_mismatch: painted.hinge_mismatch, null_value: None }))))
+    Ok(Ok(Family::Kpi(Box::new(Kpi { glyph, arrow: drawn_by_good, ink: patch.value_color.clone().or(signed.tone_color), value_weight: patch.value_weight.clone(), label_color: patch.label_color.clone(), label_weight: patch.label_weight.clone(), support_weight: patch.support_weight.clone(), prefix, number, suffix, text: as_text, headline_is_text, label, title, support, fill: patch.background.clone().or(painted.fill).or(match card_fill(kpi, scope) { Ok(fill) => fill, Err(error) => return internal_error(error) }), link, link_open, hinge_mismatch: painted.hinge_mismatch, null_value: None }))))
 }
 
 /// A KPI headline cell as the text its `email` / `url` format links (`text_format_link`'s `str(value)`), `None`
 /// for a null cell.
 fn kpi_text(cell: &Value) -> Option<String> {
-    (!cell.is_null()).then(|| diagnostic::py_str(cell))
+    (!cell.is_null()).then(|| pyrepr::py_str(cell))
 }
 
 /// `cell_to_display`: a cell that reads as no number prints as plain text, a list or an
@@ -327,13 +327,13 @@ fn rejected_by_good(cell: &Value, declared: &ColumnType, tag: Option<&CellTag>) 
 }
 
 fn cell_repr(cell: &Value, declared: &ColumnType) -> Result<String, Diagnostic> {
-    let Value::String(text) = cell else { return Ok(diagnostic::py_repr(cell)) };
+    let Value::String(text) = cell else { return Ok(pyrepr::py_repr(cell)) };
     let bad = |what: &str| diag::err_internal(format!("the {what} cell {text:?} is not ISO text"));
     let moment = match declared {
         ColumnType::Date => text.parse::<jiff::civil::Date>().map_err(|_| bad("date"))?.to_datetime(jiff::civil::Time::midnight()),
         ColumnType::Datetime => text.parse::<jiff::civil::DateTime>().map_err(|_| bad("datetime"))?,
         ColumnType::DatetimeTz => text.parse::<jiff::Timestamp>().map_err(|_| bad("datetime"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime(),
-        _ => return Ok(diagnostic::py_repr(cell)),
+        _ => return Ok(pyrepr::py_repr(cell)),
     };
     let (year, month, day) = (moment.year(), moment.month(), moment.day());
     if *declared == ColumnType::Date {
@@ -469,7 +469,7 @@ const KPI_SHAPES: &[(usize, &[&str])] = &[(1, &["value"])];
 
 fn bound_channels(id: &ChartId, chart: &KpiChart, kpi: &KpiChartStyle, rows: &[serde_json::Map<String, Value>], name: &str, query: Option<&Query>) -> Result<Channels, Diagnostic> {
     let columns: Vec<&str> = rows.first().map(|row| row.keys().map(String::as_str).collect()).unwrap_or_default();
-    let at = |path: &str| format!("chart {} {path}", diagnostic::py_str_repr(id.as_str()));
+    let at = |path: &str| format!("chart {} {path}", pyrepr::py_str_repr(id.as_str()));
     let value = match &chart.value {
         Some(value) => Some(column_refs::renamed(value.as_str(), &columns, &at("value"))?),
         None => column_refs::by_position(id.as_str(), "kpi", KPI_SHAPES, &columns)?.and_then(|bound| bound.first().map(|(_, column)| column.to_string())),
@@ -524,7 +524,7 @@ pub(crate) fn authored_number_time_format(spec: &NumberTimeFormatSpec) -> Author
 /// The query's `formats:` per result column (`declared_format`): a key names a column exactly or up to
 /// case folding.
 pub(crate) fn declared_column_formats<'c, 'q>(query_name: &str, query: &'q Query, columns: &[&'c str]) -> Result<IndexMap<&'c str, &'q FormatName>, Diagnostic> {
-    let at = format!("query {} formats", diagnostic::py_str_repr(query_name));
+    let at = format!("query {} formats", pyrepr::py_str_repr(query_name));
     let mut declared = IndexMap::new();
     for (key, format) in declared_formats(query) {
         if let Some(column) = column_refs::match_column(key, columns, &at)? {
@@ -619,6 +619,7 @@ fn empty_card(chart: &KpiChart, placed: &Placed, (painted, patch): (Painted, Car
         number: cased(EMPTY_VALUE, kpi.value.font.case)?,
         suffix: String::new(),
         text: EMPTY_VALUE.to_string(),
+        headline_is_text: false,
         label: title.as_ref().map(|text| cased(text, kpi.label.font.case)).transpose()?,
         title,
         support: Some(support),
@@ -660,7 +661,7 @@ fn gradient_fill(kpi: &KpiChartStyle, column: Option<&str>, row: &serde_json::Ma
     let column = column.ok_or_else(|| diag::err_internal("a KPI background gradient reaches bind with no column"))?;
     let palette = gradient.scale.palette.as_ref().ok_or_else(|| diag::err_internal("a KPI background scale reaches bind with no palette"))?;
     let domain = first_set([scale.domain.as_ref()]);
-    let end = |pick: fn(&ScaleDomainAuthored) -> Tri<&Number>| domain.and_then(|d| first_set([pick(d)])).map(|n| n.get());
+    let end = |pick: fn(&ScaleDomainPatch) -> Tri<&Number>| domain.and_then(|d| first_set([pick(d)])).map(|n| n.get());
     let (min, max) = (end(|d| d.min.as_ref()), end(|d| d.max.as_ref()));
     let hinge = first_set([scale.hinge.as_ref()]).map(|hinge| match hinge {
         Engine::Value(pivot) => json!(pivot),
@@ -736,7 +737,7 @@ fn card_fill(kpi: &KpiChartStyle, board: &Style) -> Result<Option<String>, Diagn
 /// `sanitize_color` (`core/colors.py`): a hex color stands, `transparent` and `none` are `transparent`, and any
 /// other text raises `InvalidColorError`, reported as `ERR-INTERNAL` with its message.
 pub fn sanitized_color(color: &str) -> Result<String, Diagnostic> {
-    crate::table::sanitized_color(color).ok_or_else(|| diag::err_internal(format!("Invalid color value: {}", diagnostic::py_str_repr(color))))
+    crate::table::sanitized_color(color).ok_or_else(|| diag::err_internal(format!("Invalid color value: {}", pyrepr::py_str_repr(color))))
 }
 
 /// The headline as the card draws it: a number prints through the format, and any other cell prints

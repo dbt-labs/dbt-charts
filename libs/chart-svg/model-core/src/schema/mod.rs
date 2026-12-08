@@ -3,7 +3,7 @@
 //!
 //! The IR mirrors the spine's type expressions ([`Ty`]) and keeps each field's
 //! attributes, the model's constraints and doc text. [`View::Authored`] and
-//! [`View::Patch`] are computed from it as the twins are: an authored document
+//! [`View::Patch`] are computed from it: an authored document
 //! requires what the spine cannot fill, a patch layer requires nothing.
 //! [`Schema::json_schema`] renders JSON Schema; [`Schema::at`] answers which
 //! keys exist at a path and of what type.

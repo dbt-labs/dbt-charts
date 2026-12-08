@@ -9,9 +9,9 @@
 use crate::files::is_path_ref;
 use crate::merge_warnings::leaves;
 use crate::restated::dotted;
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
 use board_model::board::theme::{built_in_theme, is_built_in, resolve_over_theme, BASE_THEME};
-use board_model::board::BoardBodyAuthored;
+use board_model::board::BoardBodyPatch;
 use model_core::{Refused, Why};
 use board_model::facet::Color;
 use board_model::ids::{ItemId, Step};
@@ -21,7 +21,7 @@ use board_model::nested::{
 };
 use board_model::style::style::Style;
 use diagnostic::{diag, restated_text, Diagnostic, ModelPath};
-use model_core::{CascadeError, Leaf, Resolved, ToAuthored, ToPatch, Tri};
+use model_core::{CascadeError, Leaf, Resolved, Tri};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -139,7 +139,7 @@ pub(crate) fn chart_reason(r: &Refused) -> String {
 /// `theme:`, `None` when it names none. A path entry is a board reference
 /// nothing folds for a nested board; a plain name that is no authorable theme is refused, as
 /// `validate_theme_names` does.
-fn declared_theme(body: &BoardBodyAuthored) -> Result<Option<String>, ScopeError> {
+fn declared_theme(body: &BoardBodyPatch) -> Result<Option<String>, ScopeError> {
     let mut entries: Vec<&str> = Vec::new();
     if let Tri::Value(e) = &body.extends {
         entries.extend(e.0.iter().map(String::as_str));
@@ -207,7 +207,7 @@ pub struct Scopes {
 /// Every nested board's and tab's resolved style under `layout`, given the style the root board
 /// authored and the theme it resolves over. The root's own style is the first parent.
 pub fn nested_styles(
-    layout: Option<&LayoutAuthored>,
+    layout: Option<&LayoutPatch>,
     root_style: Option<&StylePatch>,
     theme: &str,
 ) -> Result<Scopes, ScopeError> {
@@ -237,21 +237,18 @@ pub fn nested_styles(
 
 /// The layout a nested board's `layout.<type>.gap` is read from: rows when it has none, and none
 /// for tabs.
-fn gap_layout(layout: Option<&LayoutAuthored>) -> Option<GapLayout> {
+fn gap_layout(layout: Option<&LayoutPatch>) -> Option<GapLayout> {
     match layout {
-        None | Some(LayoutAuthored::Rows(_)) => Some(GapLayout::Rows),
-        Some(LayoutAuthored::Cols(_)) => Some(GapLayout::Cols),
-        Some(LayoutAuthored::Grid(_)) => Some(GapLayout::Grid),
-        Some(LayoutAuthored::Tabs(_)) => None,
+        None | Some(LayoutPatch::Rows(_)) => Some(GapLayout::Rows),
+        Some(LayoutPatch::Cols(_)) => Some(GapLayout::Cols),
+        Some(LayoutPatch::Grid(_)) => Some(GapLayout::Grid),
+        Some(LayoutPatch::Tabs(_)) => None,
     }
 }
 
-pub(crate) fn own_patch<T>(style: &Tri<Box<T>>) -> Option<StylePatch>
-where
-    T: ToPatch<Out = StylePatch> + Clone,
-{
+pub(crate) fn own_patch(style: &Tri<Box<StylePatch>>) -> Option<StylePatch> {
     match style {
-        Tri::Value(own) => Some((**own).clone().to_patch()),
+        Tri::Value(own) => Some((**own).clone()),
         Tri::Unset | Tri::Null => None,
     }
 }
@@ -259,14 +256,14 @@ where
 impl Walk {
     fn layout<'k>(
         &mut self,
-        layout: &'k LayoutAuthored,
+        layout: &'k LayoutPatch,
         at: &mut Vec<Step<'k>>,
         parent: Parent<'_>,
     ) -> Result<(), ScopeError> {
         match layout {
-            LayoutAuthored::Rows(items) => self.list("rows", items, at, parent),
-            LayoutAuthored::Cols(items) => self.list("cols", items, at, parent),
-            LayoutAuthored::Grid(g) => {
+            LayoutPatch::Rows(items) => self.list("rows", items, at, parent),
+            LayoutPatch::Cols(items) => self.list("cols", items, at, parent),
+            LayoutPatch::Grid(g) => {
                 at.push(Step::Key("grid"));
                 at.push(Step::Key("items"));
                 for (i, cell) in g.items.iter().flatten().enumerate() {
@@ -280,7 +277,7 @@ impl Walk {
                 at.truncate(at.len() - 2);
                 Ok(())
             }
-            LayoutAuthored::Tabs(t) => {
+            LayoutPatch::Tabs(t) => {
                 at.push(Step::Key("tabs"));
                 for (i, tab) in t.values().enumerate() {
                     at.push(Step::Index(i));
@@ -296,7 +293,7 @@ impl Walk {
     fn list<'k>(
         &mut self,
         key: &'k str,
-        items: &'k [LayoutItemAuthored],
+        items: &'k [LayoutItemPatch],
         at: &mut Vec<Step<'k>>,
         parent: Parent<'_>,
     ) -> Result<(), ScopeError> {
@@ -312,19 +309,19 @@ impl Walk {
 
     fn item<'k>(
         &mut self,
-        item: &'k LayoutItemAuthored,
+        item: &'k LayoutItemPatch,
         at: &mut Vec<Step<'k>>,
         parent: Parent<'_>,
     ) -> Result<(), ScopeError> {
         match item {
-            LayoutItemAuthored::Board(nested) => self.board(&nested.body, at, parent),
+            LayoutItemPatch::Board(nested) => self.board(&nested.body, at, parent),
             _ => Ok(()),
         }
     }
 
     fn board<'k>(
         &mut self,
-        body: &'k BoardBodyAuthored,
+        body: &'k BoardBodyPatch,
         at: &mut Vec<Step<'k>>,
         parent: Parent<'_>,
     ) -> Result<(), ScopeError> {
@@ -385,17 +382,14 @@ impl Walk {
     /// Resolve the board at `at`, under the theme it `declared` (else its parent's), and return
     /// the patch its own children inherit with the theme they inherit. A scope that switches theme
     /// paints that theme's own canvas where it authors no background.
-    fn scope<T>(
+    fn scope(
         &mut self,
-        style: &Tri<Box<T>>,
+        style: &Tri<Box<StylePatch>>,
         declared: Option<String>,
         layout: Option<GapLayout>,
         at: &[Step],
         (parent_patch, plain_parent, parent_theme): Parent<'_>,
-    ) -> Result<(Option<StylePatch>, Option<StylePatch>, String), ScopeError>
-    where
-        T: ToPatch<Out = StylePatch> + Clone,
-    {
+    ) -> Result<(Option<StylePatch>, Option<StylePatch>, String), ScopeError> {
         let own = own_patch(style);
         if let Some(own) = &own {
             self.authored
@@ -459,19 +453,19 @@ impl Walk {
 
 /// Write each nested board's and tab's resolved style into its `style:` slot, so the board built
 /// from the patch holds the scope it is drawn in, and give a tab with no layout its empty `rows`.
-pub fn install(layout: &mut LayoutAuthored, nested: &BTreeMap<String, Resolved<Style>>) {
+pub fn install(layout: &mut LayoutPatch, nested: &BTreeMap<String, Resolved<Style>>) {
     install_layout(layout, &mut Vec::new(), nested);
 }
 
 fn install_layout<'k>(
-    layout: &'k mut LayoutAuthored,
+    layout: &'k mut LayoutPatch,
     at: &mut Vec<Step<'k>>,
     nested: &BTreeMap<String, Resolved<Style>>,
 ) {
     match layout {
-        LayoutAuthored::Rows(items) => install_list("rows", items, at, nested),
-        LayoutAuthored::Cols(items) => install_list("cols", items, at, nested),
-        LayoutAuthored::Grid(g) => {
+        LayoutPatch::Rows(items) => install_list("rows", items, at, nested),
+        LayoutPatch::Cols(items) => install_list("cols", items, at, nested),
+        LayoutPatch::Grid(g) => {
             at.push(Step::Key("grid"));
             at.push(Step::Key("items"));
             for (i, cell) in g.items.iter_mut().flatten().enumerate() {
@@ -484,7 +478,7 @@ fn install_layout<'k>(
             }
             at.truncate(at.len() - 2);
         }
-        LayoutAuthored::Tabs(t) => {
+        LayoutPatch::Tabs(t) => {
             at.push(Step::Key("tabs"));
             for (i, tab) in t.values_mut().enumerate() {
                 at.push(Step::Index(i));
@@ -498,7 +492,7 @@ fn install_layout<'k>(
 
 fn install_list<'k>(
     key: &'k str,
-    items: &'k mut [LayoutItemAuthored],
+    items: &'k mut [LayoutItemPatch],
     at: &mut Vec<Step<'k>>,
     nested: &BTreeMap<String, Resolved<Style>>,
 ) {
@@ -512,17 +506,17 @@ fn install_list<'k>(
 }
 
 fn install_item<'k>(
-    item: &'k mut LayoutItemAuthored,
+    item: &'k mut LayoutItemPatch,
     at: &mut Vec<Step<'k>>,
     nested: &BTreeMap<String, Resolved<Style>>,
 ) {
-    if let LayoutItemAuthored::Board(board) = item {
+    if let LayoutItemPatch::Board(board) = item {
         install_board(&mut board.body, at, nested);
     }
 }
 
 fn install_board<'k>(
-    body: &'k mut BoardBodyAuthored,
+    body: &'k mut BoardBodyPatch,
     at: &mut Vec<Step<'k>>,
     nested: &BTreeMap<String, Resolved<Style>>,
 ) {
@@ -532,11 +526,8 @@ fn install_board<'k>(
     }
 }
 
-fn set_style<T>(slot: &mut Tri<Box<T>>, at: &[Step], nested: &BTreeMap<String, Resolved<Style>>)
-where
-    StylePatch: ToAuthored<Out = T>,
-{
+fn set_style(slot: &mut Tri<Box<StylePatch>>, at: &[Step], nested: &BTreeMap<String, Resolved<Style>>) {
     if let Some(resolved) = nested.get(ItemId::at(at).as_str()) {
-        *slot = Tri::Value(Box::new((*resolved.inherited).to_authored_ref()));
+        *slot = Tri::Value(Box::new((*resolved.inherited).clone()));
     }
 }

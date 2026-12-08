@@ -115,13 +115,12 @@ struct Slot {
     deep_map: bool,
     /// The `exclusive` group the field belongs to.
     exclusive: Option<String>,
-    authored: TokenStream,
     patch: TokenStream,
     field: TokenStream,
     asserts: Vec<TokenStream>,
 }
 
-/// A field's slot. An `omit` field is an `Option<T>` whose twins are `T`'s own: it is expanded as
+/// A field's slot. An `omit` field is an `Option<T>` whose twin is `T`'s own: it is expanded as
 /// the plain field `T`, and only the field table keeps the `Option`.
 fn slot(name: Ident, ty: &Type, a: &FieldAttrs, doc: &str, unit: bool) -> Result<Slot> {
     if a.omit.is_none() {
@@ -191,11 +190,10 @@ fn slot_of(
             .filter(|t| args(t).is_some_and(|(n, _)| n == "Patch")),
         _ => None,
     };
-    let (authored, patch, merge) = match (&opt, &a.absent) {
+    let (patch, merge) = match (&opt, &a.absent) {
         (Some(_), Some(_)) if absent_patch.is_some() => {
             let t = absent_patch;
             (
-                quote!(::model_core::Tri<#t>),
                 quote!(::model_core::Tri<#t>),
                 quote!(::model_core::Merge::Deep),
             )
@@ -212,7 +210,6 @@ fn slot_of(
             }
             nullable = Some((*t).clone());
             (
-                quote!(::model_core::Tri<<<#t as ::model_core::Leaf>::Authored as ::model_core::Lift>::Value>),
                 quote!(::model_core::Tri<<<#t as ::model_core::Leaf>::Patch as ::model_core::Lift>::Value>),
                 quote!(<#t as ::model_core::Leaf>::MERGE),
             )
@@ -229,19 +226,15 @@ fn slot_of(
                 "`absent` is only for `Option<T>` fields",
             ))
         }
-        (None, None) if patch.is_some() => {
-            let t = quote!(::model_core::Tri<#ty>);
-            (t.clone(), t, quote!(::model_core::Merge::Deep))
-        }
-        (None, None) if a.merge.as_deref() == Some("override") => {
-            let o = quote!(Option<<#ty as ::model_core::Leaf>::Whole>);
-            (o.clone(), o, quote!(::model_core::Merge::Override))
-        }
-        (None, None) if unit => (
-            quote!(()),
-            quote!(()),
+        (None, None) if patch.is_some() => (
+            quote!(::model_core::Tri<#ty>),
+            quote!(::model_core::Merge::Deep),
+        ),
+        (None, None) if a.merge.as_deref() == Some("override") => (
+            quote!(Option<<#ty as ::model_core::Leaf>::Whole>),
             quote!(::model_core::Merge::Override),
         ),
+        (None, None) if unit => (quote!(()), quote!(::model_core::Merge::Override)),
         (None, None) => {
             let m = match a.merge.as_deref() {
                 Some("deep") if args(ty).is_some_and(|(n, _)| n == "IndexMap") => {
@@ -260,11 +253,7 @@ fn slot_of(
                 }
                 None => quote!(<#ty as ::model_core::Leaf>::MERGE),
             };
-            (
-                quote!(<#ty as ::model_core::Leaf>::Authored),
-                quote!(<#ty as ::model_core::Leaf>::Patch),
-                m,
-            )
+            (quote!(<#ty as ::model_core::Leaf>::Patch), m)
         }
     };
     let n = name.unraw().to_string();
@@ -352,7 +341,6 @@ fn slot_of(
         patched,
         deep_map,
         exclusive: a.exclusive.clone(),
-        authored,
         patch,
         field,
         asserts,
@@ -367,7 +355,6 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
         ));
     }
     let (name, vis) = (&input.ident, &input.vis);
-    let authored = format_ident!("{}Authored", name);
     let patch = format_ident!("{}Patch", name);
     let doc = attrs::doc(&input.attrs);
     let mut errs: Option<Error> = None;
@@ -496,10 +483,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 return Err(e);
             }
             let id = slots.iter().map(|s| &s.name).collect::<Vec<_>>();
-            let (a, p) = (
-                slots.iter().map(|s| &s.authored),
-                slots.iter().map(|s| &s.patch),
-            );
+            let p = slots.iter().map(|s| &s.patch);
             let merges = slots.iter().map(|s| {
                 let n = &s.name;
                 let merge = match &s.nullable {
@@ -548,36 +532,6 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
             });
             let set_leaves = reads.iter().map(set_leaves_stmt);
             let leaf_values = reads.iter().map(leaf_values_stmt);
-            let to_patch = slots.iter().map(|s| {
-                let n = &s.name;
-                if s.authored.to_string() == s.patch.to_string() {
-                    quote!(#n: self.#n)
-                } else if let Some(t) = &s.nullable {
-                    quote!(#n: ::model_core::tri_to_patch::<<#t as ::model_core::Leaf>::Authored>(self.#n))
-                } else {
-                    quote!(#n: ::model_core::ToPatch::to_patch(self.#n))
-                }
-            });
-            let to_authored = slots.iter().map(|s| {
-                let n = &s.name;
-                if s.authored.to_string() == s.patch.to_string() {
-                    quote!(#n: self.#n)
-                } else if let Some(t) = &s.nullable {
-                    quote!(#n: ::model_core::tri_to_authored::<<#t as ::model_core::Leaf>::Patch>(self.#n))
-                } else {
-                    quote!(#n: ::model_core::ToAuthored::to_authored(self.#n))
-                }
-            });
-            let to_authored_ref = slots.iter().map(|s| {
-                let n = &s.name;
-                if s.authored.to_string() == s.patch.to_string() {
-                    quote!(#n: self.#n.clone())
-                } else if let Some(t) = &s.nullable {
-                    quote!(#n: ::model_core::tri_to_authored::<<#t as ::model_core::Leaf>::Patch>(self.#n.clone()))
-                } else {
-                    quote!(#n: ::model_core::ToAuthored::to_authored_ref(&self.#n))
-                }
-            });
             let drop_nulls = slots.iter().map(|s| {
                 let n = &s.name;
                 match &s.nullable {
@@ -586,7 +540,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 }
             });
             let info = info(&slots);
-            let build = build_impl(name, &authored, &patch, &reads);
+            let build = build_impl(name, &patch, &reads);
             let path_ops = path_ops(&reads);
             for (attr, names) in [("font_registry", &font_registry), ("palettes", &palettes)] {
                 if let Some(n) = names.iter().find(|n| !reads.iter().any(|r| r.key == **n)) {
@@ -627,7 +581,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 }
                 (None, None) => quote!(),
             };
-            let from_node = struct_from_node(name, &authored, &patch, &reads, widen);
+            let from_node = struct_from_node(name, &patch, &reads, widen);
             let shared: Vec<&Ident> = reads
                 .iter()
                 .filter(|r| args(&r.ty).is_some_and(|(n, _)| n == "Shared"))
@@ -641,9 +595,6 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     fn share(&mut self, _old: &Self) { #(::model_core::Share::share(&mut self.#shared, &_old.#shared);)* }
                 }
                 #from_node
-                #[derive(Debug, Clone, PartialEq, Default)]
-                #vis struct #authored { #(pub #id: #a),* }
-
                 #[derive(Debug, Clone, PartialEq, Default)]
                 #vis struct #patch { #(pub #id: #p),* }
 
@@ -662,15 +613,6 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 impl ::model_core::DropNulls for #patch {
                     fn drop_nulls(&mut self) { #(#drop_nulls)* }
                 }
-                impl ::model_core::ToAuthored for #patch {
-                    type Out = #authored;
-                    fn to_authored(self) -> #authored { #authored { #(#to_authored),* } }
-                    fn to_authored_ref(&self) -> #authored { #authored { #(#to_authored_ref),* } }
-                }
-                impl ::model_core::ToPatch for #authored {
-                    type Out = #patch;
-                    fn to_patch(self) -> #patch { #patch { #(#to_patch),* } }
-                }
                 impl ::model_core::Empty for #patch {
                     fn is_empty(&self) -> bool { true #(&& #empties)* }
                 }
@@ -683,22 +625,11 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 impl ::model_core::Spell for #patch {
                     fn spell(&self) -> ::model_core::serde_json::Value { ::model_core::spell_leaves(self) }
                 }
-                impl ::model_core::Spell for #authored {
-                    fn spell(&self) -> ::model_core::serde_json::Value {
-                        ::model_core::Spell::spell(&::model_core::ToPatch::to_patch(self.clone()))
-                    }
-                }
                 impl ::model_core::LeafValues for #patch {
                     #[allow(unused_variables)]
                     fn leaf_values(&self, at: &str, f: &mut dyn FnMut(&str, &dyn ::model_core::Spell)) {
                         #(#leaf_values)*
                     }
-                }
-                impl ::model_core::Lift for #authored {
-                    type Value = Self;
-                    fn lift(self) -> Option<Self> { Some(self) }
-                    fn put(v: Self) -> Self { v }
-                    fn leaves(_: &Self, _: &str, _: &mut dyn FnMut(&str)) {}
                 }
                 impl ::model_core::Lift for #patch {
                     type Value = Self;
@@ -716,8 +647,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     fn fold(lower: &mut Self, upper: Self) { #patch::merge(lower, upper) }
                 }
                 impl ::model_core::Leaf for #name {
-                    type Whole = #authored;
-                    type Authored = #authored;
+                    type Whole = #patch;
                     type Patch = #patch;
                     const MERGE: ::model_core::Merge = ::model_core::Merge::Deep;
                     const EXPR: ::model_core::TypeExpr = ::model_core::TypeExpr::Ref(#name_s, <#name as ::model_core::Model>::info);
@@ -782,12 +712,13 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 ));
             }
             let info = info(&slots);
-            let from_node = enum_from_node(name, &authored, &arms, &container);
+            let patch = format_ident!("{}Patch", name);
+            let from_node = enum_from_node(name, &patch, &arms, &container);
             let cases = arms.iter().map(|a| {
                 let (id, ty) = (&a.id, &a.ty);
                 let key = &a.key;
                 if a.unit {
-                    quote!(#authored::#id => Ok(#name::#id))
+                    quote!(#patch::#id => Ok(#name::#id))
                 } else {
                     // A tagged variant's keys sit beside the tag, so its payload has no segment of its own.
                     let payload_at = if container.tag.is_some() {
@@ -795,7 +726,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     } else {
                         quote!(&at.child(#key))
                     };
-                    quote!(#authored::#id(w) => Ok(#name::#id(::model_core::build_payload::<#ty>(w, #payload_at)?)))
+                    quote!(#patch::#id(w) => Ok(#name::#id(::model_core::build_payload::<#ty>(w, #payload_at)?)))
                 }
             });
             let spelling = |owner: &Ident| {
@@ -810,7 +741,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     })
                     .collect::<Vec<_>>()
             };
-            let spells = spelling(&authored);
+            let spells = spelling(&patch);
             // A leaf slot holds the enum itself only when it is a plain keyword set.
             let name_spell = arms.iter().all(|a| a.unit).then(|| {
                 let spells = spelling(name);
@@ -824,17 +755,14 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
             });
             Ok(quote! {
                             #from_node
-            impl ::model_core::Spell for #authored {
+            impl ::model_core::Spell for #patch {
                                 fn spell(&self) -> ::model_core::serde_json::Value {
                                     match self { #(#spells,)* }
                                 }
                             }
                             #name_spell
                             impl ::model_core::Build for #name {
-                                fn build(slot: Option<#authored>, at: &::model_core::At<'_>) -> Result<Self, ::model_core::Unset> {
-                                    <Self as ::model_core::Build>::build_authored(slot, at)
-                                }
-                                fn build_authored(slot: Option<#authored>, at: &::model_core::At<'_>) -> Result<Self, ::model_core::Unset> {
+                                fn build(slot: Option<#patch>, at: &::model_core::At<'_>) -> Result<Self, ::model_core::Unset> {
                                     match slot {
                                         None => Err(::model_core::Unset { paths: vec![at.to_string()] }),
                                         Some(a) => match a { #(#cases,)* },
@@ -842,12 +770,11 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                                 }
                             }
                             #[derive(Debug, Clone, PartialEq)]
-                            #vis enum #authored { #(#variants),* }
+                            #vis enum #patch { #(#variants),* }
 
                             impl ::model_core::Leaf for #name {
-                                type Whole = #authored;
-                                type Authored = Option<#authored>;
-                                type Patch = Option<#authored>;
+                                type Whole = #patch;
+                                type Patch = Option<#patch>;
                                 const MERGE: ::model_core::Merge = ::model_core::Merge::Override;
                                 const EXPR: ::model_core::TypeExpr = ::model_core::TypeExpr::Ref(#name_s, <#name as ::model_core::Model>::info);
                             }
@@ -1023,11 +950,10 @@ fn path_ops(reads: &[Read]) -> TokenStream {
     }
 }
 
-/// `Build` for a struct, from its patch and from its parse output, and the `TryFrom` of its
-/// patch: every field is built, every unset leaf is reported by authored path, and a `Patch<_>`
+/// `Build` for a struct from its patch, and the `TryFrom` of its patch: every field is built, every unset leaf is reported by authored path, and a `Patch<_>`
 /// slot (finished later by `bind`) is carried as is.
-fn build_impl(name: &Ident, authored: &Ident, patch: &Ident, reads: &[Read]) -> TokenStream {
-    let body = |twin: &Ident, authored_side: bool| {
+fn build_impl(name: &Ident, patch: &Ident, reads: &[Read]) -> TokenStream {
+    let body = || {
         let lets = reads.iter().enumerate().map(|(i, r)| {
             let (v, id, key, ty) = (format_ident!("f{}", i), &r.id, &r.key, &r.ty);
             let at = if r.fa.flatten {
@@ -1035,14 +961,7 @@ fn build_impl(name: &Ident, authored: &Ident, patch: &Ident, reads: &[Read]) -> 
             } else {
                 quote!(&at.child(#key))
             };
-            let (field, nullable) = if authored_side {
-                (
-                    quote!(build_field_authored),
-                    quote!(build_nullable_authored),
-                )
-            } else {
-                (quote!(build_field), quote!(build_nullable))
-            };
+            let (field, nullable) = (quote!(build_field), quote!(build_nullable));
             match (args(ty), &r.fa.absent) {
                 // A sparse overlay whose `null` is a state: unset and `null` build to `None`.
                 _ if absent_patch_ty(ty, &r.fa) => {
@@ -1067,21 +986,11 @@ fn build_impl(name: &Ident, authored: &Ident, patch: &Ident, reads: &[Read]) -> 
                 _ if r.fa.default_empty
                     && args(ty).is_some_and(|(n, _)| n == "IndexMap" || n == "Vec") =>
                 {
-                    let defaulted = if authored_side {
-                        quote!(build_defaulted_authored)
-                    } else {
-                        quote!(build_defaulted)
-                    };
-                    quote!(let #v = ::model_core::#defaulted::<#ty>(p.#id, #at, &mut unset);)
+                    quote!(let #v = ::model_core::build_defaulted::<#ty>(p.#id, #at, &mut unset);)
                 }
                 _ if r.fa.omit.is_some() => {
                     let inner = args(ty).and_then(|(_, a)| a.first().copied().cloned());
-                    let omitted = if authored_side {
-                        quote!(build_omitted_authored)
-                    } else {
-                        quote!(build_omitted)
-                    };
-                    quote!(let #v = ::model_core::#omitted::<#inner>(p.#id, #at, &mut unset);)
+                    quote!(let #v = ::model_core::build_omitted::<#inner>(p.#id, #at, &mut unset);)
                 }
                 _ if r.fa.merge.as_deref() == Some("override") => {
                     quote!(let #v = ::model_core::build_whole::<#ty>(p.#id, #at, &mut unset);)
@@ -1104,7 +1013,7 @@ fn build_impl(name: &Ident, authored: &Ident, patch: &Ident, reads: &[Read]) -> 
         let vars: Vec<_> = (0..reads.len()).map(|i| format_ident!("f{}", i)).collect();
         let names: Vec<_> = reads.iter().map(|r| &r.id).collect();
         quote! {
-            |p: #twin, at: &::model_core::At<'_>| -> Result<#name, ::model_core::Unset> {
+            |p: #patch, at: &::model_core::At<'_>| -> Result<#name, ::model_core::Unset> {
                 let mut unset = Vec::new();
                 #(#lets)*
                 match (#(#vars,)*) {
@@ -1114,14 +1023,11 @@ fn build_impl(name: &Ident, authored: &Ident, patch: &Ident, reads: &[Read]) -> 
             }
         }
     };
-    let (from_patch, from_authored) = (body(patch, false), body(authored, true));
+    let from_patch = body();
     quote! {
         impl ::model_core::Build for #name {
             fn build(p: #patch, at: &::model_core::At<'_>) -> Result<Self, ::model_core::Unset> {
                 (#from_patch)(p, at)
-            }
-            fn build_authored(p: #authored, at: &::model_core::At<'_>) -> Result<Self, ::model_core::Unset> {
-                (#from_authored)(p, at)
             }
         }
         impl TryFrom<#patch> for #name {
@@ -1147,13 +1053,9 @@ struct Arm {
     unit: bool,
 }
 
-fn read_stmt(f: &Read, patch: bool) -> TokenStream {
+fn read_stmt(f: &Read) -> TokenStream {
     let (id, key, ty, fa) = (&f.id, &f.key, &f.ty, &f.fa);
-    let (node_fn, in_fn) = if patch {
-        (quote!(patch), quote!(patch_in))
-    } else {
-        (quote!(authored), quote!(authored_in))
-    };
+    let (node_fn, in_fn) = (quote!(patch), quote!(patch_in));
     if fa.flatten || fa.keys {
         return quote!(out.#id = <#ty as ::model_core::FromMap>::#in_fn(m, cx););
     }
@@ -1174,12 +1076,7 @@ fn read_stmt(f: &Read, patch: bool) -> TokenStream {
         .and_then(|(_, a)| a.first().copied().cloned());
     let read = match (&fa.absent, &fa.accept, inner) {
         (Some(_), _, Some(inner)) => {
-            let read = if patch {
-                quote!(read_nullable_patch)
-            } else {
-                quote!(read_nullable)
-            };
-            return quote!(if let Some(v) = cx.field(m, #key, |n, cx| ::model_core::#read::<#inner>(n, cx)) { out.#id = v; });
+            return quote!(if let Some(v) = cx.field(m, #key, |n, cx| ::model_core::read_nullable::<#inner>(n, cx)) { out.#id = v; });
         }
         (None, None, Some(inner)) if fa.omit.is_some() => {
             quote!(<#inner as ::model_core::FromNode>::#node_fn(n, cx))
@@ -1189,18 +1086,10 @@ fn read_stmt(f: &Read, patch: bool) -> TokenStream {
         }
         _ if fa.nullable && is_list(ty) => {
             let min = fa.min_items.unwrap_or(0);
-            if patch {
-                quote!(::model_core::read_list(n, cx, #min, <#ty as ::model_core::FromNode>::patch))
-            } else {
-                quote!(::model_core::read_list(n, cx, #min, <#ty as ::model_core::FromNode>::authored))
-            }
+            quote!(::model_core::read_list(n, cx, #min, <#ty as ::model_core::FromNode>::patch))
         }
         _ if fa.nullable => {
-            if patch {
-                quote!(::model_core::read_or_empty(n, cx, <#ty as ::model_core::FromNode>::patch))
-            } else {
-                quote!(::model_core::read_or_empty(n, cx, <#ty as ::model_core::FromNode>::authored))
-            }
+            quote!(::model_core::read_or_empty(n, cx, <#ty as ::model_core::FromNode>::patch))
         }
         _ if fa.merge.as_deref() == Some("override") => {
             quote!(<#ty as ::model_core::FromNode>::whole(n, cx))
@@ -1216,14 +1105,12 @@ fn is_list(ty: &Type) -> bool {
 
 fn struct_from_node(
     name: &Ident,
-    authored: &Ident,
     patch: &Ident,
     reads: &[Read],
     widen: TokenStream,
 ) -> TokenStream {
     let name_s = name.to_string();
-    let a: Vec<_> = reads.iter().map(|r| read_stmt(r, false)).collect();
-    let p: Vec<_> = reads.iter().map(|r| read_stmt(r, true)).collect();
+    let p: Vec<_> = reads.iter().map(read_stmt).collect();
     let shared = |r: &&Read| r.fa.flatten || r.fa.keys;
     let own: Vec<_> = reads.iter().filter(|r| !shared(r)).collect();
     let own_keys = own.iter().map(|r| &r.key);
@@ -1250,16 +1137,12 @@ fn struct_from_node(
     let shared_tys: Vec<_> = reads.iter().filter(shared).map(|r| &r.ty).collect();
     quote! {
         impl ::model_core::FromNode for #name {
-            fn authored(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> #authored {
-                #widen
-                ::model_core::read_map(node, cx, <Self as ::model_core::FromNode>::keys, |m, cx| <Self as ::model_core::FromMap>::authored_in(m, cx))
-            }
             fn patch(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> #patch {
                 #widen
                 ::model_core::read_map(node, cx, <Self as ::model_core::FromNode>::keys, |m, cx| <Self as ::model_core::FromMap>::patch_in(m, cx))
             }
-            fn whole(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#authored> {
-                Some(<Self as ::model_core::FromNode>::authored(node, cx))
+            fn whole(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#patch> {
+                Some(<Self as ::model_core::FromNode>::patch(node, cx))
             }
             fn keys() -> Vec<String> {
                 let mut k: Vec<String> = vec![#(#own_keys.to_string()),*];
@@ -1274,11 +1157,6 @@ fn struct_from_node(
             }
         }
         impl ::model_core::FromMap for #name {
-            fn authored_in(m: &mut ::model_core::MapRead, cx: &mut ::model_core::Cx) -> #authored {
-                let mut out = #authored::default();
-                #(#a)*
-                out
-            }
             fn patch_in(m: &mut ::model_core::MapRead, cx: &mut ::model_core::Cx) -> #patch {
                 let mut out = #patch::default();
                 #(#p)*
@@ -1288,18 +1166,13 @@ fn struct_from_node(
     }
 }
 
-fn enum_from_node(
-    name: &Ident,
-    authored: &Ident,
-    arms: &[Arm],
-    ta: &attrs::Container,
-) -> TokenStream {
+fn enum_from_node(name: &Ident, patch: &Ident, arms: &[Arm], ta: &attrs::Container) -> TokenStream {
     let name_s = name.to_string();
     let keys: Vec<_> = arms.iter().map(|a| &a.key).collect();
     if ta.tag.is_none() && arms.iter().all(|a| a.unit) {
         let cases = arms.iter().enumerate().map(|(i, a)| {
             let id = &a.id;
-            quote!(#i => Some(#authored::#id))
+            quote!(#i => Some(#patch::#id))
         });
         let unit_cases = arms.iter().enumerate().map(|(i, a)| {
             let id = &a.id;
@@ -1315,17 +1188,14 @@ fn enum_from_node(
                 }
             }
             impl ::model_core::FromNode for #name {
-                fn authored(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#authored> {
+                fn patch(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#patch> {
                     match ::model_core::read_enum(node, cx, &[#(#keys),*])? {
                         #(#cases,)*
                         _ => None,
                     }
                 }
-                fn patch(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#authored> {
-                    <Self as ::model_core::FromNode>::authored(node, cx)
-                }
-                fn whole(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#authored> {
-                    <Self as ::model_core::FromNode>::authored(node, cx)
+                fn whole(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#patch> {
+                    <Self as ::model_core::FromNode>::patch(node, cx)
                 }
             }
         };
@@ -1352,9 +1222,9 @@ fn enum_from_node(
             let cases = arms.iter().enumerate().map(|(i, a)| {
                 let (id, t) = (&a.id, &a.ty);
                 if a.unit {
-                    quote!(#i => Some(#authored::#id))
+                    quote!(#i => Some(#patch::#id))
                 } else {
-                    quote!(#i => Some(#authored::#id(<#t as ::model_core::FromMap>::authored_in(m, cx))))
+                    quote!(#i => Some(#patch::#id(<#t as ::model_core::FromMap>::patch_in(m, cx))))
                 }
             });
             let refuse = match &ta.tag_refuse {
@@ -1390,9 +1260,9 @@ fn enum_from_node(
             let cases = arms.iter().enumerate().map(|(i, a)| {
                 let (id, k, t) = (&a.id, &a.key, &a.ty);
                 if a.unit {
-                    quote!(#i => cx.field(m, #k, ::model_core::read_null).flatten().map(|()| #authored::#id))
+                    quote!(#i => cx.field(m, #k, ::model_core::read_null).flatten().map(|()| #patch::#id))
                 } else {
-                    quote!(#i => cx.field(m, #k, |n, cx| <#t as ::model_core::FromNode>::whole(n, cx)).flatten().map(#authored::#id))
+                    quote!(#i => cx.field(m, #k, |n, cx| <#t as ::model_core::FromNode>::whole(n, cx)).flatten().map(#patch::#id))
                 }
             });
             let units = arms.iter().map(|a| a.unit);
@@ -1412,14 +1282,11 @@ fn enum_from_node(
     };
     quote! {
         impl ::model_core::FromNode for #name {
-            fn authored(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#authored> {
-                ::model_core::read_map(node, cx, <Self as ::model_core::FromNode>::keys, |m, cx| <Self as ::model_core::FromMap>::authored_in(m, cx))
+            fn patch(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#patch> {
+                ::model_core::read_map(node, cx, <Self as ::model_core::FromNode>::keys, |m, cx| <Self as ::model_core::FromMap>::patch_in(m, cx))
             }
-            fn patch(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#authored> {
-                <Self as ::model_core::FromNode>::authored(node, cx)
-            }
-            fn whole(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#authored> {
-                <Self as ::model_core::FromNode>::authored(node, cx)
+            fn whole(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Option<#patch> {
+                <Self as ::model_core::FromNode>::patch(node, cx)
             }
             fn keys() -> Vec<String> {
                 let mut k: Vec<String> = vec![#(#tag_key.to_string()),*];
@@ -1433,11 +1300,8 @@ fn enum_from_node(
             }
         }
         impl ::model_core::FromMap for #name {
-            fn authored_in(m: &mut ::model_core::MapRead, cx: &mut ::model_core::Cx) -> Option<#authored> {
+            fn patch_in(m: &mut ::model_core::MapRead, cx: &mut ::model_core::Cx) -> Option<#patch> {
                 #read_in
-            }
-            fn patch_in(m: &mut ::model_core::MapRead, cx: &mut ::model_core::Cx) -> Option<#authored> {
-                <Self as ::model_core::FromMap>::authored_in(m, cx)
             }
         }
     }

@@ -3,14 +3,16 @@
 //! the retired ignore codes, the discarded axis align, the unused format names, and the html
 //! policy cap. Each reads the merged root as written, in Python's order; `lint` interleaves them.
 
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
 use board_model::board::theme::built_in_theme;
-use board_model::board::BoardBodyAuthored;
+use board_model::board::BoardBodyPatch;
 use board_model::board::HtmlPolicy;
-use board_model::chart::ChartAuthored;
+use board_model::chart::ChartPatch;
 use board_model::ids::{ChartId, ItemId};
-use diagnostic::{diag, py_repr, Diagnostic, ModelPath};
-use mdsvg::types::AnyBlock;
+use board_model::names::RETIRED_WARNING_CODES;
+use diagnostic::{diag, Diagnostic, ModelPath};
+use pyrepr::py_repr;
+use mdparse::types::AnyBlock;
 use model_core::{LeafValues, Tri};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,16 +29,16 @@ pub(crate) fn text_of<T: AsRef<str>>(slot: &Tri<T>) -> Option<&str> {
 }
 
 /// The cells a layout places, in order.
-fn cells(layout: &LayoutAuthored) -> Vec<&LayoutItemAuthored> {
+fn cells(layout: &LayoutPatch) -> Vec<&LayoutItemPatch> {
     match layout {
-        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => items.iter().collect(),
-        LayoutAuthored::Grid(g) => g
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => items.iter().collect(),
+        LayoutPatch::Grid(g) => g
             .items
             .iter()
             .flatten()
             .filter_map(|cell| cell.item.as_ref())
             .collect(),
-        LayoutAuthored::Tabs(_) => Vec::new(),
+        LayoutPatch::Tabs(_) => Vec::new(),
     }
 }
 
@@ -44,7 +46,7 @@ fn cells(layout: &LayoutAuthored) -> Vec<&LayoutItemAuthored> {
 /// opens with one. mdsvg renders board text, so asking it keeps a fenced `#` comment from reading
 /// as a heading. The line lets the stamping pass narrow a `text:` block to just it.
 fn opening_heading(body: &str) -> Option<(u8, String, String)> {
-    match mdsvg::parse(body).first() {
+    match mdparse::parse(body).first() {
         Some(AnyBlock::Heading(h)) => {
             let line = body.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
             Some((
@@ -69,7 +71,7 @@ fn dotted(path: &str) -> ModelPath {
 /// The authored path of the layout item at `at` below `root` (`rows.3`, `grid.items.0`,
 /// `tabs.Overview.rows.2`) as the source map keys it: a grid cell is its `items` entry, not
 /// the `item` inside it.
-pub(crate) fn authored(root: Option<&LayoutAuthored>, at: &ItemId) -> Result<ModelPath, Diagnostic> {
+pub(crate) fn authored(root: Option<&LayoutPatch>, at: &ItemId) -> Result<ModelPath, Diagnostic> {
     let mut segments =
         board_model::board::layout::authored_path_parsed(root, at).map_err(diag::err_internal)?;
     while let Some(i) = segments
@@ -83,9 +85,9 @@ pub(crate) fn authored(root: Option<&LayoutAuthored>, at: &ItemId) -> Result<Mod
 
 /// The board's body for the double-header check: its own `text`, else a bare text block in its
 /// first slot (a tab pane opens under its tab label, not under the board header).
-fn body_opening<'a>(text: Option<&'a str>, layout: Option<&'a LayoutAuthored>) -> Option<&'a str> {
+fn body_opening<'a>(text: Option<&'a str>, layout: Option<&'a LayoutPatch>) -> Option<&'a str> {
     text.or_else(|| {
-        let LayoutItemAuthored::Board(first) = cells(layout?).into_iter().next()? else {
+        let LayoutItemPatch::Board(first) = cells(layout?).into_iter().next()? else {
             return None;
         };
         let bare = text_of(&first.body.title).is_none()
@@ -94,7 +96,7 @@ fn body_opening<'a>(text: Option<&'a str>, layout: Option<&'a LayoutAuthored>) -
                 .layout
                 .as_ref()
                 .is_none_or(|l| cells(l).is_empty())
-            && !matches!(first.body.layout, Some(LayoutAuthored::Tabs(_)));
+            && !matches!(first.body.layout, Some(LayoutPatch::Tabs(_)));
         bare.then(|| text_of(&first.body.text)).flatten()
     })
 }
@@ -137,12 +139,12 @@ pub fn double_header(patch: &Patch) -> Option<Diagnostic> {
 
 /// Each `rows:` item that is a board with its position, tab panes' included; stops at `cols:` and
 /// `grid:`, whose cell is a card titled level with its neighbors.
-fn rows_in<'a>(layout: &'a LayoutAuthored, at: &ItemId, out: &mut Vec<(ItemId, &'a NestedBoard)>) {
+fn rows_in<'a>(layout: &'a LayoutPatch, at: &ItemId, out: &mut Vec<(ItemId, &'a NestedBoard)>) {
     match layout {
-        LayoutAuthored::Cols(_) | LayoutAuthored::Grid(_) => {}
-        LayoutAuthored::Rows(_) => {
+        LayoutPatch::Cols(_) | LayoutPatch::Grid(_) => {}
+        LayoutPatch::Rows(_) => {
             for (pos, item) in placed(layout, at) {
-                let LayoutItemAuthored::Board(b) = item else {
+                let LayoutItemPatch::Board(b) = item else {
                     continue;
                 };
                 out.push((pos.clone(), b));
@@ -151,7 +153,7 @@ fn rows_in<'a>(layout: &'a LayoutAuthored, at: &ItemId, out: &mut Vec<(ItemId, &
                 }
             }
         }
-        LayoutAuthored::Tabs(t) => {
+        LayoutPatch::Tabs(t) => {
             let base = at.key("tabs");
             for (i, tab) in t.values().enumerate() {
                 if let Some(l) = &tab.body.layout {
@@ -206,8 +208,8 @@ const MIN_FRAGMENTING_CHARS: usize = 450;
 /// Whether a slot is a passage of prose big enough to fragment the page when stacked. A slot with
 /// anything only a slot carries (`style:`, `visible:`, `details:`, a height, its own theme) is
 /// not: merging it into its neighbor would have to discard that.
-fn fragmenting_prose(item: &LayoutItemAuthored) -> bool {
-    let LayoutItemAuthored::Board(b) = item else {
+fn fragmenting_prose(item: &LayoutItemPatch) -> bool {
+    let LayoutItemPatch::Board(b) = item else {
         return false;
     };
     let slot_only = matches!(b.visible, Tri::Value(_)) || matches!(b.height, Tri::Value(_));
@@ -216,7 +218,7 @@ fn fragmenting_prose(item: &LayoutItemAuthored) -> bool {
 
 /// The body half of [`fragmenting_prose`]: long prose with a paragraph, no layout of its own and
 /// nothing a merged block could not carry.
-pub fn fragmenting_body(body: &BoardBodyAuthored) -> bool {
+pub fn fragmenting_body(body: &BoardBodyPatch) -> bool {
     let Some(text) = text_of(&body.text) else {
         return false;
     };
@@ -228,26 +230,26 @@ pub fn fragmenting_body(body: &BoardBodyAuthored) -> bool {
     !own_layout
         && !own_style
         && text.chars().count() >= MIN_FRAGMENTING_CHARS
-        && mdsvg::parse(text)
+        && mdparse::parse(text)
             .iter()
             .any(|block| matches!(block, AnyBlock::Paragraph(_)))
 }
 
 /// The items a layout places with the position each has in the board index, as
 /// [`crate::index::LayoutFacts`] numbers them.
-pub(crate) fn placed<'a>(layout: &'a LayoutAuthored, at: &ItemId) -> Vec<(ItemId, &'a LayoutItemAuthored)> {
+pub(crate) fn placed<'a>(layout: &'a LayoutPatch, at: &ItemId) -> Vec<(ItemId, &'a LayoutItemPatch)> {
     match layout {
-        LayoutAuthored::Rows(items) => items
+        LayoutPatch::Rows(items) => items
             .iter()
             .enumerate()
             .map(|(i, item)| (at.key("rows").index(i), item))
             .collect(),
-        LayoutAuthored::Cols(items) => items
+        LayoutPatch::Cols(items) => items
             .iter()
             .enumerate()
             .map(|(i, item)| (at.key("cols").index(i), item))
             .collect(),
-        LayoutAuthored::Grid(g) => g
+        LayoutPatch::Grid(g) => g
             .items
             .iter()
             .flatten()
@@ -257,7 +259,7 @@ pub(crate) fn placed<'a>(layout: &'a LayoutAuthored, at: &ItemId) -> Vec<(ItemId
                 Some((pos, cell.item.as_ref()?))
             })
             .collect(),
-        LayoutAuthored::Tabs(_) => Vec::new(),
+        LayoutPatch::Tabs(_) => Vec::new(),
     }
 }
 
@@ -268,14 +270,14 @@ pub(crate) fn placed<'a>(layout: &'a LayoutAuthored, at: &ItemId) -> Vec<(ItemId
 /// no coordinates in this file, so the warning would have nowhere to point.
 pub fn adjacent_text_rows(patch: &Patch, prose_imports: &BTreeSet<ItemId>) -> Vec<Diagnostic> {
     fn walk(
-        root: Option<&LayoutAuthored>,
-        layout: &LayoutAuthored,
+        root: Option<&LayoutPatch>,
+        layout: &LayoutPatch,
         at: &ItemId,
         prose_imports: &BTreeSet<ItemId>,
         out: &mut Vec<Diagnostic>,
     ) {
         let items = placed(layout, at);
-        if let LayoutAuthored::Rows(_) = layout {
+        if let LayoutPatch::Rows(_) = layout {
             // Each prose row of the current run with its position, `None` when it is an import.
             let mut run: Vec<Option<&ItemId>> = Vec::new();
             let mut flush = |run: &mut Vec<Option<&ItemId>>| {
@@ -307,7 +309,7 @@ pub fn adjacent_text_rows(patch: &Patch, prose_imports: &BTreeSet<ItemId>) -> Ve
             flush(&mut run);
         }
         match layout {
-            LayoutAuthored::Tabs(t) => {
+            LayoutPatch::Tabs(t) => {
                 let base = at.key("tabs");
                 for (i, tab) in t.values().enumerate() {
                     if let Some(l) = &tab.body.layout {
@@ -317,7 +319,7 @@ pub fn adjacent_text_rows(patch: &Patch, prose_imports: &BTreeSet<ItemId>) -> Ve
             }
             _ => {
                 for (pos, item) in items {
-                    if let LayoutItemAuthored::Board(b) = item {
+                    if let LayoutItemPatch::Board(b) = item {
                         if let Some(l) = &b.body.layout {
                             walk(root, l, &pos, prose_imports, out);
                         }
@@ -402,19 +404,6 @@ pub fn own_format_names(own: &Patch) -> BTreeSet<String> {
         .map(|names| names.keys().cloned().collect())
         .unwrap_or_default()
 }
-
-/// Warning codes an earlier release shipped and a later one removed (`RETIRED_WARNING_CODES`).
-const RETIRED_WARNING_CODES: &[&str] = &[
-    "WARN-FANOUT-RISK",
-    "WARN-H1-BODY-NO-TITLE",
-    "WARN-LIKELY-CURRENCY-OR-PERCENT-MISSING-FORMATTER",
-    "WARN-PIE-TOO-MANY-SEGMENTS",
-    "WARN-REDUNDANT-AUTHORED-DEFAULT",
-    "WARN-REDUNDANT-AUTHORED-LABEL",
-    "WARN-STATIC-PAGINATION-CAPPED",
-    "WARN-TABLE-CRAMPED",
-    "WARN-VALUE-LABELS-THINNED",
-];
 
 /// Each retired code a chart's `warnings_ignore` or a query's `ignore` names: it can no longer
 /// fire, so the entry suppresses nothing. Charts first, then queries. A chart written in place is
@@ -528,7 +517,7 @@ pub fn axis_align_discarded(
         .unwrap_or_default();
     let mut out = Vec::new();
     for (id, chart) in &patch.body.charts {
-        let Some(ChartAuthored::Line(_) | ChartAuthored::Area(_) | ChartAuthored::Scatter(_)) =
+        let Some(ChartPatch::Line(_) | ChartPatch::Area(_) | ChartPatch::Scatter(_)) =
             chart
         else {
             continue;

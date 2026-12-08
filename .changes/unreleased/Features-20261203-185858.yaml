@@ -1,0 +1,3 @@
+kind: Features
+body: A chart whose query result was cut by the row or size limit now draws an "Incomplete" marker with a warning icon, and HTML pages (`dct serve` and HTML exports) show a bar saying some numbers on the board are incomplete.
+time: 2026-12-03T18:58:58.630566-08:00

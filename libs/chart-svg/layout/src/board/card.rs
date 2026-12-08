@@ -3,7 +3,8 @@
 //! the card's corner radius (`round_clipped`), and the card's border over it (`border_rect`).
 
 use board_model::primitives::{BorderStyle, BoxShadow};
-use d3rs::py_float::{float_repr, format_g};
+use d3rs::py_float::format_g;
+use pyrepr::float_repr;
 use diagnostic::{diag, Diagnostic};
 use scene::{Attrs, Node, Role, Shape};
 

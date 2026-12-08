@@ -159,7 +159,7 @@ pub struct Late {
 /// nominal y has none.
 pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl Fn(&bound::Datum) -> Result<(f64, f64), Diagnostic>, marks: Marks<'_>, size: Size, fills: Option<Vec<String>>, axis: Option<&bound::ValueAxis>, (book, chart_id): (&FontBook, &str)) -> Result<Late, Diagnostic> {
     let run = match (&labels.run, axis) {
-        (Some(run), Some(axis)) => crate::plot::value_axis::run_format(run, axis, size.height)?,
+        (Some(run), Some(axis)) => Some(crate::plot::value_axis::run_format(run, axis, size.height)?),
         _ => None,
     };
     let locale = bind::formats::locale::active_number_locale();

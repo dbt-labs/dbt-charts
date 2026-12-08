@@ -5,7 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use diagnostic::{codes, diag, py_repr, Diagnostic, ModelPath};
+use diagnostic::{codes, diag, Diagnostic, ModelPath};
+use pyrepr::py_repr;
 use serde_json::Value;
 
 /// One diagnostic with the message and fix the host shows. An error carries neither: the host words a chart's error itself.

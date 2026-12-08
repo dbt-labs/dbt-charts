@@ -279,7 +279,7 @@ Also exist: `divider`, `roles`.
 - `font` (mapping|text): Cell font style overrides
 - `scale` ({background: {palette, domain, nice, null_color, hinge, arm_mode}, color: {palette, domain, nice, null_color, hinge, arm_mode}}): Continuous color mapping configuration for this column
 - `glyph`: Text shown before every cell value
-- `spark` (line|area|bar|bar-normalize|column|columns): Miniature chart drawn inside each cell
+- `spark` (line|area|bar|bar_normalize|column|columns): Miniature chart drawn inside each cell
 - `conditional` (list of mapping): Rules that restyle this column's cells by the cell's own value
 Also exist: `type`, `swatch`, `list`, `max_width`, `header_max_lines`, `header_link`, `glyph_color`.
 

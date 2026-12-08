@@ -790,7 +790,19 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
         }).collect()
     };
     let on_its_side = || if pointy.is_empty() { None } else { rank(&pointy).or_else(|| rank(&over_its_point(sideways(&pointy)))) };
-    if let Some(s) = on_its_side().or_else(|| rank(&spots)).or_else(|| if extreme { rank(&sideways(&spots)) } else { None }) {
+    // Before it drops, a turn's or an extreme's label beside its point rises or sinks, its point still level with its ink.
+    let level = || -> Vec<(u8, CaptionSpot)> {
+        spots
+            .iter()
+            .filter(|(_, s)| s.dy == 0.0 && s.dx != 0.0)
+            .flat_map(|&(_, s)| (1..=size.floor() as usize).flat_map(move |d| [-(d as f64), d as f64].map(|d| (4, CaptionSpot { dy: d, ..s }))))
+            .filter(|(_, s)| {
+                let b = ink(s);
+                b.y1 <= r.anchor.1 + EPS && r.anchor.1 <= b.y2 + EPS
+            })
+            .collect()
+    };
+    if let Some(s) = on_its_side().or_else(|| rank(&spots)).or_else(|| if extreme { rank(&sideways(&spots)) } else { None }).or_else(|| if extreme || turn.is_some() { rank(&level()) } else { None }) {
         return Some((s, slid(&s)));
     }
     let g = r.gutter?;
@@ -820,12 +832,12 @@ mod tests {
         let own = Node::line(Role::Rule, (0.0, 80.0), (200.0, 80.0), Attrs::new().num("stroke-width", 2.0));
         let torn = Node::path(Role::Grid, scene::PathData::new().move_to(0.0, 0.0).line_to(9.0, 9.0), Attrs::new());
         let plot = vec![mark, wide, own, torn];
-        let tick = Node::text(Role::Axis, (0.0, 0.0), Attrs::new(), "20%").with_text_bounds(scene::Bounds { x1: -30.0, y1: 95.0, x2: -6.0, y2: 106.0 });
-        let unmeasured = Node::text(Role::Axis, (0.0, 0.0), Attrs::new(), "title");
-        let rail = Node::group(Role::Chrome, Attrs::new(), vec![Node::text(Role::Label, (0.0, 0.0), Attrs::new(), "Series").with_text_bounds(scene::Bounds { x1: 0.0, y1: 20.0, x2: 40.0, y2: 31.0 })]).translate(210.0, 5.0);
-        let axis = [tick, unmeasured];
+        let tick = Node::text(Role::Axis, (0.0, 0.0), Attrs::new(), "20%", scene::Bounds { x1: -30.0, y1: 95.0, x2: -6.0, y2: 106.0 });
+        let blank = Node::empty_text(Role::Axis, (0.0, 0.0), Attrs::new());
+        let rail = Node::group(Role::Chrome, Attrs::new(), vec![Node::text(Role::Label, (0.0, 0.0), Attrs::new(), "Series", scene::Bounds { x1: 0.0, y1: 20.0, x2: 40.0, y2: 31.0 })]).translate(210.0, 5.0);
+        let axis = [tick, blank];
         let found = obstacles(&plot, &[(&axis, (0.0, 0.0)), (std::slice::from_ref(&rail), (-10.0, 0.0))], "#ffffff").unwrap();
-        assert_eq!(found.len(), 5, "mark, grid, rule, tick label, rail label; the torn path and the unmeasured title are no obstacle");
+        assert_eq!(found.len(), 5, "mark, grid, rule, tick label, rail label; the torn path and the blank text are no obstacle");
         let kinds: Vec<(f64, bool, bool)> = found.iter().map(|o| (o.pad, o.soft, o.faint)).collect();
         assert_eq!(kinds, vec![(LABEL_PAD, false, false), (RULE_PAD, false, true), (RULE_PAD, false, false), (LABEL_PAD, false, false), (LABEL_PAD, false, false)]);
         assert_eq!((found[1].b.y1, found[1].b.y2), (48.0, 52.0), "a group's stroke width reaches its line");
@@ -838,7 +850,7 @@ mod tests {
     fn an_annotation_rule_and_its_text_are_obstacles_and_its_hit_target_is_not() {
         let rule = Node::line(Role::Annotation, (0.0, 120.0), (200.0, 120.0), Attrs::new().num("stroke-width", 2.0).num("opacity", 0.9));
         let hit = Node::line(Role::Annotation, (0.0, 120.0), (200.0, 120.0), Attrs::new().num("stroke-width", 12.0).num("opacity", 0.0));
-        let caption = Node::text(Role::Annotation, (0.0, 0.0), Attrs::new(), "Target").with_text_bounds(scene::Bounds { x1: 150.0, y1: 106.0, x2: 190.0, y2: 117.0 });
+        let caption = Node::text(Role::Annotation, (0.0, 0.0), Attrs::new(), "Target", scene::Bounds { x1: 150.0, y1: 106.0, x2: 190.0, y2: 117.0 });
         let found = obstacles(&[rule, hit, caption], &[], "#ffffff").unwrap();
         let kinds: Vec<(f64, f64, f64)> = found.iter().map(|o| (o.pad, o.b.y1, o.b.y2)).collect();
         assert_eq!(kinds, vec![(RULE_PAD, 119.0, 121.0), (LABEL_PAD, 106.0, 117.0)]);
@@ -846,8 +858,8 @@ mod tests {
 
     #[test]
     fn a_tick_label_is_the_measured_axis_text_and_its_height() {
-        let tick = Node::text(Role::Axis, (0.0, 0.0), Attrs::new(), "20%").with_text_bounds(scene::Bounds { x1: -30.0, y1: 95.0, x2: -6.0, y2: 106.0 });
-        let other = Node::text(Role::Label, (0.0, 0.0), Attrs::new(), "x").with_text_bounds(scene::Bounds { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 });
+        let tick = Node::text(Role::Axis, (0.0, 0.0), Attrs::new(), "20%", scene::Bounds { x1: -30.0, y1: 95.0, x2: -6.0, y2: 106.0 });
+        let other = Node::text(Role::Label, (0.0, 0.0), Attrs::new(), "x", scene::Bounds { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 });
         let frame = Node::group(Role::Axis, Attrs::new(), vec![tick, other]).translate(0.0, 10.0);
         let ticks = tick_labels(&[(std::slice::from_ref(&frame), (0.0, 0.0))]);
         assert_eq!(ticks, vec![(105.0, 116.0, "20%".to_string())]);
@@ -1034,7 +1046,9 @@ mod tests {
         assert!(!heavy("#D0D3D9", 1.0));
         assert!(!heavy("#313233", 0.2));
         assert!(!heavy("#31323333", 1.0));
-        assert!(!heavy("oklch(30% 0 0)", 1.0), "a color the canvas reader cannot parse paints nothing");
+        assert!(heavy("oklch(30% 0 0)", 1.0));
+        assert!(heavy("lab(20% 0 0)", 1.0));
+        assert!(!heavy("var(--grid)", 1.0), "a color the canvas reader cannot parse paints nothing");
     }
 
     #[test]
@@ -1326,6 +1340,16 @@ mod tests {
     fn a_trough_with_no_room_below_never_takes_the_seat_above() {
         let (_, spots) = on_line(&[(0.0, 100.0), (100.0, 101.0), (200.0, 100.0)], &[Bounds::new(60.0, 103.0, 140.0, 200.0)]);
         assert!(spots[1].is_none_or(|s| s.dy >= 0.0), "dropped or beside, never above: {:?}", spots[1].map(|s| (s.align, s.dy)));
+    }
+
+    #[test]
+    fn a_trough_just_above_a_rule_rises_beside_it_before_it_drops() {
+        // A rule 4px under the trough blocks the seat below, and every seat level with the point crosses it.
+        let rule = Bounds::new(0.0, 202.0, 200.0, 204.0);
+        let (reqs, spots) = on_line(&[(0.0, 40.0), (100.0, 198.0), (200.0, 40.0)], &[rule]);
+        let s = spots[1].expect("placed");
+        let b = ink(&s, &reqs[1]);
+        assert!(s.dx != 0.0 && b.y1 <= 198.0 && 198.0 <= b.y2 && b.y2 < rule.y1, "beside its point, clear of the rule: {:?} {b:?}", (s.align, s.dx, s.dy));
     }
 
     #[test]

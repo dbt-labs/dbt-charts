@@ -16,7 +16,7 @@ use crate::style::line::LineLayerStyle;
 use crate::style::scatter::ScatterLayerStyle;
 use diagnostic::diag;
 use diagnostic::Diagnostic;
-use model_core::{Authored, Engine, Patch, Scalar, Tri, TypeExpr};
+use model_core::{Engine, Patch, Scalar, Tri, TypeExpr};
 use model_derive::Model;
 
 const LAYER_DOMAIN_END: TypeExpr = TypeExpr::Either(
@@ -194,7 +194,7 @@ pub enum CartesianLayer {
 }
 
 /// A bare `y_start:` is null, which must not read as "start at zero". The spine's `absent` field
-/// takes null as its absent state, so the authored twin is where it is still seen. Python's one
+/// takes null as its absent state, so the parsed patch is where it is still seen. Python's one
 /// `Y_START_NOT_NULL` rule serves the bar layer and the bar chart alike.
 pub fn y_start_not_null(y_start: &Tri<NonBlankColumn>) -> Vec<Diagnostic> {
     if matches!(y_start, Tri::Null) {
@@ -208,7 +208,7 @@ pub fn y_start_not_null(y_start: &Tri<NonBlankColumn>) -> Vec<Diagnostic> {
 
 impl BarLayer {
     /// [`y_start_not_null`] on a bar layer.
-    pub fn null_y_start(layer: &Authored<BarLayer>) -> Vec<Diagnostic> {
+    pub fn null_y_start(layer: &Patch<BarLayer>) -> Vec<Diagnostic> {
         y_start_not_null(&layer.y_start)
     }
 }

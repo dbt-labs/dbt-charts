@@ -77,7 +77,7 @@ impl StaticOptions {
             Self::Numbers(n) => n
                 .iter()
                 .map(|n| match n.as_f64().filter(|_| n.is_f64()) {
-                    Some(float) => d3rs::py_float::float_repr(float),
+                    Some(float) => pyrepr::float_repr(float),
                     None => n.to_string(),
                 })
                 .collect(),
@@ -99,7 +99,7 @@ impl ReadScalar for StaticOptions {
                 node.span,
                 format!(
                     "options.static must be all strings or all numbers (one type), got {}",
-                    diagnostic::py_repr(&Value::Array(items.clone()))
+                    pyrepr::py_repr(&Value::Array(items.clone()))
                 ),
             );
             None
@@ -126,9 +126,6 @@ impl Spell for StaticOptions {
 }
 
 impl FromNode for StaticOptions {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -139,7 +136,6 @@ impl FromNode for StaticOptions {
 
 impl Leaf for StaticOptions {
     type Whole = StaticOptions;
-    type Authored = Option<StaticOptions>;
     type Patch = Option<StaticOptions>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
@@ -195,9 +191,6 @@ impl Spell for OptionsQuery {
 }
 
 impl FromNode for OptionsQuery {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -208,7 +201,6 @@ impl FromNode for OptionsQuery {
 
 impl Leaf for OptionsQuery {
     type Whole = OptionsQuery;
-    type Authored = Option<OptionsQuery>;
     type Patch = Option<OptionsQuery>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Scalar(Scalar::Str);
@@ -244,9 +236,6 @@ impl Spell for VariableQuery {
 }
 
 impl FromNode for VariableQuery {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -257,7 +246,6 @@ impl FromNode for VariableQuery {
 
 impl Leaf for VariableQuery {
     type Whole = VariableQuery;
-    type Authored = Option<VariableQuery>;
     type Patch = Option<VariableQuery>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
@@ -302,7 +290,7 @@ impl ReadScalar for Enabled {
             Value::String(s) => Some(Self::Expression(s)),
             _ => {
                 let probe = <SingleRowBoolProbe as FromNode>::whole(node, cx)?;
-                match SingleRowBoolProbe::build_authored(probe, &model_core::At::ROOT) {
+                match SingleRowBoolProbe::build(probe, &model_core::At::ROOT) {
                     Ok(p) => Some(Self::Probe(p)),
                     Err(unset) => {
                         cx.invalid(node.span, unset.to_string());
@@ -325,9 +313,6 @@ impl Spell for Enabled {
 }
 
 impl FromNode for Enabled {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -338,7 +323,6 @@ impl FromNode for Enabled {
 
 impl Leaf for Enabled {
     type Whole = Enabled;
-    type Authored = Option<Enabled>;
     type Patch = Option<Enabled>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
@@ -411,9 +395,6 @@ impl Spell for DefaultValue {
 }
 
 impl FromNode for DefaultValue {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -424,7 +405,6 @@ impl FromNode for DefaultValue {
 
 impl Leaf for DefaultValue {
     type Whole = DefaultValue;
-    type Authored = Option<DefaultValue>;
     type Patch = Option<DefaultValue>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Scalar(Scalar::Json);

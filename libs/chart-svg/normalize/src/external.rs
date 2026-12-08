@@ -12,16 +12,17 @@ use crate::hoist::{check_layers, HoistError};
 use crate::meta::merged_patch;
 use crate::sources::SourceUse;
 use board_model::ids::{ChartRef, QueryId, QueryName, QueryRef, VariableRef};
-use board_model::query::{Query, QueryAuthored};
-use diagnostic::{diag, py_str_repr};
+use board_model::query::{Query, QueryPatch};
+use diagnostic::diag;
+use pyrepr::py_str_repr;
 use indexmap::IndexMap;
 use migrate::{read_board, Date};
-use model_core::{parse_patch, Leaf, Tri};
+use model_core::{join, parse, Leaf, Tri};
 use project::ProjectPath;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Entries = IndexMap<String, yaml::Entry>;
-type QueryPatch = <Query as Leaf>::Patch;
+type QuerySlot = <Query as Leaf>::Patch;
 
 /// Where another file's queries are read from.
 pub(crate) struct External<'a> {
@@ -218,7 +219,7 @@ impl External<'_> {
                 name, file_part, available,
             )));
         };
-        let parsed = parse_patch::<Query>(&entry.value, None);
+        let parsed = parse::<Query>(&entry.value, None);
         if let Some(e) = parsed.errors.first() {
             return Err(HoistError::Message(format!(
                 "'{spec}': query '{name}' in {path} is invalid: {}",
@@ -227,7 +228,7 @@ impl External<'_> {
         }
         let query = parsed.twin;
         // Python passes this query no default source: it names its own or the board is refused.
-        if let Some(QueryAuthored::Sql(q)) = &query {
+        if let Some(QueryPatch::Sql(q)) = &query {
             if matches!(q.base.source, Tri::Unset | Tri::Null) {
                 return Err(source_required(name));
             }
@@ -289,7 +290,7 @@ impl External<'_> {
         for key in ["rows", "cols"] {
             if let Some(yaml::Kind::Seq(items)) = m.get_mut(key).map(|e| &mut e.value.kind) {
                 for (i, item) in items.iter_mut().enumerate() {
-                    self.resolve_refs(item, board, imports, &dotted(at, &format!("{key}.{i}")))?;
+                    self.resolve_refs(item, board, imports, &join(at, &format!("{key}.{i}")))?;
                 }
             }
         }
@@ -298,7 +299,7 @@ impl External<'_> {
                 for (i, cell) in cells.iter_mut().enumerate() {
                     if let yaml::Kind::Map(cell) = &mut cell.kind {
                         if let Some(e) = cell.get_mut("item") {
-                            let item_at = dotted(at, &format!("grid.items.{i}.item"));
+                            let item_at = join(at, &format!("grid.items.{i}.item"));
                             self.resolve_refs(&mut e.value, board, imports, &item_at)?;
                         }
                     }
@@ -307,7 +308,7 @@ impl External<'_> {
         }
         if let Some(yaml::Kind::Map(panes)) = m.get_mut("tabs").map(|e| &mut e.value.kind) {
             for (label, pane) in panes.iter_mut() {
-                let pane_at = dotted(at, &format!("tabs.{label}"));
+                let pane_at = join(at, &format!("tabs.{label}"));
                 self.resolve_refs(&mut pane.value, board, imports, &pane_at)?;
             }
         }
@@ -333,13 +334,13 @@ impl External<'_> {
             let section = m.get_mut(kind.section()).map(|e| &mut e.value.kind);
             if let Some(yaml::Kind::Map(entries)) = section {
                 for (name, e) in entries.iter_mut() {
-                    let field = dotted(at, &format!("{}.{name}.ref", kind.section()));
+                    let field = join(at, &format!("{}.{name}.ref", kind.section()));
                     let Some(spec) = authored_ref(&e.value, kind)
                         .map_err(|why| grammar_refused(&field, &why))?
                     else {
                         continue;
                     };
-                    let placed = |e| located(e, dotted(at, &format!("{}.{name}", kind.section())));
+                    let placed = |e| located(e, join(at, &format!("{}.{name}", kind.section())));
                     e.value = match kind {
                         RefKind::Chart => {
                             let (chart, origin) =
@@ -469,7 +470,7 @@ impl External<'_> {
         &self,
         name: &str,
         origin: &Origin,
-        out: &mut Vec<(String, QueryPatch)>,
+        out: &mut Vec<(String, QuerySlot)>,
         uses: &mut Vec<SourceUse>,
     ) -> Result<QueryId, HoistError> {
         let name = name.trim();
@@ -506,7 +507,7 @@ impl External<'_> {
     pub(crate) fn imported_text_queries(
         &self,
         origin: &Origin,
-        out: &mut Vec<(String, QueryPatch)>,
+        out: &mut Vec<(String, QuerySlot)>,
         uses: &mut Vec<SourceUse>,
     ) -> Result<BTreeMap<String, QueryId>, HoistError> {
         let declared: Vec<String> = match &origin.file.kind {
@@ -634,14 +635,14 @@ impl External<'_> {
         queries: Option<&Entries>,
         source: Option<&str>,
         walk: &mut Walk<'_>,
-    ) -> Result<QueryPatch, HoistError> {
+    ) -> Result<QuerySlot, HoistError> {
         let mut node = entry.value.clone();
         stamp_declaring_source(
             &mut node,
             &format!("{path}#{name}"),
             source.map(str::to_string),
         )?;
-        let parsed = parse_patch::<Query>(&node, None);
+        let parsed = parse::<Query>(&node, None);
         if let Some(e) = parsed.errors.first() {
             return Err(HoistError::Message(format!(
                 "'{}': query '{name}' in {path} is invalid: {}",
@@ -650,7 +651,7 @@ impl External<'_> {
         }
         walk.uses
             .extend(SourceUse::of(name, &parsed.twin, Some(dir_of(path))));
-        if let Some(QueryAuthored::Sql(sql)) = &parsed.twin {
+        if let Some(QueryPatch::Sql(sql)) = &parsed.twin {
             let composed = composed_queries(sql.sql.as_deref().unwrap_or_default());
             check_composed(name, &composed)?;
             for dep in composed {
@@ -706,7 +707,7 @@ pub struct Imports {
 /// One imported chart's query walk: the queries gathered so far, and the ones in progress.
 struct Walk<'a> {
     chart_ref: &'a str,
-    out: &'a mut Vec<(String, QueryPatch)>,
+    out: &'a mut Vec<(String, QuerySlot)>,
     /// The source each gathered query names, with the directory of the file that declares it.
     uses: &'a mut Vec<SourceUse>,
     resolving: BTreeSet<String>,
@@ -829,14 +830,6 @@ fn grammar_refused(field: &str, why: &str) -> HoistError {
         field,
         format!("Value error, {why}"),
     )))
-}
-
-/// `rest` under the dotted path `at`.
-fn dotted(at: &str, rest: &str) -> String {
-    match at.is_empty() {
-        true => rest.to_string(),
-        false => format!("{at}.{rest}"),
-    }
 }
 
 /// The display-text fields of an authored chart, by path (Python's `display_texts`): a KPI's label

@@ -14,7 +14,7 @@ description: Flow map after Charles Joseph Minard's 1869 map of Napoleon's Russi
 {% set right = 64 %}
 {% set map_h = height * (0.66 if temps else 1) %}
 {% set temp_top = map_h + size * 2 %}
-{% set temp_h = height - temp_top - size %}
+{% set temp_h = height - temp_top - size - small - 4 %}
 {% set peak = troops | map(attribute="survivors") | map("float") | max %}
 {% set band = map_h * 0.13 %}
 {% set lon_scale = d3.scale_linear([lon0, lon1], [0, width - right]) %}
@@ -36,7 +36,7 @@ description: Flow map after Charles Joseph Minard's 1869 map of Napoleon's Russi
   {% set prev = main[loop.index0 - 1] if not loop.first else none %}
   {% if loop.first or loop.last or prev.direction != t.direction %}
   {% set half = (t.survivors | float) / peak * band / 2 %}
-  {% set ly = (y(t.lat) | float) + (half + small + 4 if t.direction == "R" else -half - 6) %}
+  {% set ly = (y(t.lat) | float) + (half + small + 4 if t.direction == "R" or loop.first else -half - 6) %}
   <text x="{{ x(t.lon) }}" y="{{ ly }}" text-anchor="{{ 'end' if loop.last or prev and prev.direction != t.direction else 'start' }}" font-size="{{ small }}" font-weight="600" fill="{{ style.font.color }}" paint-order="stroke" stroke="{{ style.background }}" stroke-width="3">{{ t.survivors | format(",") }}</text>
   {% endif %}
 {% endfor %}

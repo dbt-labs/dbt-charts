@@ -122,13 +122,13 @@ def extract_svg_dimensions(
 
 
 def generate_svg_styles(
-    emoji_mode: Literal["monochrome", "system-default", "disabled"],
+    emoji_mode: Literal["monochrome", "system_default", "disabled"],
     font_face_css: str,
 ) -> str:
     """Generate CSS styles for SVG charts and interactions.
 
     Args:
-        emoji_mode: One of monochrome / system-default / disabled. Gates the
+        emoji_mode: One of monochrome / system_default / disabled. Gates the
             font-variant-emoji rule that holds a monochrome face to text
             presentation.
         font_face_css: The board's @font-face declarations, already rendered —

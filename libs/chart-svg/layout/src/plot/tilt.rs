@@ -58,6 +58,17 @@ pub fn pick_tilt(widths: &[f64], band: f64, increments: &[f64], font_size: f64) 
     TiltPick { angle, fits: fit, block_height: label_block_height(max_width, font_size, angle) }
 }
 
+/// The angle and fit of `widths` on the ladder `tilt`, or flat (angle 0, fitting as `flat_fits`) when the axis has none.
+pub fn tilt_or_flat(widths: &[f64], band: f64, tilt: Option<&[f64]>, font_size: f64, flat_fits: bool) -> (f64, bool) {
+    match tilt {
+        Some(angles) => {
+            let pick = pick_tilt(widths, band, angles, font_size);
+            (pick.angle, pick.fits)
+        }
+        None => (0.0, flat_fits),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

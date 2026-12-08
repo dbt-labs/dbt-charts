@@ -4,7 +4,6 @@
 
 use crate::contract::{more_series_attrs, MoreSeries};
 use crate::plot::constants::{ENDPOINT_LABEL_MAX_WIDTH_FRACTION, ENDPOINT_LABEL_VALUE_MAX_WIDTH_FRACTION};
-use crate::text::lines_label_node;
 use diagnostic::codes;
 use diagnostic::Diagnostic;
 use scene::{Attrs, Node, Role};
@@ -134,8 +133,9 @@ pub fn rail_reserved_lines(plans: &HashMap<String, RailPlan>) -> Vec<String> {
 /// One rail label as one text mark: a wrapped label's lines are `<tspan>`s that step a line
 /// height down from the first (`attrs` place it), and a label cut with an ellipsis carries its
 /// full text in a hover `<title>`.
-pub fn rail_label_node(at: (f64, f64), attrs: Attrs, plan: &RailPlan, line_height: f64) -> Node {
-    lines_label_node(Role::Label, at, attrs, plan.lines(), plan.cut_full_text(), 0.0, line_height)
+pub fn rail_label_node(at: (f64, f64), attrs: Attrs, plan: &RailPlan, line_height: f64, bounds: scene::Bounds) -> Node {
+    let runs = crate::text::label_runs(plan.lines(), plan.cut_full_text(), 0.0, line_height);
+    Node::new(Role::Label, attrs, scene::Shape::Text { at, bounds, runs })
 }
 
 
@@ -254,7 +254,7 @@ pub fn warn_rail_values_dropped(chart_id: &str, authored_field: &str, names: &[S
         return;
     }
     let many = names.len() != 1;
-    let quoted: Vec<String> = names.iter().map(|n| diagnostic::py_repr(&json!(n))).collect();
+    let quoted: Vec<String> = names.iter().map(|n| pyrepr::py_repr(&json!(n))).collect();
     let labels = match quoted.split_at_checked(3) {
         Some((head, rest)) if !rest.is_empty() => format!("{} and {} more", head.join(", "), rest.len()),
         _ => quoted.join(", "),
@@ -313,7 +313,7 @@ pub fn warn_rail_labels_cut(chart_id: &str, authored_field: &str, series: &[Stri
     let mut cut: Vec<&str> = series.iter().map(String::as_str).collect();
     cut.sort_unstable();
     let many = cut.len() != 1;
-    let quoted: Vec<String> = cut.iter().map(|n| diagnostic::py_repr(&json!(n))).collect();
+    let quoted: Vec<String> = cut.iter().map(|n| pyrepr::py_repr(&json!(n))).collect();
     let labels = match quoted.split_at_checked(3) {
         Some((head, rest)) if !rest.is_empty() => format!("{} and {} more", head.join(", "), rest.len()),
         _ => quoted.join(", "),
@@ -739,7 +739,7 @@ pub fn rail_label(face: &RailFace, label: &RailLabel, at: f64, button: impl FnOn
     }
     let mut ink = crate::text_ink::text_ink(0.0, top, widest, face.size, "left", "middle");
     ink.y2 += (label.plan.lines().len() - 1) as f64 * line_h;
-    let text = rail_label_node((0.0, first_y), button(attrs), label.plan, line_h).with_text_bounds(ink.into());
+    let text = rail_label_node((0.0, first_y), button(attrs), label.plan, line_h, ink.into());
     let node = match label.announces {
         Some(_) => crate::contract::mark_group("text", "concat_1_marks", vec![text])?,
         None => text,
@@ -1039,12 +1039,17 @@ mod rail_weight_tests {
 mod lines_label_tests {
     use super::*;
 
+    fn rail_node_over(lines: &[String]) -> Node {
+        let runs = crate::text::label_runs(lines, None, 0.0, 15.4);
+        Node::new(Role::Label, Attrs::new(), scene::Shape::Text { at: (0.0, 10.0), bounds: scene::Bounds::empty_at((0.0, 10.0)), runs })
+    }
+
     /// The rail's wrapped label keeps its anchor and a line-height step at `x = 0`: the bar
     /// category axis shares the builder but places its own first baseline.
     #[test]
     fn a_two_line_rail_label_steps_a_line_height_from_the_given_baseline() {
         let lines = ["105 Region 03".to_string(), "Growth Segment".to_string()];
-        let node = lines_label_node(Role::Label, (0.0, 10.0), Attrs::new(), &lines, None, 0.0, 15.4);
+        let node = rail_node_over(&lines);
         let svg = print::print(&[node]);
         assert_eq!(
             svg,

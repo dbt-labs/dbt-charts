@@ -496,20 +496,20 @@ mod tests {
         let node = Node::group(
             Role::Chrome,
             Attrs::new().set("class", "outer"),
-            vec![Node::path(Role::Chrome, PathData::new().move_to(0.0, 0.0), Attrs::new()), Node::text(Role::Label, (1.0, 2.0), Attrs::new(), "hi")],
+            vec![Node::path(Role::Chrome, PathData::new().move_to(0.0, 0.0), Attrs::new()), Node::text(Role::Label, (1.0, 2.0), Attrs::new(), "hi", scene::Bounds::empty_at((0.0, 0.0)))],
         );
         assert_eq!(print(&[node]), "<g class=\"outer\"><path d=\"M0,0\"/><text x=\"1\" y=\"2\">hi</text></g>");
     }
 
     #[test]
     fn attribute_values_use_html_escaping_and_text_leaves_quotes() {
-        let node = Node::text(Role::Label, (0.0, 0.0), Attrs::new().set("fill", "a\"b'c<&>\n"), "t\"'<&>");
+        let node = Node::text(Role::Label, (0.0, 0.0), Attrs::new().set("fill", "a\"b'c<&>\n"), "t\"'<&>", scene::Bounds::empty_at((0.0, 0.0)));
         assert_eq!(print(&[node]), "<text x=\"0\" y=\"0\" fill=\"a&quot;b&#x27;c&lt;&amp;&gt;&#10;\">t\"'&lt;&amp;&gt;</text>");
     }
 
     #[test]
     fn a_vega_attribute_keeps_apostrophes_and_references_whitespace() {
-        let node = Node::text(Role::Label, (0.0, 0.0), Attrs::new().vega("font-family", "'A' \"B\"\t\n"), "");
+        let node = Node::text(Role::Label, (0.0, 0.0), Attrs::new().vega("font-family", "'A' \"B\"\t\n"), "", scene::Bounds::empty_at((0.0, 0.0)));
         assert_eq!(print(&[node]), "<text x=\"0\" y=\"0\" font-family=\"'A' &quot;B&quot;&#x9;&#xA;\"></text>");
     }
 
@@ -519,7 +519,7 @@ mod tests {
         let node = Node::new(
             Role::Label,
             Attrs::new().quick("font-family", "a \"b\" 'c' <&>\n"),
-            Shape::Text { at: (0.0, 0.0), bounds: None, runs },
+            Shape::Text { at: (0.0, 0.0), bounds: scene::Bounds::empty_at((0.0, 0.0)), runs },
         );
         assert_eq!(
             print(&[node]),
@@ -538,7 +538,7 @@ mod tests {
             runs: vec![Run::Chars(Chars::new("a<b", Escape::Quick))],
         };
         let runs = vec![Run::Title(Chars::new("it's", Escape::Quick)), Run::Chars(Chars::new("\n", Escape::Quick)), tspan];
-        let node = Node::new(Role::Label, Attrs::new().quick("text-anchor", "start"), Shape::Text { at: (14.0, 0.0), bounds: None, runs });
+        let node = Node::new(Role::Label, Attrs::new().quick("text-anchor", "start"), Shape::Text { at: (14.0, 0.0), bounds: scene::Bounds::empty_at((0.0, 0.0)), runs });
         assert_eq!(
             print(&[node]),
             "<text x=\"14\" y=\"0\" text-anchor=\"start\"><title>it&apos;s</title>\n<tspan y=\"30.5\" font-family=\"&apos;Inter&apos;\">a&lt;b</tspan></text>"
@@ -786,7 +786,7 @@ mod tests {
 
         #[test]
         fn text_prints_its_anchor_and_runs_and_an_empty_one_closes_itself() {
-            let label = Node::text(Role::Label, (5.0, 6.255), Attrs::new().num("font-size", 11.0), "a<b");
+            let label = Node::text(Role::Label, (5.0, 6.255), Attrs::new().num("font-size", 11.0), "a<b", scene::Bounds::empty_at((0.0, 0.0)));
             let empty = Node::empty_text(Role::Label, (1.0, 2.0), Attrs::new());
             assert_eq!(print(&[label, empty]), "<text x=\"5\" y=\"6.25\" font-size=\"11\">a&lt;b</text><text x=\"1\" y=\"2\"/>");
         }
@@ -797,7 +797,7 @@ mod tests {
                 Run::Tspan { x: None, y: None, dx: None, dy: None, attrs: Attrs::new(), runs: vec![Run::Chars(Chars::new("a", Escape::Attr))] },
                 Run::Tspan { x: Some(4.0), y: None, dx: None, dy: Some(13.0), attrs: Attrs::new(), runs: vec![Run::Chars(Chars::new("b", Escape::Attr))] },
             ];
-            let node = Node::new(Role::Label, Attrs::new(), Shape::Text { at: (4.0, 0.0), bounds: None, runs });
+            let node = Node::new(Role::Label, Attrs::new(), Shape::Text { at: (4.0, 0.0), bounds: scene::Bounds::empty_at((0.0, 0.0)), runs });
             assert_eq!(print(&[node]), "<text x=\"4\" y=\"0\"><tspan>a</tspan><tspan x=\"4\" dy=\"13\">b</tspan></text>");
         }
 
@@ -814,7 +814,7 @@ mod tests {
         #[test]
         fn a_tspan_places_itself_by_x_y_dx_and_dy() {
             let run = Run::Tspan { x: Some(1.0), y: Some(2.0), dx: Some(0.5), dy: Some(3.0), attrs: Attrs::new(), runs: vec![] };
-            let node = Node::new(Role::Label, Attrs::new(), Shape::Text { at: (0.0, 0.0), bounds: None, runs: vec![run] });
+            let node = Node::new(Role::Label, Attrs::new(), Shape::Text { at: (0.0, 0.0), bounds: scene::Bounds::empty_at((0.0, 0.0)), runs: vec![run] });
             assert_eq!(print(&[node]), "<text x=\"0\" y=\"0\"><tspan x=\"1\" y=\"2\" dx=\"0.5\" dy=\"3\"></tspan></text>");
         }
 

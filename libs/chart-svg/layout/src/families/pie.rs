@@ -933,7 +933,7 @@ impl Family for PieCard<'_> {
         let whole = framed(self, book, self.title_width, w, self.pad)?;
         if let Some(empty) = &self.pie.empty {
             let (plan, min_height) = self.no_results(empty, book, w, whole, boxes.natural, c.height)?;
-            let (root, data_box, title, diagnostics) = drawn(self, plan, w)?;
+            let (root, data_box, title, diagnostics) = drawn(self, plan, w, book)?;
             return Layout::boxed(vec![root], |_| data_box, min_height, title, PieDecisions::Empty, diagnostics);
         }
         if shift != TitleShift::default() && whole.title.is_none() {
@@ -957,7 +957,7 @@ impl Family for PieCard<'_> {
             let shifted = framed(self, book, self.title_width, w, padded)?;
             plan.diagnostics.extend(self.sized_mode_warning(book, "direct", plan.r, (w, filled), shifted.pad));
         }
-        let (root, data_box, title, diagnostics) = drawn(self, plan, w)?;
+        let (root, data_box, title, diagnostics) = drawn(self, plan, w, book)?;
         Layout::boxed(vec![root], |_| data_box, min_height, title, decisions, diagnostics)
     }
 }
@@ -965,8 +965,8 @@ impl Family for PieCard<'_> {
 /// The plan drawn as the chart's one root `<svg>` `w` wide, with the boxes its layout returns:
 /// the `data_box` is the plot the wheel is fitted in, in the root's coordinates; the title's metrics,
 /// which a table pie has none of (it stays out of a `cols` row's title band); the warnings.
-fn drawn(card: &PieCard, plan: Plan, w: f64) -> Result<(Node, Rect, Option<TitleMetrics>, Vec<Diagnostic>), Diagnostic> {
-    let root = draw(card, &plan, (w, plan.height))?;
+fn drawn(card: &PieCard, plan: Plan, w: f64, book: &FontBook) -> Result<(Node, Rect, Option<TitleMetrics>, Vec<Diagnostic>), Diagnostic> {
+    let root = draw(card, &plan, (w, plan.height), book)?;
     let data_box = match plan.attached {
         Some(_) => Rect { x: plan.data_box.x + plan.wheel_at.0, y: plan.data_box.y + plan.wheel_at.1, ..plan.data_box },
         None => plan.data_box,
@@ -1070,35 +1070,37 @@ fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: O
 /// The chart's root `<svg class="marks">`: the background, the wheel, the center total and the
 /// slice labels, in `(w, h)`. A table pie is the wheel (`wheel_nodes` in the box the table leaves
 /// it) and the table, in `w` by `Plan::height`.
-fn draw(card: &PieCard, plan: &Plan, size: (f64, f64)) -> Result<Node, Diagnostic> {
-    settled(|| draw_once(card, plan, size))
+fn draw(card: &PieCard, plan: &Plan, size: (f64, f64), book: &FontBook) -> Result<Node, Diagnostic> {
+    settled(|| draw_once(card, plan, size, book))
 }
 
-fn draw_once(card: &PieCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Diagnostic> {
+fn draw_once(card: &PieCard, plan: &Plan, (w, h): (f64, f64), book: &FontBook) -> Result<Node, Diagnostic> {
     let Some(attached) = plan.attached else {
-        let wheel = wheel_nodes(card, plan, (w, h))?;
+        let wheel = wheel_nodes(card, plan, (w, h), book)?;
         // `render_vega_spec`'s placeholder arm: the whole drawing faded under the overlay, in the board's font.
         let body = match card.pie.faded {
             true => {
                 let placeholder = &card.placed.placeholder;
                 let family = placeholder.overlay.font.family.as_str();
                 let overlay = crate::placeholder::overlay(placeholder, None, family)?;
-                crate::placeholder::faded(wheel, (w, h), &overlay)
+                crate::placeholder::faded(wheel, (w, h), &overlay, book).map_err(diag::err_internal)?
             }
             false => wheel,
         };
         return Ok(root(w, h, body));
     };
-    let wheel = Node::group(Role::Chrome, Attrs::new(), wheel_nodes(card, plan, (attached.wheel_width, attached.wheel_height))?);
+    let wheel = Node::group(Role::Chrome, Attrs::new(), wheel_nodes(card, plan, (attached.wheel_width, attached.wheel_height), book)?);
     let mut table_nodes = attached.laid.clone();
     if let Some(heading) = &attached.heading {
         let block = heading.size + 2.0 + HYBRID_HEADING_GAP;
-        let text = Node::text(
+        let text = crate::text::plain(
+            book,
             Role::Title,
             (0.0, heading.size * 0.8),
             Attrs::new().set("font-family", heading.family.as_str()).num("font-size", heading.size).set("font-weight", heading.weight.as_str()).set("fill", heading.color.as_str()),
             heading.text.as_str(),
-        );
+        )
+        .map_err(diag::err_internal)?;
         let table = Node::group(Role::Chrome, Attrs::new(), table_nodes).translate(0.0, block);
         table_nodes = vec![Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent: Extent { width: attached.table_width, height: attached.height }, children: vec![text, table] })];
     }
@@ -1126,7 +1128,7 @@ fn wedge_paints(patch: &SlicePatch) -> &'static [&'static str] {
 }
 
 /// The wheel's nodes in a `(w, h)` box: its background, the wedges, the center total and the slice labels.
-fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Vec<Node>, Diagnostic> {
+fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64), book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
     let internal = |e: String| diag::err_internal(e);
     let (pie_, style) = (card.pie, card.style);
     let selection = selection(pie_);
@@ -1206,11 +1208,11 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Vec<No
         // `row_number === 1`: the total's texts take the first row's link.
         let href = pie_.slices.first().and_then(|slice| slice.href.as_ref());
         let value_y = plan.cy + baseline_shift("bottom", faces.value.size);
-        let value = Node::text(Role::Label, (plan.cx, value_y), faces.value.attrs("middle"), center.value.as_str());
+        let value = crate::text::plain(book, Role::Label, (plan.cx, value_y), faces.value.attrs("middle"), center.value.as_str()).map_err(internal)?;
         nodes.push(hidden_mark_group("text", "layer_1_marks", vec![linked_receded(href, pie_.link_open, None, &[], value)]));
         if let Some(text) = &center.caption {
             let caption_y = plan.cy + baseline_shift("top", faces.caption.size);
-            let caption = Node::text(Role::Label, (plan.cx, caption_y), faces.caption.attrs("middle"), text.as_str());
+            let caption = crate::text::plain(book, Role::Label, (plan.cx, caption_y), faces.caption.attrs("middle"), text.as_str()).map_err(internal)?;
             nodes.push(hidden_mark_group("text", "layer_2_marks", vec![linked_receded(href, pie_.link_open, None, &[], caption)]));
         }
     }
@@ -1249,7 +1251,7 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Vec<No
         let face = PieFace { color: ink, weight, ..faces.label.clone() };
         let attrs = face.attrs(anchor).extend(aria_attrs(Some(&bound.aria), ItemRole::TextMark).map_err(internal)?).extend(crate::contract::owner_attrs(Some(&bound.aria)));
         let at = (x, y + baseline_shift("top", faces.label.size));
-        let text = Node::new(Role::Label, attrs, Shape::Text { at, bounds: None, runs: tspans });
+        let text = crate::text::node(book, Role::Label, at, attrs, tspans).map_err(internal)?;
         nodes.push(mark_group("text", "layer_3_marks", vec![linked_receded(bound.href.as_ref(), pie_.link_open, recede_of(bound), &["fill"], text)]).map_err(internal)?);
     }
     if let Some(defs) = paints.plan.finish(true)? {

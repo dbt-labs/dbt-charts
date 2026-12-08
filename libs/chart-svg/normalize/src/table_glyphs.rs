@@ -1,7 +1,7 @@
 //! A row rule's `columns.<col>` that sets `tone` or `glyph_color` needs a glyph to
 //! color, from the same cell or from the chart's `style.columns.<col>`.
 
-use board_model::chart::ChartAuthored as C;
+use board_model::chart::ChartPatch as C;
 use diagnostic::{diag, Diagnostic};
 use model_core::Tri;
 

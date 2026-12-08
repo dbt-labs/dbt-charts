@@ -24,7 +24,7 @@ dev = [
     "dbt-duckdb==1.10.0",  # Match the monorepo DuckDB adapter
     "dbt-databricks==1.13.1",  # Databricks credential-isolation tests
     "dbt-bigquery==1.12.4",  # BigQuery profile and adapter tests
-    "dbt-postgres==1.10.0",  # PostgreSQL adapter tests
+    "dbt-postgres==1.11.0",  # PostgreSQL adapter tests
     "dbt-redshift==1.11.2",  # Redshift adapter tests
     "dbt-snowflake==1.12.5",  # Snowflake adapter tests
     "trino==0.338.0",  # Trino driver tests
@@ -382,7 +382,7 @@ python-source = "src"
 features = ["pyo3/extension-module"]
 sbom = { rust = false }
 # Markdown shipped in the wheel is exactly what the runtime reads (skills,
-# prompts, the syntax guide); every other .md is dev context.
+# prompts); every other .md is dev context.
 exclude = [
     "**/AGENTS.md",
     "**/CLAUDE.md",
@@ -415,7 +415,7 @@ forbidden_content_regexes = [
     #       trigger fires when …")
     # Both bypass scrubbing if only one shape is gated. The paren regex
     # requires 2+ digits so the d3-library `(D3 format string)` phrasing
-    # in DBT_CHARTS_SYNTAX.md and model docstrings doesn't false-fire; the
+    # in skills and model docstrings doesn't false-fire; the
     # hyphenated regex is anchored on `D-` + digits so plain alphanumeric
     # IDs (`ERR-001`, `node-1d-019`) don't collide.
     '\(D[0-9]{2,}\b',

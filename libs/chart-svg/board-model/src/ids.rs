@@ -17,7 +17,6 @@
 //! Composing positions from the tree is the normalize `ids` pass; this module only
 //! builds an id from the [`Step`]s the pass walked.
 
-use diagnostic::py_repr;
 use model_core::Keywords;
 use model_derive::Model;
 use project::ProjectPath;
@@ -25,10 +24,6 @@ use regex::Regex;
 use serde_json::Value;
 use std::fmt;
 use std::sync::OnceLock;
-
-fn repr(s: &str) -> String {
-    py_repr(&Value::String(s.to_string()))
-}
 
 /// One step from a board down to a hoisted item: a mapping key or a list index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +52,6 @@ macro_rules! model_leaf {
     ($t:ty, $keywords:expr) => {
         impl model_core::Leaf for $t {
             type Whole = $t;
-            type Authored = Option<$t>;
             type Patch = Option<$t>;
             const MERGE: model_core::Merge = model_core::Merge::Override;
             const EXPR: model_core::TypeExpr = model_core::TypeExpr::Keyed(
@@ -125,7 +119,7 @@ fn authored_name(what: &str, v: &str) -> Result<(), String> {
         "" => Err(format!("{what} must not be empty")),
         v if v.starts_with('@') => Err(format!(
             "{what} {} starts with '@', which marks a position in the board",
-            repr(v)
+            pyrepr::py_str_repr(v)
         )),
         _ => Ok(()),
     }
@@ -247,7 +241,7 @@ impl QueryId {
         match file.as_str().contains('#') {
             true => Err(format!(
                 "query file {} must not contain '#', which ends it in a query id",
-                repr(file.as_str())
+                pyrepr::py_str_repr(file.as_str())
             )),
             false => Ok(Self { file, name }),
         }
@@ -281,7 +275,7 @@ impl QueryName {
     fn from_position(v: &str) -> Result<Self, String> {
         match v.starts_with('@') {
             true => Ok(Self(v.to_string())),
-            false => Err(format!("query position {} must start with '@'", repr(v))),
+            false => Err(format!("query position {} must start with '@'", pyrepr::py_str_repr(v))),
         }
     }
 }
@@ -309,7 +303,7 @@ macro_rules! ref_kind {
                          optionally prefixed with '../' segments; the file and the name \
                          each start with a letter or underscore.",
                         $shape,
-                        repr(v),
+                        pyrepr::py_str_repr(v),
                         $section
                     ))
                 }
@@ -388,7 +382,7 @@ impl TryFrom<String> for QueryId {
     fn try_from(v: String) -> Result<Self, String> {
         let (file, name) = v
             .split_once('#')
-            .ok_or_else(|| format!("query id {} must read '<file>#<name>'", repr(&v)))?;
+            .ok_or_else(|| format!("query id {} must read '<file>#<name>'", pyrepr::py_str_repr(&v)))?;
         let name = match name.starts_with('@') {
             true => QueryName::from_position(name)?,
             false => QueryName::try_from(name)?,
@@ -402,7 +396,6 @@ impl TryFrom<String> for QueryId {
 
 impl model_core::Leaf for QueryId {
     type Whole = QueryId;
-    type Authored = Option<QueryId>;
     type Patch = Option<QueryId>;
     const MERGE: model_core::Merge = model_core::Merge::Override;
     const EXPR: model_core::TypeExpr = model_core::TypeExpr::Keyed(

@@ -4,7 +4,8 @@
 //! the author wrote.
 
 use crate::extra_field::at_path;
-use diagnostic::{py_str_repr, Diagnostic};
+use diagnostic::Diagnostic;
+use pyrepr::py_str_repr;
 use serde_json::Value as Json;
 use yaml::{Kind, Node, Value};
 
@@ -88,7 +89,7 @@ const STRING_EXPECTED: &str = "Input should be a valid string";
 const SPARK_RENAMED: [(&str, &str); 3] = [
     (
         "progress",
-        "'bar' (no max, no track) or 'bar-normalize' (with max, with background track)",
+        "'bar' (no max, no track) or 'bar_normalize' (with max, with background track)",
     ),
     ("bars", "'columns' (multi-value vertical bars)"),
     (

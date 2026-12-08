@@ -37,7 +37,6 @@ pub mod ribbons;
 pub mod rules;
 pub mod segments;
 pub mod series_names;
-pub mod size_legend;
 pub mod strip_key;
 pub mod strip_plan;
 mod block_plan;

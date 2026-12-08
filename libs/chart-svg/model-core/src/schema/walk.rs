@@ -1,4 +1,5 @@
 use super::{Body, Flat, Prop, Schema, SchemaModel, Ty};
+use crate::build::join;
 use std::collections::HashMap;
 use std::rc::Rc;
 use yaml::{Kind, Node};
@@ -237,10 +238,3 @@ impl Schema {
     }
 }
 
-fn join(at: &str, key: &str) -> String {
-    if at.is_empty() {
-        key.to_string()
-    } else {
-        format!("{at}.{key}")
-    }
-}

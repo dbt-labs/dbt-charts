@@ -37,13 +37,7 @@ apply(saved||'fit-width');
 // The nav script is emitted ahead of the board, so everything touching the SVG waits
 // for the document — the same reason syncInset() above defers.
 function init(){
-// The artifact carries responsive-embedding hints inline (boards.py) so a bare .svg
-// behaves when dropped into a page. Inline style outranks every stylesheet rule, so
-// left alone they pin the board to height:auto and no view mode can resize it. This
-// host owns presentation, so drop the two that conflict and let page.css govern; the
-// artifact itself is untouched, and no golden changes.
-var svg=document.querySelector('.dbt-charts-svg-container>svg');
-if(svg){svg.style.removeProperty('height');svg.style.removeProperty('max-width');}
+stripInlineSize();
 chrome();
 var s=document.querySelector('select.dbt-nav-view');
 if(!s)return;
@@ -51,7 +45,17 @@ if(saved)s.value=saved;
 s.addEventListener('change',function(){apply(s.value);try{window.localStorage.setItem(K,s.value);}catch(e){}
 // syncInset() positions the nav off the rendered SVG rect, which every mode changes.
 window.dispatchEvent(new Event('resize'));});}
+function stripInlineSize(){
+// The artifact carries responsive-embedding hints inline (boards.py) so a bare .svg
+// behaves when dropped into a page. Inline style outranks every stylesheet rule, so
+// left alone they pin the board to height:auto and no view mode can resize it. This
+// host owns presentation, so drop the two that conflict and let page.css govern; the
+// artifact itself is untouched, and no golden changes.
+var svg=document.querySelector('.dbt-charts-svg-container>svg');
+if(svg){svg.style.removeProperty('height');svg.style.removeProperty('max-width');}}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
+// A repainted board arrives with the artifact's inline sizing again.
+document.addEventListener('dbt-board-swapped',function(){stripInlineSize();chrome();window.dispatchEvent(new Event('resize'));});
 })();
 (function(){var R=document.documentElement;
 function clear(){R.classList.remove('dbt-page-loading');document.removeEventListener('pointerdown',clear,true);document.removeEventListener('keydown',clear,true);}

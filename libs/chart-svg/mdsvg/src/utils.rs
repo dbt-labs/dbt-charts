@@ -18,17 +18,6 @@ pub fn collapse_spaces(text: &str) -> String {
     out
 }
 
-/// Split text into lines on `\n`, `\r\n`, or `\r`, without the line-ending
-/// characters. Mirrors Python's
-/// `text.replace("\r\n", "\n").replace("\r", "\n").split("\n")`.
-pub fn split_lines(text: &str) -> Vec<String> {
-    text.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .split('\n')
-        .map(|s| s.to_string())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,10 +26,5 @@ mod tests {
     fn collapse_spaces_keeps_single_spaces() {
         assert_eq!(collapse_spaces("a   b"), "a b");
         assert_eq!(collapse_spaces("a b"), "a b");
-    }
-
-    #[test]
-    fn test_split_lines() {
-        assert_eq!(split_lines("a\r\nb\rc\nd"), vec!["a", "b", "c", "d"]);
     }
 }

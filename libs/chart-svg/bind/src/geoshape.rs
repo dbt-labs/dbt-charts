@@ -25,7 +25,7 @@ use crate::legend::{authored_ends, fold_symbol_limit, hides_title, legend_order,
 use crate::category_colors::{scale_for, series_colors, CategoryColorScale};
 use crate::formats::{column_format, AuthoredFormat, Formats, Kind, Tiers};
 use crate::color_scale::{ContinuousColor, ScaleTarget};
-use crate::geo_join::{check_lookup_key, finite_number, join_keys, normalized};
+use crate::geo_join::{check_lookup_key, finite_number, join_keys, join_text, normalized};
 use crate::kpi::declared_column_format;
 use crate::geo_source::{Decoded, GeoInput};
 use crate::links::js_string;
@@ -92,7 +92,7 @@ pub(crate) fn unknown_field_labels(id: &ChartId, geo: &GeoChartFields, run: &Run
     unknown.sort_unstable();
     let mut available: Vec<&str> = first.keys().map(String::as_str).collect();
     available.sort_unstable();
-    let fields = unknown.iter().map(|field| diagnostic::py_str_repr(field)).collect::<Vec<_>>().join(", ");
+    let fields = unknown.iter().map(|field| pyrepr::py_str_repr(field)).collect::<Vec<_>>().join(", ");
     let diagnostic = diag::err_field_labels_field_not_found(fields, available.join(", ")).with_sink_param("chart_id", placed.public_id.into());
     Ok(Some(Failure { chart: id.clone(), diagnostic, table: None }))
 }
@@ -353,7 +353,7 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
     let mut index: HashMap<String, &Map<String, Value>> = HashMap::new();
     let mut duplicates: Vec<String> = Vec::new();
     for row in rows {
-        let key = js_string(row.get(lookup))?;
+        let key = join_text(input, row.get(lookup))?;
         if index.insert(key.clone(), row).is_some() && !duplicates.contains(&key) {
             duplicates.push(key);
         }

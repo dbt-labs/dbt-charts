@@ -16,7 +16,7 @@ use crate::style::marks::{
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
 use model_core::Engine;
-use model_core::{Authored, Tri};
+use model_core::{Patch, Tri};
 use model_derive::Model;
 
 string_enum!(
@@ -239,7 +239,7 @@ pub struct BarChartStyle {
 impl BarChartStyle {
     /// A `default: true` rule is allowed only last in a column's rule list: a positional rule
     /// over an element field, which no `constraint` kind tests.
-    pub fn default_position(style: &Authored<BarChartStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<BarChartStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()

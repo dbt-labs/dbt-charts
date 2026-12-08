@@ -30,6 +30,7 @@ mod external;
 mod extra_field;
 pub mod files;
 pub mod fill;
+mod stage;
 pub mod grammar;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
@@ -86,7 +87,6 @@ pub use compile::{
 pub use extends::{fold_extends, fragment_wire, FoldError, Folded, MetaLint, Notice};
 pub use files::{refs, MemoryFiles, ProjectFiles, ReadError, RecordedFiles, Ref};
 pub use hoist::{hoist_charts, BoardScope, HoistError};
-pub use ids::fill_ids;
 pub use index::{BoardIndex, ChartFacts, DetailsFacts, FactsError, LayoutFacts, TabsFacts};
 pub use locate::Source;
 pub use meta::{find_meta_files, merged_patch, MergeWarning, Merged, RestatedError};

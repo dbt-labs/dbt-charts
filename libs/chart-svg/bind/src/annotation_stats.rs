@@ -5,7 +5,8 @@
 //! and `fsum`, as Python's do.
 
 use board_model::chart::annotation::{FitKind, IntervalKind};
-use d3rs::py_float::{float_repr, py_float_sum, py_fsum};
+use d3rs::py_float::{py_float_sum, py_fsum};
+use pyrepr::float_repr;
 
 /// Why a fit cannot be had. `Fit` is the engine's `FitError` (the annotation is invalid); `TooFewRows` its
 /// subclass: the scope cannot carry the fit, so it draws nothing there and says so.

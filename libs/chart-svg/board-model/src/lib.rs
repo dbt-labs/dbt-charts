@@ -143,9 +143,6 @@ macro_rules! string_enum {
         }
 
         impl ::model_core::FromNode for $name {
-            fn authored(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Self::Authored {
-                <$name as ::model_core::ReadScalar>::read(node, cx)
-            }
             fn patch(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Self::Patch {
                 <$name as ::model_core::ReadScalar>::read(node, cx)
             }
@@ -156,7 +153,6 @@ macro_rules! string_enum {
 
         impl ::model_core::Leaf for $name {
             type Whole = $name;
-            type Authored = Option<$name>;
             type Patch = Option<$name>;
             const MERGE: ::model_core::Merge = ::model_core::Merge::Override;
             const EXPR: ::model_core::TypeExpr = ::model_core::TypeExpr::Ref(

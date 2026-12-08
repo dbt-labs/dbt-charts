@@ -12,6 +12,7 @@
 //! line that is no key, blank, comment or `---` ends it, and everything after
 //! (a Cloud markdown board's prose body) passes through untouched.
 
+use pyrepr::py_repr;
 use std::sync::OnceLock;
 
 use fancy_regex::{Captures, Regex};
@@ -122,7 +123,7 @@ pub fn join_path(segments: &[String]) -> String {
 }
 
 fn repr(path: &[String]) -> String {
-    diagnostic::py_str_repr(&join_path(path))
+    pyrepr::py_str_repr(&join_path(path))
 }
 
 struct KeyMatch {
@@ -139,7 +140,7 @@ fn key_text(token: &str) -> R<String> {
     if token.starts_with(['"', '\'']) {
         return match crate::parse_any(token).map(|n| n.kind) {
             Ok(crate::Kind::Scalar(crate::Value::Str(s))) => Ok(s),
-            _ => refuse(format!("Cannot read the key {}.", diagnostic::py_str_repr(token))),
+            _ => refuse(format!("Cannot read the key {}.", pyrepr::py_str_repr(token))),
         };
     }
     Ok(token.to_string())
@@ -308,7 +309,7 @@ fn check_for_anchor_or_alias(value: &str, path: &[String]) -> R<()> {
                 "Cannot set {}: an existing YAML {what} is in the way ({}) -- \
                  anchors/aliases aren't supported by this setter.",
                 repr(path),
-                diagnostic::py_str_repr(value)
+                pyrepr::py_str_repr(value)
             ));
         }
     }
@@ -364,7 +365,7 @@ fn find_key(
                  mappings are supported.",
                 repr(path),
                 i + 1,
-                diagnostic::py_str_repr(line)
+                pyrepr::py_str_repr(line)
             ));
         };
         let Some(token) = caps.get(2) else {
@@ -379,7 +380,7 @@ fn find_key(
                 return refuse(format!(
                     "Cannot set {}: duplicate key {} at line {} (first seen at line {}).",
                     repr(path),
-                    diagnostic::py_str_repr(key),
+                    pyrepr::py_str_repr(key),
                     i + 1,
                     first.line_index + 1
                 ));
@@ -450,7 +451,7 @@ fn prune_emptied_parents(
                     "Cannot delete {}: it empties {}, the only key of its sequence item, and \
                      removing the item would renumber every item after it.",
                     repr(path),
-                    diagnostic::py_str_repr(key)
+                    pyrepr::py_str_repr(key)
                 ));
             }
             lines.remove(parent.line_index);
@@ -498,7 +499,7 @@ fn apply_update(lines: &mut Vec<String>, path: &[String], value: &Json) -> R<()>
                 let refusal = format!(
                     "Cannot set {}: {} addresses a whole sequence item, not a scalar leaf.",
                     repr(path),
-                    diagnostic::py_str_repr(segment)
+                    pyrepr::py_str_repr(segment)
                 );
                 // A block-style scalar item's own value is the one shape a
                 // numeric segment can end on and still rewrite in place.
@@ -534,7 +535,7 @@ fn apply_update(lines: &mut Vec<String>, path: &[String], value: &Json) -> R<()>
                     "Cannot set {}: {} addresses a sequence item, but no block sequence was \
                      found at that position.",
                     repr(path),
-                    diagnostic::py_str_repr(segment)
+                    pyrepr::py_str_repr(segment)
                 ));
             }
             let mut at_line = if indent == 0 { 0 } else { tail };
@@ -569,15 +570,15 @@ fn apply_update(lines: &mut Vec<String>, path: &[String], value: &Json) -> R<()>
                     "Cannot set {}: {} is a flow-style mapping ({}) -- only block-style \
                      mappings are supported.",
                     repr(path),
-                    diagnostic::py_str_repr(segment),
-                    diagnostic::py_str_repr(inline)
+                    pyrepr::py_str_repr(segment),
+                    pyrepr::py_str_repr(inline)
                 ));
             }
             return refuse(format!(
                 "Cannot set {}: {} is not a mapping (has scalar value {}).",
                 repr(path),
-                diagnostic::py_str_repr(segment),
-                diagnostic::py_str_repr(inline)
+                pyrepr::py_str_repr(segment),
+                pyrepr::py_str_repr(inline)
             ));
         }
         start = matched_key.line_index + 1;
@@ -618,7 +619,7 @@ fn write_leaf(
     let refusal = format!(
         "Cannot {verb} {}: {} already holds a nested mapping, not a scalar.",
         repr(path),
-        diagnostic::py_str_repr(segment)
+        pyrepr::py_str_repr(segment)
     );
     let mut child_end = found.line_index + 1;
     let block_scalar = found
@@ -665,7 +666,7 @@ fn write_leaf(
                 "Cannot delete {}: {} is the only key of its sequence item, and removing the \
                  item would renumber every item after it.",
                 repr(path),
-                diagnostic::py_str_repr(segment)
+                pyrepr::py_str_repr(segment)
             ));
         }
         lines.drain(found.line_index..child_end.max(found.line_index));
@@ -802,27 +803,6 @@ fn verify_written_values(result: &str, updates: &[Update]) -> R<()> {
     Ok(())
 }
 
-fn py_repr(value: &Json) -> String {
-    match value {
-        Json::Null => "None".into(),
-        Json::Bool(true) => "True".into(),
-        Json::Bool(false) => "False".into(),
-        Json::String(s) => diagnostic::py_str_repr(s),
-        Json::Array(items) => format!(
-            "[{}]",
-            items.iter().map(py_repr).collect::<Vec<_>>().join(", ")
-        ),
-        Json::Object(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(k, v)| format!("{}: {}", diagnostic::py_str_repr(k), py_repr(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Json::Number(n) => n.to_string(),
-    }
-}
-
 /// Writes a nested mapping or list at `path` as block YAML: the key is created
 /// the way a scalar leaf is (parents included), then its line is replaced by
 /// the rendered block. Comments inside a block this replaces are the caller's
@@ -870,7 +850,7 @@ pub fn rename_key(text: &str, path: &[String], new_key: &str) -> Result<String, 
                 return refuse(format!(
                     "Cannot rename {}: {} addresses a whole sequence item, not a key.",
                     repr(path),
-                    diagnostic::py_str_repr(segment)
+                    pyrepr::py_str_repr(segment)
                 ));
             }
             let index = segment.parse::<usize>().unwrap_or(usize::MAX);
@@ -883,7 +863,7 @@ pub fn rename_key(text: &str, path: &[String], new_key: &str) -> Result<String, 
             return refuse(format!(
                 "Cannot rename {}: {} not found.",
                 repr(path),
-                diagnostic::py_str_repr(segment)
+                pyrepr::py_str_repr(segment)
             ));
         };
         if is_leaf {
@@ -891,8 +871,8 @@ pub fn rename_key(text: &str, path: &[String], new_key: &str) -> Result<String, 
                 return refuse(format!(
                     "Cannot rename {} to {}: {} already exists at line {}.",
                     repr(path),
-                    diagnostic::py_str_repr(new_key),
-                    diagnostic::py_str_repr(new_key),
+                    pyrepr::py_str_repr(new_key),
+                    pyrepr::py_str_repr(new_key),
                     sibling.line_index + 1
                 ));
             }

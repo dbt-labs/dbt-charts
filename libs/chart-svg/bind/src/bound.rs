@@ -471,6 +471,8 @@ pub struct CellLabelFace {
     pub slant: Option<String>,
     pub dx: f64,
     pub dy: f64,
+    /// The text ink an unauthored label weighs against the canvas color on its cell (`Placed::label_ink`).
+    pub neutral: String,
 }
 
 /// What a cell's label prints.
@@ -597,6 +599,8 @@ pub struct Kpi {
     pub suffix: String,
     /// The headline as one string, its affixes keeping the gaps the author wrote: what a host that draws no lanes prints.
     pub text: String,
+    /// The headline is text, not a number or a date: a card too narrow for it may cut it at a letter.
+    pub headline_is_text: bool,
     /// The label text; an empty label is `None`.
     pub label: Option<String>,
     /// The label as authored and filled, before the slot's case transform: what the card's wrapper names the chart.
@@ -1340,7 +1344,7 @@ pub struct Spark {
     pub height: Option<f64>,
     /// `type: column`, the narrow mark that has a width of its own.
     pub column: bool,
-    /// `type: bar` or `bar-normalize`: the column asks for the mark's width (`spark.width`, else the theme's bar width) on top of its padding.
+    /// `type: bar` or `bar_normalize`: the column asks for the mark's width (`spark.width`, else the theme's bar width) on top of its padding.
     pub bar: bool,
     /// `spark.value`: the cell's value in its own lane beside the mark.
     pub value_lane: Option<ValueLane>,
@@ -1358,7 +1362,7 @@ pub struct ValueLane {
 /// One cell's mark.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SparkMark {
-    /// `bar` and `bar-normalize`: a horizontal fill of `value` against `max`; `normalize` draws the track under it,
+    /// `bar` and `bar_normalize`: a horizontal fill of `value` against `max`; `normalize` draws the track under it,
     /// `signed` grows it from the midline of a column holding a negative.
     Bar { value: f64, max: f64, color: String, background: String, radius: f64, normalize: bool, signed: bool },
     /// `column`: one vertical fill.
@@ -5110,6 +5114,9 @@ pub struct Series {
     /// The palette slot the series paints: the plan's seat for its value, or its position among the field's values. A
     /// patterned series takes its motif from it (`category_paint`).
     pub slot: usize,
+    /// The series' `(step, span)` on a pattern ladder or line palette when a `category[N]` pin seats its field: its slot and the
+    /// board scale's span of slots. `None` keeps the series' own position among the chart's.
+    pub rung: Option<(usize, usize)>,
     pub paint: Paint,
     /// The label ink companion of `paint`, readable on the chart's canvas.
     pub ink: Rgba,

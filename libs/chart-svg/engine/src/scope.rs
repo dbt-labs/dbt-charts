@@ -1,12 +1,13 @@
-//! The language, time locale, week start, number locale and time zone a board's words, numbers and dates print in,
+//! The language, time locale, week start, number locale, time zone and fiscal year start a board's words, numbers and dates print in,
 //! opened for the whole render.
 //!
-//! All five come from the board's `regional:`, never from the host: a board with none prints in en-US and
+//! All six come from the board's `regional:`, never from the host: a board with none prints in en-US and
 //! UTC, the schema's own fills. The thread-locals the readers in `bind` and `layout` consult are only the
 //! transport.
 
 use bind::formats::locale::{with_number_locale, NumberLocale};
 use board_model::regional::{NumberLocaleChoice, Regional, TimeLocaleChoice};
+use model_core::Spell;
 use d3rs::time_format::Locale;
 use diagnostic::{diag, Diagnostic};
 use display_text::language::{language_of_time_locale, with_language, Language};
@@ -19,6 +20,8 @@ pub(crate) struct Scope {
     week_start: Option<u8>,
     number: NumberLocale,
     zone: TimeZone,
+    /// The month a date axis that states none of its own opens its fiscal year in.
+    fiscal_year_start: u8,
 }
 
 /// The IANA zone `regional` states; a board with none is UTC.
@@ -74,6 +77,7 @@ pub(crate) fn of(regional: Option<&Regional>) -> Result<Scope, Diagnostic> {
         week_start: week,
         number: number_locale(regional)?,
         zone: bind::time_zone::named(zone_name(regional)).map_err(|e| diag::err_internal(e.to_string()))?,
+        fiscal_year_start: regional.map_or(1, |r| r.fiscal_year_start_month.spell().as_u64().expect("the model bounds the fiscal start month to 1..=12") as u8),
     })
 }
 
@@ -87,7 +91,7 @@ impl Scope {
         with_language(self.language, || {
             bind::time_locale::with_time_locale(&self.locale, || {
                 bind::time_locale::with_stated_week_start(self.week_start, || {
-                    bind::time_locale::with_week_start(self.week_start.unwrap_or(0), || with_number_locale(&self.number, || bind::time_zone::with_time_zone(&self.zone, render)))
+                    bind::time_locale::with_week_start(self.week_start.unwrap_or(0), || with_number_locale(&self.number, || bind::time_zone::with_time_zone(&self.zone, || bind::time_locale::with_fiscal_year_start(self.fiscal_year_start, render))))
                 })
             })
         })

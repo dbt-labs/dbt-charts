@@ -24,13 +24,19 @@
 //!   reader ever drew it, and a theme cannot name a chart's geography.
 //! - **A point map's `geo`, `lookup` and `value` are removed.** No point map ever read them:
 //!   points sit at `latitude`/`longitude`, and `geo_source` names the regions behind them.
+//! - **Grammar keywords are snake_case.** `bar-normalize` (a table spark's `type`, or the
+//!   shorthand `spark:`) is `bar_normalize`, `style.variables.position: title-inline` is
+//!   `title_inline`, `style.font.emoji: system-default` is `system_default`, and a board's
+//!   `html_policy` tiers `trusted-raw` and `safe-subset` are `trusted_raw` and `safe_subset`.
+//!   Each is a value respelled where the field is authored; catalog slugs and upstream names
+//!   keep their hyphens (`docs/contributing/grammar-value-spelling.md`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::Value as Json;
 
-use crate::decl::{path, Declarations, Deletion, Grammars, Move, Rewrote};
+use crate::decl::{path, value_map, Declarations, Deletion, Grammars, Move, Rewrote};
 use crate::v0_12_0::{holder, value_at};
 
 const RENAMES: &[(&[&str], &[&str])] = &[(&["charts", "plot"], &["charts", "view"])];
@@ -63,6 +69,7 @@ pub fn declarations(g: &Grammars) -> Declarations {
     }
     let mut moves = g.suffix_rename_moves(RENAMES, None, None);
     moves.extend(retired_family_moves(g));
+    moves.extend(respelled_keywords(g));
     for t in POINT_MAP_TYPES {
         deletions.push(del(&["style", "basemap", "source"], STYLE_BASEMAP_SOURCE_REASON, Some(t)));
         for key in ["geo", "lookup", "value"] {
@@ -83,6 +90,26 @@ pub fn declarations(g: &Grammars) -> Declarations {
         deletions,
         ..Declarations::default()
     }
+}
+
+/// Each dashed keyword with the snake_case one that replaces it, at the fields that author it.
+type Tails = &'static [&'static [&'static str]];
+type Respellings = &'static [(&'static str, &'static str)];
+const DASHED_KEYWORDS: &[(Tails, Respellings)] = &[
+    (&[&["spark"], &["spark", "type"]], &[("bar-normalize", "bar_normalize")]),
+    (&[&["variables", "position"]], &[("title-inline", "title_inline")]),
+    (&[&["font", "emoji"]], &[("system-default", "system_default")]),
+    (&[&["html_policy"]], &[("trusted-raw", "trusted_raw"), ("safe-subset", "safe_subset")]),
+];
+
+fn respelled_keywords(g: &Grammars) -> Vec<Move> {
+    DASHED_KEYWORDS
+        .iter()
+        .flat_map(|(tails, renames)| {
+            let renames = Arc::new(value_map(renames));
+            tails.iter().flat_map(move |tail| g.suffix_rename_moves(&[(tail, tail)], Some(renames.clone()), None))
+        })
+        .collect()
 }
 
 /// A retired family, the family that replaces it and the OpenType tags it had baked in.

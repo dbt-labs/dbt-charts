@@ -17,7 +17,7 @@ use crate::style::board::PaddingStyle;
 use crate::style::font::{FontSlant, LetterCase, SingleLineFontStyle, TextDecoration};
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
-use model_core::{Authored, Engine, Tri};
+use model_core::{Patch, Engine, Tri};
 use model_derive::Model;
 
 string_enum!(
@@ -346,7 +346,7 @@ pub struct KpiChartStyleConditional {
 impl KpiChartStyle {
     /// A `default: true` rule is allowed only last in a column's rule list: a positional rule
     /// over an element field, which no `constraint` kind tests.
-    pub fn default_position(style: &Authored<KpiChartStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<KpiChartStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()

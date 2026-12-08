@@ -19,7 +19,8 @@ use serde_json::{Map, Value};
 use crate::bound::{CellPaint, RowRole};
 use crate::color_scale::{self, interpolate_scale_color, nice_domain, resolve_hinge, scale_domain};
 use crate::table::{sanitized_color, VALID_FONT_WEIGHTS};
-use diagnostic::{diag, py_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_repr;
 use crate::conditional::{
     has_aggregate, matching, named_font, resolve_column_aggregates, tone_color,
 };

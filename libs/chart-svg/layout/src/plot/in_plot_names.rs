@@ -145,7 +145,7 @@ impl Names {
             let attrs = Attrs::new().set("text-anchor", "start").vega("font-family", self.family.as_str()).num("font-size", self.size).set("font-weight", self.weight.as_str()).set("font-style", self.slant).set("fill", ink.as_str()).set(crate::contract::SERIES_KEY, label.text.as_str());
             let attrs = crate::legend_view::direct_label(self.view.as_ref(), attrs, &label.text);
             nodes.push(match &spot.glyphs {
-                None => Node::text(Role::Label, (b.x1, b.y1 + above), attrs, label.text.as_str()).with_text_bounds(b.into()),
+                None => Node::text(Role::Label, (b.x1, b.y1 + above), attrs, label.text.as_str(), b.into()),
                 // Along its line the name stays one `<text>`, a `<tspan>` per glyph set at the glyph's start on its baseline and
                 // turned there, so SVG, PNG and PDF draw it alike and it still reads, selects and hovers as the whole name.
                 Some(glyphs) => {
@@ -165,7 +165,7 @@ impl Names {
                         .zip(&starts)
                         .map(|((letter, (glyph, _)), &(x, y))| scene::Run::Tspan { x: Some(x), y: Some(y), dx: None, dy: None, attrs: Attrs::new().num("rotate", glyph.angle), runs: vec![scene::Run::Chars(scene::Chars::new(letter.to_string(), scene::Escape::Attr))] })
                         .collect();
-                    Node::new(Role::Label, attrs, scene::Shape::Text { at: starts[0], bounds: Some(b.into()), runs })
+                    Node::new(Role::Label, attrs, scene::Shape::Text { at: starts[0], bounds: b.into(), runs })
                 }
             });
         }

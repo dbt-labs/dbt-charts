@@ -8,7 +8,7 @@
 use bind::bound::{OffChart as Style, Reveal};
 use measure::shaped::{Font, FontBook};
 use diagnostic::{diag, Diagnostic};
-use scene::{Attrs, Node, Role, Run, Shape, Transform};
+use scene::{Attrs, Node, Role, Shape, Transform};
 
 use crate::plot::torn_outlier::retrace;
 
@@ -164,7 +164,7 @@ impl<'a> OffChart<'a> {
                     nodes.push(Node::new(Role::Chrome, Attrs::new().set("fill", self.canvas), halo));
                 }
                 let attrs = Attrs::new().set("text-anchor", "end").vega("font-family", style.family.as_str()).num("font-size", size).set("font-weight", format!("{BOLD}")).set("fill", ink.as_str());
-                nodes.push(Node::text(Role::Label, at, attrs, text.as_str()));
+                nodes.push(Node::text(Role::Label, at, attrs, text.as_str(), crate::text::line_ink(at, length, size, "end")));
                 continue;
             }
             let under_tear = self.top + bar.depth + TEAR_GAP;
@@ -189,7 +189,7 @@ impl<'a> OffChart<'a> {
             let attrs = Attrs::new().set("text-anchor", "end").vega("font-family", style.family.as_str()).num("font-size", size).set("font-weight", format!("{BOLD}")).set("fill", ink.as_str());
             // The hover runtime copies an outlier's label over its true-length drawing.
             let attrs = attrs.set("data-dbt-off-chart-label", "");
-            nodes.push(Node::text(Role::Label, at, attrs, text.as_str()).with_transform(Transform::Rotate { deg: -90.0, about: Some(at) }));
+            nodes.push(Node::text(Role::Label, at, attrs, text.as_str(), crate::text::line_ink(at, length, size, "end")).with_transform(Transform::Rotate { deg: -90.0, about: Some(at) }));
         }
         Ok(nodes)
     }
@@ -258,7 +258,7 @@ impl<'a> OffChart<'a> {
                 self.back(children, at, origin, fonts)?;
                 continue;
             }
-            if !matches!(&node.shape, Shape::Text { at, runs, .. } if text_lines(*at, runs).iter().any(|(text, _)| !text.trim().is_empty())) {
+            if !matches!(&node.shape, Shape::Text { at, runs, .. } if crate::text::lines(*at, runs).iter().any(|(text, _)| !text.trim().is_empty())) {
                 continue;
             }
             let Some(size) = node.attrs.get_num("font-size") else { continue };
@@ -316,7 +316,7 @@ pub fn measured_bounds(node: &Node, fonts: &FontBook, fit_ink: bool) -> Result<O
                 return Ok(None);
             };
             let mut union: Option<scene::Bounds> = None;
-            for (text, (x, y)) in text_lines(*at, runs) {
+            for (text, (x, y)) in crate::text::lines(*at, runs) {
                 let width = fonts.raw_advance(&text, &Font { family, size, weight: None, italic: false, features: &[] }).map_err(diag::err_internal)?;
                 let left = match node.attrs.get("text-anchor") {
                     Some("middle") => x - width / 2.0,
@@ -342,27 +342,6 @@ pub fn measured_bounds(node: &Node, fonts: &FontBook, fit_ink: bool) -> Result<O
         _ => node.bounds(),
     };
     Ok(own)
-}
-
-/// A text's lines with their anchors: its own characters, then a tspan wherever one steps down.
-fn text_lines(at: (f64, f64), runs: &[Run]) -> Vec<(String, (f64, f64))> {
-    let mut lines = vec![(String::new(), at)];
-    for run in runs {
-        let (chars, to) = match run {
-            Run::Chars(chars) => (chars.text.clone(), None),
-            Run::Title(_) => continue,
-            Run::Tspan { x, y, dy, runs, .. } => {
-                let chars = runs.iter().filter_map(|r| if let Run::Chars(c) = r { Some(c.text.as_str()) } else { None }).collect();
-                let from = lines[lines.len() - 1].1;
-                (chars, (y.is_some() || dy.is_some()).then(|| (x.unwrap_or(from.0), y.unwrap_or(from.1) + dy.unwrap_or(0.0))))
-            }
-        };
-        match to {
-            Some(to) => lines.push((chars, to)),
-            None => lines.last_mut().expect("starts with a line").0.push_str(&chars),
-        }
-    }
-    lines
 }
 
 /// What the hover runtime needs to draw a bar at true length, in plot pixels.

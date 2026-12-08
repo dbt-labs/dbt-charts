@@ -8,6 +8,7 @@ pub mod bands;
 pub mod card;
 pub mod chrome;
 pub mod contrast;
+pub mod cut_marker;
 pub mod column_packer;
 pub mod frame;
 pub mod grid;

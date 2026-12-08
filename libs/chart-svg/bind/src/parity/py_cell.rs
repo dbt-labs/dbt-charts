@@ -18,7 +18,7 @@ use column_types::{CellStep, CellTag, CellTags, ColumnType};
 use minijinja::value::{Enumerator, Object, ObjectRepr, Value, ValueKind};
 use serde_json::Value as Json;
 
-use crate::py_order;
+use crate::parity::py_order;
 
 /// Why a Python operation cannot produce a value.
 #[derive(Debug, Clone, PartialEq)]
@@ -375,7 +375,7 @@ impl Cell {
             Cell::Bytes(bytes) => bytes_repr(bytes),
             Cell::List(items) => format!("[{}]", items.iter().map(repr).collect::<Vec<_>>().join(", ")),
             Cell::Dict(pairs) => {
-                let shown: Vec<_> = pairs.iter().map(|(k, v)| format!("{}: {}", diagnostic::py_str_repr(k), repr(v))).collect();
+                let shown: Vec<_> = pairs.iter().map(|(k, v)| format!("{}: {}", pyrepr::py_str_repr(k), repr(v))).collect();
                 format!("{{{}}}", shown.join(", "))
             }
         }
@@ -518,7 +518,7 @@ pub fn repr(value: &Value) -> String {
         return cell.py_repr();
     }
     match value.kind() {
-        ValueKind::String => diagnostic::py_str_repr(value.as_str().unwrap_or_default()),
+        ValueKind::String => pyrepr::py_str_repr(value.as_str().unwrap_or_default()),
         _ => py_order::py_str(value).expect("a cell's items are scalars or cells"),
     }
 }

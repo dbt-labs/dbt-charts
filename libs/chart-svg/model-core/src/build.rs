@@ -23,11 +23,9 @@ impl std::error::Error for Unset {}
 pub trait Build: Leaf + Sized {
     /// `at` is the authored path of the slot, [`At::ROOT`] at the root.
     fn build(slot: Self::Patch, at: &At<'_>) -> Result<Self, Unset>;
-    /// The same from the parse output, for an enum's payload or a `merge = override` field.
-    fn build_authored(slot: Self::Authored, at: &At<'_>) -> Result<Self, Unset>;
 }
 
-/// `Build` for a leaf type: `Whole = Self` and both twins are `Option<Self>`. Every hand-written
+/// `Build` for a leaf type: `Whole = Self` and the patch is `Option<Self>`. Every hand-written
 /// `Leaf` impl is followed by one of these; `facet!` and the scalars do it themselves.
 #[macro_export]
 macro_rules! build_leaf {
@@ -36,21 +34,15 @@ macro_rules! build_leaf {
             fn build(slot: Option<$t>, at: &$crate::At<'_>) -> Result<$t, $crate::Unset> {
                 slot.ok_or_else(|| $crate::Unset { paths: vec![at.to_string()] })
             }
-            fn build_authored(slot: Option<$t>, at: &$crate::At<'_>) -> Result<$t, $crate::Unset> {
-                slot.ok_or_else(|| $crate::Unset { paths: vec![at.to_string()] })
-            }
         }
     )+};
 }
 
 impl<V: Build> Build for Vec<V>
 where
-    V::Authored: Lift<Value = V::Whole>,
+    V::Patch: Lift<Value = V::Whole>,
 {
     fn build(slot: Self::Patch, at: &At<'_>) -> Result<Self, Unset> {
-        Self::build_authored(slot, at)
-    }
-    fn build_authored(slot: Self::Authored, at: &At<'_>) -> Result<Self, Unset> {
         let items = slot.ok_or_else(|| Unset {
             paths: vec![at.to_string()],
         })?;
@@ -88,31 +80,11 @@ impl<V: Build> Build for IndexMap<String, V> {
             Err(Unset { paths })
         }
     }
-    fn build_authored(slot: Self::Authored, at: &At<'_>) -> Result<Self, Unset> {
-        let mut out = IndexMap::new();
-        let mut paths = Vec::new();
-        for (k, v) in slot {
-            match V::build_authored(v, &at.child(&k)) {
-                Ok(v) => {
-                    out.insert(k, v);
-                }
-                Err(e) => paths.extend(e.paths),
-            }
-        }
-        if paths.is_empty() {
-            Ok(out)
-        } else {
-            Err(Unset { paths })
-        }
-    }
 }
 
 impl<T: Build> Build for Box<T> {
     fn build(slot: Self::Patch, at: &At<'_>) -> Result<Self, Unset> {
         T::build(*slot, at).map(Box::new)
-    }
-    fn build_authored(slot: Self::Authored, at: &At<'_>) -> Result<Self, Unset> {
-        T::build_authored(*slot, at).map(Box::new)
     }
 }
 
@@ -249,21 +221,6 @@ where
     build_field::<T>(slot, at, unset).map(Some)
 }
 
-/// [`build_omitted`] from the parse output.
-pub fn build_omitted_authored<T: Build>(
-    slot: T::Authored,
-    at: &At<'_>,
-    unset: &mut Vec<String>,
-) -> Option<Option<T>>
-where
-    T::Authored: Empty,
-{
-    if slot.is_empty() {
-        return Some(None);
-    }
-    build_field_authored::<T>(slot, at, unset).map(Some)
-}
-
 /// Build a `default_empty` field: unset is the empty value.
 pub fn build_defaulted<T: Build + Default>(
     slot: T::Patch,
@@ -279,57 +236,13 @@ where
     build_field::<T>(slot, at, unset)
 }
 
-/// [`build_defaulted`] from the parse output.
-pub fn build_defaulted_authored<T: Build + Default>(
-    slot: T::Authored,
-    at: &At<'_>,
-    unset: &mut Vec<String>,
-) -> Option<T>
-where
-    T::Authored: Empty,
-{
-    if slot.is_empty() {
-        return Some(T::default());
-    }
-    build_field_authored::<T>(slot, at, unset)
-}
-
-/// Build one field from the parse output, as [`build_field`] from a patch.
-pub fn build_field_authored<T: Build>(
-    slot: T::Authored,
-    at: &At<'_>,
-    unset: &mut Vec<String>,
-) -> Option<T> {
-    match T::build_authored(slot, at) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            unset.extend(e.paths);
-            None
-        }
-    }
-}
-
-/// [`build_nullable`] from the parse output.
-pub fn build_nullable_authored<T: Build>(
-    slot: Tri<<T::Authored as Lift>::Value>,
-    at: &At<'_>,
-    unset: &mut Vec<String>,
-) -> Option<Option<T>> {
-    match slot {
-        Tri::Unset | Tri::Null => Some(None),
-        Tri::Value(v) => {
-            build_field_authored::<T>(<T::Authored as Lift>::put(v), at, unset).map(Some)
-        }
-    }
-}
-
 /// A `merge = override` field: the slot holds the whole value as parsed.
 pub fn build_whole<T: Build>(slot: Option<T::Whole>, at: &At<'_>, unset: &mut Vec<String>) -> Option<T>
 where
-    T::Authored: Lift<Value = T::Whole>,
+    T::Patch: Lift<Value = T::Whole>,
 {
     match slot {
-        Some(w) => build_field_authored::<T>(<T::Authored as Lift>::put(w), at, unset),
+        Some(w) => build_field::<T>(<T::Patch as Lift>::put(w), at, unset),
         None => {
             unset.push(at.to_string());
             None
@@ -340,7 +253,7 @@ where
 /// An enum payload as parsed.
 pub fn build_payload<T: Build>(w: T::Whole, at: &At<'_>) -> Result<T, Unset>
 where
-    T::Authored: Lift<Value = T::Whole>,
+    T::Patch: Lift<Value = T::Whole>,
 {
-    T::build_authored(<T::Authored as Lift>::put(w), at)
+    T::build(<T::Patch as Lift>::put(w), at)
 }

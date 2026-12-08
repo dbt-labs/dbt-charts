@@ -812,7 +812,7 @@ pub fn rebuild_defaulted<T: Build + Default>(
 /// Rebuild a `merge = override` field from its slot, the whole value as parsed.
 pub fn rebuild_whole<T: Build>(slot: &Option<T::Whole>, at: &str, out: &mut T, unset: &mut Vec<String>)
 where
-    T::Authored: Lift<Value = T::Whole>,
+    T::Patch: Lift<Value = T::Whole>,
     T::Whole: Clone,
 {
     if let Some(v) = crate::build_whole::<T>(slot.clone(), &crate::At::of(at), unset) {

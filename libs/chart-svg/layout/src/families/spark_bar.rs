@@ -136,12 +136,12 @@ impl Heading {
         self.title.as_ref().map(|_| (TITLE_BASELINE, self.block() - TITLE_BASELINE))
     }
 
-    fn nodes(&self, ink: &str, body_family: &str, shift: TitleShift) -> Vec<Node> {
+    fn nodes(&self, book: &FontBook, ink: &str, body_family: &str, shift: TitleShift) -> Result<Vec<Node>, Diagnostic> {
         let baseline = TITLE_BASELINE + shift.title_dy;
         let mut nodes = Vec::new();
         if let Some(title) = &self.title {
             let attrs = Attrs::new().num("font-size", title.size).quick("font-style", title.slant.as_str()).quick("font-weight", title.weight.as_str()).quick("fill", ink).quick("font-family", title.family.as_str()).quick("data-authored-kind", "title");
-            nodes.push(text(Role::Title, (0.0, baseline), attrs, &title.text));
+            nodes.push(text(book, Role::Title, (0.0, baseline), attrs, vec![Run::Chars(Chars::new(&title.text, Escape::Quick))])?);
         }
         if let Some(subtitle) = &self.subtitle {
             let at = if self.title.is_some() { baseline + self.title_size } else { baseline };
@@ -150,9 +150,9 @@ impl Heading {
                 attrs = attrs.quick("font-style", slant.as_str());
             }
             let attrs = attrs.quick("fill", subtitle.color.as_str()).quick("font-family", body_family).quick("data-authored-kind", "subtitle");
-            nodes.push(text(Role::Title, (0.0, at), attrs, &subtitle.text));
+            nodes.push(text(book, Role::Title, (0.0, at), attrs, vec![Run::Chars(Chars::new(&subtitle.text, Escape::Quick))])?);
         }
-        nodes
+        Ok(nodes)
     }
 }
 
@@ -228,14 +228,13 @@ fn decide(card: &SparkBarCard, width: f64) -> (Decisions, Vec<Diagnostic>) {
     (Decisions { width: width.max(style.min_width), labels }, diagnostics)
 }
 
-fn text(role: Role, at: (f64, f64), attrs: Attrs, body: &str) -> Node {
-    let runs = vec![Run::Chars(Chars::new(body, Escape::Quick))];
-    Node::new(role, attrs, Shape::Text { at, bounds: None, runs })
+fn text(book: &FontBook, role: Role, at: (f64, f64), attrs: Attrs, runs: Vec<Run>) -> Result<Node, Diagnostic> {
+    crate::text::node(book, role, at, attrs, runs).map_err(diag::err_internal)
 }
 
 /// The card as nodes: its root `<svg>`, `height` tall. A chart cut to `max_bars` (`more`) is drawn at its
 /// natural height whatever it is given (spark_bar.rs:`layout`: the note's bottom edge replaces the slot's).
-fn draw(card: &SparkBarCard, decided: &Decisions, more: Option<MoreNote>, shift: TitleShift, height: f64) -> Vec<Node> {
+fn draw(card: &SparkBarCard, decided: &Decisions, more: Option<MoreNote>, shift: TitleShift, height: f64, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
     let (style, face) = (card.style, card.face);
     let row_height = style.bar.height + style.bar.padding;
     // spark_bar.rs:`layout`: the row renderer takes `int(bar_height)`, and baselines derive from it.
@@ -249,7 +248,7 @@ fn draw(card: &SparkBarCard, decided: &Decisions, more: Option<MoreNote>, shift:
     let bar_area = (decided.width - left - right).max(MIN_BAR_AREA);
     let (track_x, half) = (left.trunc(), bar_area / 2.0);
     let top = card.heading.top(shift);
-    let mut nodes = card.heading.nodes(face.color.as_str(), face.family.as_str(), shift);
+    let mut nodes = card.heading.nodes(book, face.color.as_str(), face.family.as_str(), shift)?;
     for (i, (row, label)) in card.spark.rows.iter().zip(&decided.labels).enumerate() {
         let y = top + i as f64 * row_height;
         let (share, negative) = signed_fraction(row.value, card.spark.max_value, card.spark.signed);
@@ -262,7 +261,7 @@ fn draw(card: &SparkBarCard, decided: &Decisions, more: Option<MoreNote>, shift:
         if style.label.visible {
             let full = (*label != row.label).then(|| Run::Title(Chars::new(&row.label, Escape::Quick)));
             let runs = full.into_iter().chain([Run::Chars(Chars::new(label, Escape::Quick))]).collect();
-            nodes.push(Node::new(Role::Label, ink(), Shape::Text { at: (0.0, baseline), bounds: None, runs }));
+            nodes.push(text(book, Role::Label, (0.0, baseline), ink(), runs)?);
         }
         nodes.push(rect(Role::Chrome, track_x, y, bar_area, style.bar.background.as_str()));
         if width > 0.0 {
@@ -271,26 +270,26 @@ fn draw(card: &SparkBarCard, decided: &Decisions, more: Option<MoreNote>, shift:
         }
         if let Some(count) = &row.count {
             let attrs = ink().quick("text-anchor", "end").quick("style", TABULAR_NUMS);
-            nodes.push(text(Role::Label, (decided.width - SIDE_PADDING, baseline), attrs, count));
+            nodes.push(text(book, Role::Label, (decided.width - SIDE_PADDING, baseline), attrs, vec![Run::Chars(Chars::new(count, Escape::Quick))])?);
         }
     }
     if let Some(note) = &more {
         let at = (decided.width / 2.0, top + card.spark.rows.len() as f64 * row_height + MORE_ROWS_OFFSET_Y);
         let attrs = Attrs::new().num("font-size", note.size).quick("fill", note.color.as_str()).quick("text-anchor", "middle").quick("font-style", note.slant).quick("font-family", face.family.as_str()).font_features(&face.features).quick("style", TABULAR_NUMS);
-        nodes.push(text(Role::Label, at, attrs, &format!("+{}", card.spark.more)));
+        nodes.push(text(book, Role::Label, at, attrs, vec![Run::Chars(Chars::new(format!("+{}", card.spark.more), Escape::Quick))])?);
     }
     let extent = Extent { width: decided.width, height };
     let children = match &card.placeholder {
-        Some(overlay) => crate::placeholder::faded(nodes, (extent.width, extent.height), overlay),
+        Some(overlay) => crate::placeholder::faded(nodes, (extent.width, extent.height), overlay, book).map_err(diag::err_internal)?,
         None => nodes,
     };
-    vec![Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent, children })]
+    Ok(vec![Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent, children })])
 }
 
 impl Family for SparkBarCard<'_> {
     type Decisions = Decisions;
 
-    fn layout(&self, c: &Constraints<Decisions>, _book: &FontBook) -> Result<Layout<Decisions>, Diagnostic> {
+    fn layout(&self, c: &Constraints<Decisions>, book: &FontBook) -> Result<Layout<Decisions>, Diagnostic> {
         c.align.refuse_unhonored("a spark_bar")?;
         let shift = c.band.unwrap_or_default();
         let (decided, diagnostics) = c.decided(|| Ok(decide(self, c.width)))?;
@@ -298,7 +297,7 @@ impl Family for SparkBarCard<'_> {
         let natural = natural_height(self.spark, self.heading, self.style, shift);
         let height = c.height.resolve(self.id, natural, natural)?;
         let drawn = if more.is_some() { natural } else { height };
-        let nodes = draw(self, &decided, more, shift, drawn);
+        let nodes = draw(self, &decided, more, shift, drawn, book)?;
         let title = self.heading.band().map(|(ascent, tail)| TitleMetrics { ascent, tail });
         Layout::card(nodes, natural, title, decided, diagnostics)
     }

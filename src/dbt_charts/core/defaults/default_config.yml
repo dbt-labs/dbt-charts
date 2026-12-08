@@ -120,9 +120,9 @@ execution:
 
 # Project ceiling for board html_policy.  DCT_HTML_POLICY_CEILING env var
 # overrides this and cannot be raised by any project or board setting.
-# Default (trusted-raw) is permissive — no ceiling — for local development.
-# Cloud hard-pins DCT_HTML_POLICY_CEILING=safe-subset at the deployment level.
-html_policy_ceiling: trusted-raw
+# Default (trusted_raw) is permissive — no ceiling — for local development.
+# Cloud hard-pins DCT_HTML_POLICY_CEILING=safe_subset at the deployment level.
+html_policy_ceiling: trusted_raw
 
 
 # ============================================================================

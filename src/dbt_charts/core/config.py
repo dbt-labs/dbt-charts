@@ -65,7 +65,10 @@ from dbt_charts.core.models.config import (
     as_plain_mapping,
     is_mapping_like,
 )
-from dbt_charts.core.models.primitives import HtmlPolicy
+from dbt_charts.core.models.primitives import (
+    HtmlPolicy,
+    respell_legacy_html_policy,
+)
 from dbt_charts.core.models.schema_names import ThemeName, built_in_theme_stems
 from dbt_charts.core.sources.dbt_jinja import (
     nothing_to_render,
@@ -352,8 +355,11 @@ def html_policy_pin() -> HtmlPolicy | None:
         ValueError: If DCT_HTML_POLICY_CEILING is set to an unrecognized value.
     """
     env_val = os.getenv("DCT_HTML_POLICY_CEILING")  # noqa: TID251 — DCT_HTML_POLICY_CEILING knob
-    if env_val is None or _is_html_policy(env_val):
-        return env_val
+    if env_val is None:
+        return None
+    tier = respell_legacy_html_policy(env_val)
+    if isinstance(tier, str) and _is_html_policy(tier):
+        return tier
     raise ValueError(
         f"DCT_HTML_POLICY_CEILING={env_val!r} is not a valid html_policy_ceiling tier; "
         f"expected one of {_HTML_POLICY_ORDER}"

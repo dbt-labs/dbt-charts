@@ -1,0 +1,3 @@
+kind: Features
+body: When you save a board, `dct serve` repaints it in place with a spinner on each chart, keeps your scroll position, and shows a broken edit as an error bar over the last good board.
+time: 2026-12-05T01:05:36.500734207Z

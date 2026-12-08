@@ -381,9 +381,9 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
 }
 
 /// A line of the card; `full` is the whole text a cut line stands for, shown on hover.
-fn text_line(role: Role, at: (f64, f64), attrs: Attrs, text: &str, full: Option<&str>) -> Node {
+fn text_line(book: &FontBook, role: Role, at: (f64, f64), attrs: Attrs, text: &str, full: Option<&str>) -> Result<Node, Diagnostic> {
     let runs = full.map(|full| Run::Title(Chars::new(full, Escape::Quick))).into_iter().chain([Run::Chars(Chars::new(text, Escape::Quick))]).collect();
-    Node::new(role, attrs, Shape::Text { at, bounds: None, runs })
+    crate::text::node(book, role, at, attrs, runs).map_err(diag::err_internal)
 }
 
 /// placard.rs:284. The warning glyph: an outlined triangle with a bang, drawn from primitives in a
@@ -452,7 +452,7 @@ pub(super) fn card_rect(background: &str, border: &Border, w: f64, top: f64, h: 
 
 /// The card as nodes: its root `<svg class="dbt-chart-callout">` in a slot `height` tall (never less
 /// than the plan's natural height).
-pub fn draw(card: &ErrorCard, plan: &Plan, height: f64) -> Vec<Node> {
+pub fn draw(card: &ErrorCard, plan: &Plan, height: f64, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
     let tile = &card.tile;
     let (w, h) = (plan.width, height);
     let ink = tile.message.color.as_str();
@@ -471,6 +471,7 @@ pub fn draw(card: &ErrorCard, plan: &Plan, height: f64) -> Vec<Node> {
 
     if let (Some(title), Some(line)) = (&card.title, &plan.title_line) {
         children.push(text_line(
+            book,
             Role::Title,
             (card.content_left, title.baseline),
             Attrs::new()
@@ -482,7 +483,7 @@ pub fn draw(card: &ErrorCard, plan: &Plan, height: f64) -> Vec<Node> {
                 .quick("data-authored-kind", "title"),
             line,
             plan.cut.0.then_some(title.text.as_str()),
-        ));
+        )?);
     }
 
     // Top-anchored, inset by what the slot can spare below the plate.
@@ -503,45 +504,49 @@ pub fn draw(card: &ErrorCard, plan: &Plan, height: f64) -> Vec<Node> {
     };
     for (i, line) in plan.code_lines.iter().enumerate() {
         children.push(text_line(
+            book,
             Role::Label,
             (left + icon_width + ICON_GAP, y + body.size + i as f64 * line_height),
             face(&tile.code_family).quick("fill", ink),
             line,
             None,
-        ));
+        )?);
     }
     y += plan.head_height + BLOCK_GAP;
 
-    let mut block = |lines: &[String], full: Option<&str>, y: &mut f64| {
+    let mut block = |lines: &[String], full: Option<&str>, y: &mut f64| -> Result<(), Diagnostic> {
         for (i, line) in lines.iter().enumerate() {
             children.push(text_line(
+                book,
                 Role::Label,
                 (left, *y + body.size + i as f64 * line_height),
                 face(&body.family).quick("fill", ink),
                 line,
                 full.filter(|_| i + 1 == lines.len()),
-            ));
+            )?);
         }
         *y += lines.len() as f64 * line_height;
+        Ok(())
     };
-    block(&plan.message_lines, plan.cut.1.then_some(card.text.message.as_str()), &mut y);
+    block(&plan.message_lines, plan.cut.1.then_some(card.text.message.as_str()), &mut y)?;
     if !plan.hint_lines.is_empty() {
         y += BLOCK_GAP;
-        block(&plan.hint_lines, card.text.hint.as_deref().filter(|_| plan.cut.2), &mut y);
+        block(&plan.hint_lines, card.text.hint.as_deref().filter(|_| plan.cut.2), &mut y)?;
     }
     y += BLOCK_GAP;
     let link_text = text_line(
+        book,
         Role::Label,
         (left, y + body.size),
         face(&body.family).quick("text-decoration", "underline").quick("fill", ink),
         &card.text.link_text,
         None,
-    );
+    )?;
     let link_attrs = Attrs::new().quick("href", card.text.href.as_str()).quick("target", "_blank");
     children.push(Node::new(Role::Chrome, link_attrs, Shape::Link(vec![link_text])));
 
     let svg = Attrs::new().quick("class", "dbt-chart-callout");
-    vec![Node::new(Role::Chrome, svg, Shape::Svg { extent: Extent { width: w, height: h }, children })]
+    Ok(vec![Node::new(Role::Chrome, svg, Shape::Svg { extent: Extent { width: w, height: h }, children })])
 }
 
 impl Family for ErrorCard {
@@ -550,7 +555,7 @@ impl Family for ErrorCard {
     fn layout(&self, c: &Constraints<Plan>, book: &FontBook) -> Result<Layout<Plan>, Diagnostic> {
         c.refuse_unhonored("the error card")?;
         let (plan, diagnostics) = c.decided(|| Ok((plan(self, book, c.width)?, Vec::new())))?;
-        let nodes = draw(self, &plan, c.height.resolve(&self.id, plan.natural_height, plan.natural_height)?);
+        let nodes = draw(self, &plan, c.height.resolve(&self.id, plan.natural_height, plan.natural_height)?, book)?;
         Layout::card(nodes, plan.natural_height, None, plan, diagnostics)
     }
 }

@@ -6,7 +6,7 @@
 use crate::compile::CompileError;
 use crate::label_anchors::label_anchor_error;
 use board_model::chart::support_table::SupportTableEntry;
-use board_model::chart::{CartesianChartFields, ChartAuthored};
+use board_model::chart::{CartesianChartFields, ChartPatch};
 use diagnostic::{diag, Diagnostic};
 use model_core::Tri;
 
@@ -40,16 +40,16 @@ fn listed<T>(slot: &Option<Vec<T>>) -> bool {
     slot.as_ref().is_some_and(|v| !v.is_empty())
 }
 
-fn row(chart: &ChartAuthored) -> Option<Row> {
-    use ChartAuthored as C;
-    let cartesian = |c: &board_model::chart::CartesianChartFieldsAuthored| {
+fn row(chart: &ChartPatch) -> Option<Row> {
+    use ChartPatch as C;
+    let cartesian = |c: &board_model::chart::CartesianChartFieldsPatch| {
         vec![
             ("x", named(&c.x, |v| v.as_str())),
             ("y", matches!(&c.y, Tri::Value(y) if !y.is_blank())),
             ("color", named(&c.color, |v| v.as_str())),
         ]
     };
-    let multiples = |c: &board_model::chart::CartesianChartFieldsAuthored| {
+    let multiples = |c: &board_model::chart::CartesianChartFieldsPatch| {
         ("multiples", matches!(c.multiples, Tri::Value(_)))
     };
     let with = |mut v: Vec<(&'static str, bool)>, more: Vec<(&'static str, bool)>| {
@@ -154,7 +154,7 @@ fn row(chart: &ChartAuthored) -> Option<Row> {
 
 /// `channel_error(chart, ())`: why the chart's named channels cannot bind, whatever its query
 /// returns. An unnamed chart with a query binds by position, which needs the columns.
-fn channel_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
+fn channel_error(id: &str, chart: &ChartPatch) -> Option<Diagnostic> {
     let row = row(chart)?;
     let present = |fields: &[(&'static str, bool)]| fields.iter().filter(|c| c.1).map(|c| c.0).collect::<Vec<_>>();
     let (named, pinned) = (present(&row.channels), present(&row.pinned));
@@ -179,7 +179,7 @@ macro_rules! zero_false {
 
 /// `validate_board_zero_baselines`: `axis_y.scale.continuous.zero: false` on a bar (refused, unless
 /// it floats from a `y_start`) or an area (a warning), read from the chart's own `style:`.
-fn zero_baseline(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
+fn zero_baseline(id: &str, chart: &ChartPatch) -> Option<Diagnostic> {
     let text = format!("charts.{id}.style.axis_y.scale.continuous.zero");
     let at = || {
         crate::board_warnings::path(&[
@@ -193,10 +193,10 @@ fn zero_baseline(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
         ])
     };
     match chart {
-        ChartAuthored::Area(c) if zero_false!(&c.style.cartesian.axis_y) => {
+        ChartPatch::Area(c) if zero_false!(&c.style.cartesian.axis_y) => {
             Some(diag::warn_area_zero_baseline_cropped(id).at_path(at()))
         }
-        ChartAuthored::Bar(c) | ChartAuthored::Histogram(c) | ChartAuthored::Funnel(c)
+        ChartPatch::Bar(c) | ChartPatch::Histogram(c) | ChartPatch::Funnel(c)
             if zero_false!(&c.style.cartesian.axis_y) && !matches!(c.y_start, Tri::Value(_)) =>
         {
             Some(diag::err_bar_zero_baseline_cropped(id, text).at_path(at()))
@@ -207,11 +207,11 @@ fn zero_baseline(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
 
 /// A `percent:` support-table entry shows a stage as a share of the first, so it belongs to a funnel.
 /// Normalize raises at the first chart that has one, before any board-level check runs.
-fn percent_entry_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
+fn percent_entry_error(id: &str, chart: &ChartPatch) -> Option<Diagnostic> {
     let table = match chart {
-        ChartAuthored::Bar(c) => &c.cartesian.support_table,
-        ChartAuthored::Line(c) => &c.cartesian.support_table,
-        ChartAuthored::Area(c) => &c.cartesian.support_table,
+        ChartPatch::Bar(c) => &c.cartesian.support_table,
+        ChartPatch::Line(c) => &c.cartesian.support_table,
+        ChartPatch::Area(c) => &c.cartesian.support_table,
         _ => return None,
     };
     let Tri::Value(table) = table else { return None };
@@ -222,11 +222,11 @@ fn percent_entry_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
 }
 
 /// `support_table_rules` over the chart's authored `y:` and `color:`, named at the chart's own path.
-fn support_table_errors(id: &str, chart: &ChartAuthored) -> Vec<Diagnostic> {
+fn support_table_errors(id: &str, chart: &ChartPatch) -> Vec<Diagnostic> {
     let cartesian = match chart {
-        ChartAuthored::Bar(c) | ChartAuthored::Funnel(c) => &c.cartesian,
-        ChartAuthored::Line(c) => &c.cartesian,
-        ChartAuthored::Area(c) => &c.cartesian,
+        ChartPatch::Bar(c) | ChartPatch::Funnel(c) => &c.cartesian,
+        ChartPatch::Line(c) => &c.cartesian,
+        ChartPatch::Area(c) => &c.cartesian,
         _ => return Vec::new(),
     };
     let Tri::Value(table) = &cartesian.support_table else { return Vec::new() };
@@ -246,8 +246,8 @@ fn support_table_errors(id: &str, chart: &ChartAuthored) -> Vec<Diagnostic> {
 
 /// `normalize_chart_channels`: a chart's own `style.color.gradient` ramps its `color:` channel, so it needs one.
 /// The chart fails at its render, where the rest of the board draws.
-pub fn gradient_needs_color(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
-    use ChartAuthored as C;
+pub fn gradient_needs_color(id: &str, chart: &ChartPatch) -> Option<Diagnostic> {
+    use ChartPatch as C;
     let (gradient, color) = match chart {
         C::Bar(c) | C::Histogram(c) | C::Funnel(c) => (&c.style.cartesian.painted.color.base.gradient, &c.cartesian.color),
         C::Line(c) => (&c.style.cartesian.painted.color.base.gradient, &c.cartesian.color),
@@ -267,8 +267,8 @@ pub fn gradient_needs_color(id: &str, chart: &ChartAuthored) -> Option<Diagnosti
 
 /// A funnel draws one measure, and a funnel with no `color:` places its labels on their marks:
 /// its own authored label position must be `middle`.
-fn funnel_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
-    let ChartAuthored::Funnel(c) = chart else { return None };
+fn funnel_error(id: &str, chart: &ChartPatch) -> Option<Diagnostic> {
+    let ChartPatch::Funnel(c) = chart else { return None };
     if matches!(c.cartesian.y, Tri::Value(board_model::chart::columns::Columns::Many(_))) {
         return Some(diag::err_funnel_multiple_measures(id));
     }
@@ -312,7 +312,7 @@ pub fn chart_checks(
         let Some(chart) = chart else { continue };
         let id = public(key)?;
         match (zero_baseline(&id, chart), chart) {
-            (Some(d), ChartAuthored::Area(_)) => out.warnings.push(d),
+            (Some(d), ChartPatch::Area(_)) => out.warnings.push(d),
             // Python raises at the first cropped bar.
             (Some(d), _) if out.errors.is_empty() => out.errors.push(d),
             (Some(_), _) => {}

@@ -203,7 +203,7 @@ pub(crate) fn labels_field_error(id: &ChartId, placed: &Placed<'_>, base_fields:
             Some(board_model::chart::LayerQuery::Hoisted(query)) => Some(query),
             _ => chart_query,
         };
-        let source = format!("overlay layer {index} ({kind}, query={})", query.map_or_else(|| "None".to_string(), |query| diagnostic::py_str_repr(query.name().as_ref())));
+        let source = format!("overlay layer {index} ({kind}, query={})", query.map_or_else(|| "None".to_string(), |query| pyrepr::py_str_repr(query.name().as_ref())));
         let rows = &crate::layers::layer_dataset(id, *layer, dataset, run)?.rows;
         for field in fields.iter().flatten().map(String::as_str) {
             if let Some(first) = rows.first().filter(|first| !first.contains_key(field)) {
@@ -232,7 +232,7 @@ fn field_labels(host: &Host<'_>, layers: &[Layer<'_>], base: &Dataset) -> Result
     unknown.sort_unstable();
     named.sort_unstable();
     named.dedup();
-    let quoted: Vec<String> = unknown.iter().map(|key| diagnostic::py_str_repr(key)).collect();
+    let quoted: Vec<String> = unknown.iter().map(|key| pyrepr::py_str_repr(key)).collect();
     Err(diag::err_field_labels_field_not_found(quoted.join(", "), named.join(", ")))
 }
 

@@ -6,6 +6,7 @@
 //! (sequences indented under their key, unicode kept, plain scalars where PyYAML
 //! writes them plain and double quotes where it would write single ones).
 
+use pyrepr::py_repr;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -241,7 +242,7 @@ fn string(text: &str, cx: Context) -> Result<String, String> {
         return Err(format!(
             "Cannot write the key {}: an empty, multi-line or 128-character key needs YAML's \
              complex key form.",
-            diagnostic::py_str_repr(text)
+            pyrepr::py_str_repr(text)
         ));
     }
     let plain = if cx.flow { a.allow_flow_plain } else { a.allow_block_plain };
@@ -286,7 +287,7 @@ fn atom(value: &Json, cx: Context) -> Result<String, String> {
 
 /// `Representer.represent_float`.
 fn float(f: f64) -> String {
-    let text = d3rs::py_float::float_repr(f).to_lowercase();
+    let text = pyrepr::float_repr(f).to_lowercase();
     if !text.contains('.') && text.contains('e') {
         text.replacen('e', ".0e", 1)
     } else {
@@ -306,7 +307,7 @@ pub fn leaf(value: &Json) -> Result<String, String> {
         return Err(format!(
             "Cannot set a multi-line value ({}) -- this setter only supports single-line \
              scalar leaves.",
-            py_json_repr(value)
+            py_repr(value)
         ));
     }
     let cx = Context {
@@ -318,21 +319,6 @@ pub fn leaf(value: &Json) -> Result<String, String> {
     match value {
         Json::String(s) => Ok(double_quoted(s, false)),
         other => atom(other, cx),
-    }
-}
-
-/// Python's `repr` of a leaf, for a refusal's message.
-fn py_json_repr(value: &Json) -> String {
-    match value {
-        Json::Null => "None".into(),
-        Json::Bool(true) => "True".into(),
-        Json::Bool(false) => "False".into(),
-        Json::String(s) => diagnostic::py_str_repr(s),
-        Json::Array(items) => format!(
-            "[{}]",
-            items.iter().map(py_json_repr).collect::<Vec<_>>().join(", ")
-        ),
-        other => other.to_string(),
     }
 }
 

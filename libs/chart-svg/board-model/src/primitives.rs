@@ -142,9 +142,6 @@ impl Spell for LineLimit {
     }
 }
 impl FromNode for LineLimit {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -154,7 +151,6 @@ impl FromNode for LineLimit {
 }
 impl Leaf for LineLimit {
     type Whole = LineLimit;
-    type Authored = Option<LineLimit>;
     type Patch = Option<LineLimit>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
@@ -282,7 +278,7 @@ facet!(
     |v| {
         d3rs::py_str::dash_lengths(v)
             .map(|_| v.to_string())
-            .ok_or_else(|| format!("dasharray must be numbers such as '6 3', got {}", diagnostic::py_repr(&serde_json::Value::String(v.to_string()))))
+            .ok_or_else(|| format!("dasharray must be numbers such as '6 3', got {}", pyrepr::py_repr(&serde_json::Value::String(v.to_string()))))
     },
     model_core::Keywords::pattern(STROKE_DASHARRAY_PATTERN)
 );
@@ -365,7 +361,7 @@ fn spacing_css(node: &model_core::Node, cx: &mut model_core::Cx) -> model_core::
             let lengths: Option<Vec<f64>> =
                 text.split(' ').map(crate::unit::pixel_length).collect();
             let Some(v) = lengths.filter(|v| (1..=4).contains(&v.len())) else {
-                let got = diagnostic::py_repr(&serde_json::Value::String(text.clone()));
+                let got = pyrepr::py_repr(&serde_json::Value::String(text.clone()));
                 cx.invalid(
                     span,
                     format!("Value error, spacing must be 1-4 pixel lengths such as '16px' or '8px 16px', got {got}"),
@@ -404,9 +400,6 @@ fn glyph_text(v: &str) -> Result<String, String> {
 macro_rules! union_leaf {
     ($t:ty, $expr:expr) => {
         impl FromNode for $t {
-            fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-                Self::read(node, cx)
-            }
             fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
                 Self::read(node, cx)
             }
@@ -416,7 +409,6 @@ macro_rules! union_leaf {
         }
         impl Leaf for $t {
             type Whole = $t;
-            type Authored = Option<$t>;
             type Patch = Option<$t>;
             const MERGE: Merge = Merge::Override;
             const EXPR: TypeExpr = $expr;
@@ -814,9 +806,6 @@ impl Spell for AreaRange {
     }
 }
 impl FromNode for AreaRange {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -826,7 +815,6 @@ impl FromNode for AreaRange {
 }
 impl Leaf for AreaRange {
     type Whole = AreaRange;
-    type Authored = Option<AreaRange>;
     type Patch = Option<AreaRange>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Tuple(&[&AREA, &AREA]);
@@ -927,7 +915,7 @@ fn border_css(node: &model_core::Node, cx: &mut model_core::Cx) -> model_core::S
         .as_ref();
     let span = node.span;
     let refuse = |cx: &mut model_core::Cx| {
-        let got = diagnostic::py_repr(&serde_json::Value::String(text.clone()));
+        let got = pyrepr::py_repr(&serde_json::Value::String(text.clone()));
         cx.invalid(span, format!("{BORDER_REFUSED}{got}"));
         Shorthand::Refused
     };
@@ -1094,9 +1082,6 @@ macro_rules! format_spec {
         }
 
         impl FromNode for $spec {
-            fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-                Self::read(node, cx)
-            }
             fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
                 Self::read(node, cx)
             }
@@ -1107,7 +1092,6 @@ macro_rules! format_spec {
 
         impl Leaf for $spec {
             type Whole = $spec;
-            type Authored = Option<$spec>;
             type Patch = Option<$spec>;
             const MERGE: Merge = Merge::Override;
             const EXPR: TypeExpr = TypeExpr::Either(
@@ -1120,6 +1104,26 @@ macro_rules! format_spec {
 }
 format_spec!(FormatSpec, FormatName);
 format_spec!(NumberTimeFormatSpec, NumberTimeFormatName);
+
+/// The scheme a browser navigates `href` with, `None` when relative. WHATWG parsing strips leading
+/// C0 controls and spaces (U+0000-U+0020) and removes tab, LF and CR anywhere before the scheme is
+/// read, and folds case (the scheme is `[a-z][a-z0-9+.\-]*(?=:)`).
+pub fn link_scheme(href: &str) -> Option<String> {
+    let normalized: String = href
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect::<String>()
+        .to_lowercase();
+    let mut chars = normalized.char_indices();
+    if !chars.next().is_some_and(|(_, c)| c.is_ascii_lowercase()) {
+        return None;
+    }
+    let end = chars
+        .find(|&(_, c)| !(c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-')))
+        .map_or(normalized.len(), |(i, _)| i);
+    normalized[end..].starts_with(':').then(|| normalized[..end].to_string())
+}
 
 /// A `link:` value: a URL alone, or an object that also chooses how a click opens. A layer
 /// replaces it whole.
@@ -1148,9 +1152,6 @@ impl Spell for LinkSpec {
 }
 
 impl FromNode for LinkSpec {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -1161,7 +1162,6 @@ impl FromNode for LinkSpec {
 
 impl Leaf for LinkSpec {
     type Whole = LinkSpec;
-    type Authored = Option<LinkSpec>;
     type Patch = Option<LinkSpec>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(

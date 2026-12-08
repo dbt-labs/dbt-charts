@@ -1768,7 +1768,7 @@ def test_the_board_offers_no_control_a_design_edit_should_not_reach() -> None:
       `normalize/` validates the name, and `resolve_source_config` raises
       `ERR-SOURCE-NOT-FOUND` at execute for every query on the board.
     - `links.auto` is a `dct serve` behavior flag.
-    - `html_policy` is a security tier Cloud hard-pins below `trusted-raw`, so
+    - `html_policy` is a security tier Cloud hard-pins below `trusted_raw`, so
       the higher value is written, read back as authored, and downgraded.
     - `id` is identity. A chart's is overwritten from the `charts:` map key
       and a nested board's is never read, so it is the same silent no-op that

@@ -61,11 +61,6 @@ pub(crate) fn vega_line(anchor: f64, baseline: Baseline, size: f64) -> (f64, f64
     (top, top + size)
 }
 
-/// The extra height Vega gives each row of a label after its first (`text::line_height`).
-pub(crate) fn vega_row(size: f64) -> f64 {
-    size + 2.0
-}
-
 /// The box reserved for a label of `rows` rows spanning `x1..x2`: its Vega line
 /// ([`vega_line`]) plus a row height for each row after the first, turned `angle` degrees about
 /// its anchor `(x, y)` as `vega_bounds::Bounds::rotate` turns it. Gutters are decided on it; the
@@ -83,7 +78,7 @@ pub(crate) fn vega_space(
         x1,
         y1: top,
         x2,
-        y2: bottom + rows.saturating_sub(1) as f64 * vega_row(size),
+        y2: bottom + rows.saturating_sub(1) as f64 * crate::text::line_height(size),
     };
     vega_turn(flat, angle, (x, y))
 }

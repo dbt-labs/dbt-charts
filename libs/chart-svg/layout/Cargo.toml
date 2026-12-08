@@ -6,8 +6,10 @@ publish = false
 description = "The layout stage: a bound board and fonts to scene nodes. Every pixel decision of the render; bind decides data facts, print decides nothing."
 
 [dependencies]
+pyrepr = { path = "../pyrepr" }
 diagnostic = { path = "../diagnostic" }
 display-text = { path = "../display-text" }
+mdparse = { path = "../mdparse" }
 mdsvg = { path = "../mdsvg" }
 measure = { path = "../measure" }
 bind = { path = "../bind" }

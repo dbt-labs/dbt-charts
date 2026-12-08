@@ -467,7 +467,6 @@ style:
       # Bar/line/area inherit this global default. Scatter pins null under
       # style.charts.scatter.axis_x — scatter should never zero-fill or interpolate.
       fill: "null"
-      fiscal_year_start_month: 1
 
     axis_y:
       # Y-specific tweaks only — orientation and scale. Empty
@@ -704,7 +703,7 @@ style:
           # Geometric defaults for the single vertical `column` spark mark.
           # Narrow + tall so the mark reads as a vertical bar inside a
           # potentially wide table cell. Color/border/max are shared with
-          # spark.bar (column is bar-normalize's vertical mirror without
+          # spark.bar (column is bar_normalize's vertical mirror without
           # the track).
           width: 16.0
           height: 24.0
@@ -1468,12 +1467,12 @@ style:
       - year_to_date
     presets_display: menu
     overflow: menu
-    # title-inline is the structural default: board title left, variable controls
+    # title_inline is the structural default: board title left, variable controls
     # right, baselines aligned on one horizontal band. Untitled boards fall back
     # to a standalone variables band packed to the same right edge (render path
     # in boards.py guards on `_board_uses_title_inline_band`, which requires both
     # title and variables).
-    position: title-inline
+    position: title_inline
     title_inline_title_max_width: 0.0
     title_inline_band_bottom_pad: 24.0
     gap: 10.0

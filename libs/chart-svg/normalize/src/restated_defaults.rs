@@ -18,7 +18,7 @@ use crate::extends::Patch;
 use crate::merge_warnings::leaves;
 use diagnostic::{diag, restated_text, Diagnostic, ModelPath};
 use model_core::schema::{Body, Prop, Schema, Ty};
-use model_core::Value as Fill;
+use model_core::{join, Value as Fill};
 use project::ProjectPath;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -195,10 +195,3 @@ fn inside(path: &str, board: &str) -> bool {
     board.is_empty() || path.starts_with(&format!("{board}."))
 }
 
-fn join(at: &str, key: &str) -> String {
-    if at.is_empty() {
-        key.to_string()
-    } else {
-        format!("{at}.{key}")
-    }
-}

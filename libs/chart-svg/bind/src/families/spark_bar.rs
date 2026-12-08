@@ -61,7 +61,7 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
             Some(Value::Null) if non_finite(&dataset, at, &x).is_some() => has_numeric = true,
             None | Some(Value::Null) => {}
             Some(Value::Number(_)) => has_numeric = true,
-            Some(other) => return not_numeric(&x, &format!("row value {} is not numeric", diagnostic::py_repr(other))),
+            Some(other) => return not_numeric(&x, &format!("row value {} is not numeric", pyrepr::py_repr(other))),
         }
     }
     if !has_numeric {
@@ -110,7 +110,7 @@ fn label(row: &Map<String, Value>, y: Option<&str>, datetime: bool, n: usize) ->
         Some(Value::String(text)) => text.clone(),
         Some(Value::Null) => "None".to_string(),
         Some(Value::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
-        Some(Value::Number(n)) if n.is_f64() => d3rs::py_float::float_repr(n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?),
+        Some(Value::Number(n)) if n.is_f64() => pyrepr::float_repr(n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?),
         Some(Value::Number(n)) => n.to_string(),
         Some(other) => return Err(diag::err_internal(format!("a spark_bar label {other} is neither text, a number nor a boolean"))),
     })

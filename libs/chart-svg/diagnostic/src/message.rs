@@ -8,7 +8,8 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::{py_repr, Level};
+use crate::Level;
+use pyrepr::py_repr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageError {

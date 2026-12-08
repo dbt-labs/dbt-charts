@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use yaml::{Kind, Node, Value};
 
-use crate::pyrepr::{py_repr as repr_str, repr_json};
+use pyrepr::{py_repr, py_str_repr};
 
 /// Whether `node` is valid under `schema`, with `$ref` resolved against `root`.
 pub fn is_valid(root: &Json, schema: &Json, node: &Node) -> bool {
@@ -290,13 +290,13 @@ fn first_error(root: &Json, schema: &Json, node: &Node, at: &mut Vec<String>) ->
                     _ => Vec::new(),
                 };
                 if !types.is_empty() && !types.iter().any(|t| type_is(t, node)) {
-                    let reprs: Vec<String> = types.iter().map(|t| repr_str(t)).collect();
+                    let reprs: Vec<String> = types.iter().map(|t| py_str_repr(t)).collect();
                     return here(
                         at,
                         "type",
                         format!(
                             "{} is not of type {}",
-                            repr_json(&value()),
+                            py_repr(&value()),
                             reprs.join(", ")
                         ),
                     );
@@ -310,11 +310,11 @@ fn first_error(root: &Json, schema: &Json, node: &Node, at: &mut Vec<String>) ->
                 return here(
                     at,
                     "enum",
-                    format!("{} is not one of {}", repr_json(&value()), repr_json(arg)),
+                    format!("{} is not one of {}", py_repr(&value()), py_repr(arg)),
                 );
             }
             "const" if !equals(arg, node) => {
-                return here(at, "const", format!("{} was expected", repr_json(arg)));
+                return here(at, "const", format!("{} was expected", py_repr(arg)));
             }
             "allOf" => {
                 for sub in arg.as_array().into_iter().flatten() {
@@ -333,8 +333,8 @@ fn first_error(root: &Json, schema: &Json, node: &Node, at: &mut Vec<String>) ->
                     "not",
                     format!(
                         "{} should not be valid under {}",
-                        repr_json(&value()),
-                        repr_json(arg)
+                        py_repr(&value()),
+                        py_repr(arg)
                     ),
                 );
             }
@@ -376,7 +376,7 @@ fn first_error(root: &Json, schema: &Json, node: &Node, at: &mut Vec<String>) ->
                         return here(
                             at,
                             "required",
-                            format!("{} is a required property", repr_str(missing)),
+                            format!("{} is a required property", py_str_repr(missing)),
                         );
                     }
                 }
@@ -402,7 +402,7 @@ fn first_error(root: &Json, schema: &Json, node: &Node, at: &mut Vec<String>) ->
                         let verb = if extras.len() == 1 { "was" } else { "were" };
                         let joined = extras
                             .iter()
-                            .map(|e| repr_str(e))
+                            .map(|e| py_str_repr(e))
                             .collect::<Vec<_>>()
                             .join(", ");
                         return here(at, "additionalProperties", format!("Additional properties are not allowed ({joined} {verb} unexpected)"));
@@ -449,9 +449,9 @@ fn first_error(root: &Json, schema: &Json, node: &Node, at: &mut Vec<String>) ->
 
 /// Size, range and pattern keywords: the leaf checks with their jsonschema text.
 fn bound_error(keyword: &str, arg: &Json, node: &Node, at: &[String]) -> Option<Found> {
-    let v = repr_json(&node.to_json());
+    let v = py_repr(&node.to_json());
     let fail = |name: &'static str, text: String| Some((at.to_vec(), name, text));
-    let limit = repr_json(arg);
+    let limit = py_repr(arg);
     match (&node.kind, keyword) {
         (Kind::Seq(items), "minItems") if (items.len() as u64) < arg.as_u64()? => fail(
             "minItems",

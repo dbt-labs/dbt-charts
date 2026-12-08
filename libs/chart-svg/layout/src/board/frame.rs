@@ -2,13 +2,13 @@
 //! it (`hover_runtime_attributes`).
 
 use board_model::facet::FontWeightValue;
-use d3rs::py_float::float_repr;
+use pyrepr::float_repr;
 use diagnostic::Diagnostic;
 use super::assemble::{leaf, StylePatch};
 use scene::{Attrs, Chars, Child, Element, Escape, Node, Role, Shape};
 
 /// The root's attributes, the hover facts and the page title included; a live page's root is a flow box.
-pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_at: &jiff::Timestamp, live: bool) -> Result<Attrs, Diagnostic> {
+pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_at: &jiff::Timestamp, live: bool, cut_notice: Option<&str>) -> Result<Attrs, Diagnostic> {
     let background = leaf(style.background.as_ref(), "style.background")?.as_str();
     let highlight = leaf(style.comments.highlight.as_ref(), "style.comments.highlight")?.as_str();
     let highlight_new = leaf(style.comments.highlight_new.as_ref(), "style.comments.highlight_new")?.as_str();
@@ -23,6 +23,7 @@ pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_a
         .set("data-dbt-comment-highlight", highlight)
         .set("data-dbt-comment-highlight-new", highlight_new)
         .set("data-dbt-page-background", background)
+        .set_if(cut_notice.is_some(), "data-dbt-truncated-notice", cut_notice.unwrap_or_default())
         .set("aria-label", page_title)
         .set_if(live, "data-dbt-flow-box", ""))
 }

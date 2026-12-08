@@ -55,7 +55,7 @@ def test_every_snapshotted_dbt_field_has_a_closed_source_model_field() -> None:
             "job_link_info_level_log": None,
         },
         "duckdb": {"config_options": "duckdb_config", "database": "path"},
-        "postgres": {"database": "dbname"},
+        "postgres": {"database": "dbname", "autocommit": None},
         "redshift": {"database": "dbname", "autocommit": None},
     }
 

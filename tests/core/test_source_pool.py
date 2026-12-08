@@ -828,11 +828,7 @@ class TestBigQueryDefaultDataset:
             pool = sa._get_source_pool(_BIGQUERY_SOURCE)
             pool.execute("SELECT 1", setup_sql=None, time_zone="UTC", limit=LIMIT)
 
-        expected_timeout_ms = get_execution_config().max_query_duration_seconds * 1000
-        mock_qjc.assert_called_once_with(
-            default_dataset="my-gcp-project.my_dataset",
-            job_timeout_ms=expected_timeout_ms,
-        )
+        mock_qjc.assert_called_once_with(default_dataset="my-gcp-project.my_dataset")
         assert mock_handle.default_query_job_config is mock_qjc.return_value
 
     def test_bigquery_jobs_carry_the_zone_of_the_query(
@@ -885,8 +881,7 @@ class TestBigQueryDefaultDataset:
         [prop] = swapped.default_query_job_config.connection_properties
         assert (prop.key, prop.value) == ("time_zone", "America/New_York")
         assert mock_qjc.call_args.kwargs == {
-            "default_dataset": "my-gcp-project.my_dataset",
-            "job_timeout_ms": mock_qjc.call_args.kwargs["job_timeout_ms"],
+            "default_dataset": "my-gcp-project.my_dataset"
         }
 
     def test_bigquery_reconnect_resets_default_dataset(

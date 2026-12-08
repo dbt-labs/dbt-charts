@@ -291,7 +291,7 @@ fn replay_edit(text: &str, edit: &Edit) -> R<String> {
                 // has no representation the line writer can address.
                 return migration(format!(
                     "Cannot rewrite {}: list-item paths require manual migration.",
-                    diagnostic::py_str_repr(declared)
+                    pyrepr::py_str_repr(declared)
                 ));
             }
             if *rewrite {
@@ -318,7 +318,7 @@ fn replay_edit(text: &str, edit: &Edit) -> R<String> {
                 return migration(format!(
                     "Cannot rewrite {}: only scalars, mappings of scalars, and same-position \
                      key renames can be written to the file; migrate this field manually.",
-                    diagnostic::py_str_repr(declared)
+                    pyrepr::py_str_repr(declared)
                 ));
             }
             let value = if *value_map {
@@ -327,7 +327,7 @@ fn replay_edit(text: &str, edit: &Edit) -> R<String> {
                     None => {
                         return migration(format!(
                             "Cannot rewrite {}: a value map dropped the value.",
-                            diagnostic::py_str_repr(declared)
+                            pyrepr::py_str_repr(declared)
                         ))
                     }
                 }
@@ -444,7 +444,7 @@ impl Move<'_> {
             return migration(format!(
                 "Cannot rewrite {}: only scalars and mappings can be written to the file; \
                  migrate this field manually.",
-                diagnostic::py_str_repr(self.declared)
+                pyrepr::py_str_repr(self.declared)
             ));
         }
         let mut leaves = Vec::new();
@@ -562,7 +562,7 @@ impl Move<'_> {
             return migration(format!(
                 "Cannot rewrite {}: only mappings can be written to the file; migrate this \
                  field manually.",
-                diagnostic::py_str_repr(self.declared)
+                pyrepr::py_str_repr(self.declared)
             ));
         }
         let mut new_leaves = Vec::new();

@@ -54,7 +54,8 @@ use board_model::style::key::DirectPosition;
 use board_model::style::marks::{labels_drawn, AreaTotalLabelStyle, LabelAnchor, LabelVisible, PointLabelsStyle};
 use board_model::facet::Color;
 use board_model::primitives::{Curve, LineCap, LineJoin, LinkOpen, StrokeStyle};
-use diagnostic::{codes, diag, py_str_repr, Diagnostic};
+use diagnostic::{codes, diag, Diagnostic};
+use pyrepr::py_str_repr;
 use board_model::rule::Auto;
 use model_core::{Engine, Tri};
 use crate::formats::{authored_over, column_format, Kind as FormatKind, Tiers};
@@ -486,10 +487,11 @@ fn label_face(labels: &PointLabelsStyle, placed: &Placed<'_>) -> Result<LabelFac
 }
 
 /// The format value labels print in, voted by the `painted` values: the label's own `format`, else the measure axis's (`run`
-/// when the labels are a run beside it).
+/// when the labels are a run, joining the axis when it shows its labels).
 fn label_format(own: Option<&board_model::primitives::NumberTimeFormatSpec>, axis_format: &ResolvedFormat, p: &Prelude<'_>, painted: &[f64], run: bool) -> Result<(ResolvedFormat, Option<bound::LabelRun>), Diagnostic> {
+    let axis_shown = p.y_ladder.labels_visible() != Some(&Engine::Value(false));
     Ok(match own {
-        None => axis_format.label_fallback(run.then_some(painted))?,
+        None => axis_format.label_fallback(run.then_some(painted), axis_shown)?,
         Some(authored) => {
             let authored = authored_over(&[Tri::Value(authored)]).expect("a set `format:` reads as a format");
             (column_format(FormatKind::Number, Tiers { own: Some(&authored), ..Tiers::default() }, p.formats(), None, None, painted)?, None)
@@ -504,8 +506,8 @@ fn label_format(own: Option<&board_model::primitives::NumberTimeFormatSpec>, axi
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums: &[Datum], rows: &[serde_json::Map<String, Value>], axis_format: &ResolvedFormat, p: &Prelude<'_>, painted: &[f64], locale: &crate::formats::locale::NumberLocale, (by_rows, railed, width, point_size, dots_every): (bool, bool, Option<f64>, Option<f64>, bool), row_panel: &[usize], value: &dyn Fn(&Datum) -> f64) -> Result<bound::LineLabels, Diagnostic> {
     let base = &labels.base;
-    // Labels on every mark printing the measure beside an axis that shows its labels are a run.
-    let run = base.visible == Engine::Value(LabelVisible::All) && base.field.is_none() && p.y_ladder.labels_visible() != Some(&Engine::Value(false));
+    // Labels on every mark printing the measure are a run.
+    let run = base.visible == Engine::Value(LabelVisible::All) && base.field.is_none();
     let (format, run) = label_format(base.format.as_ref(), axis_format, p, painted, run)?;
     let field_is_text = base.field.as_ref().is_some_and(|field| crate::value_labels::field_is_text(rows, field));
     let mut sites = Vec::new();
@@ -678,12 +680,12 @@ fn total_labels(total: &AreaTotalLabelStyle, placed: &Placed<'_>, p: &Prelude<'_
 
 /// A layer's value labels (`layers.rs`: `LayerLabelStyle`, `layer_value_labels`), the one law for every family's layers: the
 /// layer inherits the chart's labels and prints one caption per valued datum, each the value in the labels' own format
-/// (voted over the layer's own values, in the house register where it is a house SI alias; none is the value as Vega prints
-/// it, a layer having no axis format to fall back on) or `labels.field`'s cell. A layer takes no anchors. `row_panel` is the
+/// (voted over the layer's own values), else the layer's own (`layer_format`, the one its hover prints in), in the house
+/// register, or `labels.field`'s cell. A layer takes no anchors. `row_panel` is the
 /// panel each row of a layer that draws its chart's rows is in; `None` is a layer that draws all its datums in every one of
 /// the `panel_count` panels. `aria` describes a datum, where tooltips are on.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn layer_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &Prelude<'_>, locale: &crate::formats::locale::NumberLocale, rows: &[serde_json::Map<String, Value>], datums: &[Datum], (row_panel, panel_count): (Option<&[usize]>, usize), aria: impl Fn(&Datum, &serde_json::Map<String, Value>) -> Result<Option<String>, Diagnostic>) -> Result<bound::LayerLabels, Diagnostic> {
+pub(crate) fn layer_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &Prelude<'_>, (locale, layer_format): (&crate::formats::locale::NumberLocale, &crate::formats::ResolvedFormat), rows: &[serde_json::Map<String, Value>], datums: &[Datum], (row_panel, panel_count): (Option<&[usize]>, usize), aria: impl Fn(&Datum, &serde_json::Map<String, Value>) -> Result<Option<String>, Diagnostic>) -> Result<bound::LayerLabels, Diagnostic> {
     let base = &labels.base;
     // `labels.visible` anchors pick the layer's valued rows along x in each series (`LayerLabelStyle::printed`): the first, the last,
     // the least or the greatest. `printed[i]` is whether datum `i` prints.
@@ -723,10 +725,7 @@ pub(crate) fn layer_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &P
             column_format(FormatKind::Number, Tiers { own: Some(&authored), ..Tiers::default() }, p.formats(), None, None, &painted)
         })
         .transpose()?;
-    let paint = |value: f64| match &format {
-        Some(format) => format.paint_house(locale, value).map_err(String::from),
-        None => Ok(crate::value_labels::raw_number(value)),
-    };
+    let paint = |value: f64| format.as_ref().unwrap_or(layer_format).paint_house(locale, value).map_err(String::from);
     let field_is_text = base.field.as_ref().is_some_and(|field| crate::value_labels::field_is_text(rows, field));
     let mut held = vec![0; panel_count];
     let mut sites = Vec::new();
@@ -2500,7 +2499,7 @@ pub(crate) fn plotted(
                     let Layer::Bar(bar_layer) = layer else { unreachable!("a bar layer draws bars") };
                     let described = !tooltip_format.spec.is_empty();
                     let describe = |datum: &Datum, row: &serde_json::Map<String, serde_json::Value>| described.then(|| layers::layer_caption(x_title, datum, || crate::rows::row_str(row, layer_x_field), name)).transpose();
-                    let labels = super::bar::layer_value_labels(&super::bar::LayerLabelsOf { prelude: &p, run, rows: &ds.rows, datums: &datums, describe: &describe, locale: &locale }, bar_layer, &bar)?;
+                    let labels = super::bar::layer_value_labels(&super::bar::LayerLabelsOf { prelude: &p, run, rows: &ds.rows, datums: &datums, describe: &describe, locale: &locale, format: &layer_format }, bar_layer, &bar)?;
                     let bars = bound::BarStyle { double_stroke: radius > 0.0 && !ranged, ranged, radius, link_open: layer_open, band_width, time, numeric: layer_numeric_bars(&x, at, ds.rows.len(), &bar), labels, ..super::bar::plain_bar_style(&bar)? };
                     (Mark::BarLayer(bound::BarLayerMark { bars, split: matches!(of, layers::LayerSeries::ByValue { .. }), clip: bar_clip }), None)
                 }
@@ -2510,7 +2509,7 @@ pub(crate) fn plotted(
                 .as_ref()
                 .map(|labels| {
                     let described_as = |datum: &Datum, row: &serde_json::Map<String, Value>| described.then(|| layers::layer_caption(x_title, datum, || crate::rows::row_str(row, layer_x_field), name)).transpose();
-                    layer_labels(labels, placed, &p, &locale, &ds.rows, &datums, (sliced.then_some(&row_panel[..]), partition.panels.len()), described_as)
+                    layer_labels(labels, placed, &p, (&locale, &layer_format), &ds.rows, &datums, (sliced.then_some(&row_panel[..]), partition.panels.len()), described_as)
                 })
                 .transpose()?;
             marks.push((mark, datums, captions));

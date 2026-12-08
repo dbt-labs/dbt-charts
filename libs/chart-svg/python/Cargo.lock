@@ -75,6 +75,7 @@ dependencies = [
  "libm",
  "minijinja",
  "model-core",
+ "pyrepr",
  "regex",
  "serde",
  "serde_json",
@@ -140,10 +141,10 @@ dependencies = [
  "display-text",
  "indexmap",
  "jiff-tzdb",
- "migrate",
  "model-core",
  "model-derive",
  "project",
+ "pyrepr",
  "regex",
  "serde",
  "serde_json",
@@ -409,7 +410,7 @@ dependencies = [
 name = "diagnostic"
 version = "0.0.1"
 dependencies = [
- "d3rs",
+ "pyrepr",
  "serde",
  "serde_json",
 ]
@@ -493,6 +494,7 @@ dependencies = [
  "normalize",
  "print",
  "project",
+ "pyrepr",
  "regex",
  "roxmltree 0.20.0",
  "scene",
@@ -955,9 +957,11 @@ dependencies = [
  "jiff",
  "libm",
  "md-5",
+ "mdparse",
  "mdsvg",
  "measure",
  "model-core",
+ "pyrepr",
  "regex",
  "scene",
  "serde",
@@ -1043,14 +1047,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mdparse"
+version = "0.1.0"
+dependencies = [
+ "d3rs",
+ "regex",
+]
+
+[[package]]
 name = "mdsvg"
 version = "0.1.0"
 dependencies = [
  "ammonia",
  "d3rs",
+ "mdparse",
  "measure",
  "once_cell",
  "print",
+ "pyrepr",
  "regex",
  "roxmltree 0.20.0",
  "scene",
@@ -1101,6 +1115,7 @@ dependencies = [
  "diagnostic",
  "fancy-regex",
  "indexmap",
+ "pyrepr",
  "serde_json",
  "yaml",
 ]
@@ -1145,6 +1160,7 @@ version = "0.0.1"
 dependencies = [
  "diagnostic",
  "indexmap",
+ "pyrepr",
  "regex",
  "serde_json",
  "yaml",
@@ -1176,10 +1192,11 @@ dependencies = [
  "display-text",
  "indexmap",
  "jiff",
- "mdsvg",
+ "mdparse",
  "migrate",
  "model-core",
  "project",
+ "pyrepr",
  "serde",
  "serde_json",
  "template",
@@ -1375,7 +1392,7 @@ dependencies = [
 name = "project"
 version = "0.0.1"
 dependencies = [
- "diagnostic",
+ "pyrepr",
 ]
 
 [[package]]
@@ -1434,6 +1451,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "pyrepr"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
 ]
 
 [[package]]
@@ -2114,6 +2139,7 @@ dependencies = [
  "diagnostic",
  "fancy-regex",
  "indexmap",
+ "pyrepr",
  "regex",
  "serde_json",
 ]

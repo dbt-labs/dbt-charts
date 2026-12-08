@@ -13,12 +13,12 @@
 
 use crate::chart_checks::Patch;
 use crate::compile::Structure;
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::value::VisibleAuthored;
-use board_model::board::BoardBodyAuthored;
-use board_model::chart::{ChartAuthored, ChartQuery, LayerQuery};
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::value::VisiblePatch;
+use board_model::board::BoardBodyPatch;
+use board_model::chart::{ChartPatch, ChartQuery, LayerQuery};
 use board_model::ids::{ItemId, QueryId};
-use board_model::query::QueryAuthored;
+use board_model::query::QueryPatch;
 use board_model::regional::TimeLocaleChoice;
 use diagnostic::{diag, Diagnostic};
 use display_text::language::language_of_time_locale;
@@ -466,8 +466,8 @@ fn links(node: &Value, path: &str, parent: &str, grand: &str, table: bool, out: 
 
 /// Every nested board's and tab's own `style:` links, a board's nested ones before its own, in
 /// layout order; each path starts at `style` whatever the depth, as Python's walk names them.
-fn nested_links(layout: &LayoutAuthored, out: &mut Vec<Slot>) {
-    fn scope(style: &Tri<Box<impl Spell>>, inner: Option<&LayoutAuthored>, out: &mut Vec<Slot>) {
+fn nested_links(layout: &LayoutPatch, out: &mut Vec<Slot>) {
+    fn scope(style: &Tri<Box<impl Spell>>, inner: Option<&LayoutPatch>, out: &mut Vec<Slot>) {
         if let Some(inner) = inner {
             nested_links(inner, out);
         }
@@ -476,26 +476,26 @@ fn nested_links(layout: &LayoutAuthored, out: &mut Vec<Slot>) {
         }
     }
     match layout {
-        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => {
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => {
             for item in items {
-                if let LayoutItemAuthored::Board(b) = item {
+                if let LayoutItemPatch::Board(b) = item {
                     scope(&b.body.style, b.body.layout.as_ref(), out);
                 }
             }
         }
-        LayoutAuthored::Grid(g) => {
+        LayoutPatch::Grid(g) => {
             for item in g
                 .items
                 .iter()
                 .flatten()
                 .filter_map(|cell| cell.item.as_ref())
             {
-                if let LayoutItemAuthored::Board(b) = item {
+                if let LayoutItemPatch::Board(b) = item {
                     scope(&b.body.style, b.body.layout.as_ref(), out);
                 }
             }
         }
-        LayoutAuthored::Tabs(t) => {
+        LayoutPatch::Tabs(t) => {
             for tab in t.values() {
                 scope(&tab.body.style, tab.body.layout.as_ref(), out);
             }
@@ -647,26 +647,26 @@ pub(crate) fn regional(patch: &Patch, format_locale: String) -> Result<HostRegio
 enum Placed<'a> {
     Chart,
     /// A nested board or tab pane, and whether its item is authored `visible: false`.
-    Board(&'a BoardBodyAuthored, bool),
+    Board(&'a BoardBodyPatch, bool),
 }
 
-fn never_drawn(visible: &Tri<VisibleAuthored>) -> bool {
-    matches!(visible, Tri::Value(VisibleAuthored::Flag(false)))
+fn never_drawn(visible: &Tri<VisiblePatch>) -> bool {
+    matches!(visible, Tri::Value(VisiblePatch::Flag(false)))
 }
 
 /// The boards and charts `layout` places directly, each at its position, in layout order.
-fn placed<'a>(layout: &'a LayoutAuthored, pos: &ItemId) -> Vec<(ItemId, Placed<'a>)> {
-    fn slot(at: ItemId, item: &LayoutItemAuthored) -> Option<(ItemId, Placed<'_>)> {
+fn placed<'a>(layout: &'a LayoutPatch, pos: &ItemId) -> Vec<(ItemId, Placed<'a>)> {
+    fn slot(at: ItemId, item: &LayoutItemPatch) -> Option<(ItemId, Placed<'_>)> {
         match item {
-            LayoutItemAuthored::Chart(_) => Some((at, Placed::Chart)),
-            LayoutItemAuthored::Board(nested) => {
+            LayoutItemPatch::Chart(_) => Some((at, Placed::Chart)),
+            LayoutItemPatch::Board(nested) => {
                 Some((at, Placed::Board(&nested.body, never_drawn(&nested.visible))))
             }
-            LayoutItemAuthored::InlineChart(_) => None,
+            LayoutItemPatch::InlineChart(_) => None,
         }
     }
     match layout {
-        LayoutAuthored::Rows(items) => {
+        LayoutPatch::Rows(items) => {
             let base = pos.key("rows");
             items
                 .iter()
@@ -674,7 +674,7 @@ fn placed<'a>(layout: &'a LayoutAuthored, pos: &ItemId) -> Vec<(ItemId, Placed<'
                 .filter_map(|(i, item)| slot(base.index(i), item))
                 .collect()
         }
-        LayoutAuthored::Cols(items) => {
+        LayoutPatch::Cols(items) => {
             let base = pos.key("cols");
             items
                 .iter()
@@ -682,7 +682,7 @@ fn placed<'a>(layout: &'a LayoutAuthored, pos: &ItemId) -> Vec<(ItemId, Placed<'
                 .filter_map(|(i, item)| slot(base.index(i), item))
                 .collect()
         }
-        LayoutAuthored::Grid(g) => {
+        LayoutPatch::Grid(g) => {
             let base = pos.key("grid").key("items");
             g.items
                 .iter()
@@ -691,7 +691,7 @@ fn placed<'a>(layout: &'a LayoutAuthored, pos: &ItemId) -> Vec<(ItemId, Placed<'
                 .filter_map(|(i, cell)| slot(base.index(i).key("item"), cell.item.as_ref()?))
                 .collect()
         }
-        LayoutAuthored::Tabs(tabs) => {
+        LayoutPatch::Tabs(tabs) => {
             let base = pos.key("tabs");
             tabs.values()
                 .enumerate()
@@ -762,7 +762,7 @@ impl Structure {
                 .unwrap_or(name.as_str());
             let spelled = chart.spell();
             let family = chart.family();
-            let mut owned: ChartAuthored = chart.clone();
+            let mut owned: ChartPatch = chart.clone();
             let own = owned.query_mut().and_then(|q| match q {
                 Tri::Value(ChartQuery::Hoisted(id)) => Some(key_of(id)),
                 _ => None,
@@ -841,9 +841,9 @@ impl Structure {
             let Some(query) = query else { continue };
             let spelled = query.spell();
             let kind = match query {
-                QueryAuthored::Sql(_) => QueryKind::Sql,
-                QueryAuthored::Values(_) => QueryKind::Values,
-                QueryAuthored::Schema(_) => QueryKind::Schema,
+                QueryPatch::Sql(_) => QueryKind::Sql,
+                QueryPatch::Values(_) => QueryKind::Values,
+                QueryPatch::Schema(_) => QueryKind::Schema,
             };
             let text = |name: &str| spelled.get(name).and_then(Value::as_str).map(String::from);
             let label = crate::sql::query_id(key, &self.file)
@@ -1008,7 +1008,7 @@ impl Structure {
     /// The keys of the charts `layout` places, depth first.
     fn placed_charts(
         &self,
-        layout: &LayoutAuthored,
+        layout: &LayoutPatch,
         pos: &ItemId,
         out: &mut Vec<String>,
     ) -> Result<(), Diagnostic> {
@@ -1080,5 +1080,42 @@ impl Structure {
             }),
             default: var.get("default").cloned().filter(|d| !d.is_null()),
         })
+    }
+}
+
+/// `Structure::host_facts` refuses a query key that names no query id, rather than labeling it by
+/// the raw key. The hoist parses every key, so no board reaches this; the structure is built by
+/// hand, with a key `query_id` rejects.
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+    use crate::fixtures::host_inputs;
+    use crate::{compile_structure, MemoryFiles};
+    use project::ProjectPath;
+
+    #[test]
+    fn a_query_key_that_is_no_query_id_is_an_internal_error_naming_the_key() {
+        let path = ProjectPath::try_from("b.yaml").unwrap();
+        let mut files = MemoryFiles::default();
+        files.insert(
+            path.clone(),
+            "source: db\nqueries:\n  sales:\n    sql: select 1 as a\nrows:\n  - type: bar\n    query: sales\n    x: a\n    y: a\n"
+                .to_string(),
+        );
+        let mut structure = compile_structure(&files, &path, &host_inputs()).unwrap();
+        let query = structure.patch.body.queries["sales"].clone();
+        structure
+            .patch
+            .body
+            .queries
+            .insert("#sales".to_string(), query);
+
+        let err = structure.host_facts().err().expect("a bad key is refused");
+        assert_eq!(err.code, "ERR-INTERNAL");
+        assert!(
+            err.params["message"].as_str().unwrap().contains("#sales"),
+            "{err:?}"
+        );
     }
 }

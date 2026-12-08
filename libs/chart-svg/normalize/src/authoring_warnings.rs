@@ -10,11 +10,12 @@
 use crate::board_warnings::{authored, placed, text_of};
 use crate::deps::text_variables;
 use crate::merge_warnings::{MARGIN_BOTTOM, MARGIN_TOP};
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::BoardBodyAuthored;
-use board_model::chart::ChartAuthored;
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::BoardBodyPatch;
+use board_model::chart::ChartPatch;
 use board_model::ids::ItemId;
-use diagnostic::{diag, py_str_repr, Diagnostic, ModelPath};
+use diagnostic::{diag, Diagnostic, ModelPath};
+use pyrepr::py_str_repr;
 use std::collections::{BTreeMap, BTreeSet};
 use template::Kind as TemplateKind;
 use yaml::{Kind, Node, Value};
@@ -313,12 +314,12 @@ type Texts<'a> = (Option<&'a str>, Option<&'a str>);
 /// panes included. An imported board has no coordinates here and is judged when its own file
 /// compiles, and nothing under it is reached.
 fn boards_below<'a>(
-    layout: &'a LayoutAuthored,
+    layout: &'a LayoutPatch,
     at: &ItemId,
     imported: &BTreeSet<ItemId>,
     out: &mut Vec<(ItemId, Texts<'a>)>,
 ) {
-    let mut place = |pos: ItemId, body: &'a BoardBodyAuthored| {
+    let mut place = |pos: ItemId, body: &'a BoardBodyPatch| {
         if !imported.contains(&pos) {
             out.push((pos.clone(), (text_of(&body.title), text_of(&body.text))));
             if let Some(inner) = &body.layout {
@@ -327,14 +328,14 @@ fn boards_below<'a>(
         }
     };
     match layout {
-        LayoutAuthored::Tabs(tabs) => {
+        LayoutPatch::Tabs(tabs) => {
             for (i, tab) in tabs.values().enumerate() {
                 place(at.key("tabs").index(i), &tab.body);
             }
         }
         _ => {
             for (pos, item) in placed(layout, at) {
-                if let LayoutItemAuthored::Board(b) = item {
+                if let LayoutItemPatch::Board(b) = item {
                     place(pos, &b.body);
                 }
             }
@@ -393,10 +394,10 @@ fn own_pins(node: &Node, path: &mut Vec<String>, out: &mut Vec<String>) {
 /// never draw, and a custom chart reads pins by any of its columns, so a board with one judges none.
 pub(crate) fn orphan_pins(as_written: &Node, patch: &Patch) -> Vec<Diagnostic> {
     let charts = || patch.body.charts.values().flatten();
-    if charts().any(|c| matches!(c, ChartAuthored::Custom(_))) {
+    if charts().any(|c| matches!(c, ChartPatch::Custom(_))) {
         return Vec::new();
     }
-    let colored: BTreeSet<&str> = charts().filter_map(ChartAuthored::categorical_color_field).collect();
+    let colored: BTreeSet<&str> = charts().filter_map(ChartPatch::categorical_color_field).collect();
     let mut pins = Vec::new();
     own_pins(as_written, &mut Vec::new(), &mut pins);
     let mut seen = BTreeSet::new();

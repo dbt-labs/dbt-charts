@@ -2,8 +2,7 @@
 //! published, `#![deny]` on `unwrap`/`expect`/`panic`/indexing).
 //!
 //! `#[derive(Model)]`: from one hand-written spine type, generate
-//! `<T>Authored` and `<T>Patch` (named by `model_core::Authored<T>` /
-//! `Patch<T>`), the `FieldTable` ([`model_core::ModelInfo`]) and
+//! `<T>Patch` (named by `model_core::Patch<T>`), the `FieldTable` ([`model_core::ModelInfo`]) and
 //! `Patch::merge`. Leaf rules and attributes: `model-core` and spec §§ 4-5.
 //!
 //! ```text
@@ -42,7 +41,7 @@
 //! `absent` on `Option<Patch<Inner>>` is the same for a sparse overlay: it builds to `None` for unset
 //! and null, `Some(patch)` for a value.
 //! `omit` on `Option<T>` (a scalar or a model, not a map) is a field that may be left out and builds `None`, but
-//! whose twins are `T`'s own, so an authored `null` is refused as for any plain field; `absent` is
+//! whose twin is `T`'s own, so an authored `null` is refused as for any plain field; `absent` is
 //! the field whose `null` is a value. `default_empty` on a map, a list or a model builds empty when unset; a model must build from an empty patch (`Schema::of` refuses one with a key nothing fills), and a `Patch` slot is its own empty overlay.
 //! Anything else is a compile error. All are recorded in the field table;
 //! `keys`, `flatten`, `accept`, `shorthand`, `tag` and `fill = fn` on a type (an absent tag, inferred from the keys

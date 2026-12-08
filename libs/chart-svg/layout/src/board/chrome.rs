@@ -8,7 +8,7 @@ use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use crate::board::card::dashed;
 use crate::dash::rect_perimeter;
-use crate::board::prose::px;
+use crate::geom::px;
 use crate::board::tree::Kind;
 use scene::{Attrs, Node, PathData, Role, Run, Shape};
 
@@ -139,6 +139,7 @@ fn box_rect(class: &str, (x, y, w, h): (f64, f64, f64, f64)) -> Node {
 /// to read on that (the bar ink itself on an underline, white or black on a pill). The one element the page
 /// script moves to a clicked tab carries `data-dbt-tab-mark`, valued by shape.
 pub fn draw_tab_strip(
+    book: &FontBook,
     style: &Style,
     strip: &TabStrip,
     (pane_fill, pane_ink, fill_canvas): (&str, &str, Option<&str>),
@@ -296,15 +297,8 @@ pub fn draw_tab_strip(
                 },
             )
             .set("font-weight", weight.as_str());
-        let text = Node::new(
-            Role::Label,
-            text_attrs,
-            Shape::Text {
-                at: (text_x, baselines[0]),
-                bounds: None,
-                runs,
-            },
-        );
+        let text = crate::text::node(book, Role::Label, (text_x, baselines[0]), text_attrs, runs)
+            .map_err(diag::err_internal)?;
         // A cut label's words ride in a `<title>` ahead of the boxes.
         let tooltip = cell.full.iter().map(|full| {
             let title = scene::Element {
@@ -370,12 +364,13 @@ pub fn summary_height(style: &Style) -> f64 {
 /// The collapsed bar is filled with the table's row stripe, the expanded one with its header
 /// background, and neither (`none`) when the theme sets none.
 pub fn draw_details_bar(
+    book: &FontBook,
     style: &Style,
     label: &str,
     expanded: bool,
     href: &str,
     width: f64,
-) -> Node {
+) -> Result<Node, Diagnostic> {
     let details = &style.layout.details;
     let table = &style.charts.table;
     let fill = if expanded {
@@ -411,28 +406,30 @@ pub fn draw_details_bar(
             rx: details.border.radius,
         },
     );
-    let arrow = Node::text(
+    // The page's CSS paints both in the details font; its `500` weight is the label's alone.
+    let family = details.font.family.as_str();
+    let glyph = if expanded { "\u{25bc}" } else { "\u{25b6}" };
+    let text_at = |at, size, weight, text: &str| {
+        let runs = vec![Run::Chars(scene::Chars::new(text, scene::Escape::Attr))];
+        crate::text::ink_in(book, at, &runs, (family, size, weight), "start").map(|bounds| (runs, bounds)).map_err(diag::err_internal)
+    };
+    let (arrow_runs, arrow_ink) = text_at((details.arrow.x, base), details.arrow.font.size, "normal", glyph)?;
+    let arrow = Node::new(
         Role::Label,
-        (details.arrow.x, base),
-        Attrs::new()
-            .num("font-size", details.arrow.font.size)
-            .set("fill", ink),
-        if expanded { "\u{25bc}" } else { "\u{25b6}" },
+        Attrs::new().num("font-size", details.arrow.font.size).set("fill", ink),
+        Shape::Text { at: (details.arrow.x, base), bounds: arrow_ink, runs: arrow_runs },
     );
-    let text = Node::text(
+    let (label_runs, label_ink) = text_at((details.label_x, base), details.font.size, "500", label)?;
+    let text = Node::new(
         Role::Label,
-        (details.label_x, base),
-        Attrs::new()
-            .num("font-size", details.font.size)
-            .set("fill", ink)
-            .set("font-weight", "500"),
-        label,
+        Attrs::new().num("font-size", details.font.size).set("fill", ink).set("font-weight", "500"),
+        Shape::Text { at: (details.label_x, base), bounds: label_ink, runs: label_runs },
     );
-    Node::new(
+    Ok(Node::new(
         Role::Chrome,
         Attrs::new().set("href", href),
         Shape::Link(vec![rect, arrow, text]),
-    )
+    ))
 }
 
 /// The border around an expanded section, as tall as its summary and content.

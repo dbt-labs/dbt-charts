@@ -231,7 +231,10 @@ pub fn layer_inks(
                     let ink = match claimed_ink(&claimed, value) {
                         Some(ink) => ink,
                         None => {
-                            let ink = pins.get(field).and_then(|pinned| pinned.get(value)).cloned().unwrap_or_else(|| free(&painted));
+                            let ink = match pins.get(field).and_then(|pinned| pinned.get(value)) {
+                                Some(pin) => crate::category_colors::pin_color(pin, palette).map_err(diag::err_internal)?.to_string(),
+                                None => free(&painted),
+                            };
                             claimed.push((value.clone(), ink.clone()));
                             painted.push(ink.clone());
                             ink
@@ -738,14 +741,14 @@ pub fn claim(
         if let Some(index) = series.iter().position(|s| s.display == display && s.paint == paint) {
             return Ok(index);
         }
-        series.push(Series { key, display: display.to_string(), slot: 0, paint, ink: label_ink, authored: Some(ink.to_string()) });
+        series.push(Series { key, display: display.to_string(), slot: 0, rung: None, paint, ink: label_ink, authored: Some(ink.to_string()) });
         Ok(series.len() - 1)
     };
     // The engine paints a null color's series with no stroke or fill (`UNSCALED_COLOR`) and lists it in no legend.
     let unscaled_series = |series: &mut Vec<Series>| -> usize {
         let index = series.iter().position(|s| s.key == SeriesKey::Value(crate::bound::Key::Null) && s.paint == Paint::Solid(UNSCALED_RGBA));
         index.unwrap_or_else(|| {
-            series.push(Series { key: SeriesKey::Value(crate::bound::Key::Null), display: NULL_COLOR_TEXT.to_string(), slot: 0, paint: Paint::Solid(UNSCALED_RGBA), ink: UNSCALED_RGBA, authored: None });
+            series.push(Series { key: SeriesKey::Value(crate::bound::Key::Null), display: NULL_COLOR_TEXT.to_string(), slot: 0, rung: None, paint: Paint::Solid(UNSCALED_RGBA), ink: UNSCALED_RGBA, authored: None });
             series.len() - 1
         })
     };
@@ -999,7 +1002,7 @@ mod tests {
 
     fn series(name: &str, hex: &str) -> crate::bound::Series {
         let fill = color::parse_css_color(hex).unwrap();
-        crate::bound::Series { key: crate::bound::SeriesKey::Layer(name.to_string()), display: name.to_string(), slot: 0, paint: crate::bound::Paint::Solid(fill), ink: fill, authored: None }
+        crate::bound::Series { key: crate::bound::SeriesKey::Layer(name.to_string()), display: name.to_string(), slot: 0, rung: None, paint: crate::bound::Paint::Solid(fill), ink: fill, authored: None }
     }
 
     fn claimant(name: &str, ink: LayerInk, legend: bool) -> Claimant {

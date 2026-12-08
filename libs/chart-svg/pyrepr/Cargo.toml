@@ -1,0 +1,15 @@
+[package]
+name = "pyrepr"
+version = "0.1.0"
+edition = "2021"
+description = "Python's repr for the values the engine quotes, with no workspace dependency so every crate can reach it."
+
+[dependencies]
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"

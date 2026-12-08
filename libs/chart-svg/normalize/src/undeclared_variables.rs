@@ -12,10 +12,11 @@ use crate::compile::CompileError;
 use crate::deps::text_variables;
 use crate::index::{BoardIndex, LayoutFacts};
 use crate::sql::QueryFacts;
-use board_model::chart::{ChartAuthored, ChartQuery};
+use board_model::chart::{ChartPatch, ChartQuery};
 use board_model::ids::QueryId;
 use board_model::variable::{InputType, OptionsQuery, StaticOptions};
-use diagnostic::{diag, py_str_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_str_repr;
 use model_core::{first_set, Engine, Tri};
 use template::IdentifierArg;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,14 +27,14 @@ type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 const REFERENCE_URL: &str = "https://docs.dbtcharts.com/reference/yaml-reference/";
 
 /// The texts a chart reads directly: `title` and `subtitle`, a KPI's `label`.
-fn direct_texts(chart: &ChartAuthored) -> Vec<&str> {
+fn direct_texts(chart: &ChartPatch) -> Vec<&str> {
     use board_model::facet::DisplayText;
     fn text(t: Tri<&DisplayText>) -> Option<&str> {
         first_set([t]).map(DisplayText::as_str)
     }
     match chart {
-        ChartAuthored::Kpi(c) => text(c.label.as_ref()).into_iter().collect(),
-        ChartAuthored::Callout(c) => text(c.title.as_ref()).into_iter().collect(),
+        ChartPatch::Kpi(c) => text(c.label.as_ref()).into_iter().collect(),
+        ChartPatch::Callout(c) => text(c.title.as_ref()).into_iter().collect(),
         _ => chart.shared().map_or_else(Vec::new, |s| {
             [text(s.title.as_ref()), text(s.subtitle.as_ref())]
                 .into_iter()
@@ -43,7 +44,7 @@ fn direct_texts(chart: &ChartAuthored) -> Vec<&str> {
     }
 }
 
-fn own_query(chart: &ChartAuthored) -> Option<QueryId> {
+fn own_query(chart: &ChartPatch) -> Option<QueryId> {
     match chart.clone().query_mut() {
         Some(Tri::Value(ChartQuery::Hoisted(id))) => Some(id.clone()),
         _ => None,

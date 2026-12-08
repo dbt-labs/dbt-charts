@@ -62,14 +62,16 @@ AUTHORING_PROMPT_TYPES = frozenset(
     {"yaml_generation", "dashboard_design", "report_generation"}
 )
 
-# The `chart` skill is the grammar page every authoring prompt composes;
-# `board-layout` adds how to arrange a board's elements, and
+# The `chart` skill is the grammar page every authoring prompt composes, and
+# `styling` the style surface it defers to: the surfaces that build these
+# prompts offer no `get_skill`, so a page left to on-demand loading is
+# unreachable. `board-layout` adds how to arrange a board's elements, and
 # `report-design` adds report-specific guidance. Pure schema exploration
 # (`database_exploration`) doesn't build an artifact, so it composes no skill.
 _PROMPT_SKILLS: dict[str, tuple[str, ...]] = {
-    "yaml_generation": ("chart",),
-    "dashboard_design": ("chart", "board-layout"),
-    "report_generation": ("chart", "report-design"),
+    "yaml_generation": ("chart", "styling"),
+    "dashboard_design": ("chart", "styling", "board-layout"),
+    "report_generation": ("chart", "styling", "report-design"),
     "database_exploration": (),
 }
 
@@ -180,11 +182,6 @@ def build_skills_index() -> str:
     )
 
 
-def read_syntax_guide() -> str:
-    """Return the packaged ``DBT_CHARTS_SYNTAX.md`` inlined into authoring prompts."""
-    return (files("dbt_charts") / "DBT_CHARTS_SYNTAX.md").read_text(encoding="utf-8")
-
-
 def load_project_instructions(project: Project) -> str:
     """Read a project's own root AGENTS.md/CLAUDE.md as a system-prompt block.
 
@@ -239,7 +236,6 @@ def build_dbt_charts_system_prompt(
     database_context: str | None = None,
     yaml_context: str | None = None,
     chart_context: str | None = None,
-    surface: SkillSurface = "tool",
     surface_suffix: str | None = None,
     available_tools: set[str] | None = None,
 ) -> str:
@@ -261,7 +257,7 @@ def build_dbt_charts_system_prompt(
     sections = [
         prompt
         for prompt in (
-            load_shared_prompt(name, surface=surface, available_tools=available_tools)
+            load_shared_prompt(name, available_tools=available_tools)
             for name in skill_names
         )
         if prompt
@@ -274,7 +270,6 @@ def build_dbt_charts_system_prompt(
         from dbt_charts.ai.generate_sql import get_sql_generation_guidance
 
         sections.append(get_sql_generation_guidance())
-        sections.append(read_syntax_guide())
 
     context_section = build_context_section(
         database_context=database_context,

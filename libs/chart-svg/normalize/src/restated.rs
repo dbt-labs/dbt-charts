@@ -12,12 +12,12 @@
 
 use crate::compile::{public_id, CompileError, Structure};
 use crate::merge_warnings::leaves;
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::BoardBodyAuthored;
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::BoardBodyPatch;
 use board_model::chart::query::ChartQuery;
-use board_model::chart::ChartAuthored;
+use board_model::chart::ChartPatch;
 use board_model::ids::{ItemId, Step};
-use board_model::query::QueryAuthored;
+use board_model::query::QueryPatch;
 use board_model::regional::TimeLocaleChoice;
 use board_model::style::style::Style;
 use d3rs::format_spec::declared_column_format;
@@ -149,13 +149,13 @@ pub(crate) fn tree(
 impl Walk<'_> {
     fn layout<'k>(
         &mut self,
-        layout: &'k LayoutAuthored,
+        layout: &'k LayoutPatch,
         at: &mut Vec<Step<'k>>,
         scope: Option<&str>,
     ) -> Result<(), CompileError> {
         match layout {
-            LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => {
-                let key = if matches!(layout, LayoutAuthored::Rows(_)) {
+            LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => {
+                let key = if matches!(layout, LayoutPatch::Rows(_)) {
                     "rows"
                 } else {
                     "cols"
@@ -168,7 +168,7 @@ impl Walk<'_> {
                 }
                 at.pop();
             }
-            LayoutAuthored::Grid(g) => {
+            LayoutPatch::Grid(g) => {
                 at.push(Step::Key("grid"));
                 at.push(Step::Key("items"));
                 for (i, cell) in g.items.iter().flatten().enumerate() {
@@ -181,7 +181,7 @@ impl Walk<'_> {
                 }
                 at.truncate(at.len() - 2);
             }
-            LayoutAuthored::Tabs(t) => {
+            LayoutPatch::Tabs(t) => {
                 at.push(Step::Key("tabs"));
                 for (i, tab) in t.values().enumerate() {
                     at.push(Step::Index(i));
@@ -196,7 +196,7 @@ impl Walk<'_> {
 
     fn board<'k>(
         &mut self,
-        body: &'k BoardBodyAuthored,
+        body: &'k BoardBodyPatch,
         at: &mut Vec<Step<'k>>,
     ) -> Result<(), CompileError> {
         let position = ItemId::at(at);
@@ -225,14 +225,14 @@ impl Walk<'_> {
 
     fn item<'k>(
         &mut self,
-        item: &'k LayoutItemAuthored,
+        item: &'k LayoutItemPatch,
         at: &mut Vec<Step<'k>>,
         scope: Option<&str>,
     ) -> Result<(), CompileError> {
         let position = ItemId::at(at);
         match item {
-            LayoutItemAuthored::Board(nested) => self.board(&nested.body, at),
-            LayoutItemAuthored::Chart(_) | LayoutItemAuthored::InlineChart(_) => {
+            LayoutItemPatch::Board(nested) => self.board(&nested.body, at),
+            LayoutItemPatch::Chart(_) | LayoutItemPatch::InlineChart(_) => {
                 let missing = |what: &str| {
                     CompileError::Invalid(vec![diag::err_internal(format!("{what} at {position}"))])
                 };
@@ -254,7 +254,7 @@ impl Walk<'_> {
     fn chart(
         &mut self,
         name: &str,
-        chart: &ChartAuthored,
+        chart: &ChartPatch,
         scope_key: Option<&str>,
     ) -> Result<(), CompileError> {
         let (Some(overlay), Some(family)) = (chart.style_overlay(), chart.family_slot()) else {
@@ -270,7 +270,7 @@ impl Walk<'_> {
                 let raw = scope.raw();
                 let (mut set, mut filled) = (slot(&*raw), slot(&scope.inherited));
                 // A funnel is a bar under the scope's funnel recipe, which holds what the scope's bar does not.
-                if let ChartAuthored::Funnel(_) = chart {
+                if let ChartPatch::Funnel(_) = chart {
                     if let Tri::Value(recipe) = &raw.charts.funnel {
                         set.extend(spelled(|f| recipe.leaf_values("", f)));
                     }
@@ -341,9 +341,9 @@ impl Walk<'_> {
             _ => None,
         }
         .and_then(|query| match query.as_ref()? {
-            QueryAuthored::Sql(q) => Some(&q.base.formats),
-            QueryAuthored::Values(q) => Some(&q.base.formats),
-            QueryAuthored::Schema(q) => Some(&q.base.formats),
+            QueryPatch::Sql(q) => Some(&q.base.formats),
+            QueryPatch::Values(q) => Some(&q.base.formats),
+            QueryPatch::Schema(q) => Some(&q.base.formats),
         });
         let case = scope.total.charts.table.header.font.case.as_str();
         for (column, label) in headers {

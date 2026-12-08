@@ -19,7 +19,7 @@ mod support;
 
 fn own(axes: serde_json::Value) -> Patch<Style> {
     let text = json!({"charts": {"bar": axes}}).to_string();
-    model_core::parse_patch::<Style>(&yaml::parse_node(&text).expect("a node"), None).twin
+    model_core::parse::<Style>(&yaml::parse_node(&text).expect("a node"), None).twin
 }
 
 fn bench(c: &mut Criterion) {

@@ -7,9 +7,8 @@
 //! (`DateParser::Parse` with `ParseES5DateTime`, `DayComposer`, `TimeComposer`,
 //! `TimeZoneComposer`).
 
-use crate::calendar::days_from_civil;
+use crate::calendar::{days_from_civil, MS_PER_DAY};
 
-const MS_PER_DAY: f64 = 86_400_000.0;
 const MAX_TIME_MS: f64 = 8.64e15;
 const NONE: i64 = i64::MAX;
 

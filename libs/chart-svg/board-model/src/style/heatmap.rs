@@ -14,7 +14,7 @@ use crate::style::marks::{
 };
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
-use model_core::{Authored, Tri};
+use model_core::{Patch, Tri};
 use model_derive::Model;
 
 /// Heatmap-family mark overrides.
@@ -115,7 +115,7 @@ pub struct HeatmapChartStyle {
 
 impl HeatmapChartStyle {
     /// A `default: true` rule is allowed only last in a column's rule list.
-    pub fn default_position(style: &Authored<HeatmapChartStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<HeatmapChartStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()

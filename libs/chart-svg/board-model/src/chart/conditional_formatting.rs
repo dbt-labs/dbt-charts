@@ -8,7 +8,7 @@
 //! Matching a row against a rule is `bind`'s (`match_predicate`); this model only holds the rule.
 
 use super::annotation::{
-    aggregate_named, call, mapping, repr, AggregateAnchor, AggregateFn, AGGREGATE_FUNCTIONS,
+    aggregate_named, call, mapping, AggregateAnchor, AggregateFn, AGGREGATE_FUNCTIONS,
 };
 use model_core::{Cx, FromNode, Kind, Leaf, Node, ReadScalar, ScalarValue as Value};
 use model_derive::Model;
@@ -79,7 +79,7 @@ fn aggregate_call(node: &Node, text: &str, cx: &mut Cx) -> Result<Option<Aggrega
                 node.span,
                 format!(
                     "Value error, {} is not an aggregate function; a rule takes {AGGREGATE_FUNCTIONS}",
-                    repr(text.trim())
+                    pyrepr::py_str_repr(text.trim())
                 ),
             );
             return Err(());

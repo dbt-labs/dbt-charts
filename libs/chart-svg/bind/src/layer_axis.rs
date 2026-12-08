@@ -17,7 +17,8 @@ use column_types::Dataset;
 use board_model::ids::QueryId;
 use board_model::rule::Auto;
 use board_model::style::axis::YAxisPosition;
-use diagnostic::{diag, py_str_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_str_repr;
 use model_core::{Engine, Tri};
 
 use crate::bound::{Authored, Extent, AxisStyle, AxisStyles, Line, Scale, Side as Edge, Ladder, Title, ValueDomain, ValueScale, Zero};

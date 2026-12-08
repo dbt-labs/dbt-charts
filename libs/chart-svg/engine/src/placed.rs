@@ -4,7 +4,7 @@
 //! row keeps explicit widths and splits the rest ([`layout::board::width::cols_widths`]); a `rows` item takes its own
 //! width, else the row.
 
-use board_model::board::layout::{GridItemAuthored, LayoutAuthored, LayoutItemAuthored};
+use board_model::board::layout::{GridItemPatch, LayoutPatch, LayoutItemPatch};
 use board_model::board::value::Length;
 use model_core::Tri;
 
@@ -22,14 +22,14 @@ pub struct Charts<'a> {
 
 /// One step from a layout down to the chart: the item a `rows`, `cols` or `grid` layout holds it in, or the tab it is under.
 enum Via<'a> {
-    Rows(&'a [LayoutItemAuthored], usize),
-    Cols(&'a [LayoutItemAuthored], usize),
-    Grid(Option<u32>, &'a GridItemAuthored),
+    Rows(&'a [LayoutItemPatch], usize),
+    Cols(&'a [LayoutItemPatch], usize),
+    Grid(Option<u32>, &'a GridItemPatch),
     Tab(&'a str),
 }
 
 /// The cell `chart` holds in `layout`; `None` for a chart the layout does not place.
-pub fn cell(layout: &LayoutAuthored, chart: &str, charts: &Charts) -> Option<String> {
+pub fn cell(layout: &LayoutPatch, chart: &str, charts: &Charts) -> Option<String> {
     let path = path(layout, chart)?;
     let shared = path.iter().rev().find_map(|via| match via {
         Via::Cols(items, at) => Some(cols_cell(items, *at, charts)),
@@ -50,19 +50,19 @@ pub fn cell(layout: &LayoutAuthored, chart: &str, charts: &Charts) -> Option<Str
 }
 
 /// The steps from `layout` down to `chart`'s item.
-fn path<'a>(layout: &'a LayoutAuthored, chart: &str) -> Option<Vec<Via<'a>>> {
-    let within = |item: &'a LayoutItemAuthored| -> Option<Vec<Via<'a>>> {
+fn path<'a>(layout: &'a LayoutPatch, chart: &str) -> Option<Vec<Via<'a>>> {
+    let within = |item: &'a LayoutItemPatch| -> Option<Vec<Via<'a>>> {
         match item {
-            LayoutItemAuthored::Chart(id) if id.as_str() == chart => Some(Vec::new()),
-            LayoutItemAuthored::Board(board) => path(board.body.layout.as_ref()?, chart),
+            LayoutItemPatch::Chart(id) if id.as_str() == chart => Some(Vec::new()),
+            LayoutItemPatch::Board(board) => path(board.body.layout.as_ref()?, chart),
             _ => None,
         }
     };
     let (step, rest) = match layout {
-        LayoutAuthored::Rows(items) => items.iter().enumerate().find_map(|(at, item)| Some((Via::Rows(items, at), within(item)?)))?,
-        LayoutAuthored::Cols(items) => items.iter().enumerate().find_map(|(at, item)| Some((Via::Cols(items, at), within(item)?)))?,
-        LayoutAuthored::Grid(grid) => grid.items.iter().flatten().find_map(|cell| Some((Via::Grid(grid.columns, cell), within(cell.item.as_ref()?)?)))?,
-        LayoutAuthored::Tabs(tabs) => tabs.iter().find_map(|(label, pane)| Some((Via::Tab(label), path(pane.body.layout.as_ref()?, chart)?)))?,
+        LayoutPatch::Rows(items) => items.iter().enumerate().find_map(|(at, item)| Some((Via::Rows(items, at), within(item)?)))?,
+        LayoutPatch::Cols(items) => items.iter().enumerate().find_map(|(at, item)| Some((Via::Cols(items, at), within(item)?)))?,
+        LayoutPatch::Grid(grid) => grid.items.iter().flatten().find_map(|cell| Some((Via::Grid(grid.columns, cell), within(cell.item.as_ref()?)?)))?,
+        LayoutPatch::Tabs(tabs) => tabs.iter().find_map(|(label, pane)| Some((Via::Tab(label), path(pane.body.layout.as_ref()?, chart)?)))?,
     };
     Some(std::iter::once(step).chain(rest).collect())
 }
@@ -75,11 +75,11 @@ fn value<T: Copy>(tri: &Tri<T>) -> Option<T> {
 }
 
 /// An item's authored width as written: a nested board's `width`, a chart's own `width:` in px.
-fn width_of(item: &LayoutItemAuthored, charts: &Charts) -> Option<String> {
+fn width_of(item: &LayoutItemPatch, charts: &Charts) -> Option<String> {
     match item {
-        LayoutItemAuthored::Board(board) => value(&board.width).map(spelled),
-        LayoutItemAuthored::Chart(id) => (charts.width)(id.as_str()).map(|px| format!("{px}px")),
-        LayoutItemAuthored::InlineChart(_) => None,
+        LayoutItemPatch::Board(board) => value(&board.width).map(spelled),
+        LayoutItemPatch::Chart(id) => (charts.width)(id.as_str()).map(|px| format!("{px}px")),
+        LayoutItemPatch::InlineChart(_) => None,
     }
 }
 
@@ -91,7 +91,7 @@ fn spelled(width: Length) -> String {
 }
 
 /// A `rows` item: its own width (capped at the row) else the full row, and which row it is.
-fn rows_cell(items: &[LayoutItemAuthored], at: usize, charts: &Charts) -> String {
+fn rows_cell(items: &[LayoutItemPatch], at: usize, charts: &Charts) -> String {
     let wide = width_of(&items[at], charts).map_or("full width".to_string(), |width| format!("{width} of row"));
     if items.len() == 1 {
         wide
@@ -101,7 +101,7 @@ fn rows_cell(items: &[LayoutItemAuthored], at: usize, charts: &Charts) -> String
 }
 
 /// A `grid` item: the columns and rows it spans, where it authors its place.
-fn grid_cell(columns: Option<u32>, item: &GridItemAuthored) -> String {
+fn grid_cell(columns: Option<u32>, item: &GridItemPatch) -> String {
     let across = |start: Option<i64>, span: usize, unit: &str| match start {
         Some(start) if span > 1 => format!("{unit}s {}–{}", start + 1, start + span as i64),
         Some(start) => format!("{unit} {}", start + 1),
@@ -121,9 +121,9 @@ fn grid_cell(columns: Option<u32>, item: &GridItemAuthored) -> String {
 
 /// A `cols` item: its share of the row, and its neighbors. A chart in `cols` takes no width of its own; a nested board's
 /// px width is resolved only against a row the text document does not have, so an auto item beside one is the row after it.
-fn cols_cell(items: &[LayoutItemAuthored], at: usize, charts: &Charts) -> String {
-    let width = |item: &LayoutItemAuthored| match item {
-        LayoutItemAuthored::Board(board) => value(&board.width),
+fn cols_cell(items: &[LayoutItemPatch], at: usize, charts: &Charts) -> String {
+    let width = |item: &LayoutItemPatch| match item {
+        LayoutItemPatch::Board(board) => value(&board.width),
         _ => None,
     };
     let widths: Vec<Option<Length>> = items.iter().map(width).collect();
@@ -159,11 +159,11 @@ fn cols_cell(items: &[LayoutItemAuthored], at: usize, charts: &Charts) -> String
     }
 }
 
-fn describe(item: &LayoutItemAuthored, charts: &Charts) -> String {
+fn describe(item: &LayoutItemPatch, charts: &Charts) -> String {
     match item {
-        LayoutItemAuthored::Chart(id) => format!("chart \"{}\"", (charts.name)(id.as_str())),
-        LayoutItemAuthored::InlineChart(_) => "chart".to_string(),
-        LayoutItemAuthored::Board(board) => {
+        LayoutItemPatch::Chart(id) => format!("chart \"{}\"", (charts.name)(id.as_str())),
+        LayoutItemPatch::InlineChart(_) => "chart".to_string(),
+        LayoutItemPatch::Board(board) => {
             if let Tri::Value(title) = board.body.title.as_ref() {
                 return format!("board \"{}\"", title.as_str());
             }

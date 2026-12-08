@@ -67,7 +67,27 @@ VariableDependencies = Annotated[
 # `get_args(HtmlPolicy)` gives the tuple used by cap_html_policy. Lives here
 # (not in models/board/authored or compile/config) because authored, normalized,
 # resolved, and config all use it and each pair is a circular edge.
-HtmlPolicy = Literal["none", "safe-subset", "trusted-raw"]
+HtmlPolicy = Literal["none", "safe_subset", "trusted_raw"]
+
+# The hyphenated tier spellings Cloud's `DCT_HTML_POLICY_CEILING` pin and deployed
+# `dbt_charts.yml` files still carry. A ceiling is a wire value no board migration reaches;
+# this is dropped once the pin and the shipped configs use the snake_case tiers.
+LEGACY_HTML_POLICY_TIERS: dict[str, HtmlPolicy] = {
+    "safe-subset": "safe_subset",
+    "trusted-raw": "trusted_raw",
+}
+
+
+def respell_legacy_html_policy(
+    value: object,  # type-state: object_annotation — runs before validation, so any input arrives
+) -> object:  # type-state: object_annotation — a non-string passes through for the validator to refuse
+    """A hyphenated tier as its snake_case spelling; any other value unchanged."""
+    if isinstance(value, str) and value in LEGACY_HTML_POLICY_TIERS:
+        return LEGACY_HTML_POLICY_TIERS[value]
+    return value
+
+
+HtmlPolicyCeiling = Annotated[HtmlPolicy, BeforeValidator(respell_legacy_html_policy)]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -411,7 +431,7 @@ class Regional(BaseModel):
         description=(
             "Calendar month (1=Jan..12=Dec) the board's fiscal year opens in: "
             "the anchor of the `fiscal_` daterange presets (`this_fiscal_quarter`). "
-            "Chart axes keep their own `fiscal_year_start_month`."
+            "A date axis follows it unless its `axis_x.fiscal_year_start_month` states its own."
         ),
     )
 

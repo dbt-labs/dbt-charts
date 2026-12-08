@@ -29,15 +29,15 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use column_types::{CellRow, ColumnTypes, Dataset};
-use d3rs::py_float::float_repr;
+use pyrepr::float_repr;
 use indexmap::IndexMap;
 use minijinja::value::{Value as JinjaValue, ValueKind};
 use minijinja::{Environment, ErrorKind};
 use serde_json::{Map, Value};
 use template::environment::{environment, Kind};
 
-use crate::py_cell::{self, Failure, Unreadable};
-use crate::py_order::{self, Unrewritable};
+use crate::parity::py_cell::{self, Failure, Unreadable};
+use crate::parity::py_order::{self, Unrewritable};
 
 use d3rs::native::NULL_DISPLAY;
 
@@ -535,7 +535,7 @@ fn where_format(value: &JinjaValue, spec: &str) -> Result<String, WhereFormat> {
             if predefined || crate::display_text::python_float(text).is_some() {
                 return Err(unmodeled("a string"));
             }
-            return Err(WhereFormat::Raised(format!("ValueError: could not convert string to float: {}", diagnostic::py_str_repr(text))));
+            return Err(WhereFormat::Raised(format!("ValueError: could not convert string to float: {}", pyrepr::py_str_repr(text))));
         }
         _ => return Err(unmodeled("a value that is no scalar")),
     };
@@ -640,7 +640,7 @@ fn spec_error(spec: &str) -> Option<String> {
     if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&spec) {
         return None;
     }
-    d3rs::format_spec::parse(spec).err().map(|error| error.message(spec, diagnostic::py_str_repr))
+    d3rs::format_spec::parse(spec).err().map(|error| error.message(spec, pyrepr::py_str_repr))
 }
 
 /// Python's `format(value, spec)` for the `PySpec` subset. Rust's `{:.N}` is

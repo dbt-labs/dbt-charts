@@ -2,9 +2,10 @@
 //! board's overlay (`add_placeholder_overlay`) over the canvas. One copy for every
 //! family that fades; each hands in its overlay's resolved style.
 
+use crate::plot::rail::RailFonts;
 use board_model::facet::FontWeightValue;
 use board_model::style::board::PlaceholderStyle;
-use d3rs::py_float::float_repr;
+use pyrepr::float_repr;
 use diagnostic::{diag, Diagnostic};
 use scene::{Attrs, Chars, Escape, Node, Role, Run, Shape};
 
@@ -56,7 +57,7 @@ pub fn overlay<'a>(style: &'a PlaceholderStyle, case: Option<&str>, family: &'a 
 }
 
 /// `drawing` faded to the overlay's opacity, then the overlay over a `width` x `height` canvas.
-pub fn faded(drawing: Vec<Node>, (width, height): (f64, f64), overlay: &Overlay) -> Vec<Node> {
+pub fn faded(drawing: Vec<Node>, (width, height): (f64, f64), overlay: &Overlay, fonts: &impl RailFonts) -> Result<Vec<Node>, String> {
     let wash = Node::rect(
         Role::Chrome,
         (0.0, 0.0, width, height),
@@ -71,9 +72,13 @@ pub fn faded(drawing: Vec<Node>, (width, height): (f64, f64), overlay: &Overlay)
         .quick("font-weight", overlay.weight.as_str())
         .quick("fill", overlay.color);
     let runs = vec![Run::Chars(Chars::new(overlay.text.clone(), Escape::Quick))];
-    let label = Node::new(Role::Label, attrs, Shape::Text { at: (width / 2.0, height / 2.0), bounds: None, runs });
-    vec![
+    // `dominant-baseline: middle` centers the line on its anchor.
+    let at = (width / 2.0, height / 2.0);
+    let advance = fonts.painted(&overlay.text, overlay.family, overlay.size, overlay.weight.as_str())?;
+    let bounds = crate::text_ink::text_ink(at.0, at.1, advance, overlay.size, "center", "middle").into();
+    let label = Node::new(Role::Label, attrs, Shape::Text { at, bounds, runs });
+    Ok(vec![
         Node::group(Role::Chrome, Attrs::new().num("opacity", overlay.opacity), drawing),
         Node::group(Role::Chrome, Attrs::new().quick("class", "placeholder-overlay"), vec![wash, label]),
-    ]
+    ])
 }

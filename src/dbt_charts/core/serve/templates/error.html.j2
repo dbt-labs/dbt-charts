@@ -127,5 +127,8 @@
       <p class="guide"><a href="{{ error_guide_url }}" target="_blank" rel="noopener">How to read these errors ↗</a></p>
 {%- endif %}
     </main>
+{%- if livereload_script %}
+    <script>{{ livereload_script | safe }}</script>
+{%- endif %}
   </body>
 </html>

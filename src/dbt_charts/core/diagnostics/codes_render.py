@@ -1546,6 +1546,18 @@ WARN_KPI_SUPPORT_TRUNCATED = REGISTRY.register(
     )
 )
 
+WARN_KPI_VALUE_TRUNCATED = REGISTRY.register(
+    WarningCode(
+        code="WARN-KPI-VALUE-TRUNCATED",
+        domain="render",
+        title="KPI card text value was truncated",
+        message_template="Chart {chart_id!r}: KPI value was truncated: the text {value_text!r} did not fit within the card at the available width.",
+        fix_template="Shorten the text the value column returns, widen the card, or use a smaller font size.",
+        doc="Fires when a KPI whose value is text (a name, not a number or date) is wider than the card, so it is cut to an ellipsis at a letter instead of running into the next card. A number or date is never cut. The message shows the full text.",
+        docs_topic="charts",
+    )
+)
+
 WARN_KPI_INLINE_VARIANT_FALLBACK_TO_STACKED = REGISTRY.register(
     WarningCode(
         code="WARN-KPI-INLINE-VARIANT-FALLBACK-TO-STACKED",

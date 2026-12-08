@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="icon" type="image/png" sizes="32x32" href="{{ favicon_href }}">
     <title>{{ title | safe }}</title>
-    <style>
+    <style data-dbt-page-style>
         {% include "page.css" %}
     </style>
 {% if controls_css %}    <style>{{ controls_css | safe }}</style>
@@ -13,6 +13,7 @@
 </head>
 <body>
 {% if chrome %}{{ chrome | safe }}
+{% endif %}{% if truncated_notice %}    <p class="dbt-truncated-notice" role="status">{{ truncated_notice }}</p>
 {% endif %}    <div class="dbt-charts-wrapper">
         <div class="dbt-charts-svg-container dbt-charts-board" data-dbt-board>
             {{ svg | safe }}
@@ -20,6 +21,6 @@
     </div>
 {% if controls_runtime %}    <script>{{ controls_runtime | safe }}</script>
 {% endif %}
-{% if livereload %}    <script>(function(){var s=new EventSource("/__livereload");s.onmessage=function(){location.reload()};})();</script>
+{% if livereload_script %}    <script>{{ livereload_script | safe }}</script>
 {% endif %}</body>
 </html>

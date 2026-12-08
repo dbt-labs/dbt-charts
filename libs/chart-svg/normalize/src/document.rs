@@ -8,7 +8,7 @@
 
 use crate::compile::Structure;
 use crate::host_facts::{HostQuery, QueryKind};
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
 use board_model::chart::custom_template::INLINE;
 use board_model::ids::ItemId;
 use diagnostic::{diag, Diagnostic};
@@ -458,23 +458,23 @@ impl Structure {
 
     fn layout_document(
         &self,
-        layout: &LayoutAuthored,
+        layout: &LayoutPatch,
         pos: &ItemId,
         public: &BTreeMap<&str, &str>,
     ) -> Result<DocumentLayout, Diagnostic> {
         let (primitive, base): (&str, ItemId) = match layout {
-            LayoutAuthored::Rows(_) => ("rows", pos.key("rows")),
-            LayoutAuthored::Cols(_) => ("cols", pos.key("cols")),
-            LayoutAuthored::Grid(_) => ("grid", pos.key("grid").key("items")),
-            LayoutAuthored::Tabs(_) => ("tabs", pos.key("tabs")),
+            LayoutPatch::Rows(_) => ("rows", pos.key("rows")),
+            LayoutPatch::Cols(_) => ("cols", pos.key("cols")),
+            LayoutPatch::Grid(_) => ("grid", pos.key("grid").key("items")),
+            LayoutPatch::Tabs(_) => ("tabs", pos.key("tabs")),
         };
         let items = match layout {
-            LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => items
+            LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => items
                 .iter()
                 .enumerate()
                 .map(|(i, item)| self.item_document(item, &base.index(i), public))
                 .collect::<Result<_, _>>()?,
-            LayoutAuthored::Grid(g) => g
+            LayoutPatch::Grid(g) => g
                 .items
                 .iter()
                 .flatten()
@@ -484,7 +484,7 @@ impl Structure {
                     Some(self.item_document(item, &base.index(i).key("item"), public))
                 })
                 .collect::<Result<_, _>>()?,
-            LayoutAuthored::Tabs(tabs) => tabs
+            LayoutPatch::Tabs(tabs) => tabs
                 .values()
                 .enumerate()
                 .map(|(i, tab)| self.board_document(&tab.body.spell(), &tab.body.layout, &base.index(i), public))
@@ -503,7 +503,7 @@ impl Structure {
     fn board_document(
         &self,
         spelled: &Value,
-        layout: &Option<LayoutAuthored>,
+        layout: &Option<LayoutPatch>,
         pos: &ItemId,
         public: &BTreeMap<&str, &str>,
     ) -> Result<DocumentItem, Diagnostic> {
@@ -537,12 +537,12 @@ impl Structure {
 
     fn item_document(
         &self,
-        item: &LayoutItemAuthored,
+        item: &LayoutItemPatch,
         pos: &ItemId,
         public: &BTreeMap<&str, &str>,
     ) -> Result<DocumentItem, Diagnostic> {
         match item {
-            LayoutItemAuthored::Chart(name) => {
+            LayoutItemPatch::Chart(name) => {
                 let chart = self.layout.charts.get(pos).ok_or_else(|| {
                     diag::err_internal(format!(
                         "the item {name} at {pos} places no chart of this board"
@@ -556,10 +556,10 @@ impl Structure {
                         .to_string(),
                 })
             }
-            LayoutItemAuthored::Board(nested) => {
+            LayoutItemPatch::Board(nested) => {
                 self.board_document(&nested.body.spell(), &nested.body.layout, pos, public)
             }
-            LayoutItemAuthored::InlineChart(_) => Err(diag::err_internal(format!(
+            LayoutItemPatch::InlineChart(_) => Err(diag::err_internal(format!(
                 "the chart written in place at {pos} was not hoisted"
             ))),
         }

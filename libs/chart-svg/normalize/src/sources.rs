@@ -18,8 +18,9 @@
 use crate::files::ProjectFiles;
 use crate::hoist::HoistError;
 use crate::time_zone::SourceZone;
-use board_model::query::QueryAuthored;
-use diagnostic::{diag, py_str_repr};
+use board_model::query::QueryPatch;
+use diagnostic::diag;
+use pyrepr::py_str_repr;
 use model_core::Tri;
 use project::ProjectPath;
 use serde_json::{json, Value};
@@ -97,11 +98,11 @@ impl SourceUse {
     /// The use a query makes of its source, when it is a SQL query that names one.
     pub(crate) fn of(
         key: &str,
-        query: &Option<QueryAuthored>,
+        query: &Option<QueryPatch>,
         anchor: Option<&str>,
     ) -> Option<Self> {
         match query {
-            Some(QueryAuthored::Sql(q)) => match &q.base.source {
+            Some(QueryPatch::Sql(q)) => match &q.base.source {
                 Tri::Value(source) => Some(Self {
                     query: key.to_string(),
                     source: source.as_str().to_string(),

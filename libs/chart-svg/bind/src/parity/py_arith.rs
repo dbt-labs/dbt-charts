@@ -6,8 +6,8 @@
 
 use minijinja::value::{Value, ValueKind};
 
-use crate::py_cell::{self, Instant};
-use crate::py_decimal::{Dec, Raise};
+use crate::parity::py_cell::{self, Instant};
+use crate::parity::py_decimal::{Dec, Raise};
 
 /// What an arithmetic operation did not answer.
 #[derive(Debug, PartialEq)]

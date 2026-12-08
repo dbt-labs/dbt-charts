@@ -62,8 +62,12 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
         .charts
         .category_colors
         .iter()
-        .map(|(column, binding)| (column.clone(), binding.values.iter().map(|(value, color)| (value.clone(), color.as_str().to_string())).collect()))
-        .collect();
+        .map(|(column, binding)| {
+            let pins = binding.values.iter().map(|(value, color)| Ok((value.clone(), crate::category_colors::pin_color(color.as_str(), &palette)?.to_string())));
+            Ok((column.clone(), pins.collect::<Result<_, String>>()?))
+        })
+        .collect::<Result<_, String>>()
+        .map_err(diag::err_internal)?;
     let mut board_colors = BTreeMap::new();
     for scale in scales {
         if scale_for(scales, &scale.field, &palette).is_none() {
@@ -104,5 +108,5 @@ fn color_option(chart: &str, name: &str, value: &str, colors: &ThemeColors) -> R
     if !color::is_color_token(value) {
         return Ok(value.to_string());
     }
-    resolve_token(value, colors).map_err(|why| diag::err_custom_fields(chart, format!("option {} value {}: {}", diagnostic::py_str_repr(name), diagnostic::py_str_repr(value), why.0)))
+    resolve_token(value, colors).map_err(|why| diag::err_custom_fields(chart, format!("option {} value {}: {}", pyrepr::py_str_repr(name), pyrepr::py_str_repr(value), why.0)))
 }

@@ -89,11 +89,7 @@ pub mod palette_warning;
 pub mod visibility;
 pub mod placeholder;
 pub mod plot;
-pub mod py_arith;
-pub mod py_cell;
-pub mod py_decimal;
-pub mod py_order;
-pub mod py_text;
+pub mod parity;
 pub(crate) mod v8_sort;
 pub mod rows;
 pub mod run;
@@ -409,6 +405,12 @@ pub fn query_name(chart: &Chart) -> Result<Option<&str>, Diagnostic> {
 /// breaks normalize's contract.
 pub fn query_id(chart: &Chart) -> Result<Option<&QueryId>, Diagnostic> {
     hoisted(chart.base().and_then(|base| base.query.as_ref()))
+}
+
+/// The cut a limit made to the result `chart` reads, if it made one: the chart's own query, or a composed result built from a cut
+/// `{{ queries.X.cache }}` upstream (`QueryCut.upstreams`), which the host records under the chart's own query.
+pub fn cut_of<'r>(chart: &Chart, run: &'r run::RunResult) -> Result<Option<&'r column_types::QueryCut>, Diagnostic> {
+    Ok(query_id(chart)?.and_then(|query| run.truncations.get(query)))
 }
 
 /// The hoisted query `query` names; `None` for no query.

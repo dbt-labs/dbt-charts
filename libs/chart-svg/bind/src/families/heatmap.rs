@@ -217,14 +217,15 @@ fn cell_label_face(chart: &HeatmapChart, placed: &Placed<'_>) -> Result<(CellLab
         }
         Tri::Null | Tri::Unset => None,
     };
+    let neutral = placed.label_ink()?;
     Ok(match &labels.font {
         Some(font) => (
-            CellLabelFace { family: written.unwrap_or_else(|| font.family.as_ref().to_string()), size: font.size, weight: crate::table::css_weight(&font.weight), slant: Some(font.style.as_str().to_string()), dx, dy },
+            CellLabelFace { family: written.unwrap_or_else(|| font.family.as_ref().to_string()), size: font.size, weight: crate::table::css_weight(&font.weight), slant: Some(font.style.as_str().to_string()), dx, dy, neutral },
             Some(font.color.as_str().to_string()),
         ),
         None => {
             let text = &placed.style.charts.marks.text.font;
-            (CellLabelFace { family: text.family.as_ref().to_string(), size: text.size, weight: "400".to_string(), slant: None, dx, dy }, None)
+            (CellLabelFace { family: text.family.as_ref().to_string(), size: text.size, weight: "400".to_string(), slant: None, dx, dy, neutral }, None)
         }
     })
 }
@@ -396,7 +397,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     // A date color's labels read as the legend spells its dates, which no number format reshapes.
     let date_color = !flat && field_channel(&dataset.schema, &dataset.rows, color_field, Role::Dimension).is_ok_and(|channel| channel == ChannelType::Temporal);
     if drawn && date_color && labels.base.format.is_some() {
-        let text = format!("ValueError: style.marks.rect.labels.format does not apply to the date color {}: its labels print as the legend spells its dates.", diagnostic::py_str_repr(color_field));
+        let text = format!("ValueError: style.marks.rect.labels.format does not apply to the date color {}: its labels print as the legend spells its dates.", pyrepr::py_str_repr(color_field));
         return Ok(failed(Diagnostic::raised_by_resolve(text)));
     }
     // `tints` over a numeric color with no `pattern:` of its own tints that color's own ramp (`tinted_field`), which `color:` never names for a pattern.
@@ -405,7 +406,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let pattern = match pattern_source {
         None => None,
         Some(field) if dated => {
-            let text = format!("ValueError: chart.pattern ({}) names a date column, which has no pattern scale: pattern a discrete or numeric column.", diagnostic::py_str_repr(field));
+            let text = format!("ValueError: chart.pattern ({}) names a date column, which has no pattern scale: pattern a discrete or numeric column.", pyrepr::py_str_repr(field));
             return Ok(failed(Diagnostic::raised_by_resolve(text)));
         }
         Some(field) => match cartesian::plane_pattern(placed, dataset, (field, pattern_color), (&placed.style.charts.heatmap.pattern, placed.own.charts.heatmap.pattern.color.as_ref()), &cartesian::hex(derived.frame.canvas)) {

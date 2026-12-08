@@ -14,10 +14,6 @@
 //! weight. Verified against Python mdsvg's own `FontMeasurer` on real
 //! bundled fonts in `fonts_tests.rs`'s `TestHvarExact`.
 //!
-//! Named apart from Python: `FontFace` -> `FontSlot`, `FontFaces` ->
-//! `FontSlots`, `used_faces` -> `used_fonts` (the rename surfaces on
-//! `renderer.rs`, not here).
-//!
 //! `css_weight_axis` is the one law here that is not in `mdsvg/fonts.py`: it
 //! ports `dbt_charts.core.font_measure.css_weight_to_axis`, hosted in this
 //! crate because `resolve` depends on it, and measures at a painted weight through it.
@@ -27,8 +23,7 @@
 //! `get_system_mono_font`, `download_google_font`, `list_cached_fonts`,
 //! `get_font_cache_dir`, `create_precise_wrapper`, `get_default_measurer` —
 //! OS-font-detection, network download, and process-cache helpers no
-//! call path reaches (the Python host always builds an explicit
-//! `FontSlots` from bundled TTF paths via `dbt_charts.core.fonts`). The
+//! call path reaches. The
 //! no-HVAR variable-font fallback (`instantiateVariableFont`, a full
 //! glyf/gvar instancer) is also not ported — `FontMeasurer::new` panics
 //! loudly on that shape instead of silently measuring at the default
@@ -280,88 +275,6 @@ impl std::fmt::Debug for FontFile {
 impl PartialEq for FontFile {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name && self.bytes == other.bytes
-    }
-}
-
-/// One concrete font file, optionally instanced at a variable-font weight.
-/// Renamed from Python's `FontFace` (guarded token).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(from = "FontSlotWire", into = "FontSlotWire")]
-pub struct FontSlot {
-    pub file: std::sync::Arc<FontFile>,
-    pub weight: Option<f32>,
-    pub font_number: u32,
-}
-
-/// A slot on the wire (`mdsvg_cli`'s input): the file named by its path.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct FontSlotWire {
-    path: String,
-    weight: Option<f32>,
-    font_number: u32,
-}
-
-impl From<FontSlotWire> for FontSlot {
-    fn from(wire: FontSlotWire) -> Self {
-        FontSlot { weight: wire.weight, font_number: wire.font_number, ..FontSlot::new(wire.path) }
-    }
-}
-
-impl From<FontSlot> for FontSlotWire {
-    fn from(slot: FontSlot) -> Self {
-        FontSlotWire { path: slot.file.name.clone(), weight: slot.weight, font_number: slot.font_number }
-    }
-}
-
-impl FontSlot {
-    /// A slot on a file the host handed over (a `FontBook`'s): the engine's only constructor.
-    pub fn of(file: std::sync::Arc<FontFile>) -> Self {
-        FontSlot { file, weight: None, font_number: 0 }
-    }
-
-    // legacy: the path-based slot of the mdsvg CLI; the file is
-    // read through the process-global `font_file_at` cache, and an unreadable path is an
-    // unavailable measurer.
-    pub fn new(path: impl Into<String>) -> Self {
-        FontSlot::of(font_file_at(&path.into()))
-    }
-
-    /// This slot's measurer, at its own weight.
-    pub fn measurer(&self) -> std::sync::Arc<FontMeasurer> {
-        self.file.measurer(self.font_number, self.weight)
-    }
-
-    /// This slot's file re-instanced at `weight`.
-    pub fn measurer_at(&self, weight: f32) -> std::sync::Arc<FontMeasurer> {
-        self.file.measurer(self.font_number, Some(weight))
-    }
-}
-
-/// The set of files a caller paints with, so each can be measured honestly.
-/// Renamed from Python's `FontFaces` (guarded token). `regular` is required,
-/// as in Python (`FontFaces.regular: FontFace` has no default).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct FontSlots {
-    pub regular: FontSlot,
-    pub bold: Option<FontSlot>,
-    pub italic: Option<FontSlot>,
-    pub bold_italic: Option<FontSlot>,
-    pub mono: Option<FontSlot>,
-    /// The font a plain heading run is measured against; `None` measures
-    /// headings from `regular` like every other run.
-    pub heading: Option<FontSlot>,
-}
-
-impl FontSlots {
-    pub fn new(regular: FontSlot) -> Self {
-        FontSlots {
-            regular,
-            bold: None,
-            italic: None,
-            bold_italic: None,
-            heading: None,
-            mono: None,
-        }
     }
 }
 
@@ -732,8 +645,8 @@ pub fn css_weight_axis(css_weight: &str) -> Result<Option<f32>, String> {
     Ok(Some(axis.trunc() as f32))
 }
 
-// legacy: the process-global cache of files read by path, for
-// the path-based `FontSlot::new`. The engine and layout take a `FontBook`'s files and never reach it.
+// legacy: the process-global cache of files read by path, for the path-based `cached_measurer`.
+// The engine and layout take a `FontBook`'s files and never reach it.
 // An unreadable path caches an empty file, whose measurers are unavailable.
 type FileCache = std::sync::Mutex<HashMap<String, std::sync::Arc<FontFile>>>;
 

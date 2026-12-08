@@ -218,7 +218,7 @@ def board_font_face_css(
     Embed mode pays for every byte it lists, so it lists what this board paints.
 
     The emoji face is the one row a mode withdraws. It enters a font stack only
-    under ``monochrome``; under ``system-default`` the reader's own emoji font
+    under ``monochrome``; under ``system_default`` the reader's own emoji font
     paints, and under ``disabled`` nothing does — so in both there is nothing for a
     declaration of ours to serve. Embed mode gets that for free, since a family no
     stack names is a family ``board_font_faces`` does not see.

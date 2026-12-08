@@ -3,6 +3,9 @@ from a real chart, so deleting an emitting branch fails a test."""
 
 from __future__ import annotations
 
+import re
+from itertools import combinations
+
 import pytest
 
 from dbt_charts.core.diagnostics import Diagnostic
@@ -23,6 +26,36 @@ def _warning_codes(chart: str, rows: list[str]) -> list[str]:
     return [w.code for w in _warnings(chart, rows)]
 
 
+BAR_RE = re.compile(r"<(rect|path)\b[^>]*data-dct-role=\"bar\"[^>]*>")
+
+
+def _overlapping_bars(chart: str, rows: list[str]) -> int:
+    """How many pairs of painted bars share horizontal pixels. Each bar also has an
+    invisible (`opacity="0"`) hover twin, which is not painted and not counted."""
+    board = "title: T\nqueries:\n  q:\n    type: values\n    rows:\n"
+    board += "".join(f"      - {row}\n" for row in rows)
+    board += f"charts:\n  c:\n    query: q\n{chart}\nrows:\n  - c\n"
+    svg = render_board_svg_result(board).output
+    assert isinstance(svg, str)
+    spans: list[tuple[float, float]] = []
+    for match in BAR_RE.finditer(svg):
+        tag = match.group(0)
+        if 'opacity="0"' in tag:
+            continue
+        if match.group(1) == "rect":
+            left = float(re.search(r'\bx="([-\d.]+)"', tag).group(1))
+            width = float(re.search(r'\bwidth="([-\d.]+)"', tag).group(1))
+            spans.append((left, left + width))
+        else:
+            d = re.search(r'\bd="([^"]+)"', tag).group(1)
+            xs = [float(x) for x in re.findall(r"[ML]([-\d.]+),", d)]
+            spans.append((min(xs), max(xs)))
+    assert len(spans) == len(rows)
+    return sum(
+        min(a[1], b[1]) - max(a[0], b[0]) > 0.5 for a, b in combinations(spans, 2)
+    )
+
+
 def test_grouped_bars_on_a_continuous_time_axis_warn_that_the_series_coincide() -> None:
     rows = [
         f"{{d: '2020-{1 + i // 3:02}-{1 + (i * 7) % 27:02}', s: s{s}, v: {i + s}}}"
@@ -33,6 +66,7 @@ def test_grouped_bars_on_a_continuous_time_axis_warn_that_the_series_coincide() 
         "    type: bar\n    x: d\n    y: v\n    color: s\n    style:\n      stack: none"
     )
     assert "WARN-BAR-GROUPED-SERIES-COINCIDE" in _warning_codes(chart, rows)
+    assert _overlapping_bars(chart, rows) > 0
 
 
 def test_grouped_bars_on_a_numeric_x_dodge_and_stay_quiet() -> None:
@@ -41,6 +75,7 @@ def test_grouped_bars_on_a_numeric_x_dodge_and_stay_quiet() -> None:
         "    type: bar\n    x: x\n    y: v\n    color: s\n    style:\n      stack: none"
     )
     assert "WARN-BAR-GROUPED-SERIES-COINCIDE" not in _warning_codes(chart, rows)
+    assert _overlapping_bars(chart, rows) == 0
 
 
 def test_a_cut_chart_title_is_reported_once_per_chart() -> None:

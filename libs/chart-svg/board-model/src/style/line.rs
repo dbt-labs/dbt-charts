@@ -15,7 +15,7 @@ use crate::primitives::FillBetweenColor;
 use crate::unit::Fraction;
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
-use model_core::{Authored, Tri};
+use model_core::{Patch, Tri};
 use model_derive::Model;
 
 /// A fill between a line chart's two series, cut where they cross.
@@ -136,7 +136,7 @@ pub struct LineChartStyle {
 
 impl LineChartStyle {
     /// A `default: true` rule is allowed only last in a column's rule list.
-    pub fn default_position(style: &Authored<LineChartStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<LineChartStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()

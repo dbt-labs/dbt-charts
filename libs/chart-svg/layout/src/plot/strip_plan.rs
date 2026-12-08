@@ -312,12 +312,12 @@ impl<'a> StripPlan<'a> {
     }
 
     /// The strip's nodes under a plot box `plot` in the canvas, over x labels `label_block` tall.
-    pub(crate) fn nodes(&self, rows: &[ComposedRow], plot: Rect, label_block: f64) -> Result<Vec<Node>, Diagnostic> {
+    pub(crate) fn nodes(&self, fonts: &impl crate::plot::rail::RailFonts, rows: &[ComposedRow], plot: Rect, label_block: f64) -> Result<Vec<Node>, Diagnostic> {
         if self.hidden {
             return Ok(Vec::new());
         }
         let origin_y = if self.below.is_some() { plot.y + plot.height } else { plot.y };
-        composed_rows_nodes(rows, &self.style, self.label_padding, plot.width, plot.x, origin_y, self.on_right, self.axis_gap(label_block), &|href, node| match (&self.links, href) {
+        composed_rows_nodes(fonts, rows, &self.style, self.label_padding, plot.width, plot.x, origin_y, self.on_right, self.axis_gap(label_block), &|href, node| match (&self.links, href) {
             (Some(_), Some(href)) => link(Attrs::new().quick("href", href), self.strip.link_open, vec![node]),
             _ => node,
         }).map_err(diag::err_internal)
@@ -410,7 +410,7 @@ pub(crate) fn pad_strip(
         rows.iter_mut().for_each(|row| row.stub_dx = rail_x - padded.plot.width - plan.label_padding);
     }
     plan.warn_crowded(chart_id, gap);
-    let nodes = plan.nodes(&rows, padded.plot, label_block)?;
+    let nodes = plan.nodes(book, &rows, padded.plot, label_block)?;
     let title_shift = (padded.margins.left - ink.left.max(0.0), if title.is_some() { padded.margins.top - ink.top.max(0.0) } else { 0.0 });
     Ok(Padded { plot: padded.plot, canvas: padded.canvas, nodes, title, title_shift, strip_top, strip_right, strip_below_axes })
 }

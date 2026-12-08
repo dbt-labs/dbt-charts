@@ -1,8 +1,8 @@
 //! A layer's own y axis exists only once some layer on the chart pins
 //! `axis_y.position`; until then a layer `axis_y.title`, `color` or grid style has nowhere to go.
 
-use board_model::chart::layer::CartesianLayerAuthored as L;
-use board_model::chart::ChartAuthored as C;
+use board_model::chart::layer::CartesianLayerPatch as L;
+use board_model::chart::ChartPatch as C;
 use diagnostic::{diag, Diagnostic};
 use model_core::Tri;
 

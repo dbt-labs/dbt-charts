@@ -1986,6 +1986,10 @@ pub fn warn_kpi_value_null(chart_id: impl Into<Value>, field: impl Into<Value>) 
     Diagnostic::new(&codes::WARN_KPI_VALUE_NULL, [("chart_id", chart_id.into()), ("field", field.into())])
 }
 
+pub fn warn_kpi_value_truncated(chart_id: impl Into<Value>, value_text: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_KPI_VALUE_TRUNCATED, [("chart_id", chart_id.into()), ("value_text", value_text.into())])
+}
+
 pub fn warn_label_style_without_labels(path: impl Into<Value>, value: impl Into<Value>, chart_type: impl Into<Value>, visible_path: impl Into<Value>, visible: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_LABEL_STYLE_WITHOUT_LABELS, [("path", path.into()), ("value", value.into()), ("chart_type", chart_type.into()), ("visible_path", visible_path.into()), ("visible", visible.into())])
 }

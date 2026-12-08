@@ -19,7 +19,7 @@ use crate::index::BoardIndex;
 use crate::sql::{query_id, QueryFacts};
 use crate::tree::nested;
 use board_model::ids::{ItemId, QueryId};
-use board_model::variable::{Enabled, OptionsQuery, VariableAuthored, VariablePatch};
+use board_model::variable::{Enabled, OptionsQuery, VariablePatch};
 use model_core::Tri;
 use project::ProjectPath;
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,7 +58,7 @@ fn reads_of_patch(var: &VariablePatch) -> Reads<'_> {
     }
 }
 
-fn reads_of_authored(var: &VariableAuthored) -> Reads<'_> {
+fn reads_of_authored(var: &VariablePatch) -> Reads<'_> {
     Reads {
         options_query: match &var.options {
             Tri::Value(o) => match &o.query {

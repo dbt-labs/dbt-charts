@@ -3,19 +3,19 @@
 When html_policy is set on a board, the body text rendering is governed by the
 tier:
 - "none" (default): HTML in text is escaped / rendered as plain markdown.
-- "safe-subset": fails closed — no foreignObject.
-- "trusted-raw": HTML in text IS rendered via foreignObject (mdsvg's
+- "safe_subset": fails closed — no foreignObject.
+- "trusted_raw": HTML in text IS rendered via foreignObject (mdsvg's
   allow_raw_html=True path), sanitized by nh3. TRUSTED-CONTENT ONLY.
 
 Covers:
 - html_policy="none" (default): HTML in text is NOT rendered via foreignObject.
-- html_policy="safe-subset": HTML in text is NOT rendered via foreignObject
+- html_policy="safe_subset": HTML in text is NOT rendered via foreignObject
   (fail-closed).
-- html_policy="trusted-raw": HTML in text IS rendered via foreignObject.
+- html_policy="trusted_raw": HTML in text IS rendered via foreignObject.
 - Reflected-XSS regression: a viewer-controlled variable interpolated on its
   own line does not produce event handlers in rendered output.
-- Ceiling render: DCT_HTML_POLICY_CEILING=safe-subset prevents foreignObject
-  even when the board explicitly requests trusted-raw.
+- Ceiling render: DCT_HTML_POLICY_CEILING=safe_subset prevents foreignObject
+  even when the board explicitly requests trusted_raw.
 """
 
 from __future__ import annotations
@@ -66,14 +66,14 @@ text: |
 
 _BOARD_SAFE_SUBSET = f"""\
 title: Test
-html_policy: "safe-subset"
+html_policy: "safe_subset"
 text: |
   {_HTML_TEXT}
 """
 
 _BOARD_TRUSTED_RAW = f"""\
 title: Test
-html_policy: "trusted-raw"
+html_policy: "trusted_raw"
 text: |
   {_HTML_TEXT}
 """
@@ -85,14 +85,14 @@ _XSS_PAYLOAD = "<img src=x onerror=alert(1)>"
 
 _BOARD_VAR_TRUSTED_RAW = """\
 title: Test
-html_policy: "trusted-raw"
+html_policy: "trusted_raw"
 text: |
   {{ xss_var }}
 """
 
 _BOARD_VAR_SAFE_SUBSET = """\
 title: Test
-html_policy: "safe-subset"
+html_policy: "safe_subset"
 text: |
   {{ xss_var }}
 """
@@ -108,7 +108,7 @@ class TestHtmlPolicyRender:
     def test_policy_safe_subset_does_not_produce_foreignobject(
         self, tmp_path: object, local_project: Callable[..., Project]
     ) -> None:
-        """safe-subset fails closed — no foreignObject."""
+        """safe_subset fails closed — no foreignObject."""
         output = _render_svg(_BOARD_SAFE_SUBSET, tmp_path, local_project)
         assert "<foreignObject" not in output
 
@@ -122,7 +122,7 @@ class TestHtmlPolicyRender:
 
 _BOARD_ROW_TEXT = f"""\
 title: Test
-html_policy: "trusted-raw"
+html_policy: "trusted_raw"
 rows:
   - text: |
       {_HTML_TEXT}
@@ -130,7 +130,7 @@ rows:
 
 _BOARD_ROW_TEXT_OVERRIDE = f"""\
 title: Test
-html_policy: "trusted-raw"
+html_policy: "trusted_raw"
 rows:
   - html_policy: "none"
     text: |
@@ -139,7 +139,7 @@ rows:
 
 _BOARD_TAB_TEXT = f"""\
 title: Test
-html_policy: "trusted-raw"
+html_policy: "trusted_raw"
 tabs:
   One:
     text: |
@@ -148,7 +148,7 @@ tabs:
 
 _BOARD_TAB_ROWS_TEXT = f"""\
 title: Test
-html_policy: "trusted-raw"
+html_policy: "trusted_raw"
 tabs:
   One:
     rows:
@@ -186,7 +186,7 @@ class TestHtmlPolicyInheritedByNestedBoards:
         local_project: Callable[..., Project],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("DCT_HTML_POLICY_CEILING", "safe-subset")
+        monkeypatch.setenv("DCT_HTML_POLICY_CEILING", "safe_subset")
         output = _render_svg(_BOARD_ROW_TEXT, tmp_path, local_project)
         assert "<foreignObject" not in output
 
@@ -201,15 +201,15 @@ class TestReflectedXssViaBoardVariable:
     "<", which mdsvg's HTML-block detector parses as a RawHtmlBlock and routes
     through _sanitize_html().
 
-    - trusted-raw: the payload reaches _sanitize_html(), which strips onerror.
-    - safe-subset: fails closed — no foreignObject, so the payload never
+    - trusted_raw: the payload reaches _sanitize_html(), which strips onerror.
+    - safe_subset: fails closed — no foreignObject, so the payload never
       reaches the raw-HTML code path.
     """
 
     def test_trusted_raw_strips_event_handler_from_interpolated_variable(
         self, tmp_path: object, local_project: Callable[..., Project]
     ) -> None:
-        """trusted-raw: nh3 sanitizer strips onerror from a viewer-controlled variable."""
+        """trusted_raw: nh3 sanitizer strips onerror from a viewer-controlled variable."""
         output = _render_svg(
             _BOARD_VAR_TRUSTED_RAW, tmp_path, local_project, {"xss_var": _XSS_PAYLOAD}
         )
@@ -222,7 +222,7 @@ class TestReflectedXssViaBoardVariable:
     def test_safe_subset_excludes_raw_html_from_interpolated_variable(
         self, tmp_path: object, local_project: Callable[..., Project]
     ) -> None:
-        """safe-subset: fails closed — no foreignObject, so no raw HTML at all.
+        """safe_subset: fails closed — no foreignObject, so no raw HTML at all.
 
         The XSS payload is escaped as SVG display text (safe), not injected as
         HTML.  "onerror" may appear as visible text content in the SVG; what
@@ -237,13 +237,13 @@ class TestReflectedXssViaBoardVariable:
 
 
 class TestHtmlPolicyCeilingRender:
-    """Regression: ceiling-capped trusted-raw boards produce safe SVG output.
+    """Regression: ceiling-capped trusted_raw boards produce safe SVG output.
 
     These confirm the rendered SVG has no <foreignObject> — the ceiling applies
     end-to-end.
 
-    A deployment that pins DCT_HTML_POLICY_CEILING=safe-subset must render
-    a board that explicitly requests trusted-raw without any foreignObject.
+    A deployment that pins DCT_HTML_POLICY_CEILING=safe_subset must render
+    a board that explicitly requests trusted_raw without any foreignObject.
     """
 
     def test_ceiling_safe_subset_prevents_foreignobject(
@@ -252,12 +252,12 @@ class TestHtmlPolicyCeilingRender:
         local_project: Callable[..., Project],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """DCT_HTML_POLICY_CEILING=safe-subset: trusted-raw board has no foreignObject.
+        """DCT_HTML_POLICY_CEILING=safe_subset: trusted_raw board has no foreignObject.
 
-        A deployment that pins the ceiling to safe-subset gets fail-closed
+        A deployment that pins the ceiling to safe_subset gets fail-closed
         rendering — no raw HTML reaches the browser regardless of the board's
         authored html_policy.
         """
-        monkeypatch.setenv("DCT_HTML_POLICY_CEILING", "safe-subset")
+        monkeypatch.setenv("DCT_HTML_POLICY_CEILING", "safe_subset")
         output = _render_svg(_BOARD_TRUSTED_RAW, tmp_path, local_project)
         assert "<foreignObject" not in output

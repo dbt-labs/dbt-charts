@@ -4,17 +4,18 @@
 //! set leaves of the board style and of each chart.
 
 use crate::compile::CompileError;
-use board_model::chart::ChartAuthored;
+use board_model::chart::ChartPatch;
 use board_model::chart::ChartQuery;
-use board_model::query::QueryAuthored;
+use board_model::query::QueryPatch;
 use board_model::style::table::TableColumnConfig;
 use board_model::style::style::Style;
 use d3rs::format_spec::{
     self, is_engine_name, is_number_name, is_time_name, ParseError, GRAIN_NAMES, TEXT_NAMES,
 };
-use diagnostic::{diag, py_str_repr, Diagnostic, ModelPath};
+use diagnostic::{diag, Diagnostic, ModelPath};
+use pyrepr::py_str_repr;
 use indexmap::IndexMap;
-use model_core::{Leaf, LeafValues, Resolved, ToPatch, Tri};
+use model_core::{Leaf, LeafValues, Resolved, Tri};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -433,7 +434,7 @@ fn no_precision(value: &Fmt, aliases: &Aliases, path: &str) -> Option<Diagnostic
     let drawn = |s: &str| d3rs::format::format(&locale, s, sample).ok();
     let example = format!(
         "{} prints as \"{}\"",
-        d3rs::py_float::float_repr(sample),
+        pyrepr::float_repr(sample),
         drawn(spec)?
     );
     let fixed = format!("\"{}\"", drawn(&suggestion)?);
@@ -647,11 +648,11 @@ fn slots_of(patch: &impl LeafValues) -> Vec<Found> {
     out
 }
 
-fn chart_slots(chart: &ChartAuthored) -> Vec<Found> {
-    use ChartAuthored as C;
+fn chart_slots(chart: &ChartPatch) -> Vec<Found> {
+    use ChartPatch as C;
     macro_rules! walk {
         ($c:expr) => {
-            slots_of(&$c.clone().to_patch())
+            slots_of($c)
         };
     }
     match chart {
@@ -727,11 +728,11 @@ fn alias_targets(aliases: &Aliases, warnings: &mut Vec<Diagnostic>) -> Result<()
 }
 
 /// One query's `formats:`, with the columns a values query returns.
-fn query_formats(name: &str, query: &QueryAuthored, aliases: &Aliases) -> Result<(), Diagnostic> {
+fn query_formats(name: &str, query: &QueryPatch, aliases: &Aliases) -> Result<(), Diagnostic> {
     let (formats, returned) = match query {
-        QueryAuthored::Sql(q) => (&q.base.formats, BTreeSet::new()),
-        QueryAuthored::Schema(q) => (&q.base.formats, BTreeSet::new()),
-        QueryAuthored::Values(q) => {
+        QueryPatch::Sql(q) => (&q.base.formats, BTreeSet::new()),
+        QueryPatch::Schema(q) => (&q.base.formats, BTreeSet::new()),
+        QueryPatch::Values(q) => {
             let returned = match &q.columns {
                 Tri::Value(columns) if !columns.is_empty() => {
                     columns.iter().map(String::as_str).collect()
@@ -754,7 +755,7 @@ fn query_formats(name: &str, query: &QueryAuthored, aliases: &Aliases) -> Result
 }
 
 /// The key of the hoisted query a chart declares inline (a callout has none).
-fn inline_query(chart: &ChartAuthored) -> Option<String> {
+fn inline_query(chart: &ChartPatch) -> Option<String> {
     let mut chart = chart.clone();
     match chart.query_mut()? {
         Tri::Value(ChartQuery::Hoisted(id)) if id.name().is_inline() => {
@@ -765,8 +766,8 @@ fn inline_query(chart: &ChartAuthored) -> Option<String> {
 }
 
 /// A table column's own `format:` writes the kind its `type:` prints.
-fn column_formats_match_types(id: &str, chart: &ChartAuthored) -> Result<(), Diagnostic> {
-    let ChartAuthored::Table(table) = chart else {
+fn column_formats_match_types(id: &str, chart: &ChartPatch) -> Result<(), Diagnostic> {
+    let ChartPatch::Table(table) = chart else {
         return Ok(());
     };
     for (name, column) in &table.style.columns {

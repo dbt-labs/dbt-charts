@@ -11,7 +11,7 @@ use crate::style::marks::{
 use crate::unit::Fraction;
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
-use model_core::{Authored, Tri};
+use model_core::{Patch, Tri};
 use model_derive::Model;
 
 /// Pie/donut-family mark overrides.
@@ -115,7 +115,7 @@ pub struct PieChartStyle {
 
 impl PieChartStyle {
     /// A `default: true` rule is allowed only last in a column's rule list.
-    pub fn default_position(style: &Authored<PieChartStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<PieChartStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()

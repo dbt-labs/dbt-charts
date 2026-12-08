@@ -157,7 +157,7 @@ fn text_element(b: &TextBox, style: &TextStyle, (x, anchor): (f64, &str), paint:
         })
         .collect();
     let bounds = Bounds { x1: b.x, y1: b.y, x2: b.x + b.w, y2: b.y + b.h };
-    Node::new(Role::Annotation, attrs, Shape::Text { at: (x, b.y + b.pad + b.ascent), bounds: Some(bounds), runs })
+    Node::new(Role::Annotation, attrs, Shape::Text { at: (x, b.y + b.pad + b.ascent), bounds, runs })
 }
 
 #[cfg(test)]

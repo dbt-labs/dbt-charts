@@ -17,13 +17,13 @@ use crate::formats::{
     column_format, format_value, is_predefined_name, is_time_format, resolve_format, Alias, AuthoredFormat, Formats, Kind as FormatKind, Notation, Tiers,
     TEXT_NAMES,
 };
-use crate::py_cell::{self, Unreadable};
-use crate::py_order::{self, Unrewritable};
-use crate::py_arith;
-use crate::py_text;
+use crate::parity::py_cell::{self, Unreadable};
+use crate::parity::py_order::{self, Unrewritable};
+use crate::parity::py_arith;
+use crate::parity::py_text;
 use crate::run::TextListings;
 use crate::table_dates;
-use d3rs::py_float::float_repr;
+use pyrepr::float_repr;
 use diagnostic::{diag, refuse, Diagnostic};
 use indexmap::IndexMap;
 use minijinja::value::{Enumerator, Kwargs, Object, ObjectRepr, Value, ValueKind};
@@ -552,7 +552,7 @@ fn render_masked(
     env.add_function(ATTR, move |base: Value, name: String| underscore_attribute(&sink, &base, &name));
     let sink = raised.clone();
     env.add_function(FUNCTION_ATTR, move |_base: Value, name: String, line: usize, text: String| {
-        let hint = format!("access to attribute {} of 'function' object is unsafe.", diagnostic::py_str_repr(&name));
+        let hint = format!("access to attribute {} of 'function' object is unsafe.", pyrepr::py_str_repr(&name));
         Value::from_object(UnsafeAttribute { message: format!("{hint} (template line {line}: {text})"), raised: sink.clone() })
     });
     let sink = raised.clone();
@@ -600,7 +600,7 @@ fn listing_function<T: serde::Serialize>(env: &mut minijinja::Environment<'_>, n
     env.add_function(name, move |pattern: String| match rows.get(&pattern) {
         Some(found) => found.clone(),
         None => {
-            sink.raise(diag::err_internal(format!("the host listed nothing for {name}({})", diagnostic::py_str_repr(&pattern))));
+            sink.raise(diag::err_internal(format!("the host listed nothing for {name}({})", pyrepr::py_str_repr(&pattern))));
             Value::UNDEFINED
         }
     });
@@ -722,7 +722,7 @@ fn jinja2_filter(name: &str, value: &Value, args: &[Value], kwargs: &Kwargs, rai
                 (None, ValueKind::Number) => f64::try_from(value.clone()).map_err(engine)?,
                 (None, ValueKind::String) => {
                     let text = value.as_str().unwrap_or_default();
-                    python_float(text).ok_or_else(|| diag::err_jinja_error(format!("could not convert string to float: {}", diagnostic::py_str_repr(text))))?
+                    python_float(text).ok_or_else(|| diag::err_jinja_error(format!("could not convert string to float: {}", pyrepr::py_str_repr(text))))?
                 }
                 (None, ValueKind::None) => return Err(diag::err_text_type_error("float() argument must be a string or a real number, not 'NoneType'")),
                 (None, ValueKind::Undefined) => return Err(Diagnostic::refused(refuse!("`filesizeformat` of an undefined name in display text is not supported"))),
@@ -1189,7 +1189,7 @@ impl Object for QueryResult {
             }
             _ if attribute.starts_with("__") => None,
             _ => {
-                let access = format!("has no attribute {}", diagnostic::py_str_repr(attribute));
+                let access = format!("has no attribute {}", pyrepr::py_str_repr(attribute));
                 let usage = if attribute.starts_with('_') { format!(".one['{attribute}'], .rows or .columns") } else { format!(".one.{attribute}, .rows or .columns") };
                 self.raised.raise(diag::err_text_query_access(self.name.as_str(), access, usage));
                 None
@@ -1558,12 +1558,12 @@ fn underscore_attribute(raised: &Raised, base: &Value, name: &str) -> Value {
         if !["_columns", "_name", "_rows"].contains(&name) {
             return fallback_through(base, name);
         }
-        (result.name.clone(), format!("cannot read {} as an attribute", diagnostic::py_str_repr(name)), format!(".one['{name}'], .rows or .columns"))
+        (result.name.clone(), format!("cannot read {} as an attribute", pyrepr::py_str_repr(name)), format!(".one['{name}'], .rows or .columns"))
     } else if let Some(row) = object.downcast_ref::<QueryRow>() {
         if !["_cells", "_match", "_query_name"].contains(&name) && !row.cells.contains_key(name) {
             return fallback_through(base, name);
         }
-        (row.query.clone(), format!("cannot read {} as an attribute", diagnostic::py_str_repr(name)), format!("row['{name}']"))
+        (row.query.clone(), format!("cannot read {} as an attribute", pyrepr::py_str_repr(name)), format!("row['{name}']"))
     } else {
         return fallback();
     };
@@ -1740,7 +1740,7 @@ fn format_filter(value: &Value, args: &[Value], formats: Formats<'_>) -> Result<
     };
     if let CellText::Text(text) = &cell {
         if !is_temporal_text(text) && python_float(text).is_none() {
-            return usage(format!("value {} is not a number or date", diagnostic::py_str_repr(text)));
+            return usage(format!("value {} is not a number or date", pyrepr::py_str_repr(text)));
         }
     }
     let narrative = if formats.alias_notation(spec).is_some() {
@@ -1779,7 +1779,7 @@ fn cell_of(value: &Value) -> Result<Option<CellText>, Diagnostic> {
 /// Python's `repr` of a scalar argument; any other value is named by its kind.
 fn python_repr(value: &Value) -> Result<String, Diagnostic> {
     match value.kind() {
-        ValueKind::String => Ok(diagnostic::py_str_repr(value.as_str().unwrap_or_default())),
+        ValueKind::String => Ok(pyrepr::py_str_repr(value.as_str().unwrap_or_default())),
         ValueKind::Bool => Ok(if value.is_true() { "True" } else { "False" }.to_string()),
         ValueKind::Number if value.is_integer() => Ok(value.to_string()),
         ValueKind::Number => Ok(float_repr(f64::try_from(value.clone()).map_err(engine)?)),

@@ -117,12 +117,9 @@ fn natural_tier(value: f64) -> Option<i32> {
     TIERS.iter().rev().copied().find(|&tier| value.abs() >= 10f64.powi(tier))
 }
 
-/// `shared_scale_for_column`: the one magnitude a table column's non-zero values share, or `None` when the
-/// column does not compact. Every non-zero value votes its natural tier, and a value below thousands votes
-/// `None`. The majority tier wins, and where tiers tie the higher one does; a tie that includes `None` leaves
-/// no shared scale. A column also has none when its extreme value is short of the compaction digits or has
-/// outgrown its tier (a repeating suffix).
-pub fn shared_scale_for_column(values: &[f64]) -> Option<SharedScale> {
+/// The SI tier most of `values` fall in: every non-zero value votes its natural tier, and a value below
+/// thousands votes `None`. Where tiers tie the higher one wins; a tie that includes `None` has no tier.
+fn majority_tier(values: &[f64]) -> Option<i32> {
     let mut tally: Vec<(Option<i32>, usize)> = Vec::new();
     for tier in values.iter().filter(|&&value| value != 0.0).map(|&value| natural_tier(value)) {
         match tally.iter_mut().find(|(seen, _)| *seen == tier) {
@@ -135,7 +132,14 @@ pub fn shared_scale_for_column(values: &[f64]) -> Option<SharedScale> {
     if tied.contains(&None) {
         return None;
     }
-    let majority_tier = tied.into_iter().flatten().max()?;
+    tied.into_iter().flatten().max()
+}
+
+/// `shared_scale_for_column`: the one magnitude a table column's non-zero values share (their
+/// [`majority_tier`]), or `None` when the column does not compact. A column also has none when its extreme value
+/// is short of the compaction digits or has outgrown its tier (a repeating suffix).
+pub fn shared_scale_for_column(values: &[f64]) -> Option<SharedScale> {
+    let majority_tier = majority_tier(values)?;
     let extreme = values.iter().fold(0.0_f64, |acc, &value| acc.max(value.abs()));
     if integer_digit_count(extreme) < COMPACTION_DIGIT_THRESHOLD {
         return None;
@@ -484,6 +488,50 @@ pub fn bare_run_grid(values: &[f64], axis_exponent: i32, decimals: u32, in_tier_
     (digits, if whole { 0 } else { decimals })
 }
 
+/// The places a run of value labels shares when each label carries its own SI letter (the run does not join its
+/// value axis, or the chart has none): the decimals and ordinary integer digits of the magnitude most labels fall in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuffixedRun {
+    pub tier: i32,
+    pub decimals: u32,
+    pub ordinary_digits: u32,
+    pub pad: u32,
+    pub sig_figs: usize,
+}
+
+/// `suffixed_run`: the shared places of a run whose labels each carry their own letter, at `sig_figs` significant
+/// figures, in their [`majority_tier`]. `None` when a nonzero label is below 1 or the run has no majority tier.
+pub fn suffixed_run(values: &[f64], sig_figs: usize) -> Option<SuffixedRun> {
+    if values.iter().any(|value| *value != 0.0 && value.abs() < 1.0) {
+        return None;
+    }
+    let tier = majority_tier(values)?;
+    let decimals = bare_run_decimals(values, tier, Some(sig_figs)).ok()?;
+    let (ordinary_digits, pad) = bare_run_grid(values, tier, decimals, true);
+    Some(SuffixedRun { tier, decimals, ordinary_digits, pad, sig_figs })
+}
+
+impl SuffixedRun {
+    /// The `s` spec's precision and whether it trims for `value`, `None` for a label outside the run's tier, or one
+    /// its figures round up out of it. An ordinary label prints the run's places, zeros included. Any other keeps its
+    /// own figures, zeros included, where they fit the run's places, else the run's places shorten it and its zeros trim.
+    pub fn precision(&self, value: f64) -> Option<(usize, bool)> {
+        if natural_tier(value) != Some(self.tier) {
+            return None;
+        }
+        let scaled = value.abs() / 10f64.powi(self.tier);
+        let digits = integer_digit_count(scaled) as usize;
+        let unit = 10f64.powi(self.sig_figs as i32 - digits as i32);
+        if (scaled * unit).round() / unit >= 1000.0 {
+            return None;
+        }
+        if digits == self.ordinary_digits as usize {
+            return Some((digits + self.pad as usize, false));
+        }
+        Some(if self.sig_figs.saturating_sub(digits) <= self.decimals as usize { (self.sig_figs, false) } else { (digits + self.decimals as usize, true) })
+    }
+}
+
 /// `Counter.most_common(1)`: the most frequent item, the first seen on a tie.
 fn most_common(items: impl Iterator<Item = u32>) -> Option<u32> {
     let mut counts: Vec<(u32, usize)> = Vec::new();
@@ -509,6 +557,49 @@ mod run_tests {
         assert!(run_joins_axis(&run, 6));
         assert_eq!(bare_run_decimals(&run, 6, Some(3)), Ok(2));
         assert_eq!(bare_run_grid(&run, 6, 2, true), (1, 2));
+    }
+
+    #[test]
+    fn a_suffixed_run_reads_the_same_in_any_row_order() {
+        for values in [[5100.0, 4920.0, 12.0, 25.0], [2_000_000.0, 1_400_000.0, -500_000.0, -900_000.0]] {
+            let mut reversed = values;
+            reversed.reverse();
+            assert_eq!(suffixed_run(&values, 3), suffixed_run(&reversed, 3), "{values:?}");
+        }
+        assert_eq!(suffixed_run(&[-500_000.0, -900_000.0, 2_000_000.0, 1_400_000.0], 3).map(|run| run.tier), Some(6), "the higher tier wins a tie");
+    }
+
+    const DAILY30: [f64; 29] = [
+        5430.0, 5490.0, 9990.0, 10410.0, 10140.0, 9150.0, 8670.0, 5820.0, 5100.0, 8970.0, 9240.0, 10290.0, 10740.0, 9540.0, 5700.0, 5220.0,
+        10830.0, 10050.0, 11010.0, 11010.0, 10080.0, 4920.0, 5790.0, 9660.0, 10920.0, 9510.0, 10230.0, 6060.0, 5610.0,
+    ];
+
+    #[test]
+    fn a_suffixed_run_shares_the_places_of_its_majority_tier_and_caps_the_larger_labels_at_their_own_figures() {
+        let run = suffixed_run(&DAILY30, 3).unwrap();
+        assert_eq!(run, SuffixedRun { tier: 3, decimals: 2, ordinary_digits: 1, pad: 2, sig_figs: 3 });
+        assert_eq!(run.precision(5100.0), Some((3, false)));
+        assert_eq!(run.precision(4920.0), Some((3, false)));
+        assert_eq!(run.precision(11010.0), Some((3, false)));
+        assert_eq!(run.precision(10830.0), Some((3, false)));
+    }
+
+    #[test]
+    fn a_suffixed_run_shortens_a_stray_label_to_the_runs_places_and_trims_it() {
+        let run = suffixed_run(&[412_000.0, 380_000.0, 455_000.0, 8040.0], 3).unwrap();
+        assert_eq!(run, SuffixedRun { tier: 3, decimals: 0, ordinary_digits: 3, pad: 0, sig_figs: 3 });
+        assert_eq!(run.precision(8040.0), Some((1, true)));
+        assert_eq!(run.precision(412_000.0), Some((3, false)));
+    }
+
+    #[test]
+    fn a_suffixed_run_leaves_other_tiers_sub_one_labels_and_unlettered_majorities_alone() {
+        let mixed = [412_000.0, 398_000.0, 405_000.0, 1_100_000.0, 1_210_000.0];
+        assert_eq!(suffixed_run(&mixed, 3).unwrap().precision(1_210_000.0), None);
+        assert_eq!(suffixed_run(&[412_000.0, 0.5, 380_000.0], 3), None);
+        assert_eq!(suffixed_run(&[12.0, 25.0, 412_000.0], 3), None);
+        let carried = [412_000.0, 380_000.0, 999_600.0];
+        assert_eq!(suffixed_run(&carried, 3).unwrap().precision(999_600.0), None, "rounds up into millions, outside the run");
     }
 
     #[test]

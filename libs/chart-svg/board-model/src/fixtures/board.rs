@@ -20,11 +20,16 @@
 #![allow(clippy::expect_used)]
 
 use crate::board::layout::{
-    GridItemAuthored, GridLayoutAuthored, LayoutAuthored, LayoutItemAuthored, NestedBoardAuthored,
+    GridItemPatch, GridLayoutPatch, LayoutPatch, LayoutItemPatch, NestedBoardPatch,
 };
 use crate::board::layout::{Layout, LayoutItem};
 use crate::board::{
-    Board, BoardBodyAuthored, BoardBodyPatch, BoardPatch, HtmlPolicy, Length, Visible,
+    Board,
+    BoardBodyPatch,
+    BoardPatch,
+    HtmlPolicy,
+    Length,
+    Visible,
 };
 use crate::facet::{DisplayText, Markdown};
 use crate::ids::{BoardId, ChartId};
@@ -42,14 +47,14 @@ fn text(s: &str) -> DisplayText {
     DisplayText::try_from(s).expect("display text has no shape")
 }
 
-fn items(charts: &[&str]) -> Vec<LayoutItemAuthored> {
+fn items(charts: &[&str]) -> Vec<LayoutItemPatch> {
     charts
         .iter()
-        .map(|c| LayoutItemAuthored::Chart(chart(c)))
+        .map(|c| LayoutItemPatch::Chart(chart(c)))
         .collect()
 }
 
-fn board(board_id: &str, layout: LayoutAuthored) -> BoardPatch {
+fn board(board_id: &str, layout: LayoutPatch) -> BoardPatch {
     BoardPatch {
         tags: Some(Vec::new()),
         aliases: Some(Vec::new()),
@@ -71,55 +76,55 @@ fn built(patch: BoardPatch) -> Board {
 fn nested_board(
     board_id: &str,
     width: Option<Length>,
-    layout: LayoutAuthored,
-) -> LayoutItemAuthored {
-    LayoutItemAuthored::Board(NestedBoardAuthored {
+    layout: LayoutPatch,
+) -> LayoutItemPatch {
+    LayoutItemPatch::Board(NestedBoardPatch {
         width: width.map_or(Tri::Unset, Tri::Value),
-        body: BoardBodyAuthored {
+        body: BoardBodyPatch {
             id: Some(id(board_id)),
             html_policy: Some(HtmlPolicy::Escaped),
             card_gap: Some(false),
             layout: Some(layout),
-            ..BoardBodyAuthored::default()
+            ..BoardBodyPatch::default()
         },
-        ..NestedBoardAuthored::default()
+        ..NestedBoardPatch::default()
     })
 }
 
-fn tab(board_id: &str, charts: &[&str]) -> NestedBoardAuthored {
-    NestedBoardAuthored {
-        body: BoardBodyAuthored {
+fn tab(board_id: &str, charts: &[&str]) -> NestedBoardPatch {
+    NestedBoardPatch {
+        body: BoardBodyPatch {
             id: Some(id(board_id)),
             html_policy: Some(HtmlPolicy::Escaped),
             card_gap: Some(false),
-            layout: Some(LayoutAuthored::Rows(items(charts))),
-            ..BoardBodyAuthored::default()
+            layout: Some(LayoutPatch::Rows(items(charts))),
+            ..BoardBodyPatch::default()
         },
-        ..NestedBoardAuthored::default()
+        ..NestedBoardPatch::default()
     }
 }
 
-fn grid_layout(columns: u32, cells: &[(&str, i64, i64, u32, u32)]) -> LayoutAuthored {
-    LayoutAuthored::Grid(GridLayoutAuthored {
+fn grid_layout(columns: u32, cells: &[(&str, i64, i64, u32, u32)]) -> LayoutPatch {
+    LayoutPatch::Grid(GridLayoutPatch {
         columns: Some(columns),
         items: Some(
             cells
                 .iter()
-                .map(|&(name, col, row, col_span, row_span)| GridItemAuthored {
-                    item: Some(LayoutItemAuthored::Chart(chart(name))),
+                .map(|&(name, col, row, col_span, row_span)| GridItemPatch {
+                    item: Some(LayoutItemPatch::Chart(chart(name))),
                     col: Tri::Value(col),
                     row: Tri::Value(row),
                     col_span: Tri::Value(col_span),
                     row_span: Tri::Value(row_span),
-                    ..GridItemAuthored::default()
+                    ..GridItemPatch::default()
                 })
                 .collect(),
         ),
     })
 }
 
-fn tabs_layout(tabs: &[(&str, &[&str])]) -> LayoutAuthored {
-    LayoutAuthored::Tabs(
+fn tabs_layout(tabs: &[(&str, &[&str])]) -> LayoutPatch {
+    LayoutPatch::Tabs(
         tabs.iter()
             .enumerate()
             .map(|(i, (t, c))| (t.to_string(), tab(&format!("tab{i}"), c)))
@@ -129,7 +134,7 @@ fn tabs_layout(tabs: &[(&str, &[&str])]) -> LayoutAuthored {
 
 /// A titled board with one text block and no charts: the layout is empty rows.
 pub fn text_only(title: &str, body: &str) -> Board {
-    let mut patch = board("text-only", LayoutAuthored::Rows(Vec::new()));
+    let mut patch = board("text-only", LayoutPatch::Rows(Vec::new()));
     patch.body.title = Tri::Value(text(title));
     patch.body.text = Tri::Value(Markdown::try_from(body).expect("markdown has no shape"));
     built(patch)
@@ -137,12 +142,12 @@ pub fn text_only(title: &str, body: &str) -> Board {
 
 /// The named charts stacked vertically.
 pub fn rows(charts: &[&str]) -> Board {
-    built(board("rows", LayoutAuthored::Rows(items(charts))))
+    built(board("rows", LayoutPatch::Rows(items(charts))))
 }
 
 /// The named charts side by side.
 pub fn cols(charts: &[&str]) -> Board {
-    built(board("cols", LayoutAuthored::Cols(items(charts))))
+    built(board("cols", LayoutPatch::Cols(items(charts))))
 }
 
 /// A `columns`-wide grid; each cell is `(chart, col, row, col_span, row_span)`.
@@ -160,11 +165,11 @@ pub fn nested() -> Board {
     let inner = nested_board(
         "nested.cols",
         Some(Length::Percent(50.0)),
-        LayoutAuthored::Cols(items(&["b", "c"])),
+        LayoutPatch::Cols(items(&["b", "c"])),
     );
     let mut stack = items(&["a"]);
     stack.push(inner);
-    built(board("nested", LayoutAuthored::Rows(stack)))
+    built(board("nested", LayoutPatch::Rows(stack)))
 }
 
 /// Rows holding chart `a` and one nested board of each other layout kind: cols, grid, tabs.
@@ -173,7 +178,7 @@ pub fn layout_tree() -> Board {
     stack.push(nested_board(
         "tree.cols",
         None,
-        LayoutAuthored::Cols(items(&["b", "c"])),
+        LayoutPatch::Cols(items(&["b", "c"])),
     ));
     stack.push(nested_board(
         "tree.grid",
@@ -185,7 +190,7 @@ pub fn layout_tree() -> Board {
         None,
         tabs_layout(&[("One", &["f"]), ("Two", &["g", "h"])]),
     ));
-    built(board("tree", LayoutAuthored::Rows(stack)))
+    built(board("tree", LayoutPatch::Rows(stack)))
 }
 
 /// `board` with every placement of the chart named `name`, in every nested layout, drawn only

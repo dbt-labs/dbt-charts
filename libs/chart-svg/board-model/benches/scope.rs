@@ -7,7 +7,7 @@
 use board_model::board::theme::{built_in_theme, resolve_over_theme};
 use board_model::board::BoardBody;
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use model_core::{parse_patch, Leaf, Tri};
+use model_core::{parse, Leaf, Tri};
 
 type StylePatch = <board_model::style::style::Style as Leaf>::Patch;
 
@@ -20,7 +20,7 @@ fn layer(style: &str) -> StylePatch {
             .map(|l| format!("  {l}\n"))
             .collect::<String>()
     );
-    let parsed = parse_patch::<BoardBody>(&yaml::parse_node(&text).unwrap(), None);
+    let parsed = parse::<BoardBody>(&yaml::parse_node(&text).unwrap(), None);
     assert!(
         parsed.errors.is_empty(),
         "{:?}",

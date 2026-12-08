@@ -18,8 +18,8 @@ use crate::external::{dir_of, External, Imports};
 use crate::hoist::HoistError;
 use crate::index::is_board_file;
 use crate::variables::Var;
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored, NestedBoardAuthored};
-use board_model::board::{Board, BoardBodyAuthored, HtmlPolicy};
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch, NestedBoardPatch};
+use board_model::board::{Board, BoardBodyPatch, HtmlPolicy};
 use board_model::ids::{ChartId, ItemId};
 use diagnostic::diag;
 use model_core::{parse, Spell, Tri};
@@ -49,7 +49,7 @@ pub(crate) fn declare<'a>(
 /// files being inlined, the root first. `scope` is the defaults of the variables the board that
 /// holds `layout` can see.
 pub(crate) fn inline(
-    layout: &mut LayoutAuthored,
+    layout: &mut LayoutPatch,
     at: &ItemId,
     path: &str,
     scope: &Defaults,
@@ -61,8 +61,8 @@ pub(crate) fn inline(
         "" => segment,
         _ => format!("{path}.{segment}"),
     };
-    let mut each = |pos: ItemId, item_path: String, item: &mut LayoutItemAuthored| match item {
-        LayoutItemAuthored::Chart(name) if is_board_file(name.as_str()) => {
+    let mut each = |pos: ItemId, item_path: String, item: &mut LayoutItemPatch| match item {
+        LayoutItemPatch::Chart(name) if is_board_file(name.as_str()) => {
             let written = name.as_str();
             let rendered = template::render_import_path(written, scope).map_err(|e| {
                 HoistError::refused(diag::err_board_import_unresolved(written, e.message))
@@ -73,7 +73,7 @@ pub(crate) fn inline(
                         imports.prose.insert(pos.clone());
                     }
                     imports.boards.insert(pos);
-                    *item = LayoutItemAuthored::Board(nested);
+                    *item = LayoutItemPatch::Board(nested);
                 }
                 // The layout facts refuse the file by the name it rendered to.
                 None if rendered != written => {
@@ -85,7 +85,7 @@ pub(crate) fn inline(
             }
             Ok(())
         }
-        LayoutItemAuthored::Board(nested) => {
+        LayoutItemPatch::Board(nested) => {
             let here = declare(scope, nested.body.variables.iter().map(|(n, v)| (n, v.into())));
             match &mut nested.body.layout {
                 Some(l) => inline(l, &pos, &item_path, &here, chain, external, imports),
@@ -95,15 +95,15 @@ pub(crate) fn inline(
         _ => Ok(()),
     };
     match layout {
-        LayoutAuthored::Rows(items) => items
+        LayoutPatch::Rows(items) => items
             .iter_mut()
             .enumerate()
             .try_for_each(|(i, it)| each(at.key("rows").index(i), under(format!("rows.{i}")), it)),
-        LayoutAuthored::Cols(items) => items
+        LayoutPatch::Cols(items) => items
             .iter_mut()
             .enumerate()
             .try_for_each(|(i, it)| each(at.key("cols").index(i), under(format!("cols.{i}")), it)),
-        LayoutAuthored::Grid(g) => g
+        LayoutPatch::Grid(g) => g
             .items
             .iter_mut()
             .flatten()
@@ -112,7 +112,7 @@ pub(crate) fn inline(
             .try_for_each(|(i, it)| {
                 each(at.key("grid").key("items").index(i).key("item"), under(format!("grid.items.{i}")), it)
             }),
-        LayoutAuthored::Tabs(t) => t
+        LayoutPatch::Tabs(t) => t
             .iter_mut()
             .enumerate()
             .try_for_each(|(i, (label, tab))| {
@@ -134,7 +134,7 @@ fn read(
     chain: &mut Vec<ProjectPath>,
     external: &External,
     imports: &mut Imports,
-) -> Result<Option<NestedBoardAuthored>, HoistError> {
+) -> Result<Option<NestedBoardPatch>, HoistError> {
     let Some(placer) = chain.last() else {
         return Ok(None);
     };
@@ -212,42 +212,42 @@ fn read(
     };
     chain.pop();
     inlined?;
-    Ok(Some(NestedBoardAuthored {
+    Ok(Some(NestedBoardPatch {
         regional,
         body,
-        ..NestedBoardAuthored::default()
+        ..NestedBoardPatch::default()
     }))
 }
 
 /// Whether a board, or a board written inline in its layout, holds anything whose relative paths
 /// anchor at its own directory.
-fn declares(body: &BoardBodyAuthored) -> bool {
+fn declares(body: &BoardBodyPatch) -> bool {
     names(body) || !matches!(body.source, Tri::Unset) || inline_boards(body, declares)
 }
 
 /// Whether a board, or a board written inline in its layout, declares a chart or a query: names
 /// the whole board shares.
-fn names(body: &BoardBodyAuthored) -> bool {
+fn names(body: &BoardBodyPatch) -> bool {
     !body.charts.is_empty() || !body.queries.is_empty() || inline_boards(body, names)
 }
 
 /// Whether `holds` is true of a board written inline in the layout of `body`.
-fn inline_boards(body: &BoardBodyAuthored, holds: fn(&BoardBodyAuthored) -> bool) -> bool {
+fn inline_boards(body: &BoardBodyPatch, holds: fn(&BoardBodyPatch) -> bool) -> bool {
     body.layout.as_ref().is_some_and(|l| layout_holds(l, holds))
 }
 
-fn layout_holds(layout: &LayoutAuthored, holds: fn(&BoardBodyAuthored) -> bool) -> bool {
+fn layout_holds(layout: &LayoutPatch, holds: fn(&BoardBodyPatch) -> bool) -> bool {
     let nested =
-        |item: &LayoutItemAuthored| matches!(item, LayoutItemAuthored::Board(n) if holds(&n.body));
+        |item: &LayoutItemPatch| matches!(item, LayoutItemPatch::Board(n) if holds(&n.body));
     match layout {
-        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => items.iter().any(nested),
-        LayoutAuthored::Grid(g) => g
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => items.iter().any(nested),
+        LayoutPatch::Grid(g) => g
             .items
             .iter()
             .flatten()
             .filter_map(|c| c.item.as_ref())
             .any(nested),
-        LayoutAuthored::Tabs(t) => t
+        LayoutPatch::Tabs(t) => t
             .values()
             .any(|tab| holds(&tab.body)),
     }

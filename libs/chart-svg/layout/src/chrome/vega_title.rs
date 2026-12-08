@@ -53,6 +53,9 @@ pub fn painted_title_size(titled: bool, style: Option<&TitleStyle>) -> Result<f6
 pub struct TitleBlock {
     pub title_lines: Vec<String>,
     pub sub_lines: Vec<String>,
+    /// What each drawn line of the two measures painted, in the row's own face: the width its text node's box spans.
+    pub title_widths: Vec<f64>,
+    pub sub_widths: Vec<f64>,
     /// `None` when there is neither title nor subtitle: nothing paints and
     /// no band is reserved.
     pub ink: Option<crate::title::TitleInk>,
@@ -192,7 +195,11 @@ pub fn wrap_title_block(
             (clip(wrap_lines, family, title_font_size)?, clip(wrap_sub_lines, sub_family, sub_fs)?)
         }
     };
-    Ok(TitleBlock { title_lines, sub_lines, ink, title_truncated, subtitle_truncated })
+    let painted = |lines: &[String], family: &str, size: f64| -> Result<Vec<f64>, String> {
+        lines.iter().map(|line| fonts.shaped_width(line, measure::Typeface::plain(family), size)).collect()
+    };
+    let (title_widths, sub_widths) = (painted(&title_lines, family, title_font_size)?, painted(&sub_lines, sub_family, sub_fs)?);
+    Ok(TitleBlock { title_lines, sub_lines, title_widths, sub_widths, ink, title_truncated, subtitle_truncated })
 }
 
 /// `WARN-CHART-TITLE-TRUNCATED` for each of the title and subtitle the pre-pass
@@ -251,13 +258,14 @@ pub fn title_block_nodes(
         .title_lines
         .iter()
         .enumerate()
-        .map(|(i, line)| title_node(line, style, x, y + i as f64 * advance, i == 0))
+        .zip(&block.title_widths)
+        .map(|((i, line), width)| title_node(line, *width, style, x, y + i as f64 * advance, i == 0))
         .collect();
     if block.title_lines.is_empty() {
-        nodes.extend(subtitle_lines_from(&block.sub_lines, style, x, y, title_font_size));
+        nodes.extend(subtitle_lines_from(&block.sub_lines, &block.sub_widths, style, x, y, title_font_size));
     } else if !block.sub_lines.is_empty() {
         let last_title_y = y + (block.title_lines.len() - 1) as f64 * advance;
-        nodes.extend(subtitle_nodes(&block.sub_lines, style, x, last_title_y, title_font_size));
+        nodes.extend(subtitle_nodes(&block.sub_lines, &block.sub_widths, style, x, last_title_y, title_font_size));
     }
     nodes
 }
@@ -266,19 +274,21 @@ pub fn title_block_nodes(
 /// The wrapped subtitle lines under a title whose last line's top is `title_row_y`.
 pub fn subtitle_nodes(
     subs: &[String],
+    widths: &[f64],
     style: Option<&TitleStyle>,
     x: f64,
     title_row_y: f64,
     title_font_size: f64,
 ) -> Vec<Node> {
     let top = title_row_y + title_font_size + crate::facet::constants::VEGA_SUBTITLE_PADDING;
-    subtitle_lines_from(subs, style, x, top, title_font_size)
+    subtitle_lines_from(subs, widths, style, x, top, title_font_size)
 }
 
 /// The wrapped subtitle lines with the first line's top at `top`: under a
 /// title, or alone where a title's first line would sit.
 pub fn subtitle_lines_from(
     subs: &[String],
+    widths: &[f64],
     style: Option<&TitleStyle>,
     x: f64,
     top: f64,
@@ -295,24 +305,25 @@ pub fn subtitle_lines_from(
     // Extra lines advance by the Vega text mark's default lineHeight
     // (fontSize + LINE_ADVANCE_EXTRA) — same term the fit margins reserve.
     subs.iter()
+        .zip(widths)
         .enumerate()
-        .map(|(i, sub)| {
+        .map(|(i, (sub, width))| {
             let ly = sy + i as f64 * (sub_fs + crate::title::TitleInk::LINE_ADVANCE_EXTRA);
             // Same one-group-not-one-per-line law as the title above.
-            Node::text(Role::Title, (x, ly), Attrs::new().set("class", "role-title-subtitle").vega("font-family", sub_family).font_features(sf.map_or(&[][..], |f| &f.font.features)).num("font-size", sub_fs).quick_some("font-style", sf.and_then(|f| f.font.style.as_deref())).set("font-weight", sub_weight.clone()).set("fill", sub_color).set_if(i == 0, "data-authored-kind", "subtitle"), sub.as_str())
+            Node::text(Role::Title, (x, ly), Attrs::new().set("class", "role-title-subtitle").vega("font-family", sub_family).font_features(sf.map_or(&[][..], |f| &f.font.features)).num("font-size", sub_fs).quick_some("font-style", sf.and_then(|f| f.font.style.as_deref())).set("font-weight", sub_weight.clone()).set("fill", sub_color).set_if(i == 0, "data-authored-kind", "subtitle"), sub.as_str(), crate::text::line_ink((x, ly), *width, sub_fs, "start"))
         })
         .collect()
 }
 
 /// [`emit_title_vega`] as a node.
-pub fn title_node(text: &str, style: Option<&TitleStyle>, x: f64, y: f64, stamp_kind: bool) -> Node {
+pub fn title_node(text: &str, width: f64, style: Option<&TitleStyle>, x: f64, y: f64, stamp_kind: bool) -> Node {
     let f = style.map(|t| &t.font);
     let family = f.and_then(|f| f.family.as_deref()).unwrap_or("serif");
     let size = f.and_then(|f| f.size).unwrap_or(18.0);
     let color = f.and_then(|f| f.color.as_deref()).unwrap_or("#1a1a1a");
     let weight = f.map(|f| f.weight_str()).unwrap_or_else(|| "600".into());
     let baseline = y + measure::baseline_shift("top", size);
-    Node::text(Role::Title, (x, baseline), Attrs::new().set("class", "role-title-text").vega("font-family", family).font_features(f.map_or(&[][..], |f| &f.features)).num("font-size", size).quick_some("font-style", f.and_then(|f| f.style.as_deref())).set("font-weight", weight).set("fill", color).set_if(stamp_kind, "data-authored-kind", "title"), text)
+    Node::text(Role::Title, (x, baseline), Attrs::new().set("class", "role-title-text").vega("font-family", family).font_features(f.map_or(&[][..], |f| &f.features)).num("font-size", size).quick_some("font-style", f.and_then(|f| f.style.as_deref())).set("font-weight", weight).set("fill", color).set_if(stamp_kind, "data-authored-kind", "title"), text, crate::text::line_ink((x, baseline), width, size, "start"))
 }
 
 /// A chart title after the overflow wrap, with the fit ink it

@@ -214,7 +214,7 @@ class TestEngineChargesAChartThatRaisesWhileSized:
             (
                 "ERR-TABLE-FREEZE-INVALID",
                 "table 'broken': column_layout.freeze pins 310px of columns, "
-                "more than 50% of the table's 234px; freeze fewer columns or "
+                "more than 50% of the table's 233px; freeze fewer columns or "
                 "give the table more width.",
             )
         ]

@@ -5,6 +5,7 @@ edition = "2021"
 description = "Grammar migrations over a spanned yaml Node: shape recognition against frozen JSON Schemas, declared moves and deletions, span-addressed edits."
 
 [dependencies]
+pyrepr = { path = "../pyrepr" }
 yaml = { path = "../yaml" }
 diagnostic = { path = "../diagnostic" }
 indexmap = { version = "2", features = ["serde"] }

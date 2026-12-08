@@ -3,7 +3,9 @@
 The raw definition is the beta dashboard export
 (``/api/unstable/documents/<id>/export``): it is the only endpoint that carries
 the tile layout, pages and dashboard filters, so a breaking change there fails
-the import loudly. Generated SQL comes from planning each saved query
+the import loudly. Omni refuses the export to a personal access token; that
+bundle's raw definition is the document's saved queries instead, and its
+outline names what only the export carries. Generated SQL comes from planning each saved query
 (``planOnly``); saved queries carry their own filters, so SQL does not reflect
 dashboard filter defaults (those are listed in the outline).
 """
@@ -36,6 +38,8 @@ from dbt_charts.agent_api.source_bundle import (
 )
 
 RAW = "dashboard.json"
+QUERIES_RAW = "queries.json"
+PERSONAL_TOKEN_REFUSAL = "User-scoped API keys are not allowed to export documents"
 POLL_SECONDS = 2.0
 POLL_LIMIT = 150
 TIMEOUT_SECONDS = 120
@@ -188,7 +192,11 @@ class _Omni:
     def __init__(self, origin: str) -> None:
         key = require_env(
             ("OMNI_API_KEY",),
-            where="Omni → Settings → API Keys (an Omni admin creates them)",
+            where=(
+                "Omni → Manage account → Generate token (a personal access "
+                "token), or Omni → Settings → API Keys (an org key, which an "
+                "Omni admin creates)"
+            ),
             command="dct import omni <dashboard URL>",
         )["OMNI_API_KEY"]
         self.origin = origin
@@ -413,19 +421,139 @@ def import_omni(
             defaults (``dashboard filter applied`` lines in the outline), as the
             dashboard shows them, not at the filters saved on the query.
             Tiles in a top-level container outside any page are listed under a
-            ``Dashboard`` section.
+            ``Dashboard`` section. A key Omni refuses the export to (a personal
+            access token) gets a bundle of every saved query and one page image,
+            whose outline names what only the export carries; any other refused
+            export raises.
     """
     dashboard_id, origin = parse_ref(ref, base_url=base_url)
     out = out or Path(f"omni-{slug(dashboard_id, fallback='tile')}")
     omni = _Omni(origin)
-    raw = omni.request("GET", f"/unstable/documents/{dashboard_id}/export")
+    try:
+        raw = omni.request("GET", f"/unstable/documents/{dashboard_id}/export")
+    except _HttpFailure as exc:
+        if exc.code != 403 or PERSONAL_TOKEN_REFUSAL not in exc.detail:
+            raise
+        raw = None
     url = public_url(
         ref if ref.startswith("http") else f"{origin}/dashboards/{dashboard_id}"
     )
-    with staged_bundle(out, tool="omni", url=url, raw=RAW, force=force) as bundle:
-        bundle.write(RAW, raw)
-        _fill_bundle(omni, bundle, json.loads(raw)["dashboard"], dashboard_id, url)
+    with staged_bundle(
+        out, tool="omni", url=url, raw=QUERIES_RAW if raw is None else RAW, force=force
+    ) as bundle:
+        if raw is None:
+            _fill_from_queries(omni, bundle, dashboard_id, url)
+        else:
+            bundle.write(RAW, raw)
+            _fill_bundle(omni, bundle, json.loads(raw)["dashboard"], dashboard_id, url)
     return out
+
+
+def _fill_from_queries(
+    omni: _Omni, bundle: SourceBundle, dashboard_id: str, url: str
+) -> None:
+    """Fill a bundle from the document's saved queries, for a key Omni refuses
+    the export to."""
+    reply = omni.request("GET", f"/v1/documents/{dashboard_id}/queries")
+    bundle.write(QUERIES_RAW, reply)
+    queries = json.loads(reply)["queries"]
+    if not queries:
+        raise BundleError(f"Omni document {dashboard_id} has no saved queries")
+    timezones: set[str] = set()
+    unplanned: Counter[str] = Counter()
+    tiles: list[str] = []
+    for saved in queries:
+        tile_id = saved["queryIdentifierMapKey"]
+        spec = saved["query"]
+        tiles.append(f"- **query** `{tile_id}` {saved['name']!r}")
+        bundle.write(f"queries/{tile_id}.json", json.dumps(saved, indent=2))
+        try:
+            timezone, post_step = _write_sql(omni, bundle, tile_id, spec)
+        except _Unplannable as exc:
+            unplanned[exc.error_type] += 1
+            tiles.append(
+                f"    - sql: none, Omni could not plan it ({exc.error_type}): {exc}"
+            )
+            continue
+        timezones.add(timezone)
+        lines = [
+            f"queries/{tile_id}.sql ({spec['table']})",
+            *_query_shape(spec),
+            *_query_options(spec),
+        ]
+        tiles += [f"    - {line}" for line in lines]
+        if post_step:
+            tiles.append(f"    - {post_step}")
+    if not timezones:
+        counts = ", ".join(f"{n} {kind}" for kind, n in unplanned.most_common())
+        raise BundleError(f"no tile could be planned: {counts}")
+
+    not_fetched = [
+        "- the tile layout, chart types and text tiles: read them off "
+        "`png/dashboard.png`",
+        "- every page but the first: on a dashboard with pages, "
+        "`png/dashboard.png` shows only the first, and the others' tiles are "
+        "among the saved queries above",
+        "- the dashboard filters: each query's SQL is at each query's saved "
+        "filters, not at the dashboard's filter defaults",
+        "- which saved queries are on the dashboard: every saved query is listed, "
+        "hidden tiles included",
+        "- KPI values",
+    ]
+    missing_images: list[str] = []
+    try:
+        bundle.write("png/dashboard.png", omni.render_png(dashboard_id, None))
+    except _RenderUnavailable as exc:
+        missing_images.append("png/dashboard.png")
+        not_fetched.append(f"- `png/dashboard.png`: {exc}")
+    bundle.write(
+        "outline.md",
+        "\n".join(
+            [
+                f"# Omni dashboard `{dashboard_id}`",
+                "",
+                f"Omni: {url}",
+                "",
+                "## Tiles",
+                "",
+                *tiles,
+                "",
+                "## Not fetched: Omni does not export a dashboard to a personal "
+                "access token",
+                "",
+                *not_fetched,
+                "",
+                "An Omni org API key fetches all of these.",
+                "",
+            ]
+        ),
+    )
+    bundle.finish(
+        missing_images=missing_images,
+        extra={"query_timezones": sorted(timezones)},
+    )
+
+
+def _write_sql(
+    omni: _Omni, bundle: SourceBundle, tile_id: str, spec: dict[str, Any]
+) -> tuple[str, str | None]:
+    """Plan a saved query and write its SQL; return its timezone and, for a
+    two-step plan, the outline's post-step line.
+
+    Raises:
+        _Unplannable: Omni's plan job failed.
+    """
+    sql, timezone = omni.plan(spec)
+    sql, post_sql, step_name = _split_steps(tile_id, sql)
+    bundle.write(f"queries/{tile_id}.sql", sql)
+    if post_sql is None:
+        return timezone, None
+    bundle.write(f"queries/{tile_id}.post.sql", post_sql)
+    clauses = dict.fromkeys(_POST_CLAUSES.findall(post_sql))
+    return timezone, (
+        f"post-step: queries/{tile_id}.post.sql "
+        f"(DuckDB over step 1's result as `{step_name}`: {', '.join(clauses)})"
+    )
 
 
 def _fill_bundle(
@@ -529,7 +657,7 @@ def _fill_bundle(
             tiles += [f"    - dashboard filter applied: {o}" for o in overrides]
             bundle.write(f"queries/{tile_id}.json", json.dumps(query, indent=2))
             try:
-                sql, timezone = omni.plan(query["query"])
+                timezone, post_step = _write_sql(omni, bundle, tile_id, query["query"])
             except _Unplannable as exc:
                 unplanned[exc.error_type] += 1
                 tiles.append(
@@ -537,20 +665,12 @@ def _fill_bundle(
                 )
                 continue
             timezones.add(timezone)
-            sql, post_sql, step_name = _split_steps(tile_id, sql)
-            bundle.write(f"queries/{tile_id}.sql", sql)
             tiles += [
                 f"    - {line}"
                 for line in _tile_lines(tile_id, query, presentation, metadata)
             ]
-            if post_sql is not None:
-                bundle.write(f"queries/{tile_id}.post.sql", post_sql)
-                clauses = dict.fromkeys(_POST_CLAUSES.findall(post_sql))
-                tiles.append(
-                    f"    - post-step: queries/{tile_id}.post.sql "
-                    f"(DuckDB over step 1's result as `{step_name}`: "
-                    f"{', '.join(clauses)})"
-                )
+            if post_step:
+                tiles.append(f"    - {post_step}")
             if chart == "kpi" or _headline(presentation):
                 kpi_file = f"kpi/{slug(query['name'], fallback='tile')}-{tile_id}.csv"
                 try:
@@ -766,8 +886,27 @@ def _tile_lines(
         f"queries/{tile_id}.sql ({spec['table']})",
         f"config: queries/{tile_id}.json, "
         f"dashboard.json#queryPresentation[{presentation['id']}]",
-        "fields: " + ", ".join(spec["fields"]),
+        *_query_shape(spec),
     ]
+    for filter_id, field in metadata["tileFilterMap"].get(tile_id, {}).items():
+        if field:
+            lines.append(f"listens: {filter_id} -> {field}")
+    lines += _query_options(spec)
+    for options, dropped in (
+        (presentation, PRESENTATION_NON_OPTION_KEYS),
+        (vis, VIS_NON_OPTION_KEYS),
+        (vis.get("spec", {}), SPEC_STYLING_KEYS),
+    ):
+        lines += option_lines(
+            options,
+            dropped=dropped.__contains__,
+            nested_dropped=NESTED_STYLING_KEYS,
+        )
+    return lines
+
+
+def _query_shape(spec: dict[str, Any]) -> list[str]:
+    lines = ["fields: " + ", ".join(spec["fields"])]
     if spec["pivots"]:
         lines.append("pivots: " + ", ".join(spec["pivots"]))
     lines += [
@@ -781,21 +920,15 @@ def _tile_lines(
         for c in spec["calculations"]
     ]
     lines += [f"filter: {field} {_describe(f)}" for field, f in spec["filters"].items()]
-    for filter_id, field in metadata["tileFilterMap"].get(tile_id, {}).items():
-        if field:
-            lines.append(f"listens: {filter_id} -> {field}")
-    for options, dropped in (
-        (spec, QUERY_NON_OPTION_KEYS),
-        (presentation, PRESENTATION_NON_OPTION_KEYS),
-        (vis, VIS_NON_OPTION_KEYS),
-        (vis.get("spec", {}), SPEC_STYLING_KEYS),
-    ):
-        lines += option_lines(
-            options,
-            dropped=dropped.__contains__,
-            nested_dropped=NESTED_STYLING_KEYS,
-        )
     return lines
+
+
+def _query_options(spec: dict[str, Any]) -> list[str]:
+    return option_lines(
+        spec,
+        dropped=QUERY_NON_OPTION_KEYS.__contains__,
+        nested_dropped=NESTED_STYLING_KEYS,
+    )
 
 
 def _calc_rest(calc: dict[str, Any]) -> str:

@@ -191,7 +191,7 @@ impl PartialEq for TypeExpr {
 #[derive(Debug, Default, PartialEq)]
 pub struct Attrs {
     pub absent: Option<&'static str>,
-    /// `omit`: an `Option<T>` the layers may leave unset, whose authored twin is `T`'s own, so
+    /// `omit`: an `Option<T>` the layers may leave unset, whose twin is `T`'s own, so
     /// `null` is refused as for a plain field. Names what `None` means.
     pub omit: Option<&'static str>,
     /// `default_empty`: a map, list or model the layers leave unset builds empty.

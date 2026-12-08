@@ -23,7 +23,7 @@ use d3rs::py_float::py_fsum;
 use diagnostic::{diag, Diagnostic};
 use mdsvg::renderer::{BlockMetrics, SVGRenderer};
 use measure::shaped::FontBook;
-use mdsvg::types::{AnyBlock, Document, Heading, SpanType};
+use mdparse::types::{AnyBlock, Document, Heading, SpanType};
 use regex::Regex;
 use scene::{Attrs, Chars, Child, Element, Escape, Node, Role};
 use std::sync::LazyLock;
@@ -31,9 +31,10 @@ use std::sync::LazyLock;
 use crate::board::prose_flow::{columns_of, measured, Columns, Stretch, Text};
 use crate::board::prose_plan::Plan;
 use crate::board::width::IntrinsicWidth;
+use crate::geom::px;
 
 use crate::markdown_style::{
-    case_blocks, case_words, char_ratio, compact_style, font_slots, mdsvg_error, readable_measure, rewrite_images,
+    case_blocks, case_words, char_ratio, compact_style, mdsvg_error, readable_measure, rewrite_images,
     title_overrides, Overrides,
 };
 
@@ -98,7 +99,7 @@ pub struct Source<'a> {
     pub trusted_raw: bool,
 }
 
-/// `board.html_policy == "trusted-raw"`, which every board's text renderer is built from (`boards.py`'s `allow_raw_html`).
+/// `board.html_policy == "trusted_raw"`, which every board's text renderer is built from (`boards.py`'s `allow_raw_html`).
 pub fn trusts_raw_html(body: &BoardBody) -> bool {
     body.html_policy == HtmlPolicy::TrustedRaw
 }
@@ -139,7 +140,7 @@ fn unresolved(url: &str, reason: &str) -> Diagnostic {
 /// could not. The error is reported in `diagnostics` and degraded to the text that stands where the image was
 /// (`rewrite_board_markdown_images`'s `report`).
 fn resolve_image(pictures: &Pictures, url: &str, diagnostics: &mut Vec<Diagnostic>) -> Result<Result<String, String>, Diagnostic> {
-    let reason = if mdsvg::types::is_local_image(url) {
+    let reason = if mdparse::types::is_local_image(url) {
         match pictures.uris.get(url) {
             Some(uri) => return Ok(Ok(uri.clone())),
             None => pictures.failures.get(url).cloned().ok_or_else(|| diag::err_internal(format!("the host neither read nor reported unreadable the board text image {url:?}")))?,
@@ -165,13 +166,13 @@ pub fn templated_image(authored: &str, rendered: &str) -> Option<String> {
     if authored == rendered {
         return None;
     }
-    let authored_blocks = mdsvg::parse(authored);
-    let written: std::collections::BTreeSet<&str> = mdsvg::types::image_urls(&authored_blocks)
+    let authored_blocks = mdparse::parse(authored);
+    let written: std::collections::BTreeSet<&str> = mdparse::types::image_urls(&authored_blocks)
         .into_iter()
-        .filter(|url| mdsvg::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%"))
+        .filter(|url| mdparse::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%"))
         .collect();
-    let rendered_blocks = mdsvg::parse(rendered);
-    mdsvg::types::image_urls(&rendered_blocks).into_iter().find(|url| mdsvg::types::is_local_image(url) && !written.contains(url)).map(str::to_string)
+    let rendered_blocks = mdparse::parse(rendered);
+    mdparse::types::image_urls(&rendered_blocks).into_iter().find(|url| mdparse::types::is_local_image(url) && !written.contains(url)).map(str::to_string)
 }
 
 /// `rewrite_board_markdown_images`' degradation of words whose template builds a project image path: the whole
@@ -181,17 +182,16 @@ fn degraded(pictures: &Pictures, words: &str) -> Result<Option<(Document, Diagno
     let error = unresolved(url, TEMPLATED_IMAGE);
     let message = error.message().map_err(|e| diag::err_internal(format!("{e:?}")))?;
     let placard = display_text::language::tr("placard.image_error", None, &[("message", &message)]).map_err(diag::err_internal)?;
-    Ok(Some((mdsvg::parse(&placard), error)))
+    Ok(Some((mdparse::parse(&placard), error)))
 }
 
-fn renderer(
-    book: &FontBook,
+fn renderer<'a>(
+    book: &'a FontBook,
     style: &Style,
     overrides: &Overrides,
-) -> Result<SVGRenderer, Diagnostic> {
+) -> Result<SVGRenderer<'a>, Diagnostic> {
     let md_style = compact_style(style, overrides)?;
-    let slots = font_slots(book, &md_style)?;
-    Ok(SVGRenderer::new(md_style, slots).map_err(mdsvg_error)?.with_dash_fit(|dashes, length| crate::dash::fit_pattern(dashes, length, false)))
+    Ok(SVGRenderer::new(md_style, book).map_err(mdsvg_error)?.with_dash_fit(|dashes, length| crate::dash::fit_pattern(dashes, length, false)))
 }
 
 /// The title as drawn (`title_blocks`: `# title` parsed, `case_blocks` over every
@@ -206,7 +206,7 @@ fn title_blocks(title: &str, case: &LetterCase, pictures: &Pictures) -> Result<(
         };
         return Ok((blocks, heading, vec![error]));
     }
-    let mut blocks = mdsvg::parse(&format!("# {title}"));
+    let mut blocks = mdparse::parse(&format!("# {title}"));
     case_blocks(&mut blocks, case)?;
     let mut diagnostics = Vec::new();
     rewrite_images(&mut blocks, &mut |url| resolve_image(pictures, url, &mut diagnostics))?;
@@ -260,7 +260,7 @@ pub fn own_width(style: &Style, title: Option<Reading<'_>>, kind: TitleKind, tex
 
 /// What sizing, planning and painting a board's title all read it through (`title_blocks` and
 /// `title_renderer`): its heading, and the renderer of the root title's typography.
-fn title_setup(style: &Style, title: &str, book: &FontBook, kind: TitleKind, pictures: Pictures<'_>) -> Result<(Document, Option<Heading>, SVGRenderer, Vec<Diagnostic>), Diagnostic> {
+fn title_setup<'a>(style: &Style, title: &str, book: &'a FontBook, kind: TitleKind, pictures: Pictures<'_>) -> Result<(Document, Option<Heading>, SVGRenderer<'a>, Vec<Diagnostic>), Diagnostic> {
     let overrides = title_overrides(style, kind.level, kind.root)?;
     let (blocks, heading, diagnostics) = title_blocks(title, &style.title.font.case, &pictures)?;
     let renderer = renderer(book, style, &overrides)?;
@@ -270,11 +270,11 @@ fn title_setup(style: &Style, title: &str, book: &FontBook, kind: TitleKind, pic
 /// What sizing, planning and painting a board's text all read it through (`prose_blocks`, the body
 /// renderer and `text_setup`): the blocks with their small headings bolded, the body's renderer
 /// and the card padding, character width and column limits the flow measures with.
-pub fn text_setup(style: &Style, source: &str, book: &FontBook, pictures: Pictures<'_>, trusted_raw: bool) -> Result<Text, Diagnostic> {
+pub fn text_setup<'a>(style: &Style, source: &str, book: &'a FontBook, pictures: Pictures<'_>, trusted_raw: bool) -> Result<Text<'a>, Diagnostic> {
     let md_style = compact_style(style, &Overrides::PROSE)?;
     let (mut blocks, mut diagnostics) = match degraded(&pictures, source)? {
         Some((blocks, error)) => (blocks, vec![error]),
-        None => (mdsvg::parse(source), Vec::new()),
+        None => (mdparse::parse(source), Vec::new()),
     };
     rewrite_images(&mut blocks, &mut |url| resolve_image(&pictures, url, &mut diagnostics))?;
     case_blocks(&mut blocks, &style.text.font.case)?;
@@ -458,11 +458,6 @@ pub(crate) fn span_boxes(container: f64, board_width: f64, grid: usize, gap: f64
         .collect()
 }
 
-/// `svg_utils.px`: Python's `round`, half to even; never `-0`.
-pub(crate) fn px(v: f64) -> f64 {
-    v.round_ties_even() + 0.0
-}
-
 /// `translate_group`: no wrapper for a translate that does nothing.
 fn translate_group(x: f64, y: f64, nodes: Vec<Node>) -> Vec<Node> {
     if x == 0.0 && y == 0.0 {
@@ -568,7 +563,7 @@ fn flow(text: &Text, slot: Slot) -> Result<Flow, Diagnostic> {
 /// `render_block_window`'s elements as nodes; the rules are taken off the first window rendered,
 /// mdsvg's public surface being the contract.
 struct Windows<'a> {
-    renderer: &'a SVGRenderer,
+    renderer: &'a SVGRenderer<'a>,
     rules: Option<Vec<String>>,
 }
 

@@ -6,7 +6,7 @@
 use crate::compile::{CompileError, Patch};
 use crate::index::BoardIndex;
 use board_model::cache::{resolve, CacheLayer, CachePolicy, CacheRefusal};
-use board_model::query::{Incremental, QueryAuthored};
+use board_model::query::{Incremental, QueryPatch};
 use diagnostic::{diag, ModelPath};
 use model_core::Tri;
 use std::collections::BTreeMap;
@@ -39,19 +39,19 @@ pub fn policies(
             ))
         })?;
         let (source, own_cache, own_incremental, is_sql) = match query {
-            QueryAuthored::Sql(q) => (
+            QueryPatch::Sql(q) => (
                 Some(&q.base.source),
                 &q.base.cache,
                 &q.base.incremental,
                 true,
             ),
-            QueryAuthored::Schema(q) => (
+            QueryPatch::Schema(q) => (
                 Some(&q.base.source),
                 &q.base.cache,
                 &q.base.incremental,
                 false,
             ),
-            QueryAuthored::Values(q) => (None, &q.base.cache, &q.base.incremental, false),
+            QueryPatch::Values(q) => (None, &q.base.cache, &q.base.incremental, false),
         };
         let source_layer = match source {
             Some(Tri::Value(name)) => sources.get(name.as_str()),

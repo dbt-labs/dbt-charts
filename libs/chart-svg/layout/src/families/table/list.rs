@@ -3,7 +3,7 @@
 //! its first column for each opening row's chevron. A host that ships the page runtime draws every list shut and publishes
 //! the height it opens to, for the runtime to open from the chevron; any other render draws them open.
 
-use scene::{Attrs, Chars, Escape, Node, Role, Run, Shape};
+use scene::{Attrs, Chars, Escape, Node, Role, Run};
 
 /// The gutter left of the first column that holds a list row's chevron.
 pub const GUTTER: f64 = 14.0;
@@ -94,14 +94,14 @@ impl Lists {
 /// A list cell's text: one `tspan` per value, each `line_height` under the last from `first_y`, the first on the row's
 /// one-line baseline so shutting the list moves nothing else in the row. `attrs` is the cell's own; a row whose list is
 /// `hidden` marks it for the runtime and hides it, and `sort` is the key the runtime orders the column by.
-pub fn text(attrs: Attrs, (x, first_y): (f64, f64), line_height: f64, lines: &[String], hidden: bool, sort: Option<&str>) -> Node {
+pub fn text(fonts: &impl crate::plot::rail::RailFonts, attrs: Attrs, (x, first_y): (f64, f64), line_height: f64, lines: &[String], hidden: bool, sort: Option<&str>) -> Result<Node, String> {
     let attrs = attrs.set_if(hidden, "data-dbt-list", "").set_if(hidden, "display", "none").quick_some("data-dbt-sort", sort);
     let runs = lines
         .iter()
         .enumerate()
         .map(|(i, line)| Run::Tspan { x: Some(x), y: Some(first_y + i as f64 * line_height), dx: None, dy: None, attrs: Attrs::new(), runs: vec![Run::Chars(Chars::new(line, Escape::Quick))] })
         .collect();
-    Node::new(Role::Label, attrs, Shape::Text { at: (x, first_y), bounds: None, runs })
+    crate::text::node(fonts, Role::Label, (x, first_y), attrs, runs)
 }
 
 /// The room a live table leaves under the open page's rows inside its canvas (`height`), past the pager's band.

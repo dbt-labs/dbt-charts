@@ -66,6 +66,29 @@ pub struct CategoryColorScale {
     /// Pins whose value no chart draws; they claim no slot.
     #[serde(default)]
     pub unseen_pins: IndexMap<String, String>,
+    /// A pin is written `category[N]`: it owns slot `N - 1`, and every value steps a pattern ladder or line palette by its slot.
+    #[serde(default)]
+    pub by_stop: bool,
+}
+
+impl CategoryColorScale {
+    /// `value`'s `(step, span)` on a pattern ladder or line palette: its slot and the scale's highest slot + 1, the same on every chart.
+    /// `None` where no pin names a stop.
+    pub fn rung(&self, value: &str) -> Result<Option<(usize, usize)>, String> {
+        if !self.by_stop {
+            return Ok(None);
+        }
+        let step = *self.slots.get(value).ok_or_else(|| format!("`{value}` has no palette slot in the board's `{}` category-color scale.", self.field))?;
+        Ok(Some((step, self.slots.values().max().map_or(0, |highest| highest + 1))))
+    }
+}
+
+/// The color a pin paints: a `category[N]` pin is that stop of `palette`.
+pub fn pin_color<'a>(pin: &'a str, palette: &'a [String]) -> Result<&'a str, String> {
+    match board_model::palette::category_stop(pin) {
+        None => Ok(pin),
+        Some(slot) => palette.get(slot).map(String::as_str).ok_or_else(|| format!("`{pin}` names a stop past this palette's {} colors.", palette.len())),
+    }
 }
 
 /// The distinct strings `field` holds in `dataset` and whether a cell is null, or `None` for a column that names
@@ -331,9 +354,16 @@ struct Seats<'a> {
     /// Palette swatches the field consumes: palette-member pins plus unpinned
     /// values. A pin outside the palette paints its own literal and needs none.
     needed: usize,
+    by_stop: bool,
+}
+
+/// The palette slot a pin claims: the stop a `category[N]` names, else the slot of a palette color it repeats.
+fn pin_slot(pin: &str, palette: &[String]) -> Option<usize> {
+    board_model::palette::category_stop(pin).or_else(|| palette.iter().position(|color| color.eq_ignore_ascii_case(pin)))
 }
 
 impl<'a> Seats<'a> {
+
     fn for_values(
         authored: Option<&'a IndexMap<String, String>>,
         values: &[&'a str],
@@ -353,23 +383,22 @@ impl<'a> Seats<'a> {
             .copied()
             .chain(values.iter().copied().filter(|v| !pinned.contains_key(v)))
             .collect();
-        let in_palette: HashSet<String> = palette.iter().map(|c| c.to_lowercase()).collect();
-        let claimed: HashSet<String> = pinned
-            .values()
-            .map(|c| c.to_lowercase())
-            .filter(|c| in_palette.contains(c))
-            .collect();
+        let claimed: HashSet<usize> = pinned.values().filter_map(|c| pin_slot(c, palette)).collect();
         let needed = claimed.len() + domain.iter().filter(|v| !pinned.contains_key(*v)).count();
-        Seats { pinned, unseen, domain, needed }
+        let by_stop = pinned.values().any(|color| board_model::palette::category_stop(color).is_some());
+        Seats { pinned, unseen, domain, needed, by_stop }
     }
 
     /// Every value takes a palette slot: pins claim theirs, the rest the next
     /// free one. An outside-the-palette pin burns a free slot while one can be
     /// spared; past that it shares a slot (and so a companion ink) with another value.
     fn into_scale(self, field: &str, palette: &[String]) -> Result<CategoryColorScale, Diagnostic> {
-        let mut owner: HashMap<String, &str> = HashMap::new();
+        let pinned_slot = |value: &str| self.pinned.get(value).and_then(|color| pin_slot(color, palette));
+        // Two pins on one swatch: the same slot, or the same literal outside the palette.
+        let mut owner: HashMap<Result<usize, String>, &str> = HashMap::new();
         for (value, color) in &self.pinned {
-            if let Some(first) = owner.insert(color.to_lowercase(), value) {
+            let seat = pinned_slot(value).ok_or_else(|| color.to_lowercase());
+            if let Some(first) = owner.insert(seat, value) {
                 return Err(Diagnostic::new(
                     &codes::ERR_CATEGORY_COLOR_PIN_DUPLICATE,
                     [
@@ -381,11 +410,6 @@ impl<'a> Seats<'a> {
                 ));
             }
         }
-        let slot_of_color: HashMap<String, usize> =
-            palette.iter().enumerate().map(|(i, c)| (c.to_lowercase(), i)).collect();
-        let pinned_slot = |value: &str| {
-            self.pinned.get(value).and_then(|color| slot_of_color.get(&color.to_lowercase()).copied())
-        };
         let claimed: HashSet<usize> = self.domain.iter().filter_map(|v| pinned_slot(v)).collect();
         let mut free = (0..palette.len()).filter(|i| !claimed.contains(i));
         let unpinned = self.domain.iter().filter(|v| !self.pinned.contains_key(*v)).count();
@@ -415,6 +439,7 @@ impl<'a> Seats<'a> {
             slots,
             overrides,
             unseen_pins: self.unseen,
+            by_stop: self.by_stop,
         })
     }
 }
@@ -470,7 +495,7 @@ fn scalar_text(cell: &Value) -> Option<String> {
         Value::Number(n) => Some(match (n.as_i64(), n.as_u64(), n.as_f64()) {
             (Some(int), ..) => int.to_string(),
             (None, Some(uint), _) => uint.to_string(),
-            (None, None, Some(float)) => d3rs::py_float::float_repr(float),
+            (None, None, Some(float)) => pyrepr::float_repr(float),
             (None, None, None) => return None,
         }),
         _ => None,

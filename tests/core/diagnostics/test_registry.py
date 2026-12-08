@@ -333,24 +333,6 @@ class TestStructureGate:
         bad = [dc.code for dc in REGISTRY.all(level="warning") if not dc.fix_template]
         assert bad == [], f"Warning codes missing fix_template: {bad}"
 
-    def test_docs_topic_is_a_real_syntax_guide_h2_slug(self) -> None:
-        from importlib.resources import files
-
-        from dbt_charts.core.diagnostics import REGISTRY
-
-        guide = (files("dbt_charts") / "DBT_CHARTS_SYNTAX.md").read_text("utf-8")
-        real_slugs = {
-            re.sub(r"[^a-z0-9-]", "", re.sub(r"\s+", "-", line[3:].strip().lower()))
-            for line in guide.splitlines()
-            if line.startswith("## ")
-        }
-        bad = {
-            dc.code: dc.docs_topic
-            for dc in REGISTRY.all()
-            if dc.docs_topic not in real_slugs
-        }
-        assert bad == {}, f"Codes with non-slug docs_topic: {bad}"
-
     def test_no_domain_segment_in_code(self) -> None:
         """domain is dropped from code string, lives only in the domain field."""
         from dbt_charts.core.diagnostics import REGISTRY

@@ -1,6 +1,7 @@
 //! The parse context: the model path, the collected errors, the [`SourceMap`].
 
-use diagnostic::{diag, py_repr, Diagnostic, ModelPath, SourceRange};
+use diagnostic::{diag, Diagnostic, ModelPath, SourceRange};
+use pyrepr::py_repr;
 use indexmap::IndexMap;
 use serde_json::Value;
 use yaml::{Entry, KeyKind, Kind, Node, Span};
@@ -142,7 +143,7 @@ impl ParseError {
                 let key = path.0.last().map_or("", String::as_str);
                 return self.diagnostic.with_hint(format!(
                     "Did you mean {}? Write `{key}: {word}`.",
-                    diagnostic::py_str_repr(&word)
+                    pyrepr::py_str_repr(&word)
                 ));
             }
             _ => return self.diagnostic,
@@ -166,7 +167,7 @@ impl ParseError {
         };
         let at = format!(
             "Unknown field {} at {shown}.",
-            diagnostic::py_str_repr(&field)
+            pyrepr::py_str_repr(&field)
         );
         let hint = if let Some(r) = &retired {
             format!("{} See: {YAML_REFERENCE_URL}", r.action)
@@ -185,7 +186,7 @@ impl ParseError {
                 .collect::<Vec<_>>();
             let mut parts = vec![at, format!("Allowed keys: {}{more}.", keys.join(", "))];
             if let Some(n) = &nearest {
-                parts.push(format!("Did you mean {}?", diagnostic::py_str_repr(n)));
+                parts.push(format!("Did you mean {}?", pyrepr::py_str_repr(n)));
             }
             if !valid_at.is_empty() {
                 let homes: Vec<String> = valid_at

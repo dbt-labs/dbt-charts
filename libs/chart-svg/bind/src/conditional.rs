@@ -229,7 +229,7 @@ pub(crate) fn missing_column(column: &str, row: &serde_json::Map<String, Value>)
     available.sort_unstable();
     let available = available
         .iter()
-        .map(|name| diagnostic::py_str_repr(name))
+        .map(|name| pyrepr::py_str_repr(name))
         .collect::<Vec<_>>()
         .join(", ");
     Diagnostic::raised_by_resolve(format!("ValueError: style.conditional targets column '{column}' which is not in the query result. Available: [{available}]"))
@@ -284,7 +284,7 @@ pub(crate) fn aggregate_error(
         };
         Some(Diagnostic::raised_by_resolve(format!(
             "ValueError: {at}: {name} needs {reads} column, got {}",
-            diagnostic::py_repr(bad)
+            pyrepr::py_repr(bad)
         )))
     })
 }

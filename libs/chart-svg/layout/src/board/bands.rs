@@ -16,6 +16,7 @@ use std::sync::LazyLock;
 
 use crate::board::assemble::Own;
 use crate::board::width::IntrinsicWidth;
+use crate::geom::px;
 
 /// `FOOTER_BRAND_WORD_RE`: ASCII neighbors only, since a translated footer may
 /// run the brand into non-Latin text.
@@ -234,11 +235,6 @@ fn text(content: &str) -> Vec<Child> {
     vec![Child::Text(Chars::new(content, Escape::Attr))]
 }
 
-/// `svg_utils.px`: a coordinate snapped to the nearest whole pixel, ties to even (Python's `round`).
-fn snap(v: f64) -> f64 {
-    v.round_ties_even()
-}
-
 /// The timestamp and footer a root of `page` draws; `stamp` is the timestamp's text, which the caller
 /// formats from the render's clock (`render_timestamp_text`).
 pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<Row, Diagnostic> {
@@ -271,7 +267,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
         footer_width = width;
         for (run, brand, end) in runs {
             let attrs = Attrs::new()
-                .num("x", snap(end))
+                .num("x", px(end))
                 .num("y", footer_y)
                 .set("text-anchor", "end")
                 .num("font-size", size)

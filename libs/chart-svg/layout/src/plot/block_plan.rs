@@ -88,11 +88,11 @@ impl<'a> BlockPlan<'a> {
     }
 
     /// The block's nodes beside a plot of `size`, in the plot's coordinates, its cells moved to the bands of that height.
-    fn nodes(&self, size: Size) -> Result<Vec<scene::Node>, Diagnostic> {
+    fn nodes(&self, size: Size, fonts: &impl crate::plot::rail::RailFonts) -> Result<Vec<scene::Node>, Diagnostic> {
         let mut block = self.block.clone();
         block.rescale(size.height / self.height);
         block
-            .nodes(&self.style, size.width, size.height, 0.0, 0.0, &self.paint, &|href, node| match (&self.links, href) {
+            .nodes(fonts, &self.style, size.width, size.height, 0.0, 0.0, &self.paint, &|href, node| match (&self.links, href) {
                 (Some(_), Some(href)) => link(Attrs::new().quick("href", href), self.strip.link_open, vec![node]),
                 _ => node,
             })
@@ -109,7 +109,7 @@ pub(crate) fn pad_block(
     padding: Insets,
     held_width: Option<f64>,
     title_at: impl Fn(f64) -> Result<Option<ChartTitle>, Diagnostic>,
-    chart_id: &str,
+    (chart_id, book): (&str, &measure::shaped::FontBook),
     mut axes_at: impl FnMut(Size) -> Result<Insets, Diagnostic>,
 ) -> Result<Padded, Diagnostic> {
     // The header row rides in the top padding, which holds the title too: the title stands that far below the card's padded top.
@@ -125,7 +125,7 @@ pub(crate) fn pad_block(
             Ok(Reach { ink, bottom_box: 0.0 })
         })?;
     let (ink, title) = last.into_inner().ok_or_else(|| diag::err_internal("a pad ran no pass"))?;
-    let nodes = plan.nodes(padded.plot.size())?;
+    let nodes = plan.nodes(padded.plot.size(), book)?;
     let title_shift = (padded.margins.left - ink.left.max(0.0), if title.is_some() { header + padded.margins.top - ink.top.max(0.0) } else { 0.0 });
     Ok(Padded { plot: padded.plot, canvas: padded.canvas, nodes, title, title_shift, strip_top: 0.0, strip_right: 0.0, strip_below_axes: 0.0 })
 }
@@ -140,7 +140,7 @@ pub(crate) fn fit_block(
     padding: Insets,
     held_width: Option<f64>,
     title_at: impl Fn(f64) -> Result<Option<ChartTitle>, Diagnostic>,
-    chart_id: &str,
+    (chart_id, book): (&str, &measure::shaped::FontBook),
     mut axes_at: impl FnMut(Size) -> Result<Insets, Diagnostic>,
 ) -> Result<Padded, Diagnostic> {
     let mut ink_at = |view: Size| -> Result<(Insets, Option<ChartTitle>), Diagnostic> {
@@ -174,7 +174,7 @@ pub(crate) fn fit_block(
     let (ink, title) = measured.into_inner().expect("a fit runs at least one pass");
     let plot = Rect { x: padding.left + margins.left, y: padding.top + margins.top, width, height: margins.plot_h };
     let canvas = Size { width: (padding.left + margins.left + width + margins.right + padding.right).ceil(), height: padding.top + margins.top + margins.plot_h + margins.bottom + padding.bottom };
-    let nodes = plan.nodes(plot.size())?;
+    let nodes = plan.nodes(plot.size(), book)?;
     let title_shift = (margins.left - ink.left.max(0.0), if title.is_some() { margins.top - ink.top.max(0.0) } else { 0.0 });
     Ok(Padded { plot, canvas, nodes, title, title_shift, strip_top: 0.0, strip_right: 0.0, strip_below_axes: 0.0 })
 }

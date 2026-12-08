@@ -564,7 +564,7 @@ impl Parser {
                 while !self.matches("}") {
                     let key = match self.take()? {
                         Tok::Ident(k) | Tok::Str(k) => k,
-                        Tok::Num(n, _) => super::val::num_to_str(n),
+                        Tok::Num(n, _) => d3rs::js_math::js_number_string(n),
                         _ => return unknown("Unexpected token"),
                     };
                     if matches!(key.as_str(), "__proto__" | "constructor" | "toString" | "valueOf" | "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable" | "toLocaleString" | "__defineGetter__" | "__defineSetter__" | "__lookupGetter__" | "__lookupSetter__") {

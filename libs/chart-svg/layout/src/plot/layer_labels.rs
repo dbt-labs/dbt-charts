@@ -114,8 +114,8 @@ pub fn nodes(labels: &LayerLabels, captions: &[Caption], link_open: LinkOpen, (c
                 LabelInk::Series => series_ink(&caption.color, canvas, under, center, labels.board_ink.as_deref())?,
             };
             let at = LabelSpot { x: caption.anchor.0 + spot.dx + caption.slide, y: caption.anchor.1 + spot.dy, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
-            // Unmeasured: a later placement does not read a layer's captions as obstacles.
-            let label = label_node(&at, (0.0, 0.0), &face, &color, caption.aria.as_deref(), true, Some(&caption.text), None).map_err(diag::err_internal)?;
+            let slid = Bounds::new(ink.x1 + caption.slide, ink.y1, ink.x2 + caption.slide, ink.y2);
+            let label = label_node(&at, (0.0, 0.0), &face, &color, caption.aria.as_deref(), true, Some(&caption.text), Some(slid.into())).map_err(diag::err_internal)?;
             Ok(linked(caption.href.as_ref(), link_open, label))
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
@@ -148,20 +148,9 @@ fn visit_labels(nodes: &mut [Node], visit: &mut impl FnMut(&mut Node)) {
 
 /// A value label's ink box: the box layout measured for it, else the text's own, set on
 /// the alphabetic baseline its node anchors at. `None` for a label with no text.
-fn label_ink(node: &Node, fonts: &impl ShapedWidth) -> Result<Option<Bounds>, String> {
-    let Shape::Text { at, bounds, .. } = &node.shape else { unreachable!("visit_labels keeps text nodes") };
-    let Some(text) = node.text_content().filter(|t| !t.is_empty()) else { return Ok(None) };
-    if let Some(b) = bounds {
-        return Ok(Some(Bounds::new(b.x1, b.y1, b.x2, b.y2)));
-    }
-    let family = node.attrs.get("font-family").ok_or("a value label carries its font-family")?;
-    let size = node.attrs.get_num("font-size").ok_or("a value label carries its font-size")?;
-    let align = match node.attrs.get("text-anchor") {
-        Some("start") => "left",
-        Some("end") => "right",
-        _ => "center",
-    };
-    Ok(Some(text_ink(at.0, at.1, fonts.shaped_width(&text, measure::Typeface::plain(family), size)?, size, align, "alphabetic")))
+fn label_ink(node: &Node) -> Option<Bounds> {
+    let Shape::Text { bounds, .. } = &node.shape else { unreachable!("visit_labels keeps text nodes") };
+    node.text_content().filter(|t| !t.is_empty()).map(|_| Bounds::new(bounds.x1, bounds.y1, bounds.x2, bounds.y2))
 }
 
 /// Where a layer's value label ends up once a bar's label claims its spot.
@@ -187,19 +176,12 @@ pub struct LayerCaptions {
 
 impl LayerCaptions {
     /// The value labels among `plot[span]` for each of the layers' `spans`.
-    pub fn read(plot: &mut [Node], spans: &[std::ops::Range<usize>], plot_h: f64, fonts: &impl ShapedWidth) -> Result<Self, String> {
+    pub fn read(plot: &mut [Node], spans: &[std::ops::Range<usize>], plot_h: f64) -> Self {
         let mut inks = Vec::new();
         for span in spans {
-            let mut failed = None;
-            visit_labels(&mut plot[span.clone()], &mut |node| match label_ink(node, fonts) {
-                Ok(ink) => inks.push(ink),
-                Err(e) => failed = Some(e),
-            });
-            if let Some(e) = failed {
-                return Err(e);
-            }
+            visit_labels(&mut plot[span.clone()], &mut |node| inks.push(label_ink(node)));
         }
-        Ok(LayerCaptions { moved: vec![Moved::Stays; inks.len()], inks, plot_h })
+        LayerCaptions { moved: vec![Moved::Stays; inks.len()], inks, plot_h }
     }
 
     /// Whether there is no layer label for a bar label to stack with.
@@ -216,10 +198,8 @@ impl LayerCaptions {
                 match moved.next() {
                     Some(Moved::By(dy)) => {
                         at.1 += dy;
-                        if let Some(b) = bounds {
-                            b.y1 += dy;
-                            b.y2 += dy;
-                        }
+                        bounds.y1 += dy;
+                        bounds.y2 += dy;
                     }
                     Some(Moved::Dropped) => runs.clear(),
                     Some(Moved::Stays) | None => {}

@@ -86,6 +86,7 @@ use crate::chrome::axis_style::{AxisGrid, AxisStyle, AxisTicks, AxisTitleStyle, 
 use crate::chrome::font::ShapedWidth;
 use crate::chrome::frame::ChartFrame;
 use crate::facet::budget;
+use crate::plot::rail::RailFonts;
 use crate::facet::chrome::{far_corner, stack_chrome_above, FacetChrome, LegendOrient};
 use crate::facet::frame::{header_node, Frame, PanelInk as GridInk, Placed, Tracks, COLUMN_HEADER_BAND_HEIGHT, HEADER_FONT_SIZE, HEADER_TITLE_OFFSET};
 use crate::facet::panel::{facet_value_label, ghost_rows, FacetLegend, LeftEdges, RowAxisSpec, ValueAxisInk};
@@ -100,7 +101,7 @@ pub trait FacetXAxis {
     /// The axis style [`FacetXAxis::nodes`] paints with: the payload axis the panel's x axis paints.
     type Style;
     /// The book the axis measures its labels with.
-    type Fonts: ShapedWidth;
+    type Fonts: ShapedWidth + RailFonts;
 
     /// How far the shared x axis's labels reach left of the cell's plot origin
     /// (the `column-footer` role's `bounds.x1`, which `layoutGroup` unions into
@@ -417,8 +418,9 @@ impl<A> PanelGeometry<A> {
 }
 
 /// A value-axis label in the primary's own paint style: the mirror ghost's and the shared row axis's.
-pub(crate) fn ghost_label(style: &GhostStyle, anchor: &str, at: (f64, f64), label: &str) -> Node {
+pub(crate) fn ghost_label(fonts: &impl RailFonts, style: &GhostStyle, anchor: &str, at: (f64, f64), label: &str) -> Result<Node, String> {
     crate::text::label(
+        fonts,
         Role::Axis,
         at,
         Attrs::new()
@@ -1242,7 +1244,7 @@ fn compose_facet_at<A: FacetXAxis>(
         let first_row_top = ink_top(placed.first_row_top(tracks));
         for col_i in 0..panel_cols_n {
             let at = frame.column_header_at(offsets[col_i].0, first_row_top);
-            body.push(header_node(&col_labels[col_i], at, "middle", header_font_family)?);
+            body.push(header_node(fonts, &col_labels[col_i], at, "middle", header_font_family)?);
         }
     }
     // `axis_y.mirror`'s ghost copy (rows-only, columns-only, or a full
@@ -1278,8 +1280,8 @@ fn compose_facet_at<A: FacetXAxis>(
                 .zip(&rows)
                 .zip(texts)
                 .zip(slid)
-                .map(|(((&y, &row), label), slide)| ghost_label(style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label))
-                .collect();
+                .map(|(((&y, &row), label), slide)| ghost_label(fonts, style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label))
+                .collect::<Result<_, _>>()?;
             if above {
                 body.push(ghost_gridlines(spec.axis_facts.y_grid, &rows, plot_x(dx) + 0.5, outer_x)?);
             } else {
@@ -1294,13 +1296,14 @@ fn compose_facet_at<A: FacetXAxis>(
             }
             if let Some((text, title_style)) = spec.left_title {
                 ink.extend(crate::chrome::axis_title::axis_title_rotated(
+                    fonts,
                     text,
                     title_style,
                     outer_x,
                     canvas_y(dy, geom) + geom.plot_top + child_height / 2.0,
                     -1.0,
                     None,
-                ));
+                )?);
             }
             shared_axes.extend(copied_axis(style.caption.as_ref().map(|c| c.untitled.as_str()), (canvas_x(dx, geom) + 0.5, canvas_y(dy, geom)), ink));
         }
@@ -1328,16 +1331,18 @@ fn compose_facet_at<A: FacetXAxis>(
                 geom.val_ticks
                     .iter()
                     .zip(&geom.val_label_ys)
-                    .map(|((_, label), label_y)| ghost_label(style, axis.label_anchor, (canvas_x(dx, geom) + geom.row_axis_placed(axis).1, canvas_y(dy, geom) + label_y), label)),
+                    .map(|((_, label), label_y)| ghost_label(fonts, style, axis.label_anchor, (canvas_x(dx, geom) + geom.row_axis_placed(axis).1, canvas_y(dy, geom) + label_y), label))
+                    .collect::<Result<Vec<_>, _>>()?,
             );
             ink.extend(crate::chrome::axis_title::axis_title_rotated(
+                fonts,
                 axis.title,
                 axis.title_style,
                 canvas_x(dx, geom) + geom.row_axis_placed(axis).2,
                 canvas_y(dy, geom) + geom.plot_top + child_height / 2.0,
                 -1.0,
                 None,
-            ));
+            )?);
             shared_axes.extend(copied_axis(style.caption.as_ref().map(|c| c.titled.as_str()), (canvas_x(dx, geom), canvas_y(dy, geom)), ink));
         }
     }
@@ -1352,7 +1357,7 @@ fn compose_facet_at<A: FacetXAxis>(
         for row_i in 0..panel_rows_n {
             let (_, dy) = offsets[row_i * panel_cols_n];
             let at = frame.row_header_at(dy, row_label_widths[row_i]);
-            body.push(header_node(&row_labels[row_i], at, "start", header_font_family)?);
+            body.push(header_node(fonts, &row_labels[row_i], at, "start", header_font_family)?);
         }
     }
     let last_row_start = tracks.last_row_start();
@@ -1449,8 +1454,8 @@ fn compose_facet_at<A: FacetXAxis>(
                 .zip(&rows)
                 .zip(texts)
                 .zip(slid)
-                .map(|(((&y, &row), label), slide)| ghost_label(style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label))
-                .collect();
+                .map(|(((&y, &row), label), slide)| ghost_label(fonts, style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label))
+                .collect::<Result<_, _>>()?;
             if above {
                 body.push(ghost_gridlines(spec.axis_facts.y_grid, &rows, plot_x(dx) + panel_w + 0.5, label_x)?);
             } else {

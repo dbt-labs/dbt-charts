@@ -16,7 +16,8 @@
 
 use crate::{parse_any, Entry, Kind, Node, Span, Value};
 use diagnostic::diag::err_validation_field;
-use diagnostic::{py_repr, py_str_repr, Diagnostic};
+use diagnostic::Diagnostic;
+use pyrepr::{py_repr, py_str_repr};
 use indexmap::IndexMap;
 
 /// A chart fence: its lines in the file (0-based, inclusive) and its index in the board's `rows:`.
@@ -220,26 +221,6 @@ fn escape_jinja_outside_fences(text: &str) -> String {
     }
     out.push_str(text.get(last..).unwrap_or(""));
     out
-}
-
-/// Python's `repr` of a loaded YAML value: containers print their elements' `repr`s.
-fn python_repr(v: &serde_json::Value) -> String {
-    match v {
-        serde_json::Value::Array(items) => {
-            format!(
-                "[{}]",
-                items.iter().map(python_repr).collect::<Vec<_>>().join(", ")
-            )
-        }
-        serde_json::Value::Object(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(k, v)| format!("{}: {}", py_str_repr(k), python_repr(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        scalar => py_repr(scalar),
-    }
 }
 
 fn fail(path: &str, message: String) -> Vec<Diagnostic> {
@@ -524,7 +505,7 @@ pub fn with_metadata_table(mut board: MarkdownBoard) -> Result<MarkdownBoard, Ve
     for (key, entry) in &board.metadata {
         let value = match entry.value.to_json() {
             serde_json::Value::String(s) => s,
-            other => python_repr(&other),
+            other => py_repr(&other),
         };
         table.push(format!("| {} | {} |", cell(key), cell(&value)));
     }

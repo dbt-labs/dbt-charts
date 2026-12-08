@@ -116,9 +116,6 @@ macro_rules! scalar_leaf {
     };
     ($t:ty, $expr:expr) => {
         impl FromNode for $t {
-            fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-                Self::read(node, cx)
-            }
             fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
                 Self::read(node, cx)
             }
@@ -128,7 +125,6 @@ macro_rules! scalar_leaf {
         }
         impl Leaf for $t {
             type Whole = $t;
-            type Authored = Option<$t>;
             type Patch = Option<$t>;
             const MERGE: Merge = Merge::Override;
             const EXPR: TypeExpr = $expr;
@@ -180,9 +176,6 @@ macro_rules! non_empty_list {
         }
 
         impl FromNode for $name {
-            fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-                Self::read(node, cx)
-            }
             fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
                 Self::read(node, cx)
             }
@@ -193,7 +186,6 @@ macro_rules! non_empty_list {
 
         impl Leaf for $name {
             type Whole = $name;
-            type Authored = Option<$name>;
             type Patch = Option<$name>;
             const MERGE: Merge = Merge::Override;
             const EXPR: TypeExpr = TypeExpr::Keyed(
@@ -431,9 +423,6 @@ impl Spell for AxisMirror {
 }
 
 impl FromNode for AxisMirror {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -444,7 +433,6 @@ impl FromNode for AxisMirror {
 
 impl Leaf for AxisMirror {
     type Whole = AxisMirror;
-    type Authored = Option<AxisMirror>;
     type Patch = Option<AxisMirror>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
@@ -1048,8 +1036,8 @@ pub struct AxisXStyle {
     /// year and yearquarter bucketing; 1 is the calendar convention. A non-default
     /// value always wins over `axis_x.type: temporal` for those grains, since
     /// Vega-Lite's timeUnit transform has no fiscal offset.
-    #[model(local)]
-    pub fiscal_year_start_month: u32,
+    #[model(absent = "follows the board's `regional.fiscal_year_start_month`", local)]
+    pub fiscal_year_start_month: Option<u32>,
 }
 
 /// Measure axis style. Theme slot: axis_y.

@@ -25,6 +25,7 @@ use crate::focus::focus_item;
 use crate::format_checks::format_checks;
 use crate::hoist::{check_layers, hoist_charts, HoistError};
 use crate::ids::fill_ids;
+use crate::stage::{Hoisted, Stage};
 use crate::index::{BoardIndex, FactsError, LayoutFacts};
 use crate::lint::lint;
 use crate::meta::merged_patch;
@@ -35,7 +36,7 @@ use crate::sql::{analyze_queries, QueryFacts};
 use board_model::board::theme::{built_in_theme, is_built_in, resolve_over_theme, BASE_THEME};
 use board_model::board::{Board, HtmlPolicy};
 use board_model::cache::CacheLayer;
-use board_model::chart::ChartAuthored;
+use board_model::chart::ChartPatch;
 use board_model::ids::{ChartId, ItemId, QueryId};
 use board_model::names::ThemeName;
 use board_model::nested::family_reaches_recipe;
@@ -44,7 +45,7 @@ use board_model::style::style::Style;
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
 use migrate::{read_board, Date};
-use model_core::{parse_patch, CascadeError, Leaf, Resolved, Tri};
+use model_core::{parse, CascadeError, Leaf, Resolved, Tri};
 use project::ProjectPath;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,8 +83,9 @@ impl ProjectFiles for Recording<'_> {
 /// The board after the passes that need no style.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Structure {
-    /// The board folded over its `meta.yml` chain and `extends:`.
-    pub patch: Patch,
+    /// The board folded over its `meta.yml` chain and `extends:`, with every pass run; read it
+    /// through [`Structure::patch`].
+    pub(crate) patch: Patch,
     /// The built-in themes met, in order; the last is the effective theme.
     pub themes: Vec<String>,
     pub layout: LayoutFacts,
@@ -106,7 +108,7 @@ pub struct Structure {
     pub deps: crate::deps::Dependencies,
     /// The board's layout before a `chart_focus` narrowed it to one chart, and that chart's key: what the text document reads
     /// for the cell the chart held. `None` on a board drawn whole.
-    pub focused_from: Option<(board_model::board::layout::LayoutAuthored, String)>,
+    pub focused_from: Option<(board_model::board::layout::LayoutPatch, String)>,
     /// The board's own file: the one whose queries a finding names bare (a board with no project
     /// location holds its virtual one).
     pub file: ProjectPath,
@@ -279,6 +281,11 @@ pub(crate) fn named_source(mut found: Vec<Diagnostic>, name: &str) -> Vec<Diagno
 }
 
 impl Structure {
+    /// The folded board, as the passes left it.
+    pub fn patch(&self) -> &Patch {
+        &self.patch
+    }
+
     /// The non-fatal findings in Python's wire shape, ranges resolved against the board file.
     pub fn wire_diagnostics(&self) -> Vec<serde_json::Value> {
         let source = &self.source;
@@ -523,7 +530,7 @@ pub enum Focus<'a> {
 /// A board folded over its `meta.yml` chain and `extends:` and hoisted: what every later pass starts from.
 struct Folded<'a> {
     files: Recording<'a>,
-    patch: Patch,
+    patch: Stage<Hoisted>,
     /// The board file's own `id:`, which the fold drops.
     own_id: Option<board_model::ids::BoardId>,
     notices: Vec<String>,
@@ -627,7 +634,7 @@ fn fold<'a>(
     crate::names::refuse(&node, true).map_err(|d| CompileError::Invalid(vec![d]))?;
     let broken = crate::constraints::refuse(&node);
     let retired = crate::retired::RetiredKeys::of(&node);
-    let parsed = parse_patch::<Board>(&node, Some(&retired));
+    let parsed = parse::<Board>(&node, Some(&retired));
     // A model's own rules wait for its fields to parse: Python asks them after validation.
     let parse_paths: Vec<String> = parsed.errors.iter().map(|e| e.path()).collect();
     let templates = match parsed.errors.is_empty() {
@@ -722,7 +729,7 @@ fn fold<'a>(
     index.facts = crate::search::board_facts(&patch, path, &own_queries, &own_charts);
     Ok(Folded {
         files,
-        patch,
+        patch: Stage::new(patch),
         own_id,
         notices: migrated.notices,
         merge_notices: merged.notices,
@@ -773,7 +780,7 @@ fn structure_found(
     } = *host;
     let Folded {
         files,
-        mut patch,
+        patch,
         own_id,
         notices,
         merge_notices,
@@ -793,7 +800,7 @@ fn structure_found(
         imported_boards,
         inline_sources,
     } = fold(files, path, host, true, gathered)?;
-    fill_queries(&mut patch)?;
+    let patch = fill_queries(patch)?;
     let policies = crate::cache::policies(&patch, &index, cache_root, source_caches)?;
     let (queries, analysis) = analyze_queries(&patch, path, sql)?;
     dialect_mixed(&patch)?;
@@ -804,7 +811,9 @@ fn structure_found(
         None => fill::html_policy_ceiling(&files)?,
     };
     let requested = patch.body.html_policy;
-    index.input_auto_detected = fill_nested(&mut patch, ceiling)?;
+    let (patch, auto_detected) = fill_nested(patch, ceiling)?;
+    index.input_auto_detected = auto_detected;
+    let patch = patch.with_id(own_id);
     diagnostics.extend(
         requested
             .zip(patch.body.html_policy)
@@ -812,7 +821,6 @@ fn structure_found(
                 crate::board_warnings::html_policy_capped(req, eff, html_policy_ceiling.is_some())
             }),
     );
-    patch.body.id = own_id;
     let mut layout = LayoutFacts::of_patch(&patch, path, &files, today, 0)?;
     layout.prose_imports.extend(prose_imports);
     layout.imported_boards = imported_boards;
@@ -831,10 +839,13 @@ fn structure_found(
     // A board that authors `chart_focus:` is compiled narrowed, with no text of its own to read; a
     // host's focus narrows after the warnings, which judge the whole board.
     let authored_focus = matches!(patch.chart_focus, Tri::Value(_));
-    if let Some(Focus::Chart(named)) = focus {
-        let named = board_model::ids::ChartId::try_from(named).map_err(|e| CompileError::internal(&e))?;
-        patch.chart_focus = Tri::Value(named);
-    }
+    let patch = match focus {
+        Some(Focus::Chart(named)) => {
+            let named = board_model::ids::ChartId::try_from(named).map_err(|e| CompileError::internal(&e))?;
+            patch.with_chart_focus(named)
+        }
+        _ => patch,
+    };
     let focused = matches!(patch.chart_focus, Tri::Value(_));
     let facts = crate::board_warnings::Facts {
         theme: &theme,
@@ -868,16 +879,13 @@ fn structure_found(
         );
     }
     let mut focused_from = None;
-    let kept = match focus {
-        Some(Focus::Item(at)) => {
-            focus_item(&mut patch, at, &deps)?;
-            Some(None)
-        }
+    let (mut patch, kept) = match focus {
+        Some(Focus::Item(at)) => (focus_item(patch, at, &deps)?, Some(None)),
         Some(Focus::Chart(_)) | None => {
             let before = patch.body.layout.clone();
-            let kept = crate::focus::focus(&mut patch, &index, &deps)?;
+            let (patch, kept) = crate::focus::focus(patch, &index, &deps)?;
             focused_from = before.zip(kept.clone());
-            kept.map(Some)
+            (patch, kept.map(Some))
         }
     };
     if let Some(kept) = kept {
@@ -896,9 +904,10 @@ fn structure_found(
             layout.structural_title_level.remove(&root),
         );
         let first_row = if let Some(Focus::Item(at)) = focus { at } else { 0 };
-        if matches!(focus, Some(Focus::Item(_))) && patch.body.id.is_none() {
+        if matches!(focus, Some(Focus::Item(_))) {
             // The nested boards' ids are built on the root's, which the narrowing's lost title would change.
-            patch.body.id = id.as_deref().and_then(|text| board_model::ids::BoardId::try_from(text).ok());
+            let id = id.as_deref().and_then(|text| board_model::ids::BoardId::try_from(text).ok());
+            patch = patch.with_id_if_unset(id);
         }
         layout = LayoutFacts::of_patch(&patch, path, &files, today, first_row)?;
         for (at, name) in &layout.charts {
@@ -923,7 +932,7 @@ fn structure_found(
         return Err(CompileError::Invalid(found.errors));
     }
     diagnostics.extend(found.warnings);
-    fill_ids(&mut patch, &layout)?;
+    let patch = fill_ids(patch, &layout)?;
     let templates = crate::custom::check(&patch.body.charts, &index.public_ids, &files)?;
     let QueryLints {
         reported: query_findings,
@@ -950,7 +959,7 @@ fn structure_found(
     let located = files.located();
     let read = files.read.into_inner();
     Ok(Structure {
-        patch,
+        patch: patch.into_patch(),
         themes,
         layout,
         queries,
@@ -1052,6 +1061,12 @@ pub struct CompiledBoard {
     pub chart_failures: IndexMap<ChartId, Diagnostic>,
     /// The effective theme's own background: what the root board's background composites over.
     pub theme_background: String,
+    /// The total [`Board`]: the folded patch with every constant fill run, the root's resolved
+    /// style in place of its authored layers, each chart's `visible:` on its placements, and no
+    /// authored empty title or text (`drop_empty_prose`). Compile accepts a board it cannot build
+    /// (a chart missing a required leaf draws as that chart's error), so the `Err` names each leaf
+    /// the passes before it left unset, by authored path.
+    board: Result<Board, model_core::Unset>,
 }
 
 impl CompiledBoard {
@@ -1080,26 +1095,35 @@ impl CompiledBoard {
         self.structure.document(crate::document::DocumentFrame { margin: frame.margin, card_padding: frame.card_padding }, self.style.total.variables.presets.0.clone())
     }
 
-    /// The total [`Board`]: the folded patch with every constant fill run, the root's resolved
-    /// style in place of its authored layers, each chart's `visible:` on its placements, and no
-    /// authored empty title or text (`drop_empty_prose`). An `Err` names each leaf the passes
-    /// before it left unset, by authored path.
-    pub fn board(&self) -> Result<Board, model_core::Unset> {
-        let mut patch = self.structure.patch.clone();
-        patch.body.style = Tri::Value(Box::new((*self.style.inherited).clone()));
-        if let Some(layout) = &mut patch.body.layout {
-            install(layout, &self.nested);
-        }
-        for (name, chart) in &mut patch.body.charts {
-            if let (Some(chart), Some(scope)) = (chart, self.charts.get(name)) {
-                chart.adopt_style(&scope.inherited);
-            }
-        }
-        let mut board = Board::try_from(patch)?;
-        board_model::board::layout::place_visible(&mut board.body.layout, &board.body.charts);
-        board_model::board::layout::drop_empty_prose(&mut board.body);
-        Ok(board)
+    /// The total [`Board`], built once by compile. An `Err` names each leaf the passes before it
+    /// left unset, by authored path.
+    pub fn board(&self) -> Result<&Board, &model_core::Unset> {
+        self.board.as_ref()
     }
+}
+
+/// The total [`Board`] of a compiled board: `patch` with the root's resolved style in place of its
+/// authored layers, each nested board's and each chart's own, then every constant fill run.
+fn total_board(
+    patch: &Patch,
+    root: &Resolved<Style>,
+    nested: &BTreeMap<String, Resolved<Style>>,
+    charts: &BTreeMap<String, Resolved<Style>>,
+) -> Result<Board, model_core::Unset> {
+    let mut patch = patch.clone();
+    patch.body.style = Tri::Value(Box::new((*root.inherited).clone()));
+    if let Some(layout) = &mut patch.body.layout {
+        install(layout, nested);
+    }
+    for (name, chart) in &mut patch.body.charts {
+        if let (Some(chart), Some(scope)) = (chart, charts.get(name)) {
+            chart.adopt_style(&scope.inherited);
+        }
+    }
+    let mut board = Board::try_from(patch)?;
+    board_model::board::layout::place_visible(&mut board.body.layout, &board.body.charts);
+    board_model::board::layout::drop_empty_prose(&mut board.body);
+    Ok(board)
 }
 
 /// A migration notice, prefixed with its file unless the board has no project location.
@@ -1256,6 +1280,12 @@ fn compile_found(
         &theme_background,
         crate::canvas::Styles { root: style, nested, placed, placed_own, charts, placed_scope: BTreeMap::new() },
     )?;
+    let board = total_board(
+        &structure.patch,
+        &on_canvas.root,
+        &on_canvas.nested,
+        &on_canvas.charts,
+    );
     Ok(CompiledBoard {
         structure,
         style: on_canvas.root,
@@ -1267,6 +1297,7 @@ fn compile_found(
         charts: on_canvas.charts,
         chart_failures,
         theme_background,
+        board,
     })
 }
 
@@ -1286,9 +1317,9 @@ pub(crate) fn public_id(index: &BoardIndex, key: &str) -> Result<String, Compile
 
 /// The `charts.bar` layer a funnel's style folds into its scope as: the scope's funnel recipe, then
 /// the support-table rule, then the chart's own `style:`. A funnel always has the recipe; any other chart is its own
-/// `style:` alone ([`ChartAuthored::style_overlay`]).
-pub fn chart_layer(chart: &ChartAuthored, scope: &Resolved<Style>) -> Option<<Style as Leaf>::Patch> {
-    let ChartAuthored::Funnel(funnel) = chart else {
+/// `style:` alone ([`ChartPatch::style_overlay`]).
+pub fn chart_layer(chart: &ChartPatch, scope: &Resolved<Style>) -> Option<<Style as Leaf>::Patch> {
+    let ChartPatch::Funnel(funnel) = chart else {
         return chart.style_overlay();
     };
     let mut bar = scope.total.charts.funnel.clone().unwrap_or_default();
@@ -1299,7 +1330,7 @@ pub fn chart_layer(chart: &ChartAuthored, scope: &Resolved<Style>) -> Option<<St
         table.marks.bar.ribbons.labels.visible = Some(false);
         bar.merge(table);
     }
-    bar.merge(model_core::ToPatch::to_patch(funnel.style.clone()));
+    bar.merge(funnel.style.clone());
     type ChartsPatch = <board_model::style::charts::ChartsStyle as Leaf>::Patch;
     type StylePatch = <Style as Leaf>::Patch;
     let charts = ChartsPatch { bar, ..Default::default() };
@@ -1312,7 +1343,7 @@ pub fn chart_layer(chart: &ChartAuthored, scope: &Resolved<Style>) -> Option<<St
 fn fold_chart(
     name: &str,
     index: &BoardIndex,
-    chart: &ChartAuthored,
+    chart: &ChartPatch,
     scope: &Resolved<Style>,
 ) -> Result<Resolved<Style>, CompileError> {
     let Some(layer) = chart_layer(chart, scope) else {
@@ -1332,7 +1363,7 @@ fn fold_chart(
 fn fold_or_fail(
     name: &str,
     index: &BoardIndex,
-    chart: &ChartAuthored,
+    chart: &ChartPatch,
     scope: &Resolved<Style>,
     failures: &mut IndexMap<ChartId, Diagnostic>,
 ) -> Result<Resolved<Style>, CompileError> {

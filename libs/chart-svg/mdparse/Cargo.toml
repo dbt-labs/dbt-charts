@@ -1,0 +1,9 @@
+[package]
+name = "mdparse"
+version = "0.1.0"
+edition = "2021"
+description = "The markdown parser of mdsvg, split out so the spine can read markdown without the renderer."
+
+[dependencies]
+d3rs = { path = "../d3rs" }
+regex = "1"

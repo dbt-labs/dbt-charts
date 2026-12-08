@@ -438,6 +438,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numbers_print_as_ecmascript_prints_them() {
+        for (n, s) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.5, "1.5"),
+            (100.0, "100"),
+            (1e21, "1e+21"),
+            (123456789012345680000.0, "123456789012345680000"),
+            (1.5e-7, "1.5e-7"),
+            (0.000001, "0.000001"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (-1234.5, "-1234.5"),
+            (f64::INFINITY, "Infinity"),
+        ] {
+            assert_eq!(js_number_string(n), s, "{n:?}");
+        }
+    }
+
+
+    #[test]
     fn js_sign_keeps_nan_and_signed_zero() {
         assert_eq!((js_sign(-3.0), js_sign(2.0)), (-1.0, 1.0));
         assert!(js_sign(-0.0).is_sign_negative() && js_sign(-0.0) == 0.0);

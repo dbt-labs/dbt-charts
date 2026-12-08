@@ -1,0 +1,3 @@
+kind: Fixes
+body: Chart axes now follow the board's regional.fiscal_year_start_month unless a chart sets its own.
+time: 2026-11-05T18:51:27.006602-09:00

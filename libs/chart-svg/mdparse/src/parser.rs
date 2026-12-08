@@ -16,10 +16,18 @@ use crate::types::{
     OrderedList, Paragraph, RawHtmlBlock, Span, SpanType, Start, Table, TableCell, TableRow,
     UnorderedList,
 };
-use crate::utils::split_lines;
 use d3rs::invariant::{broken, Invariant};
 use d3rs::py_str::is_py_space;
 use d3rs::py_str::normalize_whitespace;
+
+/// Split text into lines on `\n`, `\r\n`, or `\r`, without the line-ending characters.
+fn split_lines(text: &str) -> Vec<String> {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+        .map(|s| s.to_string())
+        .collect()
+}
 
 const HTML_VOID_TAGS: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
@@ -70,6 +78,8 @@ regex_field!(decimal_digit, r"^\d$");
 
 // Regex patterns for inline elements.
 regex_field!(inline_code, r"`([^`]+)`");
+regex_field!(strike_re, r"~~(.+?)~~");
+regex_field!(task_marker, r"^\[([ xX])\]\s+(\S.*)$");
 // CommonMark: an underscore inside a word (snake_case) is never emphasis.
 // Python's `(?<!\w)` / `(?!\w)` lookarounds become a consumed non-word edge
 // (or the text's ends); group 2 is the delimited run, so the match still
@@ -552,7 +562,10 @@ impl MarkdownParser {
                 // at the base indent.
                 let base_indent_val = indent;
 
-                let marker_text = caps[3].to_string();
+                let (task, marker_text) = match task_marker().captures(&caps[3]) {
+                    Some(t) if !is_ordered => (Some(!t[1].eq(" ")), t[2].to_string()),
+                    _ => (None, caps[3].to_string()),
+                };
                 let (body_lines, body_consumed) =
                     self.collect_item_body(lines, i + 1, base_indent_val);
 
@@ -609,7 +622,7 @@ impl MarkdownParser {
                     children = self.parse_blocks(&dedented);
                 }
 
-                items.push(ListItem { spans, children });
+                items.push(ListItem { spans, children, task });
                 i += body_consumed + 1;
             } else if !line.starts_with(' ') && !line.starts_with('\t') {
                 break;
@@ -781,6 +794,7 @@ impl MarkdownParser {
             consider_emphasis!(bold_italic_re(), "bold_italic");
             consider_emphasis!(bold_re(), "bold");
             consider_emphasis!(italic_re(), "italic");
+            consider!(strike_re(), "strike");
 
             let Some(kind) = match_type else {
                 if !remaining.is_empty() {
@@ -833,7 +847,13 @@ impl MarkdownParser {
                     };
                     spans.extend(self.emphasis_spans(inner, span_type));
                 }
-                _ => broken("`kind` is one of the six patterns considered above"),
+                "strike" => {
+                    let [Some(inner)] = groups.as_slice() else {
+                        broken("the strike pattern has one group, and it participates")
+                    };
+                    spans.extend(self.parse_hidden(inner).into_iter().map(|span| Span { strike: true, ..span }));
+                }
+                _ => broken("`kind` is one of the seven patterns considered above"),
             }
 
             remaining = &remaining[earliest_end..];
@@ -919,6 +939,7 @@ impl MarkdownParser {
                 code: span.span_type == SpanType::Code,
                 bold: is_bold(span),
                 italic: is_italic(span),
+                strike: span.strike,
                 ..Span::new(
                     span.text.clone(),
                     SpanType::Link,
@@ -939,7 +960,7 @@ impl MarkdownParser {
             .into_iter()
             .map(|span| {
                 if span.span_type == SpanType::Text {
-                    Span::new(span.text, span_type, None, None)
+                    Span { span_type, ..span }
                 } else {
                     Span {
                         bold: span.bold || bold,
@@ -1012,4 +1033,44 @@ pub fn rewrite_text_images<E>(
 #[cfg(test)]
 mod tests {
     include!("parser_tests.rs");
+
+    #[test]
+    fn plain_text_reads_the_words_without_the_markup() {
+        let doc = parse("# Big **news**\n\n> A *quoted* [link](https://x.test) and ![a chart](data:image/png;base64,AAAA)\n\n- one\n- `two`\n\n---");
+        assert_eq!(crate::types::plain_text(&doc), "Big news\nA quoted link and a chart\none\ntwo");
+    }
+
+    #[test]
+    fn strikethrough_marks_the_struck_words_and_keeps_their_emphasis() {
+        let doc = parse("a ~~gone~~ b ~~**bold gone**~~ **~~both~~**");
+        let AnyBlock::Paragraph(p) = &doc[0] else { panic!("expected paragraph") };
+        let struck: Vec<(&str, SpanType)> =
+            p.spans.iter().filter(|s| s.strike).map(|s| (s.text.as_str(), s.span_type)).collect();
+        assert_eq!(struck, [("gone", SpanType::Text), ("bold gone", SpanType::Bold), ("both", SpanType::Bold)]);
+        assert_eq!(crate::types::plain_text(&doc), "a gone b bold gone both");
+    }
+
+    #[test]
+    fn task_list_items_lose_their_marker_and_keep_its_state() {
+        let doc = parse("- [x] done
+- [ ] todo
+- plain [x] here
+- [x]");
+        let AnyBlock::UnorderedList(list) = &doc[0] else { panic!("expected list") };
+        let items: Vec<(Option<bool>, String)> = list.items.iter().map(|i| (i.task, item_text(i))).collect();
+        assert_eq!(
+            items,
+            [
+                (Some(true), "done".to_string()),
+                (Some(false), "todo".to_string()),
+                (None, "plain [x] here".to_string()),
+                (None, "[x]".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_split_lines() {
+        assert_eq!(split_lines("a\r\nb\rc\nd"), vec!["a", "b", "c", "d"]);
+    }
 }

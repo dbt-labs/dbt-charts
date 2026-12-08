@@ -62,7 +62,7 @@ pub fn chart_facts(
 
 /// The total [`Board`] of `compiled`.
 pub fn board_of(compiled: &normalize::CompiledBoard) -> Result<Board, Diagnostic> {
-    let mut board = compiled.board().map_err(|e| diag::err_internal(format!("{e:?}")))?;
+    let mut board = compiled.board().map_err(|e| diag::err_internal(format!("{e:?}")))?.clone();
     // A section draws from the container that places it, so the root's `details` changes nothing.
     board.body.details = None;
     Ok(board)

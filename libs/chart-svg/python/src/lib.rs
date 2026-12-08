@@ -67,7 +67,7 @@ fn load_rows(py: Python<'_>, rows_json: &str) -> PyResult<Rows> {
     loaded.map(Rows).map_err(|diagnostic| coded_error(py, &diagnostic))
 }
 
-/// The body of a board's `<style>` for its `emoji_mode` (`monochrome`, `system-default` or `disabled`).
+/// The body of a board's `<style>` for its `emoji_mode` (`monochrome`, `system_default` or `disabled`).
 #[pyfunction]
 fn board_stylesheet(emoji_mode: &str) -> PyResult<String> {
     engine::stylesheet::board_stylesheet(emoji_mode).map_err(PyValueError::new_err)

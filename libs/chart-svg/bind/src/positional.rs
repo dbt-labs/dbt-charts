@@ -19,7 +19,8 @@ use board_model::chart::{CartesianChartFields, Chart, Columns, LayerQuery};
 use board_model::ids::{ChartId, ItemId};
 use model_core::{Leaf, Tri};
 use board_model::style::style::Style;
-use diagnostic::{diag, py_str_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_str_repr;
 
 use crate::board::ChartStyles;
 use crate::column_refs;

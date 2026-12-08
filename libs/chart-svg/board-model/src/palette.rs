@@ -195,7 +195,7 @@ fn parse(family: &'static str, text: &str) -> Result<(String, Raw), PaletteError
             k.bytes().all(|b| b.is_ascii_digit())
                 && k.parse::<usize>().is_ok_and(|n| (1..=stops).contains(&n))
         })
-        .map(|k| diagnostic::py_str_repr(k))
+        .map(|k| pyrepr::py_str_repr(k))
         .collect();
     if !shadowed.is_empty() {
         return err(format!("palette '{name}' declares numeric alias(es) [{}] inside its own stops 1-{stops}; declare only stops outside them.", shadowed.join(", ")));
@@ -635,7 +635,7 @@ fn sorted_keys<'a>(keys: impl Iterator<Item = &'a String>) -> String {
     keys.sort_unstable();
     let items: Vec<String> = keys
         .into_iter()
-        .map(|k| diagnostic::py_str_repr(k))
+        .map(|k| pyrepr::py_str_repr(k))
         .collect();
     format!("[{}]", items.join(", "))
 }
@@ -794,7 +794,7 @@ fn bound(
             .unwrap_or_default();
         return err(format!(
             "color token {}: theme has no palette assigned to role '{role}'.{retired} Roles with a palette: {}. Write a token as `<role>.<alias>` or `<role>[N]` with one of those roles.",
-            diagnostic::py_repr(&token.into()),
+            pyrepr::py_repr(&token.into()),
             roles.join(", ")
         ));
     };
@@ -927,6 +927,15 @@ fn resolve(
     }
 }
 
+/// The 0-based slot a bare `category[N]` names; `None` for anything else, `category[0]` and variants included.
+pub fn category_stop(token: &str) -> Option<usize> {
+    let digits = token.strip_prefix("category[")?.strip_suffix(']')?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<usize>().ok()?.checked_sub(1)
+}
+
 /// A role-indirected token (`chrome[11]`, `chrome.white`, `category[2].dark`, `ink`,
 /// `single_series[1]`) as an sRGB hex, against a theme's palette bindings and roles.
 pub fn color_from_theme(token: &str, theme: &ThemeColors) -> Result<String, PaletteError> {
@@ -984,7 +993,7 @@ fn parse_reference(r: &str) -> Result<(String, Option<usize>, bool), PaletteErro
             if !is_int(steps) {
                 return err(format!(
                     "palette reference steps must be a positive integer, got {}",
-                    diagnostic::py_str_repr(r)
+                    pyrepr::py_str_repr(r)
                 ));
             }
             match steps.parse::<usize>() {
@@ -997,7 +1006,7 @@ fn parse_reference(r: &str) -> Result<(String, Option<usize>, bool), PaletteErro
     if name.is_empty() {
         return err(format!(
             "palette reference is missing name: {}",
-            diagnostic::py_str_repr(r)
+            pyrepr::py_str_repr(r)
         ));
     }
     Ok((name.to_string(), steps, reverse))
@@ -1267,7 +1276,7 @@ pub fn table_palette_list(
                     .iter()
                     .find(|(warned, _)| *warned == name)
                     .map(|(_, to)| *to)
-                    .ok_or_else(|| raised("KeyError", diagnostic::py_str_repr(&name)))?;
+                    .ok_or_else(|| raised("KeyError", pyrepr::py_str_repr(&name)))?;
                 return Err(raised("SurfaceUnsupportedError", format!("palette '{name}' has no dark-canvas version, so it cannot keep table text readable on a dark theme. Use {recommended}, which has one.")));
             }
         }
@@ -1730,7 +1739,7 @@ pub mod hook {
     /// A category binding's color: `None` for a string that is neither a token nor a bare theme
     /// role, or the canvas token `theme.background`, which stays until the board's canvas is known.
     /// A binding states its own colors, which the parse already checked.
-    pub fn resolve_binding(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
+    fn resolve_stated(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
         if s == "theme.background" || ctx.canvas.is_some() {
             return Ok(ctx.canvas.clone().filter(|_| s == "theme.background"));
         }
@@ -1740,10 +1749,17 @@ pub mod hook {
         resolve_known(ctx, s).map(Some)
     }
 
-    /// As [`resolve_binding`] for a color field, where a bare word that is neither a token, a theme
+    /// [`resolve_stated`] for a category pin, which keeps a bare `category[N]` once it checks, for the plan to seat by its stop:
+    /// a palette may list one color at several stops.
+    pub fn resolve_binding(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
+        let resolved = resolve_stated(ctx, s)?;
+        Ok(resolved.filter(|_| super::category_stop(s).is_none()))
+    }
+
+    /// As [`resolve_stated`] for a color field, where a bare word that is neither a token, a theme
     /// role nor a CSS color name is refused.
     pub fn resolve(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
-        let resolved = resolve_binding(ctx, s)?;
+        let resolved = resolve_stated(ctx, s)?;
         if resolved.is_none() && ctx.canvas.is_none() && color::is_unknown_color_name(s) {
             return Err(model_core::ColorRefusal {
                 word: true,
@@ -1779,7 +1795,7 @@ pub mod hook {
         resolve(ctx, s)
     }
 
-    /// As [`resolve_binding`], for a field that may name a query column or holds free text (the
+    /// As [`resolve_stated`], for a field that may name a query column or holds free text (the
     /// walk reads every string of a style): a bare word there is the column or the text, never a
     /// role.
     pub fn resolve_column(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {

@@ -8,7 +8,7 @@
 //! The engine's reasons are `ERR-ANNOTATION-INVALID`'s, word for word.
 
 use board_model::chart::annotation::{
-    Anchor, AnchorScalar, AggregateFn, Annotation, AnnotationBase, ClockAnchorAuthored, ClockFn, ClockUnit, AnnotationPlane as AuthoredPlane, NoteAnchor, NoteConnector, NoteEnclose, SeriesSelection, TrendAnnotation,
+    Anchor, AnchorScalar, AggregateFn, Annotation, AnnotationBase, ClockAnchorPatch, ClockFn, ClockUnit, AnnotationPlane as AuthoredPlane, NoteAnchor, NoteConnector, NoteEnclose, SeriesSelection, TrendAnnotation,
 };
 use board_model::facet::Color;
 use board_model::palette::{self, ThemeColors};
@@ -20,10 +20,12 @@ use board_model::style::font::FontSlant;
 use board_model::style::legend::{LegendAlign, LegendEdge};
 use indexmap::IndexMap;
 use board_model::style::style::Style;
-use diagnostic::{diag, py_str, py_str_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::{py_str, py_str_repr};
 use serde_json::Value;
 use d3rs::css_weight::CSS_WEIGHT_KEYWORDS;
-use d3rs::py_float::{float_repr, py_fsum};
+use d3rs::py_float::py_fsum;
+use pyrepr::float_repr;
 use model_core::{first_set, Engine, Patch, Resolved, Tri};
 
 use crate::annotation_stats::{self, StatsError};
@@ -1093,7 +1095,7 @@ enum End {
 }
 
 /// A clock reads the date x only. Its function and unit.
-fn clock_axis(axis: Axis, x: XKind<'_>, clock: &ClockAnchorAuthored) -> Result<(ClockFn, Option<ClockUnit>), Reason> {
+fn clock_axis(axis: Axis, x: XKind<'_>, clock: &ClockAnchorPatch) -> Result<(ClockFn, Option<ClockUnit>), Reason> {
     let function = clock.r#fn.ok_or_else(|| internal("a clock anchor names its function"))?;
     if axis != Axis::X || !matches!(x, XKind::Time) {
         return Err(Reason::from(format!("{}() needs a date or timestamp x", function.as_str())));

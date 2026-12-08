@@ -211,9 +211,7 @@ class SQLDialect(ABC):
         query — never a client-side abandon (the query keeps burning warehouse
         credits if the client just stops waiting). Returns None when the dialect
         has no confirmed native SQL mechanism for this: the base default is
-        deliberately conservative rather than guessing at syntax. BigQuery's
-        equivalent is a job-level setting (QueryJobConfig.job_timeout_ms), not
-        SQL, so it is applied at connection setup in backends/dbt_core.py instead.
+        deliberately conservative rather than guessing at syntax.
 
         Args:
             seconds: Maximum seconds a statement may run.
@@ -271,9 +269,8 @@ class SQLDialect(ABC):
     ) -> dict[str, Any]:  # type-state: explicit_any — raw source_config
         """Return `creds` with the statement cap in it, for a cap that is credential-shaped.
 
-        The third way a dialect can carry the cap, beside
-        :meth:`statement_timeout_sql` (a statement sent at connect) and
-        BigQuery's job config (set on the handle after connect). Used when the
+        The other way a dialect can carry the cap, beside
+        :meth:`statement_timeout_sql` (a statement sent at connect). Used when the
         cap has to be inside the credentials *before* the adapter is built,
         because the warehouse has no statement to send that would survive a
         pooled connection.
@@ -284,8 +281,8 @@ class SQLDialect(ABC):
 
         Never mutates `creds` — the pool hashes the config it was handed to key
         the connection pool, so an in-place write would fork pools by cap. The
-        base returns it unchanged: for every dialect but ClickHouse, Redshift
-        and SQL Server the cap is not credential-shaped.
+        base returns it unchanged: for every dialect but BigQuery, ClickHouse,
+        Redshift and SQL Server the cap is not credential-shaped.
         """
         return creds
 

@@ -43,7 +43,7 @@ use crate::plot::off_chart::OffChart;
 use crate::plot::rules::{floor_span, Rules};
 use crate::plot::tear::{self, snap, Law, LineTear, Tear};
 use crate::plot::band_axis::{BandAxis, BandGeometry, BandLabels, BandPlan, Overlap, Periods, CRISP};
-use crate::plot::label::{vega_baseline, vega_row, Align, Baseline};
+use crate::plot::label::{vega_baseline, Align, Baseline};
 use crate::legend_view::Inset;
 use crate::plot::legend::{self, Legends};
 use crate::plot::plot_height::{Estimate, TopLegend};
@@ -2300,10 +2300,10 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         (Some(_), Some(_)) => return Err(diag::err_internal("a plot with a support strip is laid out at a pinned box")),
         (None, _) => match (&columns, pinned) {
             (Some(columns), None) if top_rail.is_some() => {
-                Some(fit_block(columns, cell, padding, held_width, |card| heading_title((chart.title.as_deref(), chart.subtitle.as_deref()), heading, card - padding.left - padding.right, env.book), env.chart_id, |view| axes_with(&y_axis, &x_axis, view))?)
+                Some(fit_block(columns, cell, padding, held_width, |card| heading_title((chart.title.as_deref(), chart.subtitle.as_deref()), heading, card - padding.left - padding.right, env.book), (env.chart_id, env.book), |view| axes_with(&y_axis, &x_axis, view))?)
             }
             (Some(columns), None) => {
-                Some(pad_block(columns, cell, padding, held_width, |card| heading_title((chart.title.as_deref(), chart.subtitle.as_deref()), heading, card - padding.left - padding.right, env.book), env.chart_id, |view| axes_with(&y_axis, &x_axis, view))?)
+                Some(pad_block(columns, cell, padding, held_width, |card| heading_title((chart.title.as_deref(), chart.subtitle.as_deref()), heading, card - padding.left - padding.right, env.book), (env.chart_id, env.book), |view| axes_with(&y_axis, &x_axis, view))?)
             }
             (Some(_), Some(_)) => return Err(diag::err_internal("a plot with a support strip is laid out at a pinned box")),
             (None, _) => None,
@@ -2605,7 +2605,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         x_axis.legend_gutter(plot, at, x_parts.offset, x_clearance(plot, &x_axis, labels)).map(|x| x_ink_bottom(x, labels))
     };
     let top_labels = match &top_rail {
-        Some(top) => top.labels(((plot_box.x, plot_box.y), at), axes_plain(&y_axis, &x_axis, at)?.top.max(columns.as_ref().map_or(0.0, BlockPlan::header_reach)))?,
+        Some(top) => top.labels(((plot_box.x, plot_box.y), at), axes_plain(&y_axis, &x_axis, at)?.top.max(columns.as_ref().map_or(0.0, BlockPlan::header_reach)), env.book)?,
         None => Vec::new(),
     };
     // The chart's own ink past the plot, which annotation text clears; a rail's concat does not read it.
@@ -2869,7 +2869,7 @@ fn gridlines(line: &Line, vertical: bool, extent: f64, positions: impl Iterator<
 
 /// A time axis' tick marks and labels, a text per row (the year under a month stands a row below).
 /// `height` is the plot's, which the marks and labels hang below, and `floor` the y the tick stubs start from.
-fn time_axis_group(planned: &PlannedTime, (height, floor): (f64, f64), rules: &Rules, stubbed: bool, faceted: bool) -> Result<Node, Diagnostic> {
+fn time_axis_group(book: &FontBook, planned: &PlannedTime, (height, floor): (f64, f64), rules: &Rules, stubbed: bool, faceted: bool) -> Result<Node, Diagnostic> {
     let size = planned.labels.size;
     let mut items = Vec::new();
     if let Some(stubs) = planned.stubs.as_ref().filter(|_| stubbed) {
@@ -2886,25 +2886,25 @@ fn time_axis_group(planned: &PlannedTime, (height, floor): (f64, f64), rules: &R
         // Over a top axis a point plot's block stands on its last row's baseline, the first row above it (`scatter_axis.rs`, `XEdge::Top`).
         let rows: Vec<&str> = label.text.split('\n').collect();
         let first = if planned.above {
-            vega_baseline(-(planned.offset + label.y), Baseline::Bottom, size) + CRISP - if planned.rows_down { 0.0 } else { (rows.len() - 1) as f64 * vega_row(size) }
+            vega_baseline(-(planned.offset + label.y), Baseline::Bottom, size) + CRISP - if planned.rows_down { 0.0 } else { (rows.len() - 1) as f64 * crate::text::line_height(size) }
         } else {
             vega_baseline(y, label.baseline, size) + CRISP
         };
         // A point plot's turned two-row label is one text, its second row a tspan (`scatter_axis.rs`); a line's rows are texts of their own.
         if label.angle != 0.0 && !planned.rows_down && !planned.above {
-            let block = crate::text::lines_label_node(Role::Label, (0.0, 0.0), attrs.clone(), &label.text.split('\n').map(str::to_string).collect::<Vec<_>>(), None, 0.0, vega_row(size));
+            let block = crate::text::lines_label_node(book, Role::Label, (0.0, 0.0), attrs.clone(), &label.text.split('\n').map(str::to_string).collect::<Vec<_>>(), None, 0.0, crate::text::line_height(size)).map_err(diag::err_internal)?;
             items.push(block.translate(label.x + CRISP, y + CRISP).with_transform(Transform::Rotate { deg: label.angle, about: None }).translate(0.0, vega_baseline(0.0, label.baseline, size)));
             continue;
         }
         for (row, text) in rows.into_iter().enumerate() {
-            let row_gap = row as f64 * vega_row(size);
+            let row_gap = row as f64 * crate::text::line_height(size);
             if label.angle == 0.0 {
                 let at = (label.x + CRISP, first + row_gap);
-                items.push(crate::text::lines_label_node(Role::Label, at, attrs.clone(), &[text.to_string()], None, at.0, vega_row(size)));
+                items.push(crate::text::lines_label_node(book, Role::Label, at, attrs.clone(), &[text.to_string()], None, at.0, crate::text::line_height(size)).map_err(diag::err_internal)?);
             } else {
                 // A turned label is anchored at the origin: moved to its anchor, turned, then dropped by its baseline's shift.
                 items.push(
-                    crate::text::lines_label_node(Role::Label, (0.0, 0.0), attrs.clone(), &[text.to_string()], None, 0.0, vega_row(size))
+                    crate::text::lines_label_node(book, Role::Label, (0.0, 0.0), attrs.clone(), &[text.to_string()], None, 0.0, crate::text::line_height(size)).map_err(diag::err_internal)?
                         .translate(label.x + CRISP, y + CRISP)
                         .with_transform(Transform::Rotate { deg: label.angle, about: None })
                         .translate(0.0, vega_baseline(0.0, label.baseline, size) + row_gap),
@@ -2916,7 +2916,7 @@ fn time_axis_group(planned: &PlannedTime, (height, floor): (f64, f64), rules: &R
         let y = if title.turn.is_some() { title.y } else { vega_baseline(title.y, title.baseline, ink.size) };
         let at = (title.x + CRISP, y + CRISP);
         let runs = crate::chrome::axis_title::title_runs(&title.text, ink.size, at.0, planned.title_cut.as_deref());
-        let text = Node::new(Role::Axis, ink.attrs(Some("middle")), Shape::Text { at, bounds: None, runs });
+        let text = crate::text::node(book, Role::Axis, at, ink.attrs(Some("middle")), runs).map_err(diag::err_internal)?;
         items.push(Node::group(Role::Axis, axis_title_attrs((!faceted).then_some(planned.title_field)), vec![text]));
     }
     Ok(axis_frame("x-axis", &planned.caption, (CRISP, x_baseline(height, planned.offset, planned.above)), items))
@@ -2958,7 +2958,7 @@ pub(crate) fn y_baseline(edge: Edge, width: f64, stand_off: f64) -> Result<f64, 
 }
 
 /// A value label of `planned` anchored at `at` in plot coordinates.
-fn label_node(planned: &Planned, ink: Option<&str>, (x, y): (f64, f64), align: Align, baseline: Baseline, text: &str, hidden: bool, full: Option<&str>) -> Vec<Node> {
+fn label_node(book: &FontBook, planned: &Planned, ink: Option<&str>, (x, y): (f64, f64), align: Align, baseline: Baseline, text: &str, hidden: bool, full: Option<&str>) -> Result<Vec<Node>, Diagnostic> {
     let size = planned.labels.font().size;
     let attrs = match ink {
         Some(color) => Ink { color: color.to_string(), ..planned.labels.clone() }.attrs(Some(anchor(align))),
@@ -2969,17 +2969,17 @@ fn label_node(planned: &Planned, ink: Option<&str>, (x, y): (f64, f64), align: A
     let x = if planned.exact_x { x } else { x + CRISP };
     if planned.angle != 0.0 {
         // A dated label's second row rides the turned block as a tspan under the first (Vega turns the two-row text as one).
-        let block = crate::text::lines_label_node(Role::Label, (0.0, 0.0), attrs, &[text.to_string()], None, 0.0, crate::text::line_height(size));
-        return vec![block
+        let block = crate::text::lines_label_node(book, Role::Label, (0.0, 0.0), attrs, &[text.to_string()], None, 0.0, crate::text::line_height(size)).map_err(diag::err_internal)?;
+        return Ok(vec![block
             .translate(x, y + CRISP)
             .with_transform(Transform::Rotate { deg: planned.angle, about: None })
-            .translate(0.0, vega_baseline(0.0, baseline, size))];
+            .translate(0.0, vega_baseline(0.0, baseline, size))]);
     }
     // A category's name wraps onto rows of one text, centered on its band by their ink (`horizontal.rs`: `cat_paint`).
     if planned.names.is_some() {
         let rows = crate::text::line_count(text);
         let y = if rows == 1 || planned.rows_down { vega_baseline(y, baseline, size) } else { y + CAP_HEIGHT_EM * size / 2.0 - crate::text::line_height(size) * (rows - 1) as f64 / 2.0 } + CRISP;
-        return vec![crate::text::lines_label_node(Role::Label, (x, y), attrs, &[text.to_string()], full, x, crate::text::line_height(size))];
+        return Ok(vec![crate::text::lines_label_node(book, Role::Label, (x, y), attrs, &[text.to_string()], full, x, crate::text::line_height(size)).map_err(diag::err_internal)?]);
     }
     // A dated band's label names its year on a second row: each row paints as a text of its own, a
     // row height below the one before (`BandXAxis::paint`: `rows_at`).
@@ -2989,13 +2989,14 @@ fn label_node(planned: &Planned, ink: Option<&str>, (x, y): (f64, f64), align: A
     if planned.expr_lines {
         let first = if planned.above { -(last as f64) } else { 0.0 };
         let at = (x, vega_baseline(y, baseline, size) + CRISP + first * crate::text::line_height(size));
-        return vec![crate::text::lines_label_node(Role::Label, at, attrs, &[text.to_string()], None, x, crate::text::line_height(size))];
+        return Ok(vec![crate::text::lines_label_node(book, Role::Label, at, attrs, &[text.to_string()], None, x, crate::text::line_height(size)).map_err(diag::err_internal)?
+        ]);
     }
     rows.into_iter()
         .enumerate()
         .map(|(row, text)| {
             let steps = if planned.above { row as f64 - last as f64 } else { row as f64 };
-            Node::text(Role::Label, (x, vega_baseline(y, baseline, size) + CRISP + steps * crate::text::line_height(size)), attrs.clone(), text)
+            crate::text::plain(book, Role::Label, (x, vega_baseline(y, baseline, size) + CRISP + steps * crate::text::line_height(size)), attrs.clone(), text).map_err(diag::err_internal)
         })
         .collect()
 }
@@ -3019,17 +3020,13 @@ fn y_stubs(planned: &Planned, ticks: &Ticks, edge: Edge, plot: Size, rules: Opti
 /// that carries no title, on the edge the primary does not stand on.
 /// The primary's tick marks carry over to it, on the opposite edge (`mirror_axis.py` overrides only `orient`,
 /// `grid` and `title`).
-fn ghost_group(planned: &Planned, plot: Size, rises: bool, ticks: Option<(&Ticks, Edge)>, rules: &Rules) -> Result<Option<Node>, Diagnostic> {
+fn ghost_group(book: &FontBook, planned: &Planned, plot: Size, rises: bool, ticks: Option<(&Ticks, Edge)>, rules: &Rules) -> Result<Option<Node>, Diagnostic> {
     let (Some(ghost), Some(caption)) = (&planned.placement.ghost, &planned.mirror_caption) else { return Ok(None) };
     let opposite = |edge| if edge == Edge::Left { Edge::Right } else { Edge::Left };
     let stubs = ticks.map(|(ticks, edge)| y_stubs(planned, ticks, opposite(edge), plot, Some(rules), None)).transpose()?.flatten().map(|(nodes, _)| nodes).unwrap_or_default();
-    let items = stubs
-        .into_iter()
-        .chain(ghost
-        .labels
-        .iter()
-        .filter(|label| !label.text.is_empty())
-        .flat_map(|label| {
+    let mut items = stubs;
+    for label in ghost.labels.iter().filter(|label| !label.text.is_empty()) {
+        {
             // The ghost is the primary's own config on the far edge, so a label stands on the baseline its rung does.
             let baseline = crate::plot::value_axis::risen_baseline(ghost.baseline, label.y, rises, plot.height);
             let y = if planned.labels_above && planned.above_snaps {
@@ -3042,9 +3039,9 @@ fn ghost_group(planned: &Planned, plot: Size, rises: bool, ticks: Option<(&Ticks
             } else {
                 label.y
             };
-            label_node(planned, None, (ghost.x + label.dx, y), ghost.align, baseline, label.text.as_str(), false, None)
-        }))
-        .collect();
+            items.extend(label_node(book, planned, None, (ghost.x + label.dx, y), ghost.align, baseline, label.text.as_str(), false, None)?);
+        }
+    }
     let origin = if ghost.align == Align::Left { plot.width + CRISP } else { CRISP };
     Ok(Some(axis_frame("y-axis", caption, (origin, 0.0), items)))
 }
@@ -3054,13 +3051,13 @@ fn ghost_group(planned: &Planned, plot: Size, rises: bool, ticks: Option<(&Ticks
 /// its gridline because the x axis hangs below with its labels drawn (`YEdges::baseline`, `common.rs`: a
 /// verdict of the chart's structure alone; a plot with the x axis on top or its labels hidden is refused, so
 /// the verdict holds for every plot laid out here). A histogram's never rises.
-pub(crate) fn axis_group(planned: &Planned, (key, origin): (&str, (f64, f64)), authored: Option<&str>, plot_height_floor: (f64, f64), rises: bool, rules: &Rules, marks: Vec<Node>, stubbed: bool) -> Result<Node, Diagnostic> {
-    let items = axis_items(planned, authored, plot_height_floor, rises, rules, marks, stubbed)?;
+pub(crate) fn axis_group(book: &FontBook, planned: &Planned, (key, origin): (&str, (f64, f64)), authored: Option<&str>, plot_height_floor: (f64, f64), rises: bool, rules: &Rules, marks: Vec<Node>, stubbed: bool) -> Result<Node, Diagnostic> {
+    let items = axis_items(book, planned, authored, plot_height_floor, rises, rules, marks, stubbed)?;
     Ok(axis_frame(key, &planned.caption, origin, items))
 }
 
 /// [`axis_group`]'s children alone: what an axis Vega-Lite drops (a bare one) leaves standing.
-pub(crate) fn axis_items(planned: &Planned, authored: Option<&str>, (plot_height, floor): (f64, f64), rises: bool, rules: &Rules, marks: Vec<Node>, stubbed: bool) -> Result<Vec<Node>, Diagnostic> {
+pub(crate) fn axis_items(book: &FontBook, planned: &Planned, authored: Option<&str>, (plot_height, floor): (f64, f64), rises: bool, rules: &Rules, marks: Vec<Node>, stubbed: bool) -> Result<Vec<Node>, Diagnostic> {
     let mut items = marks;
     if let Some(ticks) = planned.ticks.as_ref().filter(|_| stubbed) {
         let end = stub_end(plot_height, planned.offset, planned.above, ticks);
@@ -3087,14 +3084,14 @@ pub(crate) fn axis_items(planned: &Planned, authored: Option<&str>, (plot_height
         } else {
             rung.y
         };
-        items.extend(label_node(planned, ink, (rung.x + rung.dx, y), rung.align, baseline, rung.text.as_str(), hidden, planned.names.as_ref().and_then(|names| names.get(at)).and_then(Option::as_deref)));
+        items.extend(label_node(book, planned, ink, (rung.x + rung.dx, y), rung.align, baseline, rung.text.as_str(), hidden, planned.names.as_ref().and_then(|names| names.get(at)).and_then(Option::as_deref))?);
     }
     if let (Some(title), Some(ink)) = (&planned.placement.title, &planned.title) {
         // A turned title is anchored on its own x and y, with no baseline shift.
         let y = if title.turn.is_some() { title.y } else { vega_baseline(title.y, title.baseline, ink.size) };
         let at = (title.x + CRISP, y + CRISP);
         let runs = crate::chrome::axis_title::title_runs(&title.text, ink.size, at.0, planned.title_cut.as_deref());
-        let text = Node::new(Role::Axis, ink.attrs(Some("middle")), Shape::Text { at, bounds: None, runs });
+        let text = crate::text::node(book, Role::Axis, at, ink.attrs(Some("middle")), runs).map_err(diag::err_internal)?;
         let text = match title.turn {
             Some(deg) => text.with_transform(Transform::Rotate { deg, about: Some(at) }),
             None => text,
@@ -3106,19 +3103,19 @@ pub(crate) fn axis_items(planned: &Planned, authored: Option<&str>, (plot_height
 
 /// The x axis as one group on a plot `plot_height` tall, its tick stubs starting at `floor` (see [`axis_group`]): a value
 /// axis or a time axis, whichever the plan placed.
-pub(crate) fn x_axis_group(plan: &PlotPlan, floor: (f64, f64), rules: &Rules) -> Result<Option<Node>, Diagnostic> {
+pub(crate) fn x_axis_group(book: &FontBook, plan: &PlotPlan, floor: (f64, f64), rules: &Rules) -> Result<Option<Node>, Diagnostic> {
     // A torn floor is no floor to continue: its edge has no tick.
     let stubbed = !plan.tear.is_some_and(|tear| tear.on_bottom(floor.1));
     match &plan.x {
         XPlanned::Value(planned) if planned.silent => Ok(None),
-        XPlanned::Value(planned) => axis_group(planned, ("x-axis", (CRISP, x_baseline(floor.0, planned.offset, planned.above))), (!plan.faceted).then_some(if plan.horizontal { "y_label" } else { "x_label" }), floor, false, rules, Vec::new(), stubbed).map(Some),
-        XPlanned::Time(planned) => time_axis_group(planned, floor, rules, stubbed, plan.faceted).map(Some),
+        XPlanned::Value(planned) => axis_group(book, planned, ("x-axis", (CRISP, x_baseline(floor.0, planned.offset, planned.above))), (!plan.faceted).then_some(if plan.horizontal { "y_label" } else { "x_label" }), floor, false, rules, Vec::new(), stubbed).map(Some),
+        XPlanned::Time(planned) => time_axis_group(book, planned, floor, rules, stubbed, plan.faceted).map(Some),
     }
 }
 
 /// A value x axis's mirror as a group of its own on the plot's opposite edge: the primary's tick stubs and its shown labels,
 /// relabeled by the mirror's own format, with no title (`mirror_axis.py`).
-pub(crate) fn x_mirror_group(plan: &PlotPlan, rules: &Rules) -> Result<Option<Node>, Diagnostic> {
+pub(crate) fn x_mirror_group(book: &FontBook, plan: &PlotPlan, rules: &Rules) -> Result<Option<Node>, Diagnostic> {
     let XPlanned::Value(planned) = &plan.x else { return Ok(None) };
     let Some(caption) = &planned.mirror_caption else { return Ok(None) };
     let height = plan.plot.height;
@@ -3129,8 +3126,10 @@ pub(crate) fn x_mirror_group(plan: &PlotPlan, rules: &Rules) -> Result<Option<No
             tick_stubs(planned.tick_xs(), ticks, rules, (0.0, height), -ticks.length + CRISP)
         }
     });
-    let labels = planned.placement.mirror.iter().filter(|rung| !rung.text.is_empty()).flat_map(|rung| label_node(planned, None, (rung.x + rung.dx, rung.y), rung.align, rung.baseline, rung.text.as_str(), false, None));
-    let items = stubs.into_iter().flatten().chain(labels).collect();
+    let mut items: Vec<Node> = stubs.into_iter().flatten().collect();
+    for rung in planned.placement.mirror.iter().filter(|rung| !rung.text.is_empty()) {
+        items.extend(label_node(book, planned, None, (rung.x + rung.dx, rung.y), rung.align, rung.baseline, rung.text.as_str(), false, None)?);
+    }
     Ok(Some(axis_frame("x-axis", caption, (CRISP, x_baseline(height, 0.0, !planned.above)), items)))
 }
 
@@ -3151,6 +3150,7 @@ pub(crate) type PlotBody = (Vec<Node>, usize, Option<Node>, Vec<String>, Vec<Vec
 /// paint order, the x axis left out where `x_axis` is false (a facet panel's, which the
 /// composer draws once below the grid). Also the index of the y axis group among them.
 pub(crate) fn plot_body(
+    book: &FontBook,
     plot: &bound::Plane,
     plan: &PlotPlan,
     paint: impl Fn(&bound::Plane, Size, Option<&mut OffChart>) -> Result<Painted, Diagnostic>,
@@ -3286,10 +3286,10 @@ pub(crate) fn plot_body(
     marks.extend(labels);
     marks.extend(plan.columns.iter().cloned());
     let y_label = if plan.horizontal { "x_label" } else { "y_label" };
-    let mut y_axis = axis_group(&plan.y, ("y-axis", (plan.y_origins[0], 0.0)), (!plan.faceted).then_some(y_label), (at.height, at.height), plan.rises, &rules, base_stubs.map(|(nodes, _)| nodes).unwrap_or_default(), true)?;
-    let ghost = ghost_group(&plan.y, at, plan.rises, plan.y_ticks.as_ref().filter(|(.., stand_off)| stand_off.is_none()).map(|(ticks, edge, _)| (ticks, *edge)), &rules)?;
-    let x_axis = x_axis.then(|| x_axis_group(plan, (at.height, at.height), &rules)).transpose()?.flatten();
-    let x_mirror = if x_axis.is_some() { x_mirror_group(plan, &rules)? } else { None };
+    let mut y_axis = axis_group(book, &plan.y, ("y-axis", (plan.y_origins[0], 0.0)), (!plan.faceted).then_some(y_label), (at.height, at.height), plan.rises, &rules, base_stubs.map(|(nodes, _)| nodes).unwrap_or_default(), true)?;
+    let ghost = ghost_group(book, &plan.y, at, plan.rises, plan.y_ticks.as_ref().filter(|(.., stand_off)| stand_off.is_none()).map(|(ticks, edge, _)| (ticks, *edge)), &rules)?;
+    let x_axis = x_axis.then(|| x_axis_group(book, plan, (at.height, at.height), &rules)).transpose()?.flatten();
+    let x_mirror = if x_axis.is_some() { x_mirror_group(book, plan, &rules)? } else { None };
     // A line's series named inside the plot keep off the grids, marks, annotations and the y axis' tick labels; the value
     // labels placed next keep off the names. The tick labels box by `text_ink_rows`: a font-size
     // tall box per row at the rung's row, which rises an edge label. Both a name and a value label
@@ -3360,7 +3360,7 @@ pub(crate) fn plot_body(
         }
     }
     // Only the first axis of the chart edits the label of a title the base draws none of.
-    let layer_axes = plan.layer_ys.iter().enumerate().map(|(at_layer, layer)| axis_group(layer, ("y-axis", (plan.y_origins[at_layer + 1], 0.0)), (at_layer == 0 && plan.y.placement.title.is_none() && !plan.faceted).then_some(y_label), (at.height, at.height), false, &rules, plan.layer_ticks[at_layer].as_ref().map(|(ticks, edge)| y_stubs(layer, ticks, *edge, at, None, None)).transpose()?.flatten().map(|(nodes, _)| nodes).unwrap_or_default(), true)).collect::<Result<Vec<_>, _>>()?;
+    let layer_axes = plan.layer_ys.iter().enumerate().map(|(at_layer, layer)| axis_group(book, layer, ("y-axis", (plan.y_origins[at_layer + 1], 0.0)), (at_layer == 0 && plan.y.placement.title.is_none() && !plan.faceted).then_some(y_label), (at.height, at.height), false, &rules, plan.layer_ticks[at_layer].as_ref().map(|(ticks, edge)| y_stubs(layer, ticks, *edge, at, None, None)).transpose()?.flatten().map(|(nodes, _)| nodes).unwrap_or_default(), true)).collect::<Result<Vec<_>, _>>()?;
     // A bar's layer axes follow its value axis ahead of the category axis; a line's and a scatter's follow both.
     let (before_x, after_x) = if matches!(plot.layers()[0].mark, Mark::Bars) { (layer_axes, Vec::new()) } else { (Vec::new(), layer_axes) };
     let ghost = ghost.into_iter().chain(before_x);
@@ -3452,7 +3452,7 @@ pub fn draw(
         }
         off.lift(&mut head, origin, plan.plot.width, &["role-title-text", "role-title-subtitle"], book)?;
     }
-    let (mut inner, _, defs, unnamed, drawn_slots) = plot_body(plot, plan, paint, true, off.as_mut())?;
+    let (mut inner, _, defs, unnamed, drawn_slots) = plot_body(book, plot, plan, paint, true, off.as_mut())?;
     // The texts above the plot that a cut bar crosses, the axes' and a strip's, are backed with the band across that bar.
     let mut strip = plan.strip.clone();
     if let Some(off) = off.as_mut().filter(|_| lifted) {

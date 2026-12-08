@@ -3,12 +3,12 @@
 
 use crate::{
     At, Build, Cx, DropNulls, Empty, Fold, FromNode, Leaf, LeafValues, Lift, Merge, Node, SetLeaves,
-    Slot, Spell, ToAuthored, ToPatch, TypeExpr, Unset, Walk,
+    Slot, Spell, TypeExpr, Unset, Walk,
 };
 use std::sync::Arc;
 
 /// A model field boxed like `Box<T>`, whose clone is a reference count: writing through it copies the
-/// value first when another holder shares it. Its twins are shared too.
+/// value first when another holder shares it. Its twin is shared too.
 pub struct Shared<T>(Arc<T>);
 
 /// The default is one value per type and thread: a sparse layer is mostly empty subtrees.
@@ -99,11 +99,9 @@ impl<T: Share + PartialEq> Share for Shared<T> {
 
 impl<T: Leaf + Clone> Leaf for Shared<T>
 where
-    T::Authored: Lift<Value = T::Authored> + 'static,
     T::Patch: Lift<Value = T::Patch> + Clone + 'static,
 {
     type Whole = Shared<T::Whole>;
-    type Authored = Shared<T::Authored>;
     type Patch = Shared<T::Patch>;
     const MERGE: Merge = T::MERGE;
     const EXPR: TypeExpr = T::EXPR;
@@ -182,23 +180,6 @@ impl<S: LeafValues> LeafValues for Shared<S> {
     }
 }
 
-impl<A: ToPatch + Clone> ToPatch for Shared<A> {
-    type Out = Shared<A::Out>;
-    fn to_patch(self) -> Self::Out {
-        Shared::new(self.into_inner().to_patch())
-    }
-}
-
-impl<P: ToAuthored + Clone> ToAuthored for Shared<P> {
-    type Out = Shared<P::Out>;
-    fn to_authored(self) -> Self::Out {
-        Shared::new(self.into_inner().to_authored())
-    }
-    fn to_authored_ref(&self) -> Self::Out {
-        Shared::new(self.0.to_authored_ref())
-    }
-}
-
 impl<P: DropNulls + Clone> DropNulls for Shared<P> {
     fn drop_nulls(&mut self) {
         (**self).drop_nulls();
@@ -207,25 +188,17 @@ impl<P: DropNulls + Clone> DropNulls for Shared<P> {
 
 impl<T: Build + Clone> Build for Shared<T>
 where
-    T::Authored: Lift<Value = T::Authored> + Clone + 'static,
     T::Patch: Lift<Value = T::Patch> + Clone + 'static,
 {
     fn build(slot: Self::Patch, at: &At<'_>) -> Result<Self, Unset> {
         T::build(slot.into_inner(), at).map(Shared::new)
     }
-    fn build_authored(slot: Self::Authored, at: &At<'_>) -> Result<Self, Unset> {
-        T::build_authored(slot.into_inner(), at).map(Shared::new)
-    }
 }
 
 impl<T: FromNode + Clone> FromNode for Shared<T>
 where
-    T::Authored: Lift<Value = T::Authored> + 'static,
     T::Patch: Lift<Value = T::Patch> + Clone + 'static,
 {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Shared::new(T::authored(node, cx))
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Shared::new(T::patch(node, cx))
     }

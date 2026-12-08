@@ -16,16 +16,12 @@ macro_rules! scalar_leaf {
     ($t:ty, $expr:expr) => {
         impl Leaf for $t {
             type Whole = $t;
-            type Authored = Option<$t>;
             type Patch = Option<$t>;
             const MERGE: Merge = Merge::Override;
             const EXPR: TypeExpr = $expr;
         }
         build_leaf!($t);
         impl FromNode for $t {
-            fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-                <$t as ReadScalar>::read(node, cx)
-            }
             fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
                 <$t as ReadScalar>::read(node, cx)
             }
@@ -272,15 +268,15 @@ pub enum Visible {
     Probe(SingleRowBoolProbe),
 }
 
-/// `Visible` as parsed: the probe is its authored twin.
+/// `Visible` as parsed: the probe is its patch.
 #[derive(Debug, Clone, PartialEq)]
-pub enum VisibleAuthored {
+pub enum VisiblePatch {
     Flag(bool),
     Expression(String),
     Probe(<SingleRowBoolProbe as Leaf>::Whole),
 }
 
-impl Spell for VisibleAuthored {
+impl Spell for VisiblePatch {
     fn spell(&self) -> serde_json::Value {
         match self {
             Self::Flag(b) => b.spell(),
@@ -291,9 +287,8 @@ impl Spell for VisibleAuthored {
 }
 
 impl Leaf for Visible {
-    type Whole = VisibleAuthored;
-    type Authored = Option<VisibleAuthored>;
-    type Patch = Option<VisibleAuthored>;
+    type Whole = VisiblePatch;
+    type Patch = Option<VisiblePatch>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
         &<SingleRowBoolProbe as Leaf>::EXPR,
@@ -306,16 +301,13 @@ impl Leaf for Visible {
 
 impl Build for Visible {
     fn build(slot: Self::Patch, at: &model_core::At<'_>) -> Result<Self, Unset> {
-        Self::build_authored(slot, at)
-    }
-    fn build_authored(slot: Self::Authored, at: &model_core::At<'_>) -> Result<Self, Unset> {
         match slot {
             None => Err(Unset {
                 paths: vec![at.to_string()],
             }),
-            Some(VisibleAuthored::Flag(b)) => Ok(Self::Flag(b)),
-            Some(VisibleAuthored::Expression(s)) => Ok(Self::Expression(s)),
-            Some(VisibleAuthored::Probe(p)) => {
+            Some(VisiblePatch::Flag(b)) => Ok(Self::Flag(b)),
+            Some(VisiblePatch::Expression(s)) => Ok(Self::Expression(s)),
+            Some(VisiblePatch::Probe(p)) => {
                 model_core::build_payload::<SingleRowBoolProbe>(p, at).map(Self::Probe)
             }
         }
@@ -323,18 +315,15 @@ impl Build for Visible {
 }
 
 impl FromNode for Visible {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::whole(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::whole(node, cx)
     }
     fn whole(node: &Node, cx: &mut Cx) -> Option<Self::Whole> {
         match &node.kind {
-            Kind::Scalar(Value::Bool(b)) => Some(VisibleAuthored::Flag(*b)),
-            Kind::Scalar(Value::Str(s)) => Some(VisibleAuthored::Expression(s.clone())),
+            Kind::Scalar(Value::Bool(b)) => Some(VisiblePatch::Flag(*b)),
+            Kind::Scalar(Value::Str(s)) => Some(VisiblePatch::Expression(s.clone())),
             Kind::Map(_) => {
-                <SingleRowBoolProbe as FromNode>::whole(node, cx).map(VisibleAuthored::Probe)
+                <SingleRowBoolProbe as FromNode>::whole(node, cx).map(VisiblePatch::Probe)
             }
             _ => {
                 cx.mismatch(node, "a boolean, a variable name or expression, or a probe");

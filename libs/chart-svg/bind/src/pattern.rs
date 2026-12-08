@@ -4,7 +4,8 @@
 use board_model::palette::{self, PatternKind};
 use board_model::primitives::PatternStyle;
 use board_model::style::style::Style;
-use diagnostic::{diag, py_str_repr as r, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_str_repr as r;
 use indexmap::IndexMap;
 
 use crate::column_kind::{channel_type, ChannelType, ColumnKind, Role};

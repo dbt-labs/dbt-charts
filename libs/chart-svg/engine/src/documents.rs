@@ -7,6 +7,7 @@
 
 use board_model::board::layout::{Layout, LayoutItem};
 use board_model::board::{Board, BoardBody, Visible};
+use board_model::style::bar::StackMode;
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -82,8 +83,8 @@ struct Built<'a> {
 }
 
 /// A cartesian chart's `y` column as a range, `lo–hi`, in the axis's own format: none where the column is not all numbers; a value the
-/// format refuses is its error.
-fn y_range(chart: &bind::bound::Chart, y: &str, rows: &[Map<String, Value>], rungs: Option<&[f64]>, declared: Option<&str>, aliases: &IndexMap<String, bind::formats::Alias>) -> Result<Option<String>, Diagnostic> {
+/// format refuses is its error. A normalized stack's range is the shares its segments draw, the values its percent axis reads.
+fn y_range(chart: &bind::bound::Chart, y: &str, rows: &[Map<String, Value>], normalized: bool, rungs: Option<&[f64]>, declared: Option<&str>, aliases: &IndexMap<String, bind::formats::Alias>) -> Result<Option<String>, Diagnostic> {
     let plane = match &chart.family {
         Ok(bind::bound::Family::Cartesian(bind::bound::Cartesian::Plane(plane))) => plane,
         // A chart the engine does not draw yet (a query that declares its axis column's format) words its range in that format.
@@ -95,7 +96,14 @@ fn y_range(chart: &bind::bound::Chart, y: &str, rows: &[Map<String, Value>], run
         (Some(bind::bound::ScaleKind::Linear(axis)), _) | (_, bind::bound::ScaleKind::Linear(axis)) => axis,
         _ => return Ok(None),
     };
-    let Some(values) = rows.iter().filter_map(|row| row.get(y)).filter(|v| !v.is_null()).map(Value::as_f64).collect::<Option<Vec<f64>>>() else { return Ok(None) };
+    let values = if normalized {
+        // A segment spans its share (an area's pile, a bar's `y0..y1`); a sign whose pile sums to zero has none (NaN).
+        let datums = plane.layers().first().into_iter().flat_map(|layer| layer.panels.iter().flatten());
+        datums.filter(|datum| datum.defined).map(|datum| datum.pile.map_or(datum.y1 - datum.y0, |(below, end)| end - below).abs()).filter(|share| share.is_finite()).collect()
+    } else {
+        let Some(values) = rows.iter().filter_map(|row| row.get(y)).filter(|v| !v.is_null()).map(Value::as_f64).collect::<Option<Vec<f64>>>() else { return Ok(None) };
+        values
+    };
     if values.is_empty() {
         return Ok(None);
     }
@@ -389,7 +397,7 @@ impl<'a> Built<'a> {
                     Err(other) => return Err(other),
                 },
             };
-            let authored = compiled.structure.patch.body.charts.get(id.as_str()).and_then(|chart| Some(spell_of(chart.as_ref()?)));
+            let authored = compiled.structure.patch().body.charts.get(id.as_str()).and_then(|chart| Some(spell_of(chart.as_ref()?)));
             let mut shown = chart.map(derived_of).unwrap_or_default();
             // A chart the engine does not draw yet has no bound words, but its title is filled as any chart's is; a fill that fails is this chart's error.
             if shown.title.is_none() && !failed.contains_key(public) && chart.is_none_or(|chart| chart.family.is_err()) {
@@ -434,7 +442,12 @@ impl<'a> Built<'a> {
             let wordless = family == Some("scatter") && declared.is_none() && chart.is_some_and(|chart| chart.family.is_err());
             if let (Some(chart), Some(rows), Some(y), false) = (chart, rows, y.as_deref(), wordless) {
                 // A value the axis's format refuses (a percent past its range) is this chart's error in the text, not the board's.
-                match scope.within(|| y_range(chart, y, &rows.rows, rungs.map(Vec::as_slice), declared.as_deref(), &aliases)) {
+                let normalized = match named.body.charts.get(id.as_str()) {
+                    Some(board_model::chart::Chart::Bar(_)) => styles.at(&at)?.charts.bar.stack == StackMode::Normalize,
+                    Some(board_model::chart::Chart::Area(_)) => styles.at(&at)?.charts.area.stack == StackMode::Normalize,
+                    _ => false,
+                };
+                match scope.within(|| y_range(chart, y, &rows.rows, normalized, rungs.map(Vec::as_slice), declared.as_deref(), &aliases)) {
                     Ok(Some(range)) => {
                         shown.y_range = Some(range);
                     }
@@ -481,11 +494,11 @@ impl<'a> Built<'a> {
             }
             if let Some((layout, focused)) = compiled.structure.focused_from.as_ref().filter(|(_, focused)| focused == id.as_str()) {
                 let name = |key: &str| {
-                    let fields = compiled.structure.patch.body.charts.get(key).and_then(|chart| Some(spell_of(chart.as_ref()?)));
+                    let fields = compiled.structure.patch().body.charts.get(key).and_then(|chart| Some(spell_of(chart.as_ref()?)));
                     let named = fields.as_ref().and_then(|fields| fields.get("title").or_else(|| fields.get("label"))?.as_str().filter(|t| !t.is_empty()).map(str::to_string));
                     named.unwrap_or_else(|| compiled.structure.index.public_ids.iter().find(|(id, _)| id.as_str() == key).map_or_else(|| key.to_string(), |(_, public)| public.clone()))
                 };
-                let width = |key: &str| compiled.structure.patch.body.charts.get(key).and_then(|chart| spell_of(chart.as_ref()?).get("width")?.as_f64());
+                let width = |key: &str| compiled.structure.patch().body.charts.get(key).and_then(|chart| spell_of(chart.as_ref()?).get("width")?.as_f64());
                 shown.placed = crate::placed::cell(layout, focused, &crate::placed::Charts { name: &name, width: &width });
             }
             derived.insert(public.to_string(), shown);
@@ -493,7 +506,7 @@ impl<'a> Built<'a> {
         let board = scope.within(|| crate::texts::filled_everywhere(&board, &styles, &run, &host_facts))?;
         let spelled = compiled
             .structure
-            .patch
+            .patch()
             .body
             .charts
             .iter()
@@ -575,7 +588,7 @@ impl<'a> Built<'a> {
                     shown.insert("default".to_string(), default.clone());
                 }
                 // The options as the author declared them: a static list, or the query (or column) they come from, whose rows ride along.
-                let options = self.compiled.structure.patch.body.variables.get(&v.name).map(|var| var.spell()).and_then(|var| var.get("options").cloned()).filter(|o| o.as_object().is_some_and(|o| !o.is_empty()));
+                let options = self.compiled.structure.patch().body.variables.get(&v.name).map(|var| var.spell()).and_then(|var| var.get("options").cloned()).filter(|o| o.as_object().is_some_and(|o| !o.is_empty()));
                 if let Some(options) = options {
                     if let Some(query) = options.get("query").and_then(Value::as_str) {
                         let name = query.strip_prefix("queries.").unwrap_or(query);
@@ -758,7 +771,7 @@ fn placed_charts<'a>(layout: &'a DocumentLayout, out: &mut Vec<&'a str>) {
     }
 }
 
-fn spell_of(chart: &board_model::chart::ChartAuthored) -> Map<String, Value> {
+fn spell_of(chart: &board_model::chart::ChartPatch) -> Map<String, Value> {
     match chart.spell() {
         Value::Object(fields) => fields,
         _ => Map::new(),

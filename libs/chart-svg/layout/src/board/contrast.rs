@@ -7,7 +7,7 @@ use board_model::facet::FontWeightValue;
 use board_model::style::style::Style;
 use dbt_charts_color::{composite_over, parse_css_color, rgb01_to_hex, wcag_contrast, LARGE_TEXT_MIN_RATIO, TEXT_MIN_RATIO};
 use diagnostic::{diag, Diagnostic};
-use mdsvg::types::AnyBlock;
+use mdparse::types::AnyBlock;
 use serde_json::Value;
 
 use crate::markdown_style::heading_ramp;
@@ -118,7 +118,7 @@ pub fn check_markdown_contrast(markdown: &str, style: &Style, background: Option
     let Some(background) = background else { return Ok(Vec::new()) };
     let mut levels = Vec::new();
     let mut has_body = false;
-    for block in mdsvg::parser::parse(markdown) {
+    for block in mdparse::parser::parse(markdown) {
         match block {
             AnyBlock::Heading(heading) => levels.push(heading.level),
             AnyBlock::Paragraph(_) | AnyBlock::UnorderedList(_) | AnyBlock::OrderedList(_) | AnyBlock::Table(_) | AnyBlock::RawHtmlBlock(_) => has_body = true,

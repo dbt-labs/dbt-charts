@@ -6,22 +6,20 @@
 //! already hold.
 
 use crate::index::{FactsError, LayoutFacts};
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::BoardBodyAuthored;
-use board_model::board::Board;
+use crate::stage::{Focused, Identified, Stage};
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::BoardBodyPatch;
 use board_model::ids::{BoardId, ItemId};
-use model_core::Leaf;
-
-type Patch = <Board as Leaf>::Patch;
 
 /// Writes `facts.board_ids` onto the root and every nested board of `patch`.
-pub fn fill_ids(patch: &mut Patch, facts: &LayoutFacts) -> Result<(), FactsError> {
+pub(crate) fn fill_ids(patch: Stage<Focused>, facts: &LayoutFacts) -> Result<Stage<Identified>, FactsError> {
+    let mut patch = patch.into_patch();
     let root = ItemId::root();
     patch.body.id = Some(id_at(facts, &root)?);
-    match &mut patch.body.layout {
-        Some(l) => layout(l, facts, &root),
-        None => Ok(()),
+    if let Some(l) = &mut patch.body.layout {
+        layout(l, facts, &root)?;
     }
+    Ok(Stage::new(patch))
 }
 
 fn id_at(facts: &LayoutFacts, pos: &ItemId) -> Result<BoardId, FactsError> {
@@ -30,23 +28,23 @@ fn id_at(facts: &LayoutFacts, pos: &ItemId) -> Result<BoardId, FactsError> {
     BoardId::try_from(id.as_str()).map_err(|_| no_id())
 }
 
-fn layout(l: &mut LayoutAuthored, facts: &LayoutFacts, pos: &ItemId) -> Result<(), FactsError> {
+fn layout(l: &mut LayoutPatch, facts: &LayoutFacts, pos: &ItemId) -> Result<(), FactsError> {
     match l {
-        LayoutAuthored::Rows(items) => {
+        LayoutPatch::Rows(items) => {
             let base = pos.key("rows");
             items
                 .iter_mut()
                 .enumerate()
                 .try_for_each(|(i, item)| self::item(item, facts, &base.index(i)))
         }
-        LayoutAuthored::Cols(items) => {
+        LayoutPatch::Cols(items) => {
             let base = pos.key("cols");
             items
                 .iter_mut()
                 .enumerate()
                 .try_for_each(|(i, item)| self::item(item, facts, &base.index(i)))
         }
-        LayoutAuthored::Grid(g) => {
+        LayoutPatch::Grid(g) => {
             let base = pos.key("grid").key("items");
             for (i, cell) in g.items.iter_mut().flatten().enumerate() {
                 if let Some(it) = &mut cell.item {
@@ -55,7 +53,7 @@ fn layout(l: &mut LayoutAuthored, facts: &LayoutFacts, pos: &ItemId) -> Result<(
             }
             Ok(())
         }
-        LayoutAuthored::Tabs(t) => {
+        LayoutPatch::Tabs(t) => {
             let base = pos.key("tabs");
             for (i, tab) in t.values_mut().enumerate() {
                 board(&mut tab.body, facts, &base.index(i))?;
@@ -66,17 +64,17 @@ fn layout(l: &mut LayoutAuthored, facts: &LayoutFacts, pos: &ItemId) -> Result<(
 }
 
 fn item(
-    item: &mut LayoutItemAuthored,
+    item: &mut LayoutItemPatch,
     facts: &LayoutFacts,
     pos: &ItemId,
 ) -> Result<(), FactsError> {
     match item {
-        LayoutItemAuthored::Board(nested) => board(&mut nested.body, facts, pos),
+        LayoutItemPatch::Board(nested) => board(&mut nested.body, facts, pos),
         _ => Ok(()),
     }
 }
 
-fn board(body: &mut BoardBodyAuthored, facts: &LayoutFacts, pos: &ItemId) -> Result<(), FactsError> {
+fn board(body: &mut BoardBodyPatch, facts: &LayoutFacts, pos: &ItemId) -> Result<(), FactsError> {
     body.id = Some(id_at(facts, pos)?);
     match &mut body.layout {
         Some(l) => layout(l, facts, pos),

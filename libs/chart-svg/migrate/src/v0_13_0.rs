@@ -71,7 +71,7 @@ use serde_json::Value as Json;
 use crate::decl::{
     bool_key, path, Declarations, Deletion, Grammars, Mapped, Move, Rewrote, ValueMap,
 };
-use crate::pyrepr::repr_json;
+use pyrepr::py_repr;
 use crate::v0_12_0::{holder, value_at};
 
 const VARIABLES_VISIBLE_REASON: &str = "No renderer read it, so the variables strip drew either way. Hide one control with that variable's own `visible: false`.";
@@ -131,17 +131,17 @@ fn note(notices: &mut Vec<String>, said: String) {
 /// One `tabs:` block as its label mapping, and the `position` it set other than `top`.
 fn flattened(value: &Json, notices: &mut Vec<String>) -> Result<(Json, Option<Json>), String> {
     let Json::Object(fields) = value else {
-        return Err(format!("`tabs` {} is not a mapping", repr_json(value)));
+        return Err(format!("`tabs` {} is not a mapping", py_repr(value)));
     };
     let Some(items) = fields.get("items") else {
         return Err("`tabs` has no `items`".into());
     };
     let tabs = tabs_as_mapping(items, notices)?;
     if let Some(id) = fields.get("id").filter(|v| !v.is_null()) {
-        note(notices, format!("`tabs.id: {}` is gone: the variable that selects a tab is named after the board, so a link that set `{}` opens the first tab.", repr_json(id), id.as_str().unwrap_or_default()));
+        note(notices, format!("`tabs.id: {}` is gone: the variable that selects a tab is named after the board, so a link that set `{}` opens the first tab.", py_repr(id), id.as_str().unwrap_or_default()));
     }
     if let Some(default) = fields.get("default").filter(|v| !v.is_null()) {
-        note(notices, format!("`tabs.default: {}` is gone: the first tab opens on load. Put the tab you want opened first.", repr_json(default)));
+        note(notices, format!("`tabs.default: {}` is gone: the first tab opens on load. Put the tab you want opened first.", py_repr(default)));
     }
     let position = fields
         .get("position")
@@ -152,12 +152,12 @@ fn flattened(value: &Json, notices: &mut Vec<String>) -> Result<(Json, Option<Js
 
 fn tabs_as_mapping(v: &Json, notices: &mut Vec<String>) -> Result<Json, String> {
     let Json::Array(tabs) = v else {
-        return Err(format!("`tabs.items` {} is not a list", repr_json(v)));
+        return Err(format!("`tabs.items` {} is not a list", py_repr(v)));
     };
     let mut out = serde_json::Map::new();
     for tab in tabs {
         let Json::Object(fields) = tab else {
-            return Err(format!("the tab {} is not a mapping", repr_json(tab)));
+            return Err(format!("the tab {} is not a mapping", py_repr(tab)));
         };
         let Some(Json::String(title)) = fields.get("title") else {
             return Err("a tab has no `title`: give each tab one, it becomes the tab's key".into());
@@ -165,7 +165,7 @@ fn tabs_as_mapping(v: &Json, notices: &mut Vec<String>) -> Result<Json, String> 
         if out.contains_key(title) {
             return Err(format!(
                 "two tabs are titled {}: a tab is keyed by its label, so give each its own",
-                repr_json(&Json::String(title.clone()))
+                py_repr(&Json::String(title.clone()))
             ));
         }
         if fields.contains_key("icon") {

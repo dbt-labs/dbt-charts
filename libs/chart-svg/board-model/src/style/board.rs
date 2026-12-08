@@ -20,7 +20,7 @@ string_enum!(
 
 string_enum!(
     /// Emoji rendering mode for the board font stack.
-    EmojiMode { Monochrome = "monochrome", SystemDefault = "system-default", Disabled = "disabled" }
+    EmojiMode { Monochrome = "monochrome", SystemDefault = "system_default", Disabled = "disabled" }
 );
 
 string_enum!(

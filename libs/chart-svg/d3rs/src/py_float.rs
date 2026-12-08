@@ -1,4 +1,6 @@
-
+//! CPython's number laws the ports share: `sum()`, `math.fsum` and `format(x, "g")`.
+//!
+//! parity: deleted at render Phase 5 (delete), with the Python it matches.
 
 use crate::invariant::{Invariant, at, at_mut};
 
@@ -97,63 +99,6 @@ pub fn py_fsum(values: &[f64]) -> f64 {
     hi
 }
 
-/// `repr(float)`: the shortest round-tripping digits, laid out as CPython's
-/// `format_float_short` does for `'r'` — scientific when the decimal point
-/// sits at or before `-4` or after `16` digits.
-pub fn float_repr(x: f64) -> String {
-    if x.is_nan() {
-        return "nan".to_string();
-    }
-    if x.is_infinite() {
-        return if x < 0.0 { "-inf" } else { "inf" }.to_string();
-    }
-    let sign = if x.is_sign_negative() { "-" } else { "" };
-    if x == 0.0 {
-        return format!("{sign}0.0");
-    }
-    // `{:e}` yields the shortest round-tripping digits ("d.ddde-7", "de16")
-    // but breaks an exact tie between two equally short candidates upward;
-    // CPython takes the correctly rounded one, half-even. Re-render at the
-    // same digit count in exact mode, keeping the shortest form if the
-    // rounded one does not round-trip (a power-of-two boundary).
-    let shortest = format!("{:e}", x.abs());
-    let digit_count =
-        shortest.split('e').next().held("mantissa").len() - usize::from(shortest.contains('.'));
-    let rounded = format!("{:.*e}", digit_count - 1, x.abs());
-    let sci = if rounded.parse::<f64>() == Ok(x.abs()) {
-        rounded
-    } else {
-        shortest
-    };
-    let (mantissa, exp) = sci
-        .split_once('e')
-        .held("LowerExp always has an exponent");
-    let exp: i32 = exp.parse().held("LowerExp exponent is an integer");
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let decpt = exp + 1;
-    let ndigits = digits.len() as i32;
-    let body = if decpt <= -4 || decpt > 16 {
-        let mut m = digits[..1].to_string();
-        if ndigits > 1 {
-            m.push('.');
-            m.push_str(&digits[1..]);
-        }
-        let e = decpt - 1;
-        format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
-    } else if decpt <= 0 {
-        format!("0.{}{digits}", "0".repeat((-decpt) as usize))
-    } else if decpt >= ndigits {
-        format!("{digits}{}.0", "0".repeat((decpt - ndigits) as usize))
-    } else {
-        format!(
-            "{}.{}",
-            &digits[..decpt as usize],
-            &digits[decpt as usize..]
-        )
-    };
-    format!("{sign}{body}")
-}
-
 /// CPython's `format(x, "g")`: `%g` at precision 6. The double's exact
 /// binary value is rounded half to even to six significant digits (Rust's
 /// `{:e}` with a precision does the same exact rounding); fixed notation
@@ -242,70 +187,6 @@ mod tests {
             PyNum::Float(60.172),
         ];
         assert_eq!(py_sum(leading_int), 286.506_000_000_000_03);
-    }
-
-    #[test]
-    fn float_repr_matches_cpython_layouts() {
-        let cases: &[(f64, &str)] = &[
-            (0.0, "0.0"),
-            (-0.0, "-0.0"),
-            (1.0, "1.0"),
-            (0.1, "0.1"),
-            (1234.5, "1234.5"),
-            (100.0, "100.0"),
-            (1e15, "1000000000000000.0"),
-            (1e16, "1e+16"),
-            (1.5e16, "1.5e+16"),
-            (123456789012345680.0, "1.2345678901234568e+17"),
-            (0.0001, "0.0001"),
-            (0.00001, "1e-05"),
-            (1e-7, "1e-07"),
-            (1.5e-7, "1.5e-07"),
-            (5e-324, "5e-324"),
-            (1e300, "1e+300"),
-            (0.30000000000000004, "0.30000000000000004"),
-            (f64::INFINITY, "inf"),
-            (f64::NEG_INFINITY, "-inf"),
-        ];
-        for (x, want) in cases {
-            assert_eq!(float_repr(*x), *want, "repr({x:e})");
-        }
-    }
-
-    #[test]
-    fn float_repr_breaks_exact_ties_half_even_like_cpython() {
-        for (text, want) in [
-            ("718102875569663.25", "718102875569663.2"),
-            ("199608136375041.625", "199608136375041.62"),
-            ("1801514316094494.2", "1801514316094494.2"),
-            ("-912024360763169.25", "-912024360763169.2"),
-        ] {
-            let x: f64 = text.parse().unwrap();
-            assert_eq!(float_repr(x), want, "{text}");
-        }
-    }
-
-    /// `fixtures/float_repr_battery.txt` is CPython's own `repr()` of every
-    /// double it lists (`tests/test_float_repr_battery.py` keeps it current).
-    #[test]
-    fn float_repr_is_cpython_repr_across_the_battery() {
-        let battery = include_str!("../../fixtures/float_repr_battery.txt");
-        let misses: Vec<String> = battery
-            .lines()
-            .filter_map(|line| {
-                let (bits, want) = line.split_once(' ').expect("`<bits> <repr>`");
-                let x = f64::from_bits(u64::from_str_radix(bits, 16).expect("hex bits"));
-                let got = float_repr(x);
-                (got != want).then(|| format!("{bits}: {got} want {want}"))
-            })
-            .collect();
-        assert!(battery.lines().count() > 7000);
-        assert!(
-            misses.is_empty(),
-            "{} misses:\n{}",
-            misses.len(),
-            misses.join("\n")
-        );
     }
 
     #[test]

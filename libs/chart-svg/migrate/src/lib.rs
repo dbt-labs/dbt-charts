@@ -55,7 +55,6 @@ mod doc;
 mod engine;
 mod fields;
 mod locate;
-mod pyrepr;
 mod registry;
 mod schema;
 mod shorthand;

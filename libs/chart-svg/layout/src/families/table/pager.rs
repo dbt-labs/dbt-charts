@@ -43,11 +43,7 @@ pub(super) fn range_text(first: &str, last: &str, total: &str, cut: Option<Pager
     if !with_note {
         return Ok(range);
     }
-    let note_id = match reason {
-        TruncationReason::MaxRows => "controls.rows_cut_by_row_limit",
-        TruncationReason::MaxResultBytes => "controls.rows_cut_by_byte_limit",
-    };
-    Ok(format!("{range} \u{b7} {}", display_text::language::tr(note_id, None, &[])?))
+    Ok(format!("{range} \u{b7} {}", crate::board::cut_marker::reason_text(reason)?))
 }
 
 /// The pager paints `font-variant-numeric: tabular-nums`, which is `tnum`: it measures with it.
@@ -271,7 +267,7 @@ pub(super) fn controls(theme: &PaginatorStyle, body_family: &str, book: &FontBoo
                 .quick("font-weight", theme.weight_inactive.to_string())
                 .quick("style", "font-variant-numeric: tabular-nums;")
                 .set_if(compact, "data-dbt-pager-label", "");
-            nodes.push(Node::text(Role::Label, (padding, text_y), attrs, label.as_str()));
+            nodes.push(Node::text(Role::Label, (padding, text_y), attrs, label.as_str(), crate::text::line_ink((padding, text_y), advance(&label)?, size, "start")));
             break;
         }
     }
@@ -310,7 +306,7 @@ pub(super) fn controls(theme: &PaginatorStyle, body_family: &str, book: &FontBoo
             .set_if(compact, "data-dbt-fill-enabled", theme.color_active.as_str())
             .set_if(compact, "data-dbt-fill-disabled", theme.color_disabled.as_str())
             .quick_some("data-pagination-current", active.then_some(page_var));
-        glyphs.push(Node::text(Role::Label, (center, text_y), attrs, item.glyph.as_str()));
+        glyphs.push(Node::text(Role::Label, (center, text_y), attrs, item.glyph.as_str(), crate::text::line_ink((center, text_y), advance(&item.glyph)?, size, "middle")));
     }
     nodes.push(Node::group(Role::Chrome, Attrs::new().quick("class", "dbt-paginator").quick("data-paginator", page_var), glyphs));
     Ok(nodes)

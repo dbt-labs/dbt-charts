@@ -148,6 +148,20 @@ pub struct GradientLegend {
     backdrop: Backdrop,
 }
 
+/// `id` and a digest of the stops it paints. `url(#id)` resolves to the first definition in the document, so two boards whose
+/// charts share a key but not a theme must not share an id. The bar's direction is not hashed.
+fn named_for(id: &str, stops: &[(f64, String)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for (offset, color) in stops {
+        digest.update(offset.to_le_bytes());
+        digest.update(color.as_bytes());
+        digest.update([0]);
+    }
+    let digest = digest.finalize();
+    format!("{id}-{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3])
+}
+
 impl GradientLegend {
     /// `key`'s bar beside a `plot`, its gradient named `id`: along its height on a side strip, across its width on the top or
     /// bottom one.
@@ -195,7 +209,7 @@ impl GradientLegend {
         } else {
             title_width.unwrap_or(0.0).max(THICKNESS + offset + widest).ceil()
         };
-        Ok(Self { placement, across, id: id.to_string(), stops, length, range, values, labels, label_widths, label_ink, offset, title, title_width, width, pad: inset(base, placement.overlay), backdrop: Backdrop::of(base, placement.overlay) })
+        Ok(Self { placement, across, id: named_for(id, &stops), stops, length, range, values, labels, label_widths, label_ink, offset, title, title_width, width, pad: inset(base, placement.overlay), backdrop: Backdrop::of(base, placement.overlay) })
     }
 
     /// A horizontal bar whose box holds no labels: a date bar's ladder is drawn at paint, by
@@ -256,8 +270,9 @@ impl GradientLegend {
             nodes.push(self.backdrop.node(self.size(), at));
         }
         nodes.push(Node::new(Role::Chrome, Attrs::new(), Shape::Defs(vec![gradient])));
-        if let Some((face, text)) = &self.title {
-            nodes.push(Node::text(Role::Label, (x, y + baseline_shift("top", face.size)), face.attrs(Some("start")), text.as_str()));
+        if let (Some((face, text)), Some(width)) = (&self.title, self.title_width) {
+            let at = (x, y + baseline_shift("top", face.size));
+            nodes.push(Node::text(Role::Label, at, face.attrs(Some("start")), text.as_str(), crate::text::line_ink(at, width, face.size, "start")));
         }
         let bar_y = y + self.band();
         if self.horizontal() {
@@ -266,8 +281,8 @@ impl GradientLegend {
             let label_y = bar_y + THICKNESS + self.offset + baseline_shift("top", size);
             let labels = horizontal_labels(&self.values, &self.label_widths, self.range, (x, label_y), self.length, size)
                 .into_iter()
-                .zip(&self.labels)
-                .map(|((anchor, at, shown), text)| Node::text(Role::Label, (at, label_y), self.label_ink.attrs(Some(anchor)).set_if(!shown, "opacity", "0"), text.as_str()))
+                .zip(self.labels.iter().zip(&self.label_widths))
+                .map(|((anchor, at, shown), (text, width))| Node::text(Role::Label, (at, label_y), self.label_ink.attrs(Some(anchor)).set_if(!shown, "opacity", "0"), text.as_str(), crate::text::line_ink((at, label_y), *width, size, anchor)))
                 .collect();
             nodes.push(Node::group(Role::Legend, legend_label_attrs(None, false), labels));
             return nodes;
@@ -300,9 +315,13 @@ impl GradientLegend {
         let labels = self
             .labels
             .iter()
+            .zip(&self.label_widths)
             .zip(&placed)
             .zip(parity_visible(&ink, 0.0))
-            .map(|((text, &(baseline, y)), shown)| Node::text(Role::Label, (label_x, y + baseline_shift(baseline, size)), self.label_ink.attrs(Some("start")).set_if(!shown, "opacity", "0"), text.as_str()))
+            .map(|(((text, width), &(baseline, y)), shown)| {
+                let at = (label_x, y + baseline_shift(baseline, size));
+                Node::text(Role::Label, at, self.label_ink.attrs(Some("start")).set_if(!shown, "opacity", "0"), text.as_str(), crate::text::line_ink(at, *width, size, "start"))
+            })
             .collect();
         nodes.push(Node::group(Role::Legend, legend_label_attrs(None, false), labels));
         nodes
@@ -428,7 +447,7 @@ mod tests {
             label_ink: face("'Q', \"R\"", 11.0, "#626366"),
             offset: 8.0,
             title: title.map(|text| (face("'Inter Variable', Inter, sans-serif", 12.0, "#313233"), text.to_string())),
-            title_width: None,
+            title_width: title.map(|text| text.len() as f64 * 6.0),
             width: 0.0,
             pad: 0.0,
             backdrop: Backdrop::of(&base(), false),

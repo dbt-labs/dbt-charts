@@ -421,7 +421,9 @@ fn parts_of(axis: &BaseAxisStyle, side: Side, family: &str, ticks_drawn: Option<
                     },
                 })
     };
-    let title_shown = shown(&title.visible, labeled);
+    // A hidden axis (no labels, ticks, line or grid) has nothing for a title to name: an `auto` title shows only on a drawn one.
+    let drawn = labels_shown || ticks_drawn.unwrap_or(ticks.visible) || axis.line.visible || grid.visible;
+    let title_shown = shown(&title.visible, labeled && drawn);
     let built_title = || {
         Ok::<_, Diagnostic>(Title {
             face: face(&title.font),
@@ -446,7 +448,7 @@ fn parts_of(axis: &BaseAxisStyle, side: Side, family: &str, ticks_drawn: Option<
         labels: labels_shown.then(&built_labels).transpose()?,
         labels_above: false,
         hidden_labels: (!labels_shown).then(built_labels).transpose()?,
-        // An `auto` title shows only when the chart authors an `x_label` or `y_label`.
+        // An `auto` title shows only when the chart authors an `x_label` or `y_label` and the axis is drawn.
         title: title_shown.then(built_title).transpose()?,
         hidden_title: (!title_shown).then(built_title).transpose()?,
         hidden_title_text: None,

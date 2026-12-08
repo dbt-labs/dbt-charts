@@ -166,6 +166,9 @@ pub struct Plan {
     /// The explainer the support row overflowed was cut to an ellipsis (its run's text as drawn), which
     /// the host reports as a warning.
     support_cut: Option<String>,
+    /// A text value wider than the card, cut at a letter to an ellipsis (its text as drawn), which the
+    /// host reports as a warning. A number or a date is never cut.
+    value_cut: Option<String>,
     /// `align` was set but a run was wider than the card, so every run is left-anchored, which the host
     /// reports as a warning.
     pub align_overflowed: bool,
@@ -194,7 +197,7 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     let pad = &style.content_padding;
     let label = &card.faces.label;
     let faces = card.faces;
-    let value_run_width = value_run_width(card, book)?;
+    let mut value_run_width = value_run_width(card, book)?;
     // kpi.rs:`arrangement`: an inline card whose one row overflows the card stacks, with a warning,
     // unless it is a bare value that stacking would overflow the same.
     let mut variant = style.variant;
@@ -203,6 +206,15 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     if variant == KpiVariant::Inline && (card.kpi.label.is_some() || card.kpi.support.is_some()) && inline_row > width - pad.left - pad.right {
         variant = KpiVariant::Stacked;
         inline_fell_back = true;
+    }
+    let available = width - pad.left - pad.right;
+    let mut value_cut = None;
+    if card.kpi.headline_is_text && value_run_width > available {
+        let whole = measure_text(book, &faces.value, &card.kpi.number)?;
+        let room = available - (value_run_width - whole);
+        let cut = measure::fit::truncate_label_by(&card.kpi.number, room, |kept| measure_text(book, &faces.value, kept))?;
+        value_run_width += measure_text(book, &faces.value, &cut)? - whole;
+        value_cut = Some(cut);
     }
     let aligned = matches!(style.align, Some(KpiAlign::Center | KpiAlign::Right));
     // kpi.rs:`wrap_label_lines`, which `layout` runs for every arrangement and warns from:
@@ -248,7 +260,6 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     };
     // kpi.rs:`fit_explainer`: a stacked card's explainer the row overflows is cut to an ellipsis (the
     // glyph and value are never cut) and the full text rides a `<title>`.
-    let available = width - pad.left - pad.right;
     let mut support_cut = None;
     if let (Some(support), true) = (card.kpi.support.as_ref().filter(|support| !support.explainer.is_empty()), stacked) {
         let runs = support_runs(card.faces, support);
@@ -312,7 +323,7 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     // The board snaps every box edge to a whole pixel (`svg_utils.px`); a card whose slots end
     // mid-pixel would stop short of the box drawn around it.
     let natural_height = if stacked { natural_height.ceil() } else { 0.0 };
-    Ok(Plan { width, variant, value_run_width, value_baseline, prefix_baseline, glyph_baseline, label_baseline, support_baseline, value_x, label_xs, support_x, label_lines, label_truncated, inline_fell_back, support_cut, align_overflowed, natural_height })
+    Ok(Plan { width, variant, value_run_width, value_baseline, prefix_baseline, glyph_baseline, label_baseline, support_baseline, value_x, label_xs, support_x, label_lines, label_truncated, inline_fell_back, support_cut, value_cut, align_overflowed, natural_height })
 }
 
 /// The support runs with the explainer's text the cut left, when the row overflowed.
@@ -419,11 +430,12 @@ fn newline() -> Run {
 }
 
 /// kpi.rs:`value_tspans`: the glyph, the prefix, the number and the suffix, each in its own face and
-/// on its own baseline. The glyph and prefix take the value's ink, as the slots' fonts link it.
-fn value_runs(card: &KpiCard, value_baseline: f64, prefix_baseline: f64, glyph_baseline: f64) -> Vec<Run> {
+/// on its own baseline. The glyph and prefix take the value's ink, as the slots' fonts link it. A cut
+/// text value draws as cut, its full text on a `<title>`.
+fn value_runs(card: &KpiCard, plan: &Plan, value_baseline: f64, prefix_baseline: f64, glyph_baseline: f64) -> Vec<Run> {
     let (faces, kpi) = (card.faces, card.kpi);
     let ink = |face: &Face| kpi.ink.clone().unwrap_or_else(|| face.color.clone());
-    let mut runs = Vec::new();
+    let mut runs: Vec<Run> = plan.value_cut.iter().map(|_| Run::Title(Chars::new(kpi.number.as_str(), Escape::Quick))).collect();
     if !kpi.glyph.is_empty() {
         let glyph = glyph_face(card);
         runs.push(tspan(glyph_baseline, None, face_attrs(glyph).quick("fill", ink(glyph)), &format!("{} ", kpi.glyph)));
@@ -431,7 +443,7 @@ fn value_runs(card: &KpiCard, value_baseline: f64, prefix_baseline: f64, glyph_b
     if !kpi.prefix.is_empty() {
         runs.push(tspan(prefix_baseline, None, face_attrs(&faces.affix).quick("fill", ink(&faces.affix)), &kpi.prefix));
     }
-    runs.push(tspan(value_baseline, None, face_attrs(&faces.value).quick("fill", ink(&faces.value)), &kpi.number));
+    runs.push(tspan(value_baseline, None, face_attrs(&faces.value).quick("fill", ink(&faces.value)), plan.value_cut.as_deref().unwrap_or(&kpi.number)));
     if !kpi.suffix.is_empty() {
         runs.push(tspan(value_baseline, suffix_kern(faces.affix.size, faces.value.size), face_attrs(&faces.affix).quick("fill", ink(&faces.affix)), &kpi.suffix));
     }
@@ -439,8 +451,8 @@ fn value_runs(card: &KpiCard, value_baseline: f64, prefix_baseline: f64, glyph_b
 }
 
 /// A row of card text, stamped with its role token (`kpi-value`, `kpi-label` or `kpi-support`).
-fn text_row(role: &str, at: (f64, f64), runs: Vec<Run>) -> Node {
-    Node::new(Role::Label, Attrs::new().quick("text-anchor", "start").quick("data-dct-role", role), Shape::Text { at, bounds: None, runs })
+fn text_row(book: &FontBook, role: &str, at: (f64, f64), runs: Vec<Run>) -> Result<Node, Diagnostic> {
+    crate::text::node(book, Role::Label, at, Attrs::new().quick("text-anchor", "start").quick("data-dct-role", role), runs).map_err(diag::err_internal)
 }
 
 /// A line's runs as tspans on no baseline of their own, so they ride their text's; the label's line
@@ -456,17 +468,17 @@ fn line_tspans(runs: Vec<(&Face, &str, String)>, label: bool) -> Vec<Run> {
 
 /// The card as nodes: its root `<svg>`, drawn in a slot `height` tall (a stacked card never less
 /// than the plan's natural height).
-pub fn draw(card: &KpiCard, plan: &Plan, height: f64) -> Vec<Node> {
+pub fn draw(card: &KpiCard, plan: &Plan, height: f64, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
     let (faces, kpi) = (card.faces, card.kpi);
     let extent = Extent { width: plan.width, height };
     let parts = match plan.variant {
-        KpiVariant::Stacked => stacked(card, plan),
+        KpiVariant::Stacked => stacked(card, plan, book)?,
         KpiVariant::Inline | KpiVariant::Compact => {
             // kpi.rs:`inline`, `compact`: the value's cap box is centered in the card.
             let value_baseline = (extent.height + faces.value.size * CAP_HEIGHT_RATIO) / 2.0;
             let prefix_baseline = value_baseline - (faces.value.size - faces.affix.size) * AFFIX_ELEVATION;
             let glyph_baseline = value_baseline - (faces.value.size - glyph_face(card).size) * AFFIX_ELEVATION;
-            let mut runs = value_runs(card, value_baseline, prefix_baseline, glyph_baseline);
+            let mut runs = value_runs(card, plan, value_baseline, prefix_baseline, glyph_baseline);
             if plan.variant == KpiVariant::Inline {
                 let at = Some(value_baseline);
                 let tspan_at = |dx: Option<f64>, attrs: Attrs, text: &str| Run::Tspan { x: None, y: at, dx, dy: None, attrs, runs: vec![Run::Chars(Chars::new(text, Escape::Quick))] };
@@ -479,9 +491,9 @@ pub fn draw(card: &KpiCard, plan: &Plan, height: f64) -> Vec<Node> {
                         runs.push(tspan_at((index == 0).then_some(INLINE_GAP), face_attrs(face).quick("fill", fill), &text));
                     }
                 }
-                vec![text_row("kpi-value", (plan.value_x, value_baseline), runs)]
+                vec![text_row(book, "kpi-value", (plan.value_x, value_baseline), runs)?]
             } else {
-                let mut parts = vec![text_row("kpi-value", (plan.value_x, value_baseline), runs)];
+                let mut parts = vec![text_row(book, "kpi-value", (plan.value_x, value_baseline), runs)?];
                 let x = plan.value_x + plan.value_run_width + INLINE_GAP;
                 let (top, bottom, kind_on_top, kind_on_bottom) = compact_column(card);
                 // The top line sits one top-line-font line-height above the baseline so the bottom
@@ -489,10 +501,10 @@ pub fn draw(card: &KpiCard, plan: &Plan, height: f64) -> Vec<Node> {
                 // the column, else a split-support piece's.
                 let top_line_size = if kpi.label.is_some() && kpi.support.is_some() { faces.label.size } else { faces.support.size };
                 if !top.is_empty() {
-                    parts.push(text_row(if kind_on_top { "kpi-label" } else { "kpi-support" }, (x, value_baseline - (top_line_size + LABEL_LEADING)), line_tspans(top, kind_on_top)));
+                    parts.push(text_row(book, if kind_on_top { "kpi-label" } else { "kpi-support" }, (x, value_baseline - (top_line_size + LABEL_LEADING)), line_tspans(top, kind_on_top))?);
                 }
                 if !bottom.is_empty() {
-                    parts.push(text_row(if kind_on_bottom { "kpi-label" } else { "kpi-support" }, (x, value_baseline), line_tspans(bottom, kind_on_bottom)));
+                    parts.push(text_row(book, if kind_on_bottom { "kpi-label" } else { "kpi-support" }, (x, value_baseline), line_tspans(bottom, kind_on_bottom))?);
                 }
                 parts
             }
@@ -508,7 +520,7 @@ pub fn draw(card: &KpiCard, plan: &Plan, height: f64) -> Vec<Node> {
         }
         (Some(href), _) => vec![crate::contract::link(Attrs::new().quick("href", href.as_str()), kpi.link_open, parts)],
     };
-    vec![Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent, children: parts })]
+    Ok(vec![Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent, children: parts })])
 }
 
 /// kpi.rs:`compact_column`: the runs of the compact card's top and bottom lines beside the value,
@@ -532,9 +544,9 @@ fn compact_column<'a>(card: &KpiCard<'a>) -> (Vec<(&'a Face, &'a str, String)>, 
 }
 
 /// kpi.rs:`stacked`: the value, the label in its reserved slot and the support row below it.
-fn stacked(card: &KpiCard, plan: &Plan) -> Vec<Node> {
+fn stacked(card: &KpiCard, plan: &Plan, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
     let (faces, kpi) = (card.faces, card.kpi);
-    let mut parts = vec![text_row("kpi-value", (plan.value_x, plan.value_baseline), value_runs(card, plan.value_baseline, plan.prefix_baseline, plan.glyph_baseline))];
+    let mut parts = vec![text_row(book, "kpi-value", (plan.value_x, plan.value_baseline), value_runs(card, plan, plan.value_baseline, plan.prefix_baseline, plan.glyph_baseline))?];
     if let Some(label) = &kpi.label {
         let mut runs = Vec::new();
         if plan.label_truncated {
@@ -548,7 +560,7 @@ fn stacked(card: &KpiCard, plan: &Plan) -> Vec<Node> {
         runs.push(newline());
         let attrs = Attrs::new().quick("data-authored-kind", "label").quick("data-dct-role", "kpi-label").quick("text-anchor", "start").extend(face_attrs(&faces.label)).quick("fill", faces.label.color.as_str());
         let at = (plan.label_xs[0], plan.label_baseline);
-        parts.push(Node::new(Role::Label, attrs, Shape::Text { at, bounds: None, runs }));
+        parts.push(crate::text::node(book, Role::Label, at, attrs, runs).map_err(diag::err_internal)?);
     }
     if let Some(support) = &kpi.support {
         let mut runs = Vec::new();
@@ -556,9 +568,9 @@ fn stacked(card: &KpiCard, plan: &Plan) -> Vec<Node> {
             runs.push(Run::Title(Chars::new(support.explainer.as_str(), Escape::Quick)));
         }
         runs.extend(line_tspans(fitted_support_runs(faces, support, &plan.support_cut), false));
-        parts.push(text_row("kpi-support", (plan.support_x, plan.support_baseline), runs));
+        parts.push(text_row(book, "kpi-support", (plan.support_x, plan.support_baseline), runs)?);
     }
-    parts
+    Ok(parts)
 }
 
 impl Family for KpiCard<'_> {
@@ -575,7 +587,7 @@ impl Family for KpiCard<'_> {
         // and a stacked card grows past it to its least.
         let natural = self.style.default_height.max(plan.natural_height);
         let height = c.height.resolve(self.id, natural, plan.natural_height)?;
-        let nodes = [self.chrome(plan.width, height), draw(self, &plan, height)].concat();
+        let nodes = [self.chrome(plan.width, height), draw(self, &plan, height, book)?].concat();
         Layout::card(nodes, plan.natural_height, None, plan, diagnostics)
     }
 }
@@ -594,6 +606,9 @@ impl KpiCard<'_> {
         let mut warnings = Vec::new();
         if let (true, Some(label)) = (plan.label_truncated, &kpi.label) {
             warnings.push(diag::warn_kpi_label_truncated(id, label.as_str()));
+        }
+        if plan.value_cut.is_some() {
+            warnings.push(diag::warn_kpi_value_truncated(id, kpi.number.as_str()));
         }
         if plan.inline_fell_back {
             warnings.push(diag::warn_kpi_inline_variant_fallback_to_stacked(id, "inline"));

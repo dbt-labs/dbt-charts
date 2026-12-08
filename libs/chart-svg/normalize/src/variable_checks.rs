@@ -16,7 +16,7 @@ pub(crate) fn check(patch: &Patch) -> Result<(), CompileError> {
     }
     let below = patch.body.layout.as_ref().map(nested).unwrap_or_default();
     for (name, var) in below.iter().filter_map(|n| n.variables).flatten() {
-        let var = Variable::build_authored(var.clone(), &At::ROOT).map_err(|e| CompileError::internal(format!("{e:?}")))?;
+        let var = Variable::build(var.clone(), &At::ROOT).map_err(|e| CompileError::internal(format!("{e:?}")))?;
         crate::values::check_declaration(name, &var).map_err(|mut d| {
             d.path = None;
             CompileError::Invalid(vec![d])

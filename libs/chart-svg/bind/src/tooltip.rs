@@ -8,7 +8,8 @@
 
 use column_types::{ColumnType, ColumnTypes};
 use d3rs::native::NULL_DISPLAY;
-use diagnostic::{diag, py_str, py_str_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::{py_str, py_str_repr};
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 

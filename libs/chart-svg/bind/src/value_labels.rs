@@ -108,7 +108,7 @@ pub fn span_rises_only(pairs: impl Iterator<Item = (Option<f64>, Option<f64>)>) 
 }
 
 /// A number as Vega prints it where a label has no format: an integer without a fraction, else its shortest form.
-pub fn raw_number(value: f64) -> String {
+fn raw_number(value: f64) -> String {
     if value.fract() == 0.0 {
         format!("{}", value as i64)
     } else {
@@ -271,7 +271,7 @@ pub fn labels_site(chart_id: &str, layer: Option<usize>, marks: &LabelMarks, mea
 }
 
 /// Whether `patch`, a tier an author wrote (a chart's own `style:` or a board's), asks a chart whose style sits in the family
-/// slot `slot` (`ChartAuthored::family_slot`) for value labels: a `labels.visible` or `labels.field` on a mark the family labels,
+/// slot `slot` (`ChartPatch::family_slot`) for value labels: a `labels.visible` or `labels.field` on a mark the family labels,
 /// or a point map's `named`. A theme's tier is never one.
 pub fn asks(patch: &crate::derived::StylePatch, slot: &str) -> bool {
     use model_core::IsAuthored;

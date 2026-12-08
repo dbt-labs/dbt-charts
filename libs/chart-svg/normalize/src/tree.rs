@@ -1,11 +1,11 @@
 //! The boards nested in a layout, seen through what the passes over the merged root read of them.
 //! A tab's pane is a nested board like any other.
 
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::layout::NestedBoardAuthored;
-use board_model::regional::RegionalAuthored;
-use board_model::board::value::VisibleAuthored;
-use board_model::variable::VariableAuthored;
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::layout::NestedBoardPatch;
+use board_model::regional::RegionalPatch;
+use board_model::board::value::VisiblePatch;
+use board_model::variable::VariablePatch;
 use indexmap::IndexMap;
 use model_core::Tri;
 
@@ -13,21 +13,21 @@ use model_core::Tri;
 pub struct Nested<'a> {
     pub title: Option<&'a str>,
     pub text: Option<&'a str>,
-    pub visible: Option<&'a VisibleAuthored>,
-    pub regional: Option<&'a RegionalAuthored>,
-    pub variables: Option<&'a IndexMap<String, VariableAuthored>>,
+    pub visible: Option<&'a VisiblePatch>,
+    pub regional: Option<&'a RegionalPatch>,
+    pub variables: Option<&'a IndexMap<String, VariablePatch>>,
 }
 
 /// Every board and tab below `layout`, outermost first.
-pub fn nested(layout: &LayoutAuthored) -> Vec<Nested<'_>> {
+pub fn nested(layout: &LayoutPatch) -> Vec<Nested<'_>> {
     let mut out = Vec::new();
     walk(layout, &mut out);
     out
 }
 
 fn board<'a>(
-    nested: &'a NestedBoardAuthored,
-    visible: Option<&'a VisibleAuthored>,
+    nested: &'a NestedBoardPatch,
+    visible: Option<&'a VisiblePatch>,
     out: &mut Vec<Nested<'a>>,
 ) {
     let body = &nested.body;
@@ -52,9 +52,9 @@ fn board<'a>(
     }
 }
 
-fn walk<'a>(layout: &'a LayoutAuthored, out: &mut Vec<Nested<'a>>) {
-    let item = |item: &'a LayoutItemAuthored, out: &mut Vec<Nested<'a>>| {
-        if let LayoutItemAuthored::Board(b) = item {
+fn walk<'a>(layout: &'a LayoutPatch, out: &mut Vec<Nested<'a>>) {
+    let item = |item: &'a LayoutItemPatch, out: &mut Vec<Nested<'a>>| {
+        if let LayoutItemPatch::Board(b) = item {
             let visible = match &b.visible {
                 Tri::Value(v) => Some(v),
                 _ => None,
@@ -63,15 +63,15 @@ fn walk<'a>(layout: &'a LayoutAuthored, out: &mut Vec<Nested<'a>>) {
         }
     };
     match layout {
-        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => {
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => {
             items.iter().for_each(|i| item(i, out))
         }
-        LayoutAuthored::Grid(g) => g
+        LayoutPatch::Grid(g) => g
             .items
             .iter()
             .flatten()
             .filter_map(|cell| cell.item.as_ref())
             .for_each(|i| item(i, out)),
-        LayoutAuthored::Tabs(t) => t.values().for_each(|tab| board(tab, None, out)),
+        LayoutPatch::Tabs(t) => t.values().for_each(|tab| board(tab, None, out)),
     }
 }

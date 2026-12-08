@@ -85,6 +85,12 @@ pub fn wall_day(at: f64) -> Result<f64, String> {
     Ok(at + f64::from(offset.seconds()) / 86_400.0)
 }
 
+/// The instant, in fractional days since the epoch, whose board-zone wall clock is `wall` days.
+pub fn instant_day(wall: f64) -> Result<f64, String> {
+    let ms = instant_ms((wall * d3rs::calendar::MS_PER_DAY).round() as i64)?;
+    Ok(ms as f64 / d3rs::calendar::MS_PER_DAY)
+}
+
 /// The instant whose board-zone wall clock is `wall_ms`; a wall clock a
 /// transition skips or repeats resolves as JavaScript's local `Date` does:
 /// a skipped one reads on the offset before the gap (02:30 EST is 03:30 EDT),

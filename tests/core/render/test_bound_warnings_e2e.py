@@ -220,7 +220,7 @@ _LOW: dict[str, Case] = {
     ),
     "a raw html block on navy": (
         _text(
-            'html_policy: trusted-raw\ntext: |\n  <div>Just some raw HTML, no markdown paragraph.</div>\nstyle:\n  background: "#0B1F3A"\n'
+            'html_policy: trusted_raw\ntext: |\n  <div>Just some raw HTML, no markdown paragraph.</div>\nstyle:\n  background: "#0B1F3A"\n'
         ),
         [],
     ),

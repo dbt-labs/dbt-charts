@@ -185,8 +185,19 @@ def controls_runtime_source() -> str:
             page_runtime_source(),
             link_modal_source(),
             strip_js_comments(_read_script("variables.js")),
+            strip_js_comments(_read_script("board_swap.js")),
         ]
     )
+
+
+@cache
+def livereload_source() -> str:
+    """The ``dct serve`` live-reload script: repaints the board in place on a file change.
+
+    Needs ``controls_runtime_source()`` on the same page; with no board on the
+    page it reloads instead.
+    """
+    return strip_js_comments(_read_script("livereload.js"))
 
 
 @cache

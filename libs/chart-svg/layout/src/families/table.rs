@@ -46,7 +46,7 @@ use crate::board::width::IntrinsicWidth;
 use crate::contract;
 use crate::family::{Constraints, Family, Height, Layout};
 use crate::chrome::font::RawWidth;
-use crate::title::{chart_title_spec, TitleMetrics};
+use crate::title::{chart_title_spec, TitleMetrics, TITLE_ASCENT_RATIO};
 use board_model::primitives::LineLimit;
 use bind::bound::{
     CellLink, CellPaint, ColumnWidth, FacePins, NumberCell, RowRole, SortKind, Table, TableCell,
@@ -1342,15 +1342,15 @@ pub struct BandGeometry {
 /// subtitle's, each floored. A `cols` row's shift moves the title and its subtitle down `title_dy`, the subtitle's rounded afresh
 /// from the moved title baseline, and grows the band by `body_dy`.
 pub fn band_geometry(title_size: f64, title: Option<usize>, subtitle: Option<BandText>, title_subtitle_gap: f64, title_row_height: f64, shift: TitleShift) -> BandGeometry {
-    let ascent = |size: f64| (size * 0.8).round_ties_even();
+    let ascent = |size: f64| (size * TITLE_ASCENT_RATIO).round_ties_even();
     let first = ascent(title_size);
-    let last = first + title.map_or(0, |lines| lines.max(1) - 1) as f64 * (title_size.trunc() + 2.0);
+    let last = first + title.map_or(0, |lines| lines.max(1) - 1) as f64 * crate::text::line_height(title_size.trunc());
     let title_area = if title.is_some() { (last + title_size * 0.5 + 8.0).floor() } else { 0.0 };
     let Some(subtitle) = subtitle else { return BandGeometry { title_baseline: first + shift.title_dy, subtitle_baseline: 0.0, height: title_area + shift.body_dy } };
-    let below = |title_baseline: f64| (title_baseline + title_size * 0.2 + title_subtitle_gap + subtitle.size * 0.8).round_ties_even();
+    let below = |title_baseline: f64| (title_baseline + title_size * 0.2 + title_subtitle_gap + subtitle.size * TITLE_ASCENT_RATIO).round_ties_even();
     let leads = title.is_none();
     let subtitle_first = if leads { ascent(subtitle.size) } else { below(last) };
-    let subtitle_area = (subtitle_first + (subtitle.lines.max(1) - 1) as f64 * (subtitle.size + 2.0) + subtitle.size * 0.5 + 8.0).floor();
+    let subtitle_area = (subtitle_first + (subtitle.lines.max(1) - 1) as f64 * crate::text::line_height(subtitle.size) + subtitle.size * 0.5 + 8.0).floor();
     let area = if leads { subtitle_area } else { title_area.max(title_row_height.floor()).max(subtitle_area) };
     let subtitle_baseline = if leads { subtitle_first + shift.title_dy } else { below(last + shift.title_dy) };
     BandGeometry { title_baseline: first + shift.title_dy, subtitle_baseline, height: area + shift.body_dy }
@@ -1394,31 +1394,31 @@ fn band_of(faces: &TableFaces, style: &TableChartStyle, book: &FontBook, width: 
 
 /// layout.rs:`lay_out_empty`: the headline's baseline is where the body's text block starts; the filters line sits
 /// `EMPTY_LINE_GAP` plus its own size under it. None for a table that has rows.
-fn empty_nodes(plan: &Plan, faces: &TableFaces) -> Result<Vec<Node>, Diagnostic> {
+fn empty_nodes(book: &FontBook, plan: &Plan, faces: &TableFaces) -> Result<Vec<Node>, Diagnostic> {
     let Some(empty) = &plan.empty else {
         return Ok(Vec::new());
     };
     let center = plan.width / 2.0;
-    let text = |face: &Face, y: f64, text: &str| {
+    let text = |face: &Face, y: f64, text: &str| -> Result<Node, Diagnostic> {
         let attrs = Attrs::new()
             .quick("font-size", face.size.to_string())
             .quick("fill", face.color.as_str())
             .quick("text-anchor", "middle")
             .quick("font-family", paint_family(&face.family))
             .font_features(&face.features);
-        Node::text(Role::Label, (center, y), attrs, text)
+        crate::text::plain(book, Role::Label, (center, y), attrs, text).map_err(diag::err_internal)
     };
     let mut nodes = vec![text(
         &faces.empty,
         empty.headline_y,
         display_text::language::tr("chart.no_results", None, &[])?.as_str(),
-    )];
+    )?];
     if let Some(filters) = &empty.filters {
         nodes.push(text(
             &faces.filters,
             empty.headline_y + EMPTY_LINE_GAP + faces.filters.size,
             filters,
-        ));
+        )?);
     }
     Ok(nodes)
 }
@@ -2388,7 +2388,7 @@ pub struct BandFace<'a> {
 /// `(x, width)`) at `label_offset` below the row's middle, with a one-pixel rule along its bottom edge inset by `pad`. The rule
 /// is a fixed line: it follows neither the header divider's `visible` nor its width, and is
 /// the header's ink. A span no wider than `pad` draws no rule.
-pub fn header_bands<'a, L: IntoIterator<Item = (&'a str, usize, usize)>>(face: &BandFace, (x, top, width, row_height): (f64, f64, f64, f64), pad: f64, label_offset: f64, columns: &[(f64, f64)], levels: impl IntoIterator<Item = L>) -> Vec<Node> {
+pub fn header_bands<'a, L: IntoIterator<Item = (&'a str, usize, usize)>>(book: &FontBook, face: &BandFace, (x, top, width, row_height): (f64, f64, f64, f64), pad: f64, label_offset: f64, columns: &[(f64, f64)], levels: impl IntoIterator<Item = L>) -> Result<Vec<Node>, Diagnostic> {
     let mut nodes = Vec::new();
     for (level, spans) in levels.into_iter().enumerate() {
         let y = top + row_height * level as f64;
@@ -2411,10 +2411,10 @@ pub fn header_bands<'a, L: IntoIterator<Item = (&'a str, usize, usize)>>(face: &
                 .quick("font-family", face.family)
                 .font_features(face.features);
             let at = ((left + right) / 2.0, label_y);
-            nodes.push(Node::new(Role::Label, attrs, scene::Shape::Text { at, bounds: None, runs: vec![Run::Chars(Chars::new(label, Escape::Quick))] }));
+            nodes.push(crate::text::node(book, Role::Label, at, attrs, vec![Run::Chars(Chars::new(label, Escape::Quick))]).map_err(diag::err_internal)?);
         }
     }
-    nodes
+    Ok(nodes)
 }
 
 /// What a pooled cell carries for the page runtime: which of its number's anchor variants it paints, and the raw value and
@@ -2449,7 +2449,7 @@ fn affix_lane<'a>(by_anchor: Option<&'a [(Option<String>, Option<String>); 2]>, 
 /// layout.rs:`paint_data_rows`' lane branch: one `<text>` in the numeral face whose prefix, digits and
 /// suffix are tspans each anchored at its lane; a null is the dash centered on the digits' lane, and a date
 /// one run end-anchored at the lane's number edge.
-fn lane_cell(cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>, (y, col, font_size): (f64, usize, f64), faces: &TableFaces, (ink, weight, class): (&str, Option<&str>, Option<&str>), pooled: Option<&PoolCell>, paint: &CellPaint, cut: &dyn Fn(&str) -> String) -> Result<Node, Diagnostic> {
+fn lane_cell(book: &FontBook, cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>, (y, col, font_size): (f64, usize, f64), faces: &TableFaces, (ink, weight, class): (&str, Option<&str>, Option<&str>), pooled: Option<&PoolCell>, paint: &CellPaint, cut: &dyn Fn(&str) -> String) -> Result<Node, Diagnostic> {
     let tspan = |x: f64, anchor: &str, text: &str, gate: Option<(u8, usize)>| {
         // layout.rs:`affix_tspan`
         let attrs = Attrs::new()
@@ -2537,7 +2537,7 @@ fn lane_cell(cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>
             let shown = cut(text);
             let attrs = attrs.quick_some("data-dbt-full", (shown != *text).then_some(text.as_str()));
             let runs = glyph_run(paint).into_iter().chain([Run::Chars(Chars::new(&shown, Escape::Quick))]).collect();
-            return Ok(Node::new(Role::Label, attrs, scene::Shape::Text { at: (lane.number_x, y), bounds: None, runs }));
+            return crate::text::node(book, Role::Label, (lane.number_x, y), attrs, runs).map_err(diag::err_internal);
         }
         // layout.rs:`paint_data_rows`: a sentinel beside the numbers of a lane takes the number branch, end-anchored at the lane's edge.
         TableCell::Tabular(text) => {
@@ -2565,12 +2565,12 @@ fn lane_cell(cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>
             let shown = cut(text);
             let attrs = attrs.quick_some("data-dbt-full", (shown != *text).then_some(text.as_str()));
             let runs = glyph_run(paint).into_iter().chain([Run::Chars(Chars::new(&shown, Escape::Quick))]).collect();
-            return Ok(Node::new(Role::Label, attrs, scene::Shape::Text { at: (lane.number_x, y), bounds: None, runs }));
+            return crate::text::node(book, Role::Label, (lane.number_x, y), attrs, runs).map_err(diag::err_internal);
         }
         TableCell::Text(_) => return Err(diag::err_internal("a text cell in a number lane")),
         TableCell::List(_) => return Err(diag::err_internal("a list cell in a number lane")),
     };
-    Ok(Node::new(Role::Label, attrs, scene::Shape::Text { at: (x, y), bounds: None, runs }))
+    crate::text::node(book, Role::Label, (x, y), attrs, runs).map_err(diag::err_internal)
 }
 
 /// The board's font color as a linked cell and a row band paint it: one is required and a color that
@@ -2603,7 +2603,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             .quick("data-authored-kind", "title");
         // layout.rs:`emit_title_band`: the authored title rides along when the drawn lines differ from the cased one.
         let tooltip = (plan.title_lines.lines.join("\n") != title.text).then_some(title.authored.as_str());
-        nodes.push(title_text(attrs, (plan.outer, plan.outer + plan.title_baseline), title.face.size.trunc() + 2.0, &plan.title_lines.lines, tooltip));
+        nodes.push(title_text(book, attrs, (plan.outer, plan.outer + plan.title_baseline), crate::text::line_height(title.face.size.trunc()), &plan.title_lines.lines, tooltip)?);
     }
     if let Some(subtitle) = &faces.subtitle {
         // layout.rs:`emit_title_band`: no `font-weight`, and the full text rides along when the drawn lines differ.
@@ -2616,10 +2616,10 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             .quick("class", "role-title-subtitle")
             .quick("data-authored-kind", "subtitle");
         let tooltip = (plan.subtitle_lines.lines.join(" ") != subtitle.text).then_some(subtitle.text.as_str());
-        nodes.push(title_text(attrs, (plan.outer, plan.outer + plan.subtitle_baseline), subtitle.face.size + 2.0, &plan.subtitle_lines.lines, tooltip));
+        nodes.push(title_text(book, attrs, (plan.outer, plan.outer + plan.subtitle_baseline), crate::text::line_height(subtitle.face.size), &plan.subtitle_lines.lines, tooltip)?);
     }
     if plan.columns.is_empty() {
-            nodes.extend(empty_nodes(plan, faces)?);
+            nodes.extend(empty_nodes(book, plan, faces)?);
         nodes.splice(0..0, background);
         return Ok((vec![Node::new(Role::Chrome, Attrs::new(), scene::Shape::Svg { extent: Extent { width: plan.width, height: plan.height }, children: nodes })], Vec::new()));
     }
@@ -2644,7 +2644,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
         let label_offset = measure::centered_baseline_offset(&header_measurer, plan.header_size.trunc());
         let band_face = BandFace { fill: header_fill.as_deref(), ink: header_ink, family: &header_family, features: &faces.header.features, weight: &header_weight, size: plan.header_size };
         let levels = card.table.header_spans.iter().map(|level| level.iter().map(|span| (span.label.as_str(), span.first, span.columns)));
-        header.extend(header_bands(&band_face, (plan.outer, plan.title_height, plan.view_width - 2.0 * plan.outer, plan.header_height), pad, label_offset, &plan.columns, levels));
+        header.extend(header_bands(book, &band_face, (plan.outer, plan.title_height, plan.view_width - 2.0 * plan.outer, plan.header_height), pad, label_offset, &plan.columns, levels)?);
     }
     if let Some(fill) = header_fill {
         header.push(Node::rect(Role::Chrome, (plan.outer, plan.leaf_top, plan.content_width, plan.header_height), Attrs::new().quick("fill", fill)));
@@ -2662,7 +2662,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
     if numbers.visible && style.header.visible {
         let (x, anchor) = number_edge(plan);
         let attrs = row_number_attrs("table-header", plan.header_size, Some(header_weight.as_str()), header_ink, anchor, header_family.as_str()).font_features(&faces.header.features);
-        header.push(Node::text(Role::Label, (x, plan.header_baseline), attrs, numbers.header.as_str()));
+        header.push(crate::text::plain(book, Role::Label, (x, plan.header_baseline), attrs, numbers.header.as_str()).map_err(diag::err_internal)?);
     }
     // layout.rs:`lay_out`'s `emit_header_labels`: one node per column, so the pinned ones go to the corner pane.
     let mut labels = Vec::new();
@@ -2686,8 +2686,8 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             .font_features(&faces.header.features);
         // layout.rs:`emit_header_labels`: a wrapped header's last line sits on the baseline.
         let label = match lines.lines.as_slice() {
-            [line] => Node::text(Role::Label, (tx, plan.header_baseline), attrs, line.as_str()),
-            _ => stacked_lines(attrs, (tx, plan.header_baseline - (lines.lines.len() - 1) as f64 * plan.header_line_height), plan.header_line_height, &lines.lines, &CellPaint::default()),
+            [line] => crate::text::plain(book, Role::Label, (tx, plan.header_baseline), attrs, line.as_str()).map_err(diag::err_internal)?,
+            _ => stacked_lines(book, attrs, (tx, plan.header_baseline - (lines.lines.len() - 1) as f64 * plan.header_line_height), plan.header_line_height, &lines.lines, &CellPaint::default())?,
         };
         // layout.rs:`emit_header_labels`: a header the overflow mode cut carries its full text as `<title>`.
         let label = if lines.cut { titled(label, &column.header) } else { label };
@@ -2820,7 +2820,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                     .font_features(&faces.numeral.features)
                     .quick("data-col", "0")
                     .set_if(pool.is_some(), "data-dbt-row-number", "");
-                cells.push(Node::text(Role::Label, (x, text_y), attrs, (plan.ranks[row] + 1).to_string().as_str()));
+                cells.push(crate::text::plain(book, Role::Label, (x, text_y), attrs, (plan.ranks[row] + 1).to_string().as_str()).map_err(diag::err_internal)?);
             }
             // layout.rs:`paint_data_rows`'s `only_leading`: the frozen pane repaints the row's stripe, band and rules
             // with the pinned columns' cells alone.
@@ -2920,7 +2920,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                 let lane = plan.lanes[col].as_ref().filter(|_| !bare_null && !centered_date);
                 if let Some(lane) = lane {
                     let cut = |text: &str| cut_to(&column.key, w - 2.0 * pad - glyph_width(paint), text);
-                    cells.push(wrap(lane_cell(&cell, lane, plan.pad_units.as_ref(), (text_y, col + first_col, plan.font_size), faces, (ink, weight, class), pooled.as_ref(), paint, &cut)?));
+                    cells.push(wrap(lane_cell(book, &cell, lane, plan.pad_units.as_ref(), (text_y, col + first_col, plan.font_size), faces, (ink, weight, class), pooled.as_ref(), paint, &cut)?));
                     continue;
                 }
                 // layout.rs:`paint_data_rows`: a text cell has no lane, so `align` alone moves it.
@@ -2945,7 +2945,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                         .quick_some("text-decoration", paint.decoration.as_deref())
                         .quick("data-col", (col + first_col).to_string());
                     let lines = items.iter().map(|item| if overruns(item, w - 2.0 * pad)? { Ok(cut_to(&column.key, w - 2.0 * pad, item)) } else { Ok(item.clone()) }).collect::<Result<Vec<String>, Diagnostic>>()?;
-                    cells.push(wrap(list::text(attrs, (tx, text_y), plan.line_height, &lines, plan.lists.hides(row), pooled.as_ref().and_then(|pooled| pooled.sort))));
+                    cells.push(wrap(list::text(book, attrs, (tx, text_y), plan.line_height, &lines, plan.lists.hides(row), pooled.as_ref().and_then(|pooled| pooled.sort)).map_err(diag::err_internal)?));
                     continue;
                 }
                 let numeral = matches!(*cell, TableCell::Tabular(_) | TableCell::TabularNull | TableCell::Date(_));
@@ -2972,7 +2972,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                     let attrs = attrs.quick_some("data-dbt-full", (shown != *whole).then_some(&*whole));
                     let mut runs: Vec<Run> = glyph_run(paint).into_iter().collect();
                     runs.push(Run::Chars(Chars::new(shown.as_str(), Escape::Quick)));
-                    cells.push(wrap(Node::new(Role::Label, attrs, scene::Shape::Text { at: (tx, text_y), bounds: None, runs })));
+                    cells.push(wrap(crate::text::node(book, Role::Label, (tx, text_y), attrs, runs).map_err(diag::err_internal)?));
                     continue;
                 };
                 // A wrapped cell the line limit cut carries its whole text, and counts when the author set the limit.
@@ -2980,7 +2980,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                 if plan.warned_cuts[col][row] {
                     count_cut(&cuts, &column.key);
                 }
-                cells.push(wrap(stacked_lines(attrs, (tx, text_y), plan.line_height, lines, paint)));
+                cells.push(wrap(stacked_lines(book, attrs, (tx, text_y), plan.line_height, lines, paint)?));
             }
             if rule_height > 0.0 {
                 let rule = divider(plan.outer + pad, plan.outer + plan.content_width - pad, row_y + row_height - rule_height, rule_height, row_rule, rule_class)?;
@@ -3097,7 +3097,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
     let children = background
         .into_iter()
         .chain(children)
-        .chain(empty_nodes(plan, faces)?)
+        .chain(empty_nodes(book, plan, faces)?)
         .collect();
     // layout.rs:`lay_out`'s clip: only columns past the slot paint outside it.
     let children = match card.cell {
@@ -3214,7 +3214,7 @@ fn pool_root(card: &TableCard, book: &FontBook, plan: &Plan, cut: Option<pager::
             .quick("fill", filters.color.as_str())
             .quick("font-family", paint_family(&filters.family))
             .font_features(&filters.features);
-        content.push(Node::text(Role::Label, (plan.width - plan.outer, baseline), attrs, ""));
+        content.push(crate::text::plain(book, Role::Label, (plan.width - plan.outer, baseline), attrs, "").map_err(diag::err_internal)?);
     }
     let days = card.table.columns.iter().any(|column| column.sort.as_ref().is_some_and(|sort| sort.kind == SortKind::Date));
     // The runtime keeps the header marks' ink above this edge: the rule's top, or the header cell's bottom when no rule is drawn.
@@ -3425,6 +3425,12 @@ fn scroll_panes(card: &TableCard, plan: &Plan, scroll: &Scroll, panes: Panes) ->
     vec![Node::group(Role::Chrome, attrs, children)]
 }
 
+/// Whether the pager of `card` at its natural height draws the cut note, which then says all the board's marker would.
+pub fn cut_note_drawn(card: &TableCard, book: &FontBook, width: f64, shift: TitleShift) -> Result<bool, Diagnostic> {
+    let (planned, _) = plan(card, book, width, None, shift, None)?;
+    Ok(pager_cut(card, &planned, book)?.is_some_and(|cut| cut.note_fits))
+}
+
 /// layout.rs:`lay_out`'s `cut_note`: the cut note's verdict for the table's pagers, from the page count and size of whichever
 /// pager the table draws (a pool's, a scrolling body's viewport pages, or a static or live multi-page table's); `None` where
 /// the result was not cut or no pager is drawn.
@@ -3521,13 +3527,13 @@ pub fn strip_js_comments(source: &str) -> String {
 }
 
 /// A wrapped text block: one tspan per line at `at`'s x, each `step` under the last. A glyph leads the first line.
-fn stacked_lines(attrs: Attrs, at: (f64, f64), step: f64, lines: &[String], paint: &CellPaint) -> Node {
+fn stacked_lines(book: &FontBook, attrs: Attrs, at: (f64, f64), step: f64, lines: &[String], paint: &CellPaint) -> Result<Node, Diagnostic> {
     let runs = lines.iter().enumerate().map(|(i, line)| {
         let lead = if i == 0 { glyph_run(paint) } else { None };
         let runs = lead.into_iter().chain([Run::Chars(Chars::new(line, Escape::Quick))]).collect();
         Run::Tspan { x: Some(at.0), y: Some(at.1 + i as f64 * step), dx: None, dy: None, attrs: Attrs::new(), runs }
     }).collect();
-    Node::new(Role::Label, attrs, scene::Shape::Text { at, bounds: None, runs })
+    crate::text::node(book, Role::Label, at, attrs, runs).map_err(diag::err_internal)
 }
 
 /// The text a text cell lays out: its glyph and a space before the value.
@@ -3571,13 +3577,13 @@ fn titled(mut node: Node, full: &str) -> Node {
 
 /// layout.rs:`emit_title_band`: a title's or subtitle's lines stacked `step` apart from its first baseline, with the authored
 /// text as `<title>` when the drawn lines differ from it.
-fn title_text(attrs: Attrs, at: (f64, f64), step: f64, lines: &[String], tooltip: Option<&str>) -> Node {
-    let mut node = stacked_lines(attrs, at, step, lines, &CellPaint::default());
+fn title_text(book: &FontBook, attrs: Attrs, at: (f64, f64), step: f64, lines: &[String], tooltip: Option<&str>) -> Result<Node, Diagnostic> {
+    let mut node = stacked_lines(book, attrs, at, step, lines, &CellPaint::default())?;
     node.role = Role::Title;
-    match tooltip {
+    Ok(match tooltip {
         Some(full) => titled(node, full),
         None => node,
-    }
+    })
 }
 
 /// svg.rs:`num_full`: an integer bare, else Rust's shortest float, as a scroll pane's numbers are written

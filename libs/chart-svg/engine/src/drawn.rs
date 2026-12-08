@@ -1057,7 +1057,7 @@ mod tests {
     #[test]
     fn records_key_each_chart_by_its_first_placement_and_stop_at_a_nested_wrapper() {
         use scene::{Attrs, Node, Role};
-        let titled = |text: &str| Node::text(Role::Title, (0.0, 0.0), Attrs::new().set("data-authored-kind", "title"), text);
+        let titled = |text: &str| Node::text(Role::Title, (0.0, 0.0), Attrs::new().set("data-authored-kind", "title"), text, scene::Bounds::empty_at((0.0, 0.0)));
         let wrapper = |id: &str, children: Vec<Node>| Node::group(Role::Chrome, Attrs::new().set("data-chart-id", id), children);
         let nodes = vec![
             wrapper("a", vec![titled("Crates\u{1f}by site"), wrapper("inner", vec![titled("Inner")])]),

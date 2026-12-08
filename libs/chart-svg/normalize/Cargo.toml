@@ -12,13 +12,14 @@ fixtures = ["board-model/fixtures"]
 schema = ["dep:schemars"]
 
 [dependencies]
+pyrepr = { path = "../pyrepr" }
 board-model = { path = "../board-model", features = ["cascade"] }
 d3rs = { path = "../d3rs" }
 diagnostic = { path = "../diagnostic" }
 display-text = { path = "../display-text" }
 color = { package = "dbt-charts-color", path = "../color" }
 migrate = { path = "../migrate" }
-mdsvg = { path = "../mdsvg" }
+mdparse = { path = "../mdparse" }
 model-core = { path = "../model-core" }
 project = { path = "../project" }
 template = { path = "../template" }

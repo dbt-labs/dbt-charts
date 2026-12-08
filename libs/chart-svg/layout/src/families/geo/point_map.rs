@@ -1,8 +1,7 @@
 //! A point map: circles at longitude and latitude over an optional basemap, under the chart's title, in the box the size
 //! stage gives the card.
 //!
-//! The rules are the map layout's, on the clean fit (quirk class Q2a),
-//! as [`super::geoshape`] lays a base map: the plot is the fixed point of `plot = area - ink(plot)`, where the ink is the
+//! The plot is laid on the clean fit (quirk class Q2a), as [`super::geoshape`] lays a base map: the plot is the fixed point of `plot = area - ink(plot)`, where the ink is the
 //! basemap's fitted bounds grown by its stroke and the legends' far edge. Vega-Lite fits the projection to the basemap, then
 //! the points; a projection the author placed (`scale` or `translate`) is not fitted, so its basemap draws clipped to
 //! the plot and takes no gutter.
@@ -21,13 +20,13 @@ use serde_json::Value;
 use super::geoshape::{legend_of, vega_projection, Tinted};
 use super::{symbol_radius, LabelFace};
 use crate::plot::key::Key;
-use super::projection::{is_fit, Fitter};
+use super::projection::{is_fit, Fitted, Fitter};
 use crate::family::{Constraints, Family, Layout};
 use crate::geom::{Insets, Rect, Size};
 use crate::knockout::placed_scope;
 use crate::plot::legend::right_origin;
 use crate::plot::negotiate::{body, negotiate};
-use crate::plot::size_legend::SizeLegend;
+use crate::plot::legend::SizeLegend;
 use crate::vega_bounds::Bounds;
 use crate::scene_path::scene_path;
 use crate::title::{chart_title, ChartTitle};
@@ -61,7 +60,7 @@ impl Legends {
     fn of(card: &PointMapCard, book: &FontBook, card_width: f64, plot: Size) -> Result<Self, Diagnostic> {
         let gradient_id = format!("geo_grad-{}", placed_scope(card.chart_id, card.placement));
         let color = card.map.color_key.as_ref().map(|key: &MapKey| legend_of(key, &gradient_id, book, card_width, plot)).transpose()?;
-        let size = card.map.size_key.as_ref().filter(|_| card.map.baseline_key.is_none()).map(|key| SizeLegend::lay_out(key, book)).transpose()?;
+        let size = card.map.size_key.as_ref().filter(|_| card.map.baseline_key.is_none()).map(|key| SizeLegend::keyed(key, card.map.opacity, book)).transpose()?;
         Ok(Self { color, size })
     }
 
@@ -150,6 +149,16 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
                 reach = Insets { top: (stroke_reach - y0).max(key_h), right: x1 + stroke_reach - plot.width, bottom: y1 + stroke_reach - plot.height, left: stroke_reach - x0 };
             }
         }
+        // A fitted projection places the circles' centers inside the plot; each circle's radius reaches past it.
+        if fit && has_layers {
+            let projection = fitter.at((plot.width, plot.height))?;
+            for (point, [x, y]) in map.points.iter().zip(places(map, Some(&projection), plot)) {
+                let r = symbol_radius(point.area);
+                if [x, y, r].iter().all(|v| v.is_finite()) {
+                    reach = Insets { top: reach.top.max(r - y), right: reach.right.max(x + r - plot.width), bottom: reach.bottom.max(y + r - plot.height), left: reach.left.max(r - x) };
+                }
+            }
+        }
         let legends = Legends::of(card, book, w, Size { width: plot.width, height: plot.height })?;
         let (_, (strip, _)) = legends.stack();
         if strip > 0.0 || !legends.blocks().is_empty() {
@@ -161,20 +170,7 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
     let plot = fitted.plot;
     // With nothing to fit (no basemap, no coordinates) no mark needs the projection.
     let projection = if has_layers { Some(fitter.at((plot.width, plot.height))?) } else { None };
-    let places: Vec<[f64; 2]> = map
-        .points
-        .iter()
-        .map(|point| match point.at {
-            // No coordinate fields: the mark sits at the view's center.
-            None => [plot.width / 2.0, plot.height / 2.0],
-            // A point the projection drops has no position, and Vega draws that mark at the view's origin; it writes
-            // a position as `x || 0`, so a `NaN` becomes 0 and an infinity stays.
-            Some((lon, lat)) => match projection.as_ref().and_then(|p| p.forward([lon, lat])) {
-                None => [0.0, 0.0],
-                Some(xy) => xy.map(|c| if c.is_nan() { 0.0 } else { c }),
-            },
-        })
-        .collect();
+    let places = places(map, projection.as_ref(), Size { width: plot.width, height: plot.height });
     let paths = match &map.basemap {
         Some(basemap) => {
             let path = fitter.at((plot.width, plot.height))?.into_path((!fit).then_some((plot.width, plot.height)));
@@ -193,7 +189,7 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
     }
     if let Some(legend) = &legends.size {
         let top = offsets.next().ok_or_else(|| diag::err_internal("one offset per legend"))?;
-        strip.extend(legend.nodes((plot.x + x, plot.y + top), map.opacity));
+        strip.extend(legend.nodes((plot.x + x, plot.y + top), map.canvas.as_str()));
     }
     let mut notes = Vec::new();
     if let Some(sizes) = map.size_key.as_ref().filter(|_| map.named > 0) {
@@ -201,13 +197,30 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
     }
     if let Some((key, ink)) = &baseline {
         let face = LabelFace::of(&map.size_key.as_ref().ok_or_else(|| diag::err_internal("a baseline size key keys a size ladder"))?.base)?;
-        notes.extend(key.nodes((pad.0, plot.y - KEY_GAP), ink, &face));
+        notes.extend(key.nodes((pad.0, plot.y - KEY_GAP), ink, &face, book)?);
     }
     let basemap_tint = match (&map.tints, &map.basemap) {
         (Some(pattern), Some(_)) => Some(Tinted::new(card.chart_id, pattern)?.tint(0)?),
         _ => None,
     };
     Ok(Plan { title, title_at: (pad.0, pad.2), plot, places, paths, fit, notes, legends: strip, basemap_tint, no_results: None })
+}
+
+/// Each circle's center in a plot of `plot` size under `projection`.
+fn places(map: &PointMap, projection: Option<&Fitted>, plot: Size) -> Vec<[f64; 2]> {
+    map.points
+        .iter()
+        .map(|point| match point.at {
+            // No coordinate fields: the mark sits at the view's center.
+            None => [plot.width / 2.0, plot.height / 2.0],
+            // A point the projection drops has no position, and Vega draws that mark at the view's origin; it writes
+            // a position as `x || 0`, so a `NaN` becomes 0 and an infinity stays.
+            Some((lon, lat)) => match projection.and_then(|p| p.forward([lon, lat])) {
+                None => [0.0, 0.0],
+                Some(xy) => xy.map(|c| if c.is_nan() { 0.0 } else { c }),
+            },
+        })
+        .collect()
 }
 
 /// A card's root `<svg class="marks">` of `(w, h)`: the background, the title, the basemap, the circles and the legends.
@@ -375,16 +388,16 @@ impl BaselineKey {
     }
 
     /// The key with its baseline at `y` and its left edge at `x`: circles in `ink`, open.
-    fn nodes(&self, (x, y): (f64, f64), ink: &str, face: &LabelFace) -> Vec<Node> {
+    fn nodes(&self, (x, y): (f64, f64), ink: &str, face: &LabelFace, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
         let mut at = x;
         let mut nodes = Vec::new();
         for (r, label, w) in &self.entries {
             let ring = Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", 1.0);
             nodes.push(Node::circle(Role::Legend, (at + r, y - r), *r, ring));
-            nodes.push(face.text((at + 2.0 * r + NAME_GAP, y), label, false));
+            nodes.push(face.text(book, (at + 2.0 * r + NAME_GAP, y), label, false).map_err(diag::err_internal)?);
             at += 2.0 * r + NAME_GAP + w + KEY_ENTRY_GAP;
         }
-        nodes
+        Ok(nodes)
     }
 }
 
@@ -424,7 +437,7 @@ fn named_labels(card: &PointMapCard, sizes: &SizeKey, places: &[[f64; 2]], plot:
         let free = spots.iter().find(|(_, _, b)| in_card(b) && !on_a_dot(b) && taken.iter().all(|o| crate::plot::placement::intersection(b, o) == 0.0));
         match free {
             Some((edge, to_the_left, b)) => {
-                nodes.push(face.text((*edge, baseline), text, *to_the_left));
+                nodes.push(face.text(book, (*edge, baseline), text, *to_the_left).map_err(diag::err_internal)?);
                 taken.push(b.expand(crate::plot::placement::LABEL_GAP));
             }
             None => dropped += 1,

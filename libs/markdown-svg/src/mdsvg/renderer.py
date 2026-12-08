@@ -139,8 +139,8 @@ _HTML_ALLOWED_TAGS: set[str] = {
 # `style` is intentionally included: authoring formatted HTML without inline style
 # would be unnecessarily restrictive. ammonia does not parse CSS, so style content
 # passes through verbatim — authors can set arbitrary layout (e.g. position:fixed).
-# That is consistent with "trusted-raw" tier semantics: the HTML is sanitized, not
-# sandboxed. The `safe-subset` tier (future: html_policy) should drop `style` or
+# That is consistent with "trusted_raw" tier semantics: the HTML is sanitized, not
+# sandboxed. The `safe_subset` tier (future: html_policy) should drop `style` or
 # proxy through a CSS allowlist.
 _HTML_ALLOWED_ATTRIBUTES: dict[str, set[str]] = {
     "*": {"class", "id", "style", "title", "lang", "dir"},

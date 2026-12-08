@@ -91,7 +91,7 @@ fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &[String],
     let mut series = Vec::new();
     let has_null = cells.iter().zip(xs).any(|(cell, x)| cell.is_none() && x.is_some());
     if has_null {
-        series.push(Series { key: SeriesKey::Value(Key::Null), display: "null".to_string(), slot: 0, paint: Paint::Solid(TRANSPARENT), ink: TRANSPARENT, authored: None });
+        series.push(Series { key: SeriesKey::Value(Key::Null), display: "null".to_string(), slot: 0, rung: None, paint: Paint::Solid(TRANSPARENT), ink: TRANSPARENT, authored: None });
     }
     let base = series.len();
     for (name, fill) in names.iter().zip(fills) {
@@ -100,7 +100,9 @@ fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &[String],
         series.push(Series {
             key: SeriesKey::Value(Key::Text(name.clone())),
             display: name.clone(),
-            slot: 0, paint: Paint::Solid(paint),
+            slot: 0,
+            rung: None,
+            paint: Paint::Solid(paint),
             ink: color::parse_css_color(&ink).map_err(diag::err_internal)?,
             authored: None,
         });
@@ -147,7 +149,7 @@ fn ordinal_color(cells: &[Option<&str>], xs: &[Option<f64>], derived: &DerivedCh
             let paint = color::parse_css_color(&d3rs::color::rgb_text(d3rs::color::quantize_sample(&d3rs::vega_schemes::BLUES, count, rank))).map_err(diag::err_internal)?;
             let ink = color::label_ink(&hex(paint), &canvas, board_ink).map_err(diag::err_internal)?;
             let key = value.map_or(Key::Null, |text| Key::Text(text.to_string()));
-            Ok(Series { key: SeriesKey::Value(key), display: name(value), slot: 0, paint: Paint::Solid(paint), ink: color::parse_css_color(&ink).map_err(diag::err_internal)?, authored: None })
+            Ok(Series { key: SeriesKey::Value(key), display: name(value), slot: 0, rung: None, paint: Paint::Solid(paint), ink: color::parse_css_color(&ink).map_err(diag::err_internal)?, authored: None })
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     let of_row = cells.iter().map(|cell| ascending.iter().position(|value| value == cell).map_or(0, |rank| count - 1 - rank)).collect();
@@ -174,7 +176,7 @@ fn continuous_color(values: &[Option<f64>], xs: &[Option<f64>], scale: &Continuo
     let mut drawn = vec![paints; series.len()];
     let null_at = series.len();
     if binned.iter().any(Option::is_none) {
-        series.push(Series { key: SeriesKey::Value(Key::Null), display: "null".to_string(), slot: 0, paint: Paint::Solid(TRANSPARENT), ink: TRANSPARENT, authored: None });
+        series.push(Series { key: SeriesKey::Value(Key::Null), display: "null".to_string(), slot: 0, rung: None, paint: Paint::Solid(TRANSPARENT), ink: TRANSPARENT, authored: None });
         drawn.push(false);
     }
     // Only a binned row's series is read; a row outside every bin may carry a value no binned row has.

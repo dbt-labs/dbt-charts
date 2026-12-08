@@ -34,7 +34,7 @@ use crate::style::font::{FontSlant, FontStyle, LetterCase, TextDecoration};
 use crate::unit::{Fraction, Px};
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
-use model_core::{Authored, Tri};
+use model_core::{Tri};
 use model_core::{
     Cx, Engine, FromNode, Leaf, Merge, Node, Patch, ReadScalar, Scalar, Spell, TypeExpr,
 };
@@ -124,9 +124,6 @@ impl Spell for TableMaxLines {
 }
 
 impl FromNode for TableMaxLines {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -140,7 +137,6 @@ const PERCENTILE: TypeExpr = TypeExpr::Keyed(
 );
 impl Leaf for TableMaxLines {
     type Whole = TableMaxLines;
-    type Authored = Option<TableMaxLines>;
     type Patch = Option<TableMaxLines>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
@@ -183,7 +179,7 @@ string_enum!(
         Line = "line",
         Area = "area",
         Bar = "bar",
-        BarNormalize = "bar-normalize",
+        BarNormalize = "bar_normalize",
         Column = "column",
         Columns = "columns",
     }
@@ -261,10 +257,10 @@ impl ReadScalar for SparkSpec {
             }
             cx.literal_branch_error(node, SparkType::VALUES);
             for key in unread {
-                let message = format!("Input should be a valid integer, unable to parse string as an integer (got: {})", diagnostic::py_str_repr(key));
+                let message = format!("Input should be a valid integer, unable to parse string as an integer (got: {})", pyrepr::py_str_repr(key));
                 let hint = format!(
                     "`[key]` expects an integer; received a string: {}.",
-                    diagnostic::py_str_repr(key)
+                    pyrepr::py_str_repr(key)
                 );
                 cx.branch_error(
                     node,
@@ -280,9 +276,6 @@ impl ReadScalar for SparkSpec {
 }
 
 impl FromNode for SparkSpec {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -293,7 +286,6 @@ impl FromNode for SparkSpec {
 
 impl Leaf for SparkSpec {
     type Whole = SparkSpec;
-    type Authored = Option<SparkSpec>;
     type Patch = Option<SparkSpec>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
@@ -349,9 +341,6 @@ impl Spell for PixelWidth {
 }
 
 impl FromNode for PixelWidth {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -362,7 +351,6 @@ impl FromNode for PixelWidth {
 
 impl Leaf for PixelWidth {
     type Whole = PixelWidth;
-    type Authored = Option<PixelWidth>;
     type Patch = Option<PixelWidth>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Keyed(
@@ -485,7 +473,7 @@ pub struct TableRowStyle {
 
 impl TableRowStyle {
     /// A `default: true` rule is allowed only last in a column's rule list.
-    pub fn default_position(style: &Authored<TableRowStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<TableRowStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()
@@ -643,10 +631,10 @@ pub struct SparkColumnsStyle {
     pub border: CornerStyle,
 }
 
-/// Inline `spark.type: bar` and `bar-normalize` (single horizontal bar) defaults.
+/// Inline `spark.type: bar` and `bar_normalize` (single horizontal bar) defaults.
 ///
 /// The variant decides whether the background track is drawn: `bar` paints only
-/// the fill; `bar-normalize` paints a track + fill. The sub-keys are shared.
+/// the fill; `bar_normalize` paints a track + fill. The sub-keys are shared.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct SparkBarCellStyle {
     /// Track background color - fill-grade, pinned per theme.
@@ -672,7 +660,7 @@ pub struct SparkAreaStyle {
 /// Inline `spark.type: column` (single vertical bar) defaults.
 ///
 /// Geometry only. Color, border and default_max are shared with `spark.bar`:
-/// `column` is `bar-normalize`'s vertical mirror without the track.
+/// `column` is `bar_normalize`'s vertical mirror without the track.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct SparkColumnStyle {
     /// Spark column default width in pixels.
@@ -697,7 +685,7 @@ pub struct SparkStyle {
     pub columns: SparkColumnsStyle,
     /// Style for the single vertical `column` spark mark.
     pub column: SparkColumnStyle,
-    /// Style for bar/bar-normalize sparklines.
+    /// Style for bar/bar_normalize sparklines.
     pub bar: SparkBarCellStyle,
     /// Style for area sparklines.
     pub area: SparkAreaStyle,
@@ -984,11 +972,11 @@ pub struct SparkValueConfig {
     constraint(forbids(
         value,
         when(is_in(type, "line", "area", "columns", null)),
-        message = "SparkConfig: 'value' needs a single-number spark type (bar, bar-normalize or column); line, area and columns draw a series."
+        message = "SparkConfig: 'value' needs a single-number spark type (bar, bar_normalize or column); line, area and columns draw a series."
     ))
 )]
 pub struct SparkConfig {
-    /// Spark chart type (line, area, bar, bar-normalize, column, columns).
+    /// Spark chart type (line, area, bar, bar_normalize, column, columns).
     #[model(fill = "line")]
     pub r#type: SparkType,
     /// Color for the spark mark.
@@ -1000,7 +988,7 @@ pub struct SparkConfig {
     /// Spark chart width in pixels.
     #[model(absent = "the table's spark width")]
     pub width: Option<u32>,
-    /// Draw the cell's value in its own lane beside the mark (bar, bar-normalize, column).
+    /// Draw the cell's value in its own lane beside the mark (bar, bar_normalize, column).
     #[model(absent = "no value lane")]
     pub value: Option<SparkValueConfig>,
     /// Highlight the last data point (line/area spark charts).
@@ -1012,17 +1000,17 @@ pub struct SparkConfig {
     /// Fill opacity for area spark charts (0–1).
     #[model(absent = "the table's area opacity")]
     pub fill_opacity: Option<Fraction>,
-    /// Scaling ceiling: bar-normalize and column clamp the value to it; bar uses
+    /// Scaling ceiling: bar_normalize and column clamp the value to it; bar uses
     /// it in place of the column's data max.
     #[model(absent = "the column's data max")]
     pub max: Option<f64>,
-    /// Color thresholds for bar / bar-normalize / column: {value: CSS color string}.
+    /// Color thresholds for bar / bar_normalize / column: {value: CSS color string}.
     #[model(default_empty)]
     pub thresholds: IndexMap<String, String>,
-    /// Track color behind the bar. Turns the track on for bar; overrides the theme track for bar-normalize.
-    #[model(absent = "no track on bar; the theme track on bar-normalize")]
+    /// Track color behind the bar. Turns the track on for bar; overrides the theme track for bar_normalize.
+    #[model(absent = "no track on bar; the theme track on bar_normalize")]
     pub background: Option<String>,
-    /// Corner radius in pixels for bar, bar-normalize, and column bars, and for the bar-normalize track.
+    /// Corner radius in pixels for bar, bar_normalize, and column bars, and for the bar_normalize track.
     #[model(absent = "the table's corner radius")]
     pub border_radius: Option<f64>,
     /// Paint negative values (bar / column / columns) with the theme's
@@ -1181,7 +1169,7 @@ impl TableColumnConfig {
     /// The message of a column whose own `format:`
     /// writes another kind than its `type:` prints. Hand-written: no `constraint` kind reads what a
     /// spec means.
-    pub fn format_conflict(column: &Authored<TableColumnConfig>) -> Option<String> {
+    pub fn format_conflict(column: &Patch<TableColumnConfig>) -> Option<String> {
         let (Tri::Value(column_type), Tri::Value(format)) = (&column.r#type, &column.format) else {
             return None;
         };
@@ -1206,7 +1194,7 @@ impl TableColumnConfig {
 
     /// A `default: true` rule is allowed only last in a column's `conditional` list: a positional
     /// rule over an element field, which no `constraint` kind tests.
-    pub fn default_position(column: &Authored<TableColumnConfig>) -> Vec<Diagnostic> {
+    pub fn default_position(column: &Patch<TableColumnConfig>) -> Vec<Diagnostic> {
         let rules = column.conditional.as_deref().unwrap_or_default();
         rules
             .iter()

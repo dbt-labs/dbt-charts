@@ -233,12 +233,12 @@ const T1: f64 = 6.0 / 29.0;
 const T2: f64 = 3.0 * T1 * T1;
 const T3: f64 = T1 * T1 * T1;
 
-fn rgb_to_linear(channel: f64) -> f64 {
+pub fn rgb_to_linear(channel: f64) -> f64 {
     let x = channel / 255.0;
     if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
 }
 
-fn linear_to_rgb(x: f64) -> f64 {
+pub fn linear_to_rgb(x: f64) -> f64 {
     255.0 * if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
 }
 

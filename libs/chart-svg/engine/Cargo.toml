@@ -10,6 +10,7 @@ description = "The render engine: a board, one run of its queries and the caller
 schema = ["dep:schemars", "bind/schema"]
 
 [dependencies]
+pyrepr = { path = "../pyrepr" }
 base64 = "0.22"
 bind = { path = "../bind" }
 board-model = { path = "../board-model" }

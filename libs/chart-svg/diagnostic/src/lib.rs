@@ -33,7 +33,6 @@ mod message;
 pub mod annotation_reason;
 pub mod result_column;
 mod restated;
-use d3rs::py_float::float_repr;
 pub use message::MessageError;
 pub use restated::restated_text;
 
@@ -525,69 +524,6 @@ impl From<&str> for Diagnostic {
     }
 }
 
-/// `repr()` of a JSON cell as Python prints the value it came from.
-pub fn py_repr(v: &Value) -> String {
-    match v {
-        Value::String(s) => py_str_repr(s),
-        Value::Bool(true) => "True".into(),
-        Value::Bool(false) => "False".into(),
-        Value::Null => "None".into(),
-        Value::Number(n) => match n.as_f64() {
-            Some(x) if n.is_f64() => float_repr(x),
-            _ => n.to_string(),
-        },
-        Value::Array(items) => format!("[{}]", items.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
-        Value::Object(fields) => format!("{{{}}}", fields.iter().map(|(key, value)| format!("{}: {}", py_str_repr(key), py_repr(value))).collect::<Vec<_>>().join(", ")),
-    }
-}
-
-/// `repr(str)`. A character `str.isprintable()` rejects prints escaped; the
-/// control, space-separator and format characters are covered, not every
-/// unassigned or private-use code point (`mdsvg::css::python_repr` has the
-/// full table).
-pub fn py_str_repr(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(quote);
-    for c in s.chars() {
-        match c {
-            c if c == quote || c == '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            c if !is_printable(c) => match c as u32 {
-                n if n < 0x100 => out.push_str(&format!("\\x{n:02x}")),
-                n if n < 0x10000 => out.push_str(&format!("\\u{n:04x}")),
-                n => out.push_str(&format!("\\U{n:08x}")),
-            },
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
-}
-
-fn is_printable(c: char) -> bool {
-    !(c.is_control()
-        || (c.is_whitespace() && c != ' ')
-        || matches!(c as u32, 0xad | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 | 0xfeff))
-}
-
-/// `str()` of a JSON cell: the string itself, else its `repr()`.
-pub fn py_str(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        other => py_repr(other),
-    }
-}
-
 /// A rendered SVG, the warnings it was drawn with, and the height it takes
 /// when given no slot height (`None` for a family whose height core does not
 /// read from the render).
@@ -654,17 +590,6 @@ pub fn collect_text_lines<T>(render: impl FnOnce() -> T) -> (T, Vec<(String, Str
 }
 
 #[cfg(test)]
-mod py_repr_containers {
-    use super::*;
-
-    #[test]
-    fn a_list_and_an_object_print_as_python_does() {
-        assert_eq!(py_repr(&serde_json::json!([1, "a", null, [true], 2.5])), "[1, 'a', None, [True], 2.5]");
-        assert_eq!(py_repr(&serde_json::json!({"k": [1, 2], "o'k": {}})), "{'k': [1, 2], \"o'k\": {}}");
-    }
-}
-
-#[cfg(test)]
 mod model_path_parse {
     use super::*;
 
@@ -688,3 +613,4 @@ mod model_path_parse {
         }
     }
 }
+

@@ -234,7 +234,7 @@ pub fn block_of(
                 // The cell width is measured on `str(float)` though the cell paints the bare JSON
                 // number.
                 for &v in nums.iter().filter(|v| v.is_finite()) {
-                    digits_w = digits_w.max(fonts.measure(&d3rs::py_float::float_repr(v), numeral, font_size)?);
+                    digits_w = digits_w.max(fonts.measure(&pyrepr::float_repr(v), numeral, font_size)?);
                 }
             }
         }
@@ -379,6 +379,7 @@ impl ColumnBlock {
     /// The block with the plot's top-left at `(origin_x, origin_y)`.
     pub fn nodes(
         &self,
+        fonts: &impl crate::plot::rail::RailFonts,
         style: &SupportTableStyle,
         plot_w: f64,
         plot_h: f64,
@@ -402,7 +403,7 @@ impl ColumnBlock {
         let mut out = Vec::new();
         for (i, (col, edge)) in self.columns.iter().zip(self.right_edges(plot_w)).enumerate() {
             let x = origin_x + edge;
-            let header = Node::text(Role::Label, (x, header_y), Attrs::new().set("text-anchor", "end").vega("font-family", label_face.family).font_features(label_face.features).num("font-size", label_size).quick_some("font-style", style.label.font.style.as_deref()).set("font-weight", label_weight.clone()).set("fill", col.header_ink.as_deref().unwrap_or(label_ink)), col.header.as_str());
+            let header = crate::text::plain(fonts, Role::Label, (x, header_y), Attrs::new().set("text-anchor", "end").vega("font-family", label_face.family).font_features(label_face.features).num("font-size", label_size).quick_some("font-style", style.label.font.style.as_deref()).set("font-weight", label_weight.clone()).set("fill", col.header_ink.as_deref().unwrap_or(label_ink)), col.header.as_str())?;
             out.push(crate::contract::mark_group("text", "strip", vec![link(undefined, header)])?);
             let mut cells = Vec::new();
             for (k, cell) in col.cells.iter().enumerate() {
@@ -410,7 +411,8 @@ impl ColumnBlock {
                 let cell_x = origin_x + edge;
                 let y = origin_y + cell.x + cell_shift;
                 for _ in 0..col.copies {
-                    let text = Node::text(
+                    let text = crate::text::plain(
+                        fonts,
                         Role::Label,
                         (cell_x, y),
                         crate::contract::cell_label_attrs(&cell.aria)?
@@ -421,7 +423,7 @@ impl ColumnBlock {
                             .set("font-weight", cell_weight.clone())
                             .set("fill", ink),
                         cell.text.as_str(),
-                    );
+                    )?;
                     cells.push(link(cell.href.as_deref(), text));
                 }
             }
@@ -430,7 +432,8 @@ impl ColumnBlock {
                 for _ in 0..col.copies {
                     cells.push(link(
                         None,
-                        Node::text(
+                        crate::text::plain(
+                            fonts,
                             Role::Label,
                             (origin_x + edge, y),
                             crate::contract::cell_label_attrs(&cell.aria)?
@@ -441,7 +444,7 @@ impl ColumnBlock {
                                 .set("font-weight", cell_weight.clone())
                                 .set("fill", self.ribbon_ink.as_str()),
                             cell.text.as_str(),
-                        ),
+                        )?,
                     ));
                 }
             }
@@ -651,7 +654,7 @@ mod tests {
         block.label_ink = "#111111".into();
         block.columns[0].header_ink = Some("#8a5a2b".into());
 
-        let out = print::print(&block.nodes(&style(), 400.0, 300.0, 100.0, 50.0, &block.numeral_family, &|_, node| node).unwrap());
+        let out = print::print(&block.nodes(crate::test_book(), &style(), 400.0, 300.0, 100.0, 50.0, &block.numeral_family, &|_, node| node).unwrap());
         assert_eq!(text_fill(&out, "U"), "#8a5a2b");
         assert_eq!(text_fill(&out, "V"), "#111111");
     }
@@ -798,7 +801,7 @@ mod tests {
             ]),
         )
         .unwrap();
-        print::print(&block.nodes(style, 400.0, 300.0, 100.0, 50.0, &block.numeral_family, &|_, node| node).unwrap())
+        print::print(&block.nodes(crate::test_book(), style, 400.0, 300.0, 100.0, 50.0, &block.numeral_family, &|_, node| node).unwrap())
     }
 
     /// Every column right-aligns AT its edge, so the

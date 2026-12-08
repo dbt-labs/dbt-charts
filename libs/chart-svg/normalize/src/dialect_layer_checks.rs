@@ -3,10 +3,10 @@
 //! Python's `chart_color_tokens` check.
 
 use crate::compile::{public_id, CompileError, Structure};
-use board_model::chart::annotation::AnnotationAuthored;
-use board_model::chart::layer::CartesianLayerAuthored as Layer;
-use board_model::chart::ChartAuthored;
-use board_model::query::QueryAuthored;
+use board_model::chart::annotation::AnnotationPatch;
+use board_model::chart::layer::CartesianLayerPatch as Layer;
+use board_model::chart::ChartPatch;
+use board_model::query::QueryPatch;
 use board_model::style::charts::ChartsStyle;
 use board_model::style::style::Style;
 use diagnostic::{diag, Diagnostic};
@@ -39,14 +39,14 @@ fn embedded(sql: &str) -> Vec<&str> {
 pub fn dialect_mixed(patch: &Patch) -> Result<(), CompileError> {
     let queries = &patch.body.queries;
     for (name, query) in queries {
-        let Some(QueryAuthored::Sql(host)) = query else {
+        let Some(QueryPatch::Sql(host)) = query else {
             continue;
         };
         let Some(sql) = host.sql.as_deref() else {
             continue;
         };
         for dep_name in embedded(sql) {
-            let Some(Some(QueryAuthored::Sql(dep))) = queries.get(dep_name) else {
+            let Some(Some(QueryPatch::Sql(dep))) = queries.get(dep_name) else {
                 continue;
             };
             let (dialect, dep_dialect) = (label(&host.dialect), label(&dep.dialect));
@@ -100,12 +100,12 @@ pub fn layer_color_tokens(
 }
 
 /// Each annotation's own `style:` as a board-style layer, under its kind's slot.
-fn annotation_layers(chart: &ChartAuthored) -> Vec<StylePatch> {
+fn annotation_layers(chart: &ChartPatch) -> Vec<StylePatch> {
     let authored = match chart {
-        ChartAuthored::Bar(c) => &c.annotations,
-        ChartAuthored::Line(c) => &c.annotations,
-        ChartAuthored::Area(c) => &c.annotations,
-        ChartAuthored::Scatter(c) => &c.annotations,
+        ChartPatch::Bar(c) => &c.annotations,
+        ChartPatch::Line(c) => &c.annotations,
+        ChartPatch::Area(c) => &c.annotations,
+        ChartPatch::Scatter(c) => &c.annotations,
         _ => return Vec::new(),
     };
     authored
@@ -114,10 +114,10 @@ fn annotation_layers(chart: &ChartAuthored) -> Vec<StylePatch> {
         .filter_map(|annotation| {
             let mut patch = StylePatch::default();
             match annotation {
-                AnnotationAuthored::Rule(a) => patch.annotations.rule.merge(style(&a.style)?.clone()),
-                AnnotationAuthored::Band(a) => patch.annotations.band.merge(style(&a.style)?.clone()),
-                AnnotationAuthored::Note(a) => patch.annotations.note.note.merge(style(&a.style)?.clone()),
-                AnnotationAuthored::Trend(a) => patch.annotations.trend.trend.merge(style(&a.style)?.clone()),
+                AnnotationPatch::Rule(a) => patch.annotations.rule.merge(style(&a.style)?.clone()),
+                AnnotationPatch::Band(a) => patch.annotations.band.merge(style(&a.style)?.clone()),
+                AnnotationPatch::Note(a) => patch.annotations.note.note.merge(style(&a.style)?.clone()),
+                AnnotationPatch::Trend(a) => patch.annotations.trend.trend.merge(style(&a.style)?.clone()),
             }
             Some(patch)
         })
@@ -125,12 +125,12 @@ fn annotation_layers(chart: &ChartAuthored) -> Vec<StylePatch> {
 }
 
 /// Each layer's `style:` as a board-style layer: its `marks` under its own family's slot.
-fn layers(chart: &ChartAuthored) -> Vec<StylePatch> {
+fn layers(chart: &ChartPatch) -> Vec<StylePatch> {
     let authored = match chart {
-        ChartAuthored::Bar(c) => &c.layers,
-        ChartAuthored::Line(c) => &c.layers,
-        ChartAuthored::Area(c) => &c.layers,
-        ChartAuthored::Scatter(c) => &c.layers,
+        ChartPatch::Bar(c) => &c.layers,
+        ChartPatch::Line(c) => &c.layers,
+        ChartPatch::Area(c) => &c.layers,
+        ChartPatch::Scatter(c) => &c.layers,
         _ => return Vec::new(),
     };
     let mut out = Vec::new();

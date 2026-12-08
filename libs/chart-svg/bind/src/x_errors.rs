@@ -13,7 +13,8 @@ use crate::temporal::{floor_to_bucket_start, infer_vega_type, normalize_labeled_
 use crate::x_type::{parse_date, py_cell_key, resolve_cartesian_x_type, resolve_filled_x, scaffold_rows, Grain, XAxis, XResolution};
 use d3rs::calendar::{civil_from_days, days_from_civil, days_in_month, is_leap_year};
 use d3rs::format_spec::is_time_format;
-use diagnostic::{codes, py_repr, Diagnostic};
+use diagnostic::{codes, Diagnostic};
+use pyrepr::py_repr;
 
 type Row = Map<String, Value>;
 

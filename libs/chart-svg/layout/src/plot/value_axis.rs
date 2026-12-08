@@ -386,7 +386,7 @@ pub struct ValueAxis<'a> {
 
 /// Vega-Lite's default `tickCount` for a quantitative axis with no authored
 /// count: `ceil(length / 40)`.
-fn default_tick_count(length: f64) -> usize {
+pub(crate) fn default_tick_count(length: f64) -> usize {
     (length / 40.0).ceil() as usize
 }
 
@@ -408,11 +408,16 @@ pub fn ladder_ticks(domain: &ValueDomain, length: f64) -> Option<Vec<f64>> {
 }
 
 /// The format a run of value labels beside `axis` prints in once the axis draws its ladder along `length` px
-/// (`run_label_format`): `None` keeps the labels as bind printed them, where the ladder takes no ruler.
-pub fn run_format(run: &bind::bound::LabelRun, axis: &bind::bound::ValueAxis, length: f64) -> Result<Option<bind::formats::ResolvedFormat>, Diagnostic> {
-    let Some(ticks) = ladder_ticks(&axis.domain, length) else { return Ok(None) };
-    let Some(exponent) = bind::families::cartesian::ruler_exponent(&axis.format, &axis.labeling, &ticks)? else { return Ok(None) };
-    run.format.si_run(&run.values, exponent).map(Some)
+/// (`run_label_format`): a ladder that takes no ruler leaves each label its own letter, at the places they share.
+pub fn run_format(run: &bind::bound::LabelRun, axis: &bind::bound::ValueAxis, length: f64) -> Result<bind::formats::ResolvedFormat, Diagnostic> {
+    let ruler = match ladder_ticks(&axis.domain, length) {
+        Some(ticks) => bind::families::cartesian::ruler_exponent(&axis.format, &axis.labeling, &ticks)?,
+        None => None,
+    };
+    match ruler {
+        Some(exponent) => run.format.si_run(&run.values, exponent),
+        None => run.format.suffixed_run(&run.values),
+    }
 }
 
 /// The domain's ends in scale order: a reversed authored domain starts at its high end.

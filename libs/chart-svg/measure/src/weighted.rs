@@ -27,9 +27,8 @@ pub const REGISTRY_FAMILIES: &[&str] = &[
     "Source Serif 4",
 ];
 
-/// Whether the Python registry vendors the stack's primary family (`_face_for` finds a registry
-/// row). A family it does not vendor has no bold or italic face: mdsvg estimates those runs from
-/// the regular face.
+/// Whether the Python registry vendors the stack's primary family: a family it does not vendor
+/// has no bold or italic face.
 pub fn is_registry_family(family: &str) -> bool {
     REGISTRY_FAMILIES.contains(&registry_family(family))
 }

@@ -3,19 +3,18 @@
 //! input as the control it detects.
 
 use crate::files::ProjectFiles;
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::BoardBodyAuthored;
-use board_model::board::{Board, HtmlPolicy};
-use board_model::query::{QueryAuthored, Row};
+use crate::stage::{Filled, Hoisted, Queried, Stage};
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::BoardBodyPatch;
+use board_model::board::HtmlPolicy;
+use board_model::query::{QueryPatch, Row};
 use board_model::rule::Auto;
 use board_model::variable::{DefaultValue, OptionsQuery, StaticOptions};
 use diagnostic::{diag, Diagnostic};
-use model_core::{Engine, Leaf, Tri};
+use model_core::{Engine, Tri};
 use project::ProjectPath;
 use std::collections::BTreeSet;
 use std::fmt;
-
-type Patch = <Board as Leaf>::Patch;
 
 /// A fill the model cannot compute.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,9 +60,10 @@ impl fmt::Display for FillError {
 impl std::error::Error for FillError {}
 
 /// `rows` of every values query that writes `columns` and `values` instead.
-pub fn fill_queries(patch: &mut Patch) -> Result<(), FillError> {
+pub(crate) fn fill_queries(patch: Stage<Hoisted>) -> Result<Stage<Queried>, FillError> {
+    let mut patch = patch.into_patch();
     for (name, query) in patch.body.queries.iter_mut() {
-        let Some(QueryAuthored::Values(v)) = query.as_mut() else {
+        let Some(QueryPatch::Values(v)) = query.as_mut() else {
             continue;
         };
         if v.rows.is_some() {
@@ -93,7 +93,7 @@ pub fn fill_queries(patch: &mut Patch) -> Result<(), FillError> {
         }
         v.rows = Some(rows);
     }
-    Ok(())
+    Ok(Stage::new(patch))
 }
 
 /// Python's `detect_variable_input_type` for an `auto` input, from the variable's own fields
@@ -142,8 +142,14 @@ fn rank(p: HtmlPolicy) -> u8 {
     }
 }
 
+/// The hyphenated tier spellings a deployed `dbt_charts.yml` may still carry: a ceiling is a wire
+/// value no board migration reaches. Removed once Cloud's pin and the shipped configs use the
+/// snake_case ones.
+const LEGACY_TRUSTED_RAW: &str = "trusted-raw";
+const LEGACY_SAFE_SUBSET: &str = "safe-subset";
+
 /// The project's `html_policy_ceiling` (`dbt_charts.yml` at the project root), the most permissive
-/// tier any board may use; `trusted-raw` (no ceiling) when there is no such file or key. A file that
+/// tier any board may use; `trusted_raw` (no ceiling) when there is no such file or key. A file that
 /// does not read, or a ceiling that is no tier, is an error: a ceiling is never quietly dropped.
 /// A deployment may pin one in its environment (Cloud's `DCT_HTML_POLICY_CEILING`); the engine reads
 /// no environment, so the host passes it to `compile`, where it replaces this.
@@ -175,12 +181,12 @@ pub fn html_policy_ceiling(files: &dyn ProjectFiles) -> Result<HtmlPolicy, FillE
     };
     match ceiling {
         yaml::Kind::Scalar(yaml::Value::Str(s)) => match s.as_str() {
-            "trusted-raw" => Ok(HtmlPolicy::TrustedRaw),
-            "safe-subset" => Ok(HtmlPolicy::SafeSubset),
+            "trusted_raw" | LEGACY_TRUSTED_RAW => Ok(HtmlPolicy::TrustedRaw),
+            "safe_subset" | LEGACY_SAFE_SUBSET => Ok(HtmlPolicy::SafeSubset),
             "none" => Ok(HtmlPolicy::Escaped),
-            other => Err(bad(format!("html_policy_ceiling {other:?} is not a valid tier; expected one of none, safe-subset, trusted-raw"))),
+            other => Err(bad(format!("html_policy_ceiling {other:?} is not a valid tier; expected one of none, safe_subset, trusted_raw"))),
         },
-        _ => Err(bad("html_policy_ceiling must be one of none, safe-subset, trusted-raw".to_string())),
+        _ => Err(bad("html_policy_ceiling must be one of none, safe_subset, trusted_raw".to_string())),
     }
 }
 
@@ -189,7 +195,8 @@ pub fn html_policy_ceiling(files: &dyn ProjectFiles) -> Result<HtmlPolicy, FillE
 /// builds to; a tab's boards take the tabs' parent's), every policy is held to `ceiling` (Python's
 /// `cap_html_policy`), and `card_gap: true` is Python's error. Returns the names of the variables
 /// whose `input` was left to detection, in the whole tree.
-pub fn fill_nested(patch: &mut Patch, ceiling: HtmlPolicy) -> Result<BTreeSet<String>, FillError> {
+pub(crate) fn fill_nested(patch: Stage<Queried>, ceiling: HtmlPolicy) -> Result<(Stage<Filled>, BTreeSet<String>), FillError> {
+    let mut patch = patch.into_patch();
     let root = patch.body.html_policy.map(|p| cap(p, ceiling));
     patch.body.html_policy = root;
     let mut auto = BTreeSet::new();
@@ -199,7 +206,7 @@ pub fn fill_nested(patch: &mut Patch, ceiling: HtmlPolicy) -> Result<BTreeSet<St
     if let Some(layout) = patch.body.layout.as_mut() {
         inherit(layout, root, ceiling, &mut auto)?;
     }
-    Ok(auto)
+    Ok((Stage::new(patch), auto))
 }
 
 fn cap(p: HtmlPolicy, ceiling: HtmlPolicy) -> HtmlPolicy {
@@ -211,35 +218,35 @@ fn cap(p: HtmlPolicy, ceiling: HtmlPolicy) -> HtmlPolicy {
 }
 
 fn inherit(
-    layout: &mut LayoutAuthored,
+    layout: &mut LayoutPatch,
     parent: Option<HtmlPolicy>,
     ceiling: HtmlPolicy,
     auto: &mut BTreeSet<String>,
 ) -> Result<(), FillError> {
-    let mut item = |item: &mut LayoutItemAuthored| match item {
-        LayoutItemAuthored::Board(nested) => {
+    let mut item = |item: &mut LayoutItemPatch| match item {
+        LayoutItemPatch::Board(nested) => {
             inherit_board(&mut nested.body, parent, ceiling, &mut *auto)
         }
         _ => Ok(()),
     };
     match layout {
-        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => {
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => {
             items.iter_mut().try_for_each(&mut item)
         }
-        LayoutAuthored::Grid(grid) => grid
+        LayoutPatch::Grid(grid) => grid
             .items
             .iter_mut()
             .flatten()
             .filter_map(|cell| cell.item.as_mut())
             .try_for_each(&mut item),
-        LayoutAuthored::Tabs(tabs) => tabs
+        LayoutPatch::Tabs(tabs) => tabs
             .values_mut()
             .try_for_each(|tab| inherit_board(&mut tab.body, parent, ceiling, &mut *auto)),
     }
 }
 
 fn inherit_board(
-    body: &mut BoardBodyAuthored,
+    body: &mut BoardBodyPatch,
     parent: Option<HtmlPolicy>,
     ceiling: HtmlPolicy,
     auto: &mut BTreeSet<String>,

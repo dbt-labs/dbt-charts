@@ -61,18 +61,6 @@ struct Skips {
     last: String,
 }
 
-/// Python's `repr` of a series label.
-fn repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') { '"' } else { '\'' };
-    let escaped: String = text.chars().flat_map(|c| match c {
-        '\\' => vec!['\\', '\\'],
-        '\n' => vec!['\\', 'n'],
-        c if c == quote => vec!['\\', c],
-        c => vec![c],
-    }).collect();
-    format!("{quote}{escaped}{quote}")
-}
-
 fn cell_text(cell: Option<&Value>) -> String {
     match cell {
         Some(Value::String(text)) => text.clone(),
@@ -191,7 +179,7 @@ pub fn detect(chart_id: &str, chart_type: &str, rows: &[Map<String, Value>], ser
         let text = format!("{} missing {} period{}", skip.missing, skip.adjective, if skip.missing == 1 { "" } else { "s" });
         match &skip.label {
             None => text,
-            Some(label) => format!("{}: {text}", repr(label)),
+            Some(label) => format!("{}: {text}", pyrepr::py_str_repr(label)),
         }
     };
     let mut detail = skips.iter().take(MAX_LISTED).map(describe).collect::<Vec<_>>().join("; ");
@@ -208,7 +196,7 @@ pub fn detect(chart_id: &str, chart_type: &str, rows: &[Map<String, Value>], ser
         .replace("{first}", &first.first)
         .replace("{last}", &first.last)
         .replace("{by_series}", by_series)
-        .replace("{chart_id!r}", &repr(chart_id));
+        .replace("{chart_id!r}", &pyrepr::py_str_repr(chart_id));
     Some(
         diag::warn_line_joins_missing_periods(chart_id, chart_type, detail, first.y_field.as_str(), first.grain.as_str(), first.first.as_str(), first.last.as_str(), by_series)
             .at_path(ModelPath(vec!["charts".into(), chart_id.into(), "query".into()]))

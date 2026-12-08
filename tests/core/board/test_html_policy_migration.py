@@ -49,7 +49,7 @@ def test_allow_html_true_migrates_to_trusted_raw_in_memory(
 ) -> None:
     raw = _minimal_board({"allow_html": True})
     migrated = _migrate(raw, catalog)
-    assert migrated["html_policy"] == "trusted-raw"
+    assert migrated["html_policy"] == "trusted_raw"
     assert "allow_html" not in migrated
 
 
@@ -64,7 +64,7 @@ def test_allow_html_false_migrates_to_none_in_memory(
 
 @pytest.mark.parametrize(
     ("allow_html_literal", "expected_html_policy"),
-    [("true", "trusted-raw"), ("false", "none")],
+    [("true", "trusted_raw"), ("false", "none")],
 )
 def test_allow_html_yaml_text_round_trip_preserves_comments(
     catalog: YamlSchemaCatalog, allow_html_literal: str, expected_html_policy: str

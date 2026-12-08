@@ -15,7 +15,7 @@ use crate::decl::{
     path, Declarations, Deletion, Expansion, Grammars, KeyPath, Mapped, Move, Rewrite, Rewritten,
 };
 use crate::fields::Fields;
-use crate::pyrepr::{py_repr, repr_json};
+use pyrepr::{py_repr, py_str_repr};
 use crate::schema::{without_composition, Pos, Schema};
 
 const BOARD_NESTING_DEPTH: usize = 3;
@@ -187,14 +187,14 @@ fn refuse<T>(message: String) -> Result<T, Rewritten> {
 fn manual(what: &str, value: &Json) -> String {
     format!(
         "Cannot migrate {what}: expected a mapping, got {}. Migrate this field manually.",
-        repr_json(value)
+        py_repr(value)
     )
 }
 
 fn line(value: &Json, key: &str) -> Result<Map<String, Json>, Rewritten> {
     match value {
         Json::Object(m) => Ok(m.clone()),
-        other => refuse(manual(&py_repr(key), other)),
+        other => refuse(manual(&py_str_repr(key), other)),
     }
 }
 
@@ -213,7 +213,7 @@ fn dasharray(style: &Json) -> Result<Option<&'static str>, Rewritten> {
         Some("dotted") => Ok(Some("2 2")),
         _ => refuse(format!(
             "Cannot migrate a rule style of {}. Migrate this field manually.",
-            repr_json(style)
+            py_repr(style)
         )),
     }
 }
@@ -259,7 +259,7 @@ fn width_means_visibility(value: &Json) -> Result<Rewritten, Rewritten> {
     let Some(w) = number(&width) else {
         return refuse(format!(
             "Cannot migrate a rule width of {}. Migrate this field manually.",
-            repr_json(&width)
+            py_repr(&width)
         ));
     };
     if w > 0.0 {
@@ -304,7 +304,7 @@ fn block<'a>(
         .or_insert_with(|| Json::Object(Map::new()))
     {
         Json::Object(m) => Ok(m),
-        other => refuse(manual(&py_repr(key), other)),
+        other => refuse(manual(&py_str_repr(key), other)),
     }
 }
 
@@ -313,7 +313,7 @@ fn width_of(value: &Json) -> Result<f64, Rewritten> {
         || {
             refuse(format!(
                 "Cannot migrate rule width {}. Migrate this field manually.",
-                repr_json(value)
+                py_repr(value)
             ))
         },
         Ok,

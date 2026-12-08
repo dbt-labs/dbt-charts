@@ -126,9 +126,6 @@ impl Spell for LabelVisible {
 }
 
 impl FromNode for LabelVisible {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -139,7 +136,6 @@ impl FromNode for LabelVisible {
 
 impl Leaf for LabelVisible {
     type Whole = LabelVisible;
-    type Authored = Option<LabelVisible>;
     type Patch = Option<LabelVisible>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Keyed(

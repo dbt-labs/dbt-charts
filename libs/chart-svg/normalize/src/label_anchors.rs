@@ -2,8 +2,8 @@
 //! from each series, so a scatter chart and its layers (no ordered series) and a bar layer (no
 //! anchor path) refuse them; a line, area or scatter layer over a line, area or bar chart takes them.
 
-use board_model::chart::layer::CartesianLayerAuthored as L;
-use board_model::chart::ChartAuthored as C;
+use board_model::chart::layer::CartesianLayerPatch as L;
+use board_model::chart::ChartPatch as C;
 use board_model::rule::Auto;
 use board_model::style::marks::LabelVisible;
 use diagnostic::{diag, Diagnostic};

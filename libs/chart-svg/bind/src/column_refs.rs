@@ -3,7 +3,8 @@
 //! of its channels binds the result's columns by position (Python's
 //! `bind_channels`). Both run on the bound row's columns, in query order.
 
-use diagnostic::{diag, py_str_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_str_repr;
 use unicase::UniCase;
 
 /// Python's `str.casefold()` of `text`: Unicode full case folding (`unicase`'s tables).

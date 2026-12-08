@@ -45,6 +45,7 @@ use diagnostic::{diag, Diagnostic};
 use serde_json::json;
 
 use crate::texts::ReadsData;
+use layout::board::cut_marker::{cut_marker as cut_marker_of, CutMarker};
 use layout::board::{bands, chrome};
 use layout::board::band::TitleShift;
 use layout::families::failed::ChartTitle;
@@ -114,6 +115,8 @@ pub(crate) struct Slot<'a> {
     /// A chart whose own `width:` or `style:` `preferred_width` the author wrote: a statement
     /// about this one chart, which the hug never grows.
     pub width_pinned: bool,
+    /// The limit that cut the result this chart reads, whose marker the card draws.
+    pub cut: Option<column_types::TruncationReason>,
     /// The card width whose tier picks the chart's title face, set when layout first asks the chart's height: the
     /// width of the chart's first placement under an equal style, whose resolve a later placement
     /// reuses.
@@ -325,6 +328,7 @@ fn walk<'a>(
                 let mut slot = slot(body, chart, placed, own, &placement.id, id, drawn, facts.style(body)?, matches!(chart, ModelChart::Kpi(_)) && row_labeled(board, &placement.id)?)?;
                 slot.authored_in = styles.chart_boards.get(id).cloned();
                 slot.resolve_failed = run.chart_errors.contains_key(id);
+                slot.cut = bind::cut_of(chart, run)?.map(|cut| cut.reason);
                 // A shifted plot's re-render is skipped only where resolving it failed; one that
                 // resolves and then fails to draw keeps the row's shift inside its card.
                 slot.facts.absorbs &= !slot.resolve_failed;
@@ -558,6 +562,7 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         ink_check: None,
         authored_in: None,
         width_pinned: false,
+        cut: None,
         title_width: Cell::new(None),
     })
 }
@@ -768,6 +773,11 @@ pub(crate) fn additive_padding(card_padding: f64, own: &board_model::style::boar
 }
 
 impl<'a> Slots<'a> {
+    /// Whether any chart the board draws shows a result a limit cut.
+    pub(crate) fn any_cut(&self) -> bool {
+        self.by_placement.values().any(|slot| slot.cut.is_some() && slot.drawn.is_ok())
+    }
+
     /// The total style of the layout at `at`: a board's, or a tab pane's.
     pub fn style_of(&self, at: &ItemId) -> Result<&'a Style, Diagnostic> {
         match (self.boards.get(at), self.panes.get(at)) {
@@ -1022,7 +1032,9 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
     fn natural(&mut self, chart: &Chart, width: f64) -> Result<NaturalPlan, Diagnostic> {
         let failed = self.slots.by_placement[&chart.at].drawn.is_err();
         // A family's own plan that refuses is this chart's refusal; the error card's is the board's.
-        self.natural_of(chart, width).map_err(|refusal| if failed { refusal } else { scoped(&chart.at, refusal) })
+        let plan = self.natural_of(chart, width).map_err(|refusal| if failed { refusal } else { scoped(&chart.at, refusal) })?;
+        let marker = cut_marker(self.facts, &self.slots.by_placement[&chart.at], width, self.book)?;
+        Ok(NaturalPlan { height: plan.height + marker.map_or(0.0, |marker| marker.height), ..plan })
     }
 }
 
@@ -1185,7 +1197,7 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
                 let card = TableCard { table: &sized, style: chart_style, faces: &faces, cell: Some(TableCell { id: chart.id.as_str(), placement: 0, padding: (left, right, top, bottom) }) };
                 let planned = card.layout(&Constraints::natural((width - left - right).max(0.0)), self.book)?;
                 let title = planned.title.map(|TitleMetrics { ascent, tail }| TitleMetrics { ascent: top + ascent, tail });
-                // The vertical inset adds the padding unrounded, though the card draws inside whole-pixel padding (`compose::px`).
+                // The vertical inset adds the padding unrounded, though the card draws inside whole-pixel padding (`layout::geom::px`).
                 return Ok(NaturalPlan { height: planned.extent()?.height + top + bottom, title });
             }
             // A pie's slot is its content height (`pie_content_height`) inside the card and chart padding.
@@ -1336,6 +1348,25 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
         };
         Ok(NaturalPlan { height, title })
     }
+}
+
+/// The marker of a drawn chart whose result a limit cut, `None` for any other chart. A table whose pager at its natural
+/// height already prints the cut note takes none: the marker would say it twice.
+pub(crate) fn cut_marker(facts: &impl EngineFacts, slot: &Slot, width: f64, book: &FontBook) -> Result<Option<CutMarker>, Diagnostic> {
+    let (Some(reason), Ok(drawn)) = (slot.cut, slot.drawn) else { return Ok(None) };
+    let style = facts.style(slot.body)?;
+    let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
+    if let (Family::Table(table), ModelChart::Table(_)) = (drawn, slot.chart) {
+        let chart_style = &slot.placed.charts.table;
+        let (left, right, top, bottom) = additive_padding(card_padding, &chart_style.padding);
+        let faces = TableFaces::of(chart_style, slot.placed, slot.title, slot.subtitle, slot.tier()?, &table.pins)?;
+        let sized = bound::Table { page: 1, ..table.clone() };
+        let card = TableCard { table: &sized, style: chart_style, faces: &faces, cell: Some(TableCell { id: slot.facts.id.as_str(), placement: 0, padding: (left, right, top, bottom) }) };
+        if table::cut_note_drawn(&card, book, (width - left - right).max(0.0), TitleShift::default())? {
+            return Ok(None);
+        }
+    }
+    cut_marker_of(slot.placed, reason, card_padding, book).map(Some)
 }
 
 /// An error raised while placing or drawing the chart at `at`, tagged with its placement so `render_scoped` makes it

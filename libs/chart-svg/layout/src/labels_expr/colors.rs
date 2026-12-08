@@ -1,8 +1,8 @@
 //! d3-color's `rgb`, `hsl`, `lab` and `hcl` as Vega's expression functions expose them: parsing, conversion
 //! between the four spaces, and the `rgb(...)` text a color prints as.
 
-use super::val::num_to_str;
-use d3rs::js_math::is_js_space;
+use d3rs::color::{linear_to_rgb, rgb_to_linear};
+use d3rs::js_math::{is_js_space, js_number_string};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -147,9 +147,9 @@ impl Color {
                 y = YN * lab2xyz(y);
                 z = ZN * lab2xyz(z);
                 Color::rgb(
-                    lrgb2rgb(3.1338561 * x - 1.6168667 * y - 0.4906146 * z),
-                    lrgb2rgb(-0.9787684 * x + 1.9161415 * y + 0.0334540 * z),
-                    lrgb2rgb(0.0719453 * x - 0.2289914 * y + 1.4052427 * z),
+                    linear_to_rgb(3.1338561 * x - 1.6168667 * y - 0.4906146 * z),
+                    linear_to_rgb(-0.9787684 * x + 1.9161415 * y + 0.0334540 * z),
+                    linear_to_rgb(0.0719453 * x - 0.2289914 * y + 1.4052427 * z),
                     self.opacity,
                 )
             }
@@ -200,7 +200,7 @@ impl Color {
             Space::Hcl => self.hcl_to_lab(),
             _ => {
                 let o = self.to_rgb();
-                let (r, g, b) = (rgb2lrgb(o.c[0]), rgb2lrgb(o.c[1]), rgb2lrgb(o.c[2]));
+                let (r, g, b) = (rgb_to_linear(o.c[0]), rgb_to_linear(o.c[1]), rgb_to_linear(o.c[2]));
                 let y = xyz2lab((0.2225045 * r + 0.7168786 * g + 0.0606169 * b) / YN);
                 let (x, z) = if r == g && g == b {
                     (y, y)
@@ -230,11 +230,11 @@ impl Color {
     pub fn to_css(self) -> String {
         let o = self.to_rgb();
         let a = if o.opacity.is_nan() { 1.0 } else { o.opacity.clamp(0.0, 1.0) };
-        let ch = |v: f64| num_to_str(js_round(v).clamp(0.0, 255.0));
+        let ch = |v: f64| js_number_string(js_round(v).clamp(0.0, 255.0));
         if a == 1.0 {
             format!("rgb({}, {}, {})", ch(o.c[0]), ch(o.c[1]), ch(o.c[2]))
         } else {
-            format!("rgba({}, {}, {}, {})", ch(o.c[0]), ch(o.c[1]), ch(o.c[2]), num_to_str(a))
+            format!("rgba({}, {}, {}, {})", ch(o.c[0]), ch(o.c[1]), ch(o.c[2]), js_number_string(a))
         }
     }
 
@@ -274,15 +274,6 @@ fn xyz2lab(t: f64) -> f64 {
 fn lab2xyz(t: f64) -> f64 {
     let t2 = 3.0 * T1 * T1;
     if t > T1 { t * t * t } else { t2 * (t - T0) }
-}
-
-fn lrgb2rgb(x: f64) -> f64 {
-    255.0 * (if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 })
-}
-
-fn rgb2lrgb(x: f64) -> f64 {
-    let x = x / 255.0;
-    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
 }
 
 /// WCAG relative luminance of a color's sRGB channels.

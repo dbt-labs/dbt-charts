@@ -34,3 +34,10 @@ pub mod time_ladder;
 pub mod time_part;
 pub mod title;
 pub mod vega_bounds;
+
+/// The shipped fonts, loaded once for the unit tests that measure text.
+#[cfg(test)]
+pub(crate) fn test_book() -> &'static measure::shaped::FontBook {
+    static BOOK: std::sync::OnceLock<measure::shaped::FontBook> = std::sync::OnceLock::new();
+    BOOK.get_or_init(|| measure::shaped::FontBook::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../dbt-charts/src/dbt_charts/core/render/fonts")).expect("shipped fonts load"))
+}

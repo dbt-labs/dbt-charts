@@ -8,7 +8,8 @@ use board_model::chart::annotation::Annotation;
 use board_model::style::bar::StackMode;
 use board_model::chart::layer::CartesianLayer;
 use board_model::chart::{CartesianChartFields, Chart, Columns, ScatterChart};
-use diagnostic::{codes, diag, py_repr, py_str_repr, Diagnostic, ModelPath};
+use diagnostic::{codes, diag, Diagnostic, ModelPath};
+use pyrepr::{py_repr, py_str_repr};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 

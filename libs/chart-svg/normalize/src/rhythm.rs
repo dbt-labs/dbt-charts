@@ -3,25 +3,25 @@
 //! document order across the root's whole tree.
 
 use crate::index::ChartFacts;
-use board_model::chart::{CartesianChartFieldsAuthored, ChartAuthored, Columns};
+use board_model::chart::{CartesianChartFieldsPatch, ChartPatch, Columns};
 use board_model::ids::ItemId;
 use model_core::Tri;
 use std::collections::BTreeMap;
 
 /// The channel fields of the families that draw marks of one ink.
-pub fn cartesian(chart: &ChartAuthored) -> Option<&CartesianChartFieldsAuthored> {
+pub fn cartesian(chart: &ChartPatch) -> Option<&CartesianChartFieldsPatch> {
     match chart {
-        ChartAuthored::Bar(c) | ChartAuthored::Histogram(c) | ChartAuthored::Funnel(c) => Some(&c.cartesian),
-        ChartAuthored::Line(c) => Some(&c.cartesian),
-        ChartAuthored::Area(c) => Some(&c.cartesian),
-        ChartAuthored::Scatter(c) => Some(&c.cartesian),
+        ChartPatch::Bar(c) | ChartPatch::Histogram(c) | ChartPatch::Funnel(c) => Some(&c.cartesian),
+        ChartPatch::Line(c) => Some(&c.cartesian),
+        ChartPatch::Area(c) => Some(&c.cartesian),
+        ChartPatch::Scatter(c) => Some(&c.cartesian),
         _ => None,
     }
 }
 
 /// A chart paints one ink when it has no `color:` channel and not several `y` measures, and is
 /// a family that draws marks of one ink.
-pub fn single_ink(chart: &ChartAuthored) -> bool {
+pub fn single_ink(chart: &ChartPatch) -> bool {
     cartesian(chart).is_some_and(ink)
 }
 
@@ -50,7 +50,7 @@ pub fn allocate(
         .collect()
 }
 
-fn ink(c: &CartesianChartFieldsAuthored) -> bool {
+fn ink(c: &CartesianChartFieldsPatch) -> bool {
     let several = matches!(&c.y, Tri::Value(Columns::Many(y)) if y.len() > 1);
     !matches!(c.color, Tri::Value(_)) && !several
 }

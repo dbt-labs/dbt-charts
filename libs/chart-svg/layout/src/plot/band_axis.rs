@@ -8,7 +8,7 @@ use scene::{Bounds, Transform};
 
 use crate::geom::{Insets, Size};
 use crate::plot::tilt::{fits_flat, label_block_height, padded_widths, pick_tilt};
-use crate::plot::label::{greedy_visible, parity_visible, tilted_anchor, tilted_y_anchor, vega_baseline, vega_line, vega_row, vega_space, vega_turn, Align, Baseline};
+use crate::plot::label::{greedy_visible, parity_visible, tilted_anchor, tilted_y_anchor, vega_baseline, vega_line, vega_space, vega_turn, Align, Baseline};
 use measure::LINE_SEP;
 use crate::plot::value_axis::{
     place_across_title, place_rotated_title, side_box, side_title_band, AxisTitle, PlacedRung, Placement as ValuePlacement, Side, RIGHT_GUTTER_PAD,
@@ -349,7 +349,7 @@ impl BandAxis {
                 };
                 let (x1, x2) = across(*width);
                 let (s1, s2) = across(*full);
-                let height = self.ascent + self.descent + (text.matches(LINE_SEP).count()) as f64 * vega_row(self.font_size);
+                let height = self.ascent + self.descent + (text.matches(LINE_SEP).count()) as f64 * crate::text::line_height(self.font_size);
                 let (y1, y2) = match baseline {
                     Baseline::Top => (0.0, height),
                     Baseline::Middle => (-height / 2.0, height / 2.0),
@@ -585,7 +585,7 @@ impl BandPlan<'_> {
                 let (ink, space) = if turn.is_some() {
                     let rows = text.matches(LINE_SEP).count();
                     let (x1, x2) = across(*advance);
-                    (vega_turn(Bounds { x1, y1: y - height / 2.0, x2, y2: y + height / 2.0 + rows as f64 * vega_row(self.axis.font_size) }, angle, (distance, y)), vega_space(across(*full), (distance, y), baseline, self.axis.font_size, rows + 1, angle))
+                    (vega_turn(Bounds { x1, y1: y - height / 2.0, x2, y2: y + height / 2.0 + rows as f64 * crate::text::line_height(self.axis.font_size) }, angle, (distance, y)), vega_space(across(*full), (distance, y), baseline, self.axis.font_size, rows + 1, angle))
                 } else {
                     let ink = if self.centered.is_some() { side_box(distance - advance / 2.0, false, y, *advance, height) } else { side_box(distance, ends || left != self.flip, y, *advance, height) };
                     (ink, vega_space((ink.x1, ink.x2), (distance, y), Baseline::Middle, self.axis.font_size, 1, 0.0))
@@ -664,7 +664,7 @@ impl BandPlan<'_> {
         let reach = rungs.iter().map(|r| -r.space.y1).fold(0.0_f64, f64::max);
         let label_baseline = (!rungs.is_empty()).then(|| match self.title {
             // The title clears every row the labels paint, standing above the topmost.
-            _ if self.axis.angle() == 0.0 => (anchor - (self.axis.rows() - 1) as f64 * vega_row(self.font.size), self.font.size),
+            _ if self.axis.angle() == 0.0 => (anchor - (self.axis.rows() - 1) as f64 * crate::text::line_height(self.font.size), self.font.size),
             // Turned labels set the title by the reach of their ink past the anchor, and its baseline's shift.
             Some(title) => (-reach + self.font.size + vega_baseline(0.0, Baseline::Bottom, title.font.size), self.font.size),
             None => (-reach, self.font.size),
@@ -717,7 +717,7 @@ impl BandPlan<'_> {
         let label_baseline = (!rungs.is_empty() && self.tick_reach.is_none()).then(|| {
             if axis.angle() == 0.0 {
                 // The title clears every row the labels paint (`axis_title_flat`).
-                let rows_below = (axis.rows() - 1) as f64 * vega_row(self.font.size);
+                let rows_below = (axis.rows() - 1) as f64 * crate::text::line_height(self.font.size);
                 return (vega_baseline(anchor, Baseline::Top, self.font.size) + rows_below, self.font.size);
             }
             let reach = rungs.iter().map(|r| r.space.y2).fold(anchor, f64::max) - anchor;

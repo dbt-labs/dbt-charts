@@ -833,6 +833,35 @@ class TestDbtTargetReachesDbtChartsReaders:
         assert dumped["project"] == "my-proj"
         assert dumped["dataset"] == "my_ds"
 
+    def test_bigquery_timeout_seconds_alias_reaches_the_query_cap(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """dbt refuses the alias beside the canonical key as duplicate keys."""
+        from dbt_charts.core.dialects import get_dialect
+        from dbt_charts.core.execute.backends.dbt_adapter_factory import (
+            build_adapter,
+        )
+
+        monkeypatch.delenv("DBT_PROFILES_DIR", raising=False)
+        result = self._resolve(
+            tmp_path,
+            {
+                "type": "bigquery",
+                "method": "oauth",
+                "project": "my-proj",
+                "dataset": "my_ds",
+                "threads": 4,
+                "timeout_seconds": 30,
+            },
+        )
+        assert result is not None
+        dialect = get_dialect("bigquery")
+        dumped = result.model_dump(by_alias=True)
+        cap = dialect.resolve_timeout_seconds(dumped, 120)
+
+        assert cap == 30
+        build_adapter(dialect.connect_credentials(dumped, cap), register_macros=False)
+
     def test_duckdb_config_options_reaches_normalize_duckdb_config(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

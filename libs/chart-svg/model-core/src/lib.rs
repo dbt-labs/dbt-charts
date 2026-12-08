@@ -3,8 +3,9 @@
 //! named-font and color passes), not published, and `#![deny]` on
 //! `unwrap`/`expect`/`panic`/indexing.
 //!
-//! A hand-written type `T` derives [`Model`] (crate `model-derive`) and gets two
-//! twins, `Authored<T>` and `Patch<T>`, plus a `ModelInfo` (the field table).
+//! A hand-written type `T` derives [`Model`] (crate `model-derive`) and gets one
+//! twin, `Patch<T>`, plus a `ModelInfo` (the field table). The twin is the whole value as a
+//! document wrote it and the mergeable layer alike.
 //!
 //! ```text
 //! spine field                       twin slot
@@ -13,7 +14,7 @@
 //! Option<Inner> (absent, a Model)  Tri<Patch<Inner>>   deep-merged when both layers hold a value
 //! Inner        (a Model)            Patch<Inner>     recursed, never optional
 //! IndexMap<String, V>               IndexMap<String, Patch<V>>
-//! enum (keys / tagged)              Option<EnumAuthored>   replaced wholesale
+//! enum (keys / tagged)              Option<EnumPatch>      replaced wholesale
 //! ```
 //!
 //! [`Slot::merge`] is the one merge: unset keeps lower, null sets the absent
@@ -56,15 +57,14 @@ mod table;
 mod tri;
 
 pub use build::{
-    build_defaulted, build_defaulted_authored, build_field, build_field_authored, build_nullable,
-    build_nullable_authored, build_omitted, build_omitted_authored, build_payload, build_whole,
-    join, or_fill, At, Build, Unset,
+    build_defaulted, build_field, build_nullable, build_omitted, build_payload, build_whole, join,
+    or_fill, At, Build, Unset,
 };
 pub use cascade::{CascadeError, Csr, Resolved, Tables};
 pub use from_node::{
-    map_node, parse, parse_patch, read_accept, read_enum, read_keys, read_list, read_map,
-    read_null, read_nullable, read_nullable_patch, read_or_empty, read_patch_tri, read_tag,
-    scalar_node, shorthand, FromMap, FromNode, InferTag, ReadScalar, Shorthand,
+    map_node, parse, read_accept, read_enum, read_keys, read_list, read_map, read_null,
+    read_nullable, read_or_empty, read_patch_tri, read_tag, scalar_node, shorthand, FromMap,
+    FromNode, InferTag, ReadScalar, Shorthand,
 };
 pub use inherit::{
     ResolvedFrom,
@@ -76,8 +76,7 @@ pub use law::{
 };
 pub use leaf::{
     merge_map_deep, merge_nullable, merge_patch_slot, spell_leaves, spell_leaves_where,
-    tri_drop_nulls, tri_to_authored, tri_to_patch, DropNulls, Empty, Fold, Leaf, LeafValues, Lift,
-    SetLeaves, Slot, Spell, ToAuthored, ToPatch,
+    tri_drop_nulls, DropNulls, Empty, Fold, Leaf, LeafValues, Lift, SetLeaves, Slot, Spell,
 };
 pub use parse::{
     nearest, only_one_of, render_path, variant_keys, Cx, Hint, MapRead, Parse, ParseError, Retired, Retirement,
@@ -92,12 +91,11 @@ pub use table::{
 pub use tri::{first_set, Engine, IsAuthored, Tri};
 pub use yaml::{Entry, Kind, Node, Span, Value as ScalarValue};
 
-/// A spine type with derived twins and a field table.
+/// A spine type with a derived twin and a field table.
 pub trait Model: Leaf {
     fn info() -> &'static ModelInfo;
 }
 
-/// The authored twin of `T`: parse output, unset, null and value distinct.
-pub type Authored<T> = <T as Leaf>::Authored;
-/// The patch twin of `T`: a mergeable layer (`meta.yml`, themes, `extends`).
+/// The twin of `T`: parse output and mergeable layer (`meta.yml`, themes, `extends`), with unset,
+/// null and value distinct.
 pub type Patch<T> = <T as Leaf>::Patch;

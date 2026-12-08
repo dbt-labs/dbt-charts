@@ -324,7 +324,7 @@ impl Torn {
 
     /// Every cap and its label, and the tallest untorn bar's label. Caps of different values
     /// never overlap along the value axis: a higher value always sits wholly further out.
-    pub fn caps(&self, caps: Caps, linear: &Continuous, font: &CapLabels) -> Result<Vec<Node>, String> {
+    pub fn caps(&self, caps: Caps, linear: &Continuous, font: &CapLabels, fonts: &impl crate::plot::rail::RailFonts) -> Result<Vec<Node>, String> {
         let Caps { tear, far_tear, mut caps, ends } = caps;
         let ink = font.color.unwrap_or(font.ink);
         // A label names its bar's datum inside a value-label group, so hover recedes it with its bar.
@@ -337,7 +337,7 @@ impl Torn {
                 .set("fill", fill)
                 .extend(crate::contract::aria_attrs(aria, crate::contract::ItemRole::TextMark)?)
                 .extend(crate::contract::owner_attrs(aria));
-            let node = Node::text(Role::Label, (at.0, at.1 + measure::baseline_shift(baseline, font.size)), attrs, text);
+            let node = crate::text::plain(fonts, Role::Label, (at.0, at.1 + measure::baseline_shift(baseline, font.size)), attrs, &text)?;
             match aria {
                 Some(_) => crate::contract::value_label_group("layer_0_marks", vec![node]),
                 None => Ok(node),

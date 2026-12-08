@@ -44,11 +44,11 @@ pub(crate) fn font_face_css(emoji_monochrome: bool) -> String {
         .collect()
 }
 
-/// Whether the board's `style.emoji_mode` (`monochrome`, `system-default` or `disabled`) paints the emoji face.
+/// Whether the board's `style.emoji_mode` (`monochrome`, `system_default` or `disabled`) paints the emoji face.
 pub fn emoji_monochrome(emoji_mode: &str) -> Result<bool, String> {
     match emoji_mode {
         "monochrome" => Ok(true),
-        "system-default" | "disabled" => Ok(false),
+        "system_default" | "disabled" => Ok(false),
         other => Err(format!("unknown emoji_mode {other:?}")),
     }
 }

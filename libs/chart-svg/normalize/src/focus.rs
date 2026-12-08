@@ -8,10 +8,11 @@
 use crate::compile::CompileError;
 use crate::deps::Dependencies;
 use crate::index::BoardIndex;
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
+use crate::stage::{Filled, Focused, Stage};
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
 use diagnostic::diag;
 use board_model::variable::Variable;
-use model_core::{Leaf, ToPatch, Tri};
+use model_core::{Leaf, Tri};
 
 type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 
@@ -19,13 +20,14 @@ type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 ///
 /// The chart is named as users see it (`index.public_ids`), as Python's `board.charts` is keyed:
 /// a chart a nested board declares is drawn on the root's layout like any other.
-pub fn focus(
-    patch: &mut Patch,
+pub(crate) fn focus(
+    patch: Stage<Filled>,
     index: &BoardIndex,
     all: &Dependencies,
-) -> Result<Option<String>, CompileError> {
+) -> Result<(Stage<Focused>, Option<String>), CompileError> {
+    let mut patch = patch.into_patch();
     let Tri::Value(named) = &patch.chart_focus else {
-        return Ok(None);
+        return Ok((Stage::new(patch), None));
     };
     let found = index
         .public_ids
@@ -50,18 +52,19 @@ pub fn focus(
     let mut elsewhere = Vec::new();
     patch.body.layout.iter().for_each(|layout| declared_in_layout(layout, &mut elsewhere));
     patch.body.variables.retain(|name, _| needed.contains(name));
-    keep_declared(patch, elsewhere, |name| needed.contains(name));
-    patch.body.layout = Some(LayoutAuthored::Rows(vec![LayoutItemAuthored::Chart(key.clone())]));
+    keep_declared(&mut patch, elsewhere, |name| needed.contains(name));
+    patch.body.layout = Some(LayoutPatch::Rows(vec![LayoutItemPatch::Chart(key.clone())]));
     patch.body.title = Tri::Unset;
     patch.width = Tri::Unset;
-    Ok(Some(key.as_str().to_string()))
+    Ok((Stage::new(patch), Some(key.as_str().to_string())))
 }
 
 /// `patch` narrowed to its top-level layout item `at` (Python's `focus_on_item`), the one a markdown
 /// fence compiles to: rows of that item alone, no title and no authored width, keeping only the
 /// variables its charts read. Queries and charts stay, since names are board-global.
-pub fn focus_item(patch: &mut Patch, at: usize, all: &Dependencies) -> Result<(), CompileError> {
-    let Some(LayoutAuthored::Rows(items)) = &mut patch.body.layout else {
+pub(crate) fn focus_item(patch: Stage<Filled>, at: usize, all: &Dependencies) -> Result<Stage<Focused>, CompileError> {
+    let mut patch = patch.into_patch();
+    let Some(LayoutPatch::Rows(items)) = &mut patch.body.layout else {
         return Err(CompileError::internal("an item focus needs a board laid out as rows"));
     };
     if at >= items.len() {
@@ -72,25 +75,25 @@ pub fn focus_item(patch: &mut Patch, at: usize, all: &Dependencies) -> Result<()
     // board went with a dropped item: it stays declared, hidden, so nothing draws a control for it.
     let mut elsewhere = Vec::new();
     items.iter().for_each(|dropped| declared_variables(dropped, &mut elsewhere));
-    if matches!(item, LayoutItemAuthored::InlineChart(_)) {
+    if matches!(item, LayoutItemPatch::InlineChart(_)) {
         return Err(CompileError::internal("an item focus runs after hoist, which leaves no inline chart in a layout"));
     }
     let mut placed = Vec::new();
     placed_charts_of_item(&item, &mut placed);
     let needed: std::collections::BTreeSet<&String> = placed.iter().filter_map(|id| all.charts.get(id.as_str())).flatten().collect();
     patch.body.variables.retain(|name, _| needed.contains(name));
-    keep_declared(patch, elsewhere, |name| needed.contains(name));
-    patch.body.layout = Some(LayoutAuthored::Rows(vec![item]));
+    keep_declared(&mut patch, elsewhere, |name| needed.contains(name));
+    patch.body.layout = Some(LayoutPatch::Rows(vec![item]));
     patch.body.title = Tri::Unset;
     patch.width = Tri::Unset;
-    Ok(())
+    Ok(Stage::new(patch))
 }
 
 /// Declares hidden, on the focused board, each of `elsewhere` that `needed` names and it does not declare itself.
-fn keep_declared(patch: &mut Patch, elsewhere: Vec<(String, <Variable as Leaf>::Authored)>, needed: impl Fn(&String) -> bool) {
+fn keep_declared(patch: &mut Patch, elsewhere: Vec<(String, <Variable as Leaf>::Patch)>, needed: impl Fn(&String) -> bool) {
     for (name, variable) in elsewhere {
         if needed(&name) && !patch.body.variables.contains_key(&name) {
-            let mut hidden = variable.to_patch();
+            let mut hidden = variable;
             hidden.visible = Some(false);
             patch.body.variables.insert(name, hidden);
         }
@@ -98,18 +101,18 @@ fn keep_declared(patch: &mut Patch, elsewhere: Vec<(String, <Variable as Leaf>::
 }
 
 /// The variables the boards nested in `item` declare.
-fn declared_variables(item: &LayoutItemAuthored, out: &mut Vec<(String, <Variable as Leaf>::Authored)>) {
-    if let LayoutItemAuthored::Board(board) = item {
+fn declared_variables(item: &LayoutItemPatch, out: &mut Vec<(String, <Variable as Leaf>::Patch)>) {
+    if let LayoutItemPatch::Board(board) = item {
         out.extend(board.body.variables.iter().map(|(name, variable)| (name.clone(), variable.clone())));
         board.body.layout.iter().for_each(|layout| declared_in_layout(layout, out));
     }
 }
 
-fn declared_in_layout(layout: &LayoutAuthored, out: &mut Vec<(String, <Variable as Leaf>::Authored)>) {
+fn declared_in_layout(layout: &LayoutPatch, out: &mut Vec<(String, <Variable as Leaf>::Patch)>) {
     match layout {
-        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => items.iter().for_each(|i| declared_variables(i, out)),
-        LayoutAuthored::Grid(grid) => grid.items.iter().flatten().filter_map(|c| c.item.as_ref()).for_each(|i| declared_variables(i, out)),
-        LayoutAuthored::Tabs(tabs) => {
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => items.iter().for_each(|i| declared_variables(i, out)),
+        LayoutPatch::Grid(grid) => grid.items.iter().flatten().filter_map(|c| c.item.as_ref()).for_each(|i| declared_variables(i, out)),
+        LayoutPatch::Tabs(tabs) => {
             for tab in tabs.values() {
                 out.extend(tab.body.variables.iter().map(|(name, variable)| (name.clone(), variable.clone())));
                 tab.body.layout.iter().for_each(|layout| declared_in_layout(layout, out));
@@ -119,25 +122,25 @@ fn declared_in_layout(layout: &LayoutAuthored, out: &mut Vec<(String, <Variable 
 }
 
 /// The charts an item places, a nested board's included.
-fn placed_charts_of_item(item: &LayoutItemAuthored, out: &mut Vec<String>) {
+fn placed_charts_of_item(item: &LayoutItemPatch, out: &mut Vec<String>) {
     match item {
-        LayoutItemAuthored::Chart(id) => out.push(id.as_str().to_string()),
-        LayoutItemAuthored::InlineChart(_) => {}
-        LayoutItemAuthored::Board(board) => board.body.layout.iter().for_each(|layout| placed_charts_of_layout(layout, out)),
+        LayoutItemPatch::Chart(id) => out.push(id.as_str().to_string()),
+        LayoutItemPatch::InlineChart(_) => {}
+        LayoutItemPatch::Board(board) => board.body.layout.iter().for_each(|layout| placed_charts_of_layout(layout, out)),
     }
 }
 
 /// The keys of the charts `layout` places, a nested board's and a tab's included.
-pub fn placed_in(layout: &LayoutAuthored) -> Vec<String> {
+pub fn placed_in(layout: &LayoutPatch) -> Vec<String> {
     let mut out = Vec::new();
     placed_charts_of_layout(layout, &mut out);
     out
 }
 
-fn placed_charts_of_layout(layout: &LayoutAuthored, out: &mut Vec<String>) {
+fn placed_charts_of_layout(layout: &LayoutPatch, out: &mut Vec<String>) {
     match layout {
-        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => items.iter().for_each(|i| placed_charts_of_item(i, out)),
-        LayoutAuthored::Grid(grid) => grid.items.iter().flatten().filter_map(|c| c.item.as_ref()).for_each(|i| placed_charts_of_item(i, out)),
-        LayoutAuthored::Tabs(tabs) => tabs.values().filter_map(|t| t.body.layout.as_ref()).for_each(|l| placed_charts_of_layout(l, out)),
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => items.iter().for_each(|i| placed_charts_of_item(i, out)),
+        LayoutPatch::Grid(grid) => grid.items.iter().flatten().filter_map(|c| c.item.as_ref()).for_each(|i| placed_charts_of_item(i, out)),
+        LayoutPatch::Tabs(tabs) => tabs.values().filter_map(|t| t.body.layout.as_ref()).for_each(|l| placed_charts_of_layout(l, out)),
     }
 }

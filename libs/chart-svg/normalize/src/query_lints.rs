@@ -6,10 +6,11 @@
 
 use crate::extends::MetaLint;
 use crate::sql::{query_id, QueryFacts, SqlFacts};
-use board_model::chart::ChartAuthored;
+use board_model::chart::ChartPatch;
 use board_model::ids::{ItemId, QueryId};
-use board_model::query::QueryAuthored;
+use board_model::query::QueryPatch;
 use board_model::sql_analysis::{FindingKind, QueryFinding};
+use d3rs::py_str::is_py_space;
 use diagnostic::{codes, diag, Diagnostic, ModelPath};
 use model_core::Spell;
 use project::ProjectPath;
@@ -78,14 +79,14 @@ fn named_fields(family: &str) -> &'static [&'static str] {
     }
 }
 
-fn family(chart: &ChartAuthored) -> Option<&'static str> {
+fn family(chart: &ChartPatch) -> Option<&'static str> {
     Some(match chart {
-        ChartAuthored::Bar(_) | ChartAuthored::Funnel(_) => "bar",
-        ChartAuthored::Histogram(_) => "histogram",
-        ChartAuthored::Line(_) => "line",
-        ChartAuthored::Area(_) => "area",
-        ChartAuthored::Scatter(_) => "scatter",
-        ChartAuthored::Heatmap(_) => "heatmap",
+        ChartPatch::Bar(_) | ChartPatch::Funnel(_) => "bar",
+        ChartPatch::Histogram(_) => "histogram",
+        ChartPatch::Line(_) => "line",
+        ChartPatch::Area(_) => "area",
+        ChartPatch::Scatter(_) => "scatter",
+        ChartPatch::Heatmap(_) => "heatmap",
         _ => return None,
     })
 }
@@ -160,11 +161,6 @@ fn x_columns(
     by_query
 }
 
-/// What `str.split` and `\s` take as a separator.
-fn space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
 /// Python's `str.splitlines` line breaks.
 fn line_break(c: char) -> bool {
     matches!(
@@ -184,7 +180,7 @@ fn inline_suppressions(sql: &str) -> BTreeSet<String> {
             .char_indices()
             .filter(|(at, _)| line[*at..].starts_with("--"))
             .find_map(|(at, _)| {
-                let rest = line[at + 2..].trim_start_matches(space);
+                let rest = line[at + 2..].trim_start_matches(is_py_space);
                 let head = rest
                     .get(..WORD.len())
                     .filter(|h| h.eq_ignore_ascii_case(WORD))?;
@@ -194,7 +190,7 @@ fn inline_suppressions(sql: &str) -> BTreeSet<String> {
                 (!after.starts_with(word)).then_some(after)
             });
         if let Some(rest) = found {
-            let named: Vec<&str> = rest.split(space).filter(|c| !c.is_empty()).collect();
+            let named: Vec<&str> = rest.split(is_py_space).filter(|c| !c.is_empty()).collect();
             if named.is_empty() {
                 codes.insert("*".to_string());
             }
@@ -206,7 +202,7 @@ fn inline_suppressions(sql: &str) -> BTreeSet<String> {
 
 /// The codes the query `name` suppresses, one set: its `ignore` list, its comments' codes, the
 /// `meta.yml` chain's `lint.ignore` and the chain's `lint.ignore_queries` for it.
-fn suppressed(name: &str, query: Option<&QueryAuthored>, meta: &MetaLint) -> BTreeSet<String> {
+fn suppressed(name: &str, query: Option<&QueryPatch>, meta: &MetaLint) -> BTreeSet<String> {
     let mut codes = meta.ignore.clone();
     codes.extend(meta.ignore_queries.get(name).into_iter().flatten().cloned());
     codes.extend(query.map(authored_suppressions).unwrap_or_default());
@@ -214,7 +210,7 @@ fn suppressed(name: &str, query: Option<&QueryAuthored>, meta: &MetaLint) -> BTr
 }
 
 /// A query's own `ignore` list and its comments' codes.
-fn authored_suppressions(query: &QueryAuthored) -> BTreeSet<String> {
+fn authored_suppressions(query: &QueryPatch) -> BTreeSet<String> {
     let spelled = query.spell();
     let mut codes = spelled
         .get("sql")

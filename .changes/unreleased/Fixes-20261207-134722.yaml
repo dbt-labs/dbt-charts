@@ -1,0 +1,3 @@
+kind: Fixes
+body: A chart's `x_label` or `y_label` no longer prints a title beside an axis that draws no labels, ticks, line or gridlines.
+time: 2026-12-07T13:47:22.198406-08:00

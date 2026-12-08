@@ -15,7 +15,7 @@ use crate::style::marks::{
 };
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
-use model_core::{Authored, Tri};
+use model_core::{Patch, Tri};
 use model_derive::Model;
 
 /// Stroke/halo/labels for an area chart's top-edge line and value labels.
@@ -152,7 +152,7 @@ pub struct AreaChartStyle {
 
 impl AreaChartStyle {
     /// A `default: true` rule is allowed only last in a column's rule list.
-    pub fn default_position(style: &Authored<AreaChartStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<AreaChartStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()

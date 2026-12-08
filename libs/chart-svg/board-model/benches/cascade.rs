@@ -18,7 +18,7 @@ pub(crate) fn patch(
 ) -> Result<Box<StylePatch>, String> {
     let _ = refused;
     let node = yaml::parse_node(&v.to_string()).map_err(|e| format!("{e:?}"))?;
-    Ok(Box::new(model_core::parse_patch::<Style>(&node, None).twin))
+    Ok(Box::new(model_core::parse::<Style>(&node, None).twin))
 }
 use root::{Style, StylePatch};
 

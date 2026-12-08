@@ -1,7 +1,7 @@
 """Regression: every ```yaml fence the wheel ships to agents must pass dct validate.
 
-Covers DBT_CHARTS_SYNTAX.md (inlined into the authoring prompts) and every packaged
-ai/skills/*/SKILL.md (served by `dct skills`).
+Covers every packaged ai/skills/*/SKILL.md (served by `dct skills` and composed
+into the authoring prompts).
 
 If this test fails, either the example is wrong (update the doc) or the
 validator changed its contract (update the validator + the doc together).
@@ -26,14 +26,6 @@ from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import raise_on_dashboard_failure
 from dbt_charts.core.board_grammar import board_grammar
 from dbt_charts.core.config import load_project_sources
-
-# ---------------------------------------------------------------------------
-# Source path (mirrors dbt_charts.ai.prompts.read_syntax_guide)
-# ---------------------------------------------------------------------------
-
-_SYNTAX_FILE = Path(
-    str(importlib.resources.files("dbt_charts") / "DBT_CHARTS_SYNTAX.md")
-)
 
 # ---------------------------------------------------------------------------
 # Top-level keys that Board (extra="forbid") accepts — derived from the board grammar
@@ -290,18 +282,17 @@ MAX_PLACEHOLDER_FENCES = 2
 
 # Floors on real coverage: without them, a change that stops discovering fences
 # leaves every other check trivially satisfied.
-MIN_SYNTAX_FENCES = 27
 MIN_SKILL_FENCES = 4
 
 
 def _label(path: Path) -> str:
-    """22 of the 23 corpus files are named SKILL.md; the directory is the name."""
-    return path.name if path == _SYNTAX_FILE else f"skills/{path.parent.name}"
+    """Every corpus file is named SKILL.md; the directory is the name."""
+    return f"skills/{path.parent.name}"
 
 
 def _corpus_files() -> list[Path]:
     """Every wheel-shipped markdown file whose YAML fences agents read as law."""
-    return [_SYNTAX_FILE, *sorted(_SKILLS_DIR.glob("*/SKILL.md"), key=str)]
+    return sorted(_SKILLS_DIR.glob("*/SKILL.md"), key=str)
 
 
 def _collect_corpus_blocks() -> list[tuple[str, int, str]]:
@@ -324,9 +315,9 @@ _SCHEMA_FENCE_RE = re.compile(_SCHEMA_OPENER, re.MULTILINE)
 def test_schema_fence_count_does_not_rise() -> None:
     """```yaml-schema is the one uncompiled fence class. Keep it visible.
 
-    Scans every corpus file, not just the syntax doc: a yaml-schema fence in a
-    SKILL.md would otherwise be neither compiled nor counted — the exact
-    pattern-exclusion this ratchet exists to retire, one directory over.
+    Scans every corpus file: a yaml-schema fence in a SKILL.md would otherwise
+    be neither compiled nor counted — the exact pattern-exclusion this ratchet
+    exists to retire.
     """
     found = [
         line
@@ -420,11 +411,7 @@ def test_no_corpus_file_repeats_a_retired_layout_claim() -> None:
 
 
 def test_corpus_fence_counts_do_not_fall() -> None:
-    syntax = sum(1 for label, _, _ in _CORPUS_BLOCKS if label == _SYNTAX_FILE.name)
-    skills = sum(1 for label, _, _ in _CORPUS_BLOCKS if label.startswith("skills/"))
-
-    assert syntax >= MIN_SYNTAX_FENCES
-    assert skills >= MIN_SKILL_FENCES
+    assert len(_CORPUS_BLOCKS) >= MIN_SKILL_FENCES
 
 
 def test_placeholder_skip_count_does_not_rise() -> None:
@@ -455,10 +442,11 @@ def test_no_corpus_fence_is_unparseable_yaml() -> None:
 def test_docs_corpus_uses_runtime_jinja_variable_scope() -> None:
     """Docs should teach the same bare variable scope the SQL renderer provides."""
     offenders = []
-    text = _SYNTAX_FILE.read_text(encoding="utf-8")
-    for line_no, line in enumerate(text.splitlines(), start=1):
-        if "{{ variables." in line:
-            offenders.append(f"{_SYNTAX_FILE.name}:{line_no}: {line.strip()}")
+    for path in _corpus_files():
+        text = path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            if "{{ variables." in line:
+                offenders.append(f"{_label(path)}:{line_no}: {line.strip()}")
 
     assert offenders == []
 
@@ -497,7 +485,7 @@ def test_corpus_block_compiles(
     local_project: Callable[..., FilesystemProject],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every ```yaml block in the syntax guide must pass dct validate and
+    """Every ```yaml block in the skills must pass dct validate and
     restate no default: the corpus is what agents copy."""
     from dbt_charts.agent_api.validate import validate
 

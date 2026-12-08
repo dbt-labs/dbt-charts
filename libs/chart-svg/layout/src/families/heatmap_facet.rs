@@ -116,13 +116,13 @@ impl FacetXAxis for PanelX<'_> {
 
     /// The axis as a single heatmap draws it, its plot origin at `(plot_left, plot_bottom)` less the plot's
     /// height; its ticks start at the panel's own plot floor (`floor_y`), which the footer may hang below.
-    fn nodes(&self, _style: &(), plot_left: f64, plot_w: f64, (plot_bottom, floor_y): (f64, f64), _fonts: &FontBook) -> Result<Vec<Node>, String> {
+    fn nodes(&self, _style: &(), plot_left: f64, plot_w: f64, (plot_bottom, floor_y): (f64, f64), fonts: &FontBook) -> Result<Vec<Node>, String> {
         // A top axis hangs from the plot's top edge, which the composer passes as the edge.
         let origin = if self.above() { plot_bottom } else { plot_bottom - self.height };
         let draw = || -> Result<Node, Diagnostic> {
             let planned = self.planned(plot_w)?;
             let ticks = self.parts.ticks.as_ref().map(|ticks| x_tick_nodes(&planned, ticks, (floor_y - origin, self.height))).unwrap_or_default();
-            axis_group(&planned, ("x-axis", (CRISP, x_baseline(self.height, planned.offset, planned.above))), None, (self.height, self.height), false, &Rules::none(), ticks, true)
+            axis_group(fonts, &planned, ("x-axis", (CRISP, x_baseline(self.height, planned.offset, planned.above))), None, (self.height, self.height), false, &Rules::none(), ticks, true)
         };
         Ok(vec![draw().map_err(|e| e.to_string())?.translate(plot_left, origin)])
     }
@@ -222,7 +222,7 @@ impl RowStyle {
 /// Panel `plan` under the shared y axis `y`: the cells it holds, with the y axis's labels as the composer's row axis
 /// paints them, or in a cell's own axis. Every cell's group origin is its plot origin less the ink's reach past the
 /// plot's left edge (`pad_plot` over the plot, the stroke, and the axes the cell draws).
-pub fn panel<X: FacetXAxis>(y: &RowStyle, plan: PanelPlan<'_, X>) -> Result<PanelGeometry<X>, Diagnostic> {
+pub fn panel<X: FacetXAxis>(fonts: &FontBook, y: &RowStyle, plan: PanelPlan<'_, X>) -> Result<PanelGeometry<X>, Diagnostic> {
     let PanelPlan { size, cells, bands, caption, axis, cell_x, right } = plan;
     let reach = y.mark_reach;
     let own_right = y.own && y.primary;
@@ -256,7 +256,7 @@ pub fn panel<X: FacetXAxis>(y: &RowStyle, plan: PanelPlan<'_, X>) -> Result<Pane
     if y.own && !own_right {
         let at = YAxisAt { tick_edge: left + AXIS_TRANSLATE, outward: -1.0, label_x: left + label_x, anchor: if away { "end" } else { "start" }, title_edge: Some(left + AXIS_TRANSLATE - y.reach), origin_x: left + label_x };
         let labels: Vec<&str> = bands.iter().map(|band| band.shown.as_str()).collect();
-        head.extend(y_axis(y, &at, (&labels, &centers, shift), size.height, described(true))?);
+        head.extend(y_axis(fonts, y, &at, (&labels, &centers, shift), size.height, described(true))?);
     }
     if let Some(x) = &cell_x {
         head.extend((x.nodes)(&axis, left)?);
@@ -270,7 +270,7 @@ pub fn panel<X: FacetXAxis>(y: &RowStyle, plan: PanelPlan<'_, X>) -> Result<Pane
         let edge_x = left + size.width + if own_right { 0.0 } else { right.overhang } + AXIS_TRANSLATE;
         let at = YAxisAt { tick_edge: edge_x, outward: 1.0, label_x: edge_x + y.pad, anchor: if y.primary && y.own_side { "end" } else { "start" }, title_edge: y.primary.then_some(edge_x + y.reach), origin_x: edge_x };
         let labels: Vec<&str> = bands.iter().map(|band| if y.primary { band.shown.as_str() } else { band.ghost.as_str() }).collect();
-        right_nodes = y_axis(y, &at, (&labels, &centers, shift), size.height, described(y.primary))?;
+        right_nodes = y_axis(fonts, y, &at, (&labels, &centers, shift), size.height, described(y.primary))?;
     }
     let drawn = PanelInk::flat(head, right_nodes);
     let content = drawn.content.clone();
@@ -312,12 +312,14 @@ pub fn panel<X: FacetXAxis>(y: &RowStyle, plan: PanelPlan<'_, X>) -> Result<Pane
 
 /// A y axis: ticks out from `tick_edge`, a label per band at `label_x`, and the rotated title when it is drawn,
 /// in a group described by `caption`; a chart whose axis is authored away has labels alone.
-fn y_axis(y: &RowStyle, at: &YAxisAt, (labels, centers, shift): (&[&str], &[f64], f64), plot_h: f64, caption: Option<&str>) -> Result<Vec<Node>, Diagnostic> {
+fn y_axis(fonts: &FontBook, y: &RowStyle, at: &YAxisAt, (labels, centers, shift): (&[&str], &[f64], f64), plot_h: f64, caption: Option<&str>) -> Result<Vec<Node>, Diagnostic> {
     let face = y.face(None);
     let mut ink = value_ticks(&y.ticks, centers.iter().copied(), at.tick_edge, at.outward, y.tick_len, &[]).map_err(diag::err_internal)?;
-    ink.extend(centers.iter().zip(labels).map(|(cy, label)| ghost_label(&face, at.anchor, (at.label_x, cy + shift), label)));
+    for (cy, label) in centers.iter().zip(labels) {
+        ink.push(ghost_label(fonts, &face, at.anchor, (at.label_x, cy + shift), label).map_err(diag::err_internal)?);
+    }
     if let Some(title_edge) = at.title_edge {
-        ink.extend(axis_title_rotated(&y.title, &y.title_style, title_edge, plot_h / 2.0, at.outward, None));
+        ink.extend(axis_title_rotated(fonts, &y.title, &y.title_style, title_edge, plot_h / 2.0, at.outward, None).map_err(diag::err_internal)?);
     }
     Ok(match caption {
         Some(label) => vec![axis_frame("y-axis", label, (at.origin_x, 0.0), ink)],
@@ -379,7 +381,7 @@ impl<'a> Shared<'a> {
             .map(|text| Ok(RowBand { width: self.y_parts.widest_label(std::slice::from_ref(&text), self.book)?.min(self.y_parts.limit), ghost: text.clone(), shown: text }))
             .collect::<Result<Vec<_>, Diagnostic>>()?;
         let plan = PanelPlan { size, cells: self.plot_fill.map(|fill| databox_rect(fill, size.width, size.height)).into_iter().chain(cell_nodes(heat, (x_domain, y_domain), cells, size, self.marks, self.y.mirror, (self.canvas, self.book))?).collect(), bands, caption, axis, cell_x, right };
-        panel(self.y, plan)
+        panel(self.book, self.y, plan)
     }
 }
 
@@ -703,7 +705,7 @@ mod tests {
         let at = YAxisAt { tick_edge: 25.0, outward: -1.0, label_x: 14.0, anchor: "end", title_edge: Some(2.0), origin_x: 20.5 };
         let bands = ["A<b".to_string(), "B".to_string()];
         let caption = axis_description("Y", None, "discrete", &discrete_description(bands.len(), &bands));
-        let nodes = y_axis(&y, &at, (&["A<b", "B"], &[10.0, 30.0], 3.0), 40.0, Some(&caption)).expect("draws");
+        let nodes = y_axis(crate::test_book(), &y, &at, (&["A<b", "B"], &[10.0, 30.0], 3.0), 40.0, Some(&caption)).expect("draws");
         assert_eq!(print::print(&nodes), include_str!("../../assets/heatmap_facet_row_axis.svg").trim_end_matches('\n'));
     }
 }

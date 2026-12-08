@@ -5,7 +5,7 @@
 //! type per place.
 //!
 //! After the move each chart's and each layer's `query:` name resolves to its `QueryId`
-//! (`ChartAuthored::query_mut`, `layer_queries_mut`; `ERR-UNKNOWN-QUERY` for an undeclared name,
+//! (`ChartPatch::query_mut`, `layer_queries_mut`; `ERR-UNKNOWN-QUERY` for an undeclared name,
 //! SQL text becomes an inline query), and a variable's SQL-text `options.query`
 //! (`OptionsQuery::Sql`, told from a name at parse) moves into `queries`. A chart's `file.yml#name`
 //! reads that file's `queries:` and hoists under the key `<resolved file>#<name>`, `QueryId`'s
@@ -45,18 +45,19 @@ use crate::files::ProjectFiles;
 use crate::index::BoardIndex;
 use crate::public_id::inline_id;
 use crate::sources::{check_sources, SourceRegistry, SourceUse};
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::BoardBodyAuthored;
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::BoardBodyPatch;
 use board_model::board::Board;
 use board_model::cache::CacheLayer;
-use board_model::chart::{Chart, ChartAuthored, ChartQuery, LayerQuery};
+use board_model::chart::{Chart, ChartPatch, ChartQuery, LayerQuery};
 use board_model::ids::{ChartId, ItemId, Step};
 use board_model::ids::{QueryId, QueryName};
 use board_model::query::{
-    literal_text, Incremental, Query, QueryAuthored, QueryBaseAuthored, SourceName,
+    literal_text, Incremental, Query, QueryPatch, QueryBasePatch, SourceName,
 };
-use board_model::variable::{OptionsQuery, VariableAuthored, VariablePatch, VariableQuery};
-use diagnostic::{diag, py_str_repr, Diagnostic};
+use board_model::variable::{OptionsQuery, VariablePatch, VariableQuery};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_str_repr;
 use migrate::Date;
 use model_core::parse;
 use model_core::Leaf;
@@ -71,7 +72,7 @@ use std::fmt;
 /// column fields are cleared. One macro for the merged and the authored variable, which share
 /// these fields.
 macro_rules! promote_column {
-    ($name:expr, $var:expr, $found:expr) => {{
+    ($name:expr, $var:expr, $found:expr, $here:expr) => {{
         let var = $var;
         let options = match &var.options {
             Tri::Value(o) => Some((&o.column, &o.query)),
@@ -80,7 +81,7 @@ macro_rules! promote_column {
         match bound_column(&var.column, options) {
             None => Ok(()),
             Some((field, column)) => {
-                promote_column_query($name, (field, &column), $found).map(|query| {
+                promote_column_query($name, (field, &column), $found, $here).map(|query| {
                     if !matches!(var.options, Tri::Value(_)) {
                         var.options = Tri::Value(Default::default());
                     }
@@ -267,9 +268,19 @@ pub fn hoist_charts(
         .transpose()
         .map_err(HoistError::Message)?;
     let root_scope = scope(&patch.body.source, implicit.as_ref())?;
+    let names = declared_names(patch);
+    let mut here = Here {
+        scope: root_scope.clone(),
+        board: ItemId::root(),
+        scope_of_board: BoardScope::default().under(
+            &patch.body.cache,
+            &patch.body.incremental,
+            &[],
+        )?,
+        used: names.clone(),
+    };
     let mut found = Found {
         file,
-        scope: root_scope.clone(),
         scopes: Scopes {
             root: root_scope.clone(),
             ..Scopes::default()
@@ -280,18 +291,11 @@ pub fn hoist_charts(
         charts: Vec::new(),
         board_files: imports.board_files.clone(),
         queries: Vec::new(),
-        names: declared_names(patch),
-        used: BTreeSet::new(),
+        names,
         public: BTreeMap::new(),
         synthetic: BTreeSet::new(),
         below: BTreeSet::new(),
         variable_boards: BTreeMap::new(),
-        board: ItemId::root(),
-        scope_of_board: BoardScope::default().under(
-            &patch.body.cache,
-            &patch.body.incremental,
-            &[],
-        )?,
         boards: BTreeMap::new(),
         query_owners: BTreeMap::new(),
         imported_variables: &imports.variables,
@@ -299,7 +303,7 @@ pub fn hoist_charts(
     };
     found
         .boards
-        .insert(ItemId::root(), found.scope_of_board.clone());
+        .insert(ItemId::root(), here.scope_of_board.clone());
     found.query_owners.extend(
         patch
             .body
@@ -311,18 +315,17 @@ pub fn hoist_charts(
     if patch.body.layout.is_none() {
         patch.body.layout = Some(default_rows(patch.body.charts.keys())?);
     }
-    found.used = found.names.clone();
     if let Some(l) = &mut patch.body.layout {
-        layout(l, &mut Vec::new(), &mut found)?;
+        layout(l, &mut Vec::new(), &mut found, &mut here)?;
     }
     for (name, v) in patch.body.variables.iter_mut() {
-        promote_column!(name, v, &mut found)?;
+        promote_column!(name, v, &mut found, &here)?;
     }
     let mut root_vars = patch.body.variables.iter_mut().map(|(n, v)| {
         let (options_slot, query_slot) = patch_query_slots(v);
         (n, options_slot, query_slot)
     });
-    hoist_variable_queries(&mut root_vars, &[], &mut found)?;
+    hoist_variable_queries(&mut root_vars, &[], &mut found, &here)?;
     let mut declared_at: BTreeMap<String, (String, Option<String>)> = patch
         .body
         .charts
@@ -507,12 +510,12 @@ pub fn hoist_charts(
 }
 
 /// The shape rules of Python's authored query models: a values query has no connection slot and
-/// takes `rows` or `columns` with `values` (`QueryAuthored::violation`). Python reads a query
+/// takes `rows` or `columns` with `values` (`QueryPatch::violation`). Python reads a query
 /// another file declares through the normalized model alone, which states no shape for a values
 /// query and refuses a `source` key even when it is null; a board's own `source: null` reads as
 /// absent.
-fn check_shape(name: &str, query: &QueryAuthored, external: bool) -> Result<(), HoistError> {
-    if let QueryAuthored::Values(q) = query {
+fn check_shape(name: &str, query: &QueryPatch, external: bool) -> Result<(), HoistError> {
+    if let QueryPatch::Values(q) = query {
         let written = match external {
             true => !matches!(q.base.source, Tri::Unset),
             false => matches!(q.base.source, Tri::Value(_)),
@@ -530,7 +533,7 @@ fn shape(message: String) -> HoistError {
     HoistError::refused(diag::err_query_shape_invalid(message))
 }
 
-fn refuse_shape(name: &str, query: &QueryAuthored, authored: bool) -> Result<(), HoistError> {
+fn refuse_shape(name: &str, query: &QueryPatch, authored: bool) -> Result<(), HoistError> {
     match query
         .violation(name, authored)
         .map_err(|e| HoistError::Constraint(e.to_string()))?
@@ -542,7 +545,7 @@ fn refuse_shape(name: &str, query: &QueryAuthored, authored: bool) -> Result<(),
 
 /// Every query a patch authors: its `queries:`, the inline query of each chart it declares or
 /// places in a layout, and the same in the boards nested in its layout.
-fn authored_queries(patch: &Patch) -> Vec<(String, QueryAuthored)> {
+fn authored_queries(patch: &Patch) -> Vec<(String, QueryPatch)> {
     macro_rules! body {
         ($body:expr, $out:expr) => {{
             let body = $body;
@@ -563,29 +566,29 @@ fn authored_queries(patch: &Patch) -> Vec<(String, QueryAuthored)> {
             }
         }};
     }
-    fn inline(name: &str, chart: &mut ChartAuthored, out: &mut Vec<(String, QueryAuthored)>) {
+    fn inline(name: &str, chart: &mut ChartPatch, out: &mut Vec<(String, QueryPatch)>) {
         if let Some(Tri::Value(ChartQuery::Inline(query))) = chart.query_mut().map(|q| &*q) {
             let query: <Query as Leaf>::Patch = (**query).clone().into();
             out.extend(query.map(|q| (name.to_string(), q)));
         }
     }
-    fn items(l: &mut LayoutAuthored, out: &mut Vec<(String, QueryAuthored)>) {
-        let item = |it: &mut LayoutItemAuthored, out: &mut Vec<(String, QueryAuthored)>| match it {
-            LayoutItemAuthored::InlineChart(chart) => inline("@inline", chart, out),
-            LayoutItemAuthored::Board(nested) => body!(&mut nested.body, out),
-            LayoutItemAuthored::Chart(_) => {}
+    fn items(l: &mut LayoutPatch, out: &mut Vec<(String, QueryPatch)>) {
+        let item = |it: &mut LayoutItemPatch, out: &mut Vec<(String, QueryPatch)>| match it {
+            LayoutItemPatch::InlineChart(chart) => inline("@inline", chart, out),
+            LayoutItemPatch::Board(nested) => body!(&mut nested.body, out),
+            LayoutItemPatch::Chart(_) => {}
         };
         match l {
-            LayoutAuthored::Rows(list) | LayoutAuthored::Cols(list) => {
+            LayoutPatch::Rows(list) | LayoutPatch::Cols(list) => {
                 list.iter_mut().for_each(|it| item(it, out))
             }
-            LayoutAuthored::Grid(g) => g
+            LayoutPatch::Grid(g) => g
                 .items
                 .iter_mut()
                 .flatten()
                 .filter_map(|cell| cell.item.as_mut())
                 .for_each(|it| item(it, out)),
-            LayoutAuthored::Tabs(t) => {
+            LayoutPatch::Tabs(t) => {
                 for tab in t.values_mut() {
                     body!(&mut tab.body, out);
                 }
@@ -604,7 +607,7 @@ fn authored_queries(patch: &Patch) -> Vec<(String, QueryAuthored)> {
 pub fn check_layers(layers: &[(ProjectPath, Patch)]) -> Result<(), HoistError> {
     for (_, layer) in layers {
         for (name, query) in authored_queries(layer) {
-            if matches!(query, QueryAuthored::Values(_)) {
+            if matches!(query, QueryPatch::Values(_)) {
                 refuse_shape(&name, &query, true)?;
             }
         }
@@ -613,7 +616,7 @@ pub fn check_layers(layers: &[(ProjectPath, Patch)]) -> Result<(), HoistError> {
 }
 
 /// What Python's query models and `normalize_query` refuse of a query once its layers are
-/// folded and its default source stamped: the type's declared constraints (`QueryAuthored::violation`),
+/// folded and its default source stamped: the type's declared constraints (`QueryPatch::violation`),
 /// and the field rules the constraints do not state. A schema query's `source` is a literal
 /// string like its other fields (the shared `SourceName` takes Jinja, which a SQL query's
 /// source may carry), and Python's field validators run before the model's constraints, so a
@@ -621,8 +624,8 @@ pub fn check_layers(layers: &[(ProjectPath, Patch)]) -> Result<(), HoistError> {
 /// slot, and a watermark column is for SQL queries only (`incremental: false` opts out and is
 /// fine anywhere). A query of another file is read by Python through the normalized model alone,
 /// which states no shape for a values query.
-fn check_query(name: &str, query: &QueryAuthored, external: bool) -> Result<(), HoistError> {
-    if let QueryAuthored::Schema(q) = query {
+fn check_query(name: &str, query: &QueryPatch, external: bool) -> Result<(), HoistError> {
+    if let QueryPatch::Schema(q) = query {
         if let Tri::Value(source) = &q.base.source {
             literal_text(source.as_str())
                 .map_err(|m| shape(format!("Query '{name}': source: Value error, {m}")))?;
@@ -631,11 +634,11 @@ fn check_query(name: &str, query: &QueryAuthored, external: bool) -> Result<(), 
     check_shape(name, query, external)?;
     let not_sql = || HoistError::refused(diag::err_incremental_not_sql(name));
     let watermark =
-        |b: &QueryBaseAuthored| matches!(b.incremental, Tri::Value(Incremental::Column(_)));
+        |b: &QueryBasePatch| matches!(b.incremental, Tri::Value(Incremental::Column(_)));
     match query {
-        QueryAuthored::Values(q) if watermark(&q.base) => Err(not_sql()),
-        QueryAuthored::Schema(q) if watermark(&q.base) => Err(not_sql()),
-        QueryAuthored::Sql(q) => match &q.setup_sql {
+        QueryPatch::Values(q) if watermark(&q.base) => Err(not_sql()),
+        QueryPatch::Schema(q) if watermark(&q.base) => Err(not_sql()),
+        QueryPatch::Sql(q) => match &q.setup_sql {
             Tri::Value(s) if s.contains("{{ queries.") => Err(HoistError::refused(
                 diag::err_setup_sql_composes_query(name),
             )),
@@ -662,13 +665,13 @@ fn scope(
 /// A SQL query that names no source: the only kind a default source can fill, and the only kind
 /// Python refuses when none is left (a values query has no connection slot; a schema query takes
 /// no default, `check_query`).
-fn takes_default(query: &Option<QueryAuthored>) -> bool {
-    matches!(query, Some(QueryAuthored::Sql(q)) if matches!(q.base.source, Tri::Unset | Tri::Null))
+fn takes_default(query: &Option<QueryPatch>) -> bool {
+    matches!(query, Some(QueryPatch::Sql(q)) if matches!(q.base.source, Tri::Unset | Tri::Null))
 }
 
 /// `source` into a SQL query that names none (a values or schema query takes no default).
-fn stamp(query: &mut Option<QueryAuthored>, source: Option<&SourceName>) {
-    if let (Some(QueryAuthored::Sql(q)), Some(source)) = (query, source) {
+fn stamp(query: &mut Option<QueryPatch>, source: Option<&SourceName>) {
+    if let (Some(QueryPatch::Sql(q)), Some(source)) = (query, source) {
         if matches!(q.base.source, Tri::Unset | Tri::Null) {
             q.base.source = Tri::Value(source.clone());
         }
@@ -1044,6 +1047,19 @@ fn sql_query(text: &str) -> Result<<Query as Leaf>::Patch, HoistError> {
     }
 }
 
+/// The board the walk is in. A nested board or tab pane walks under a `Here` of its own, built from
+/// its parent's, so the walk restores nothing on the way out.
+struct Here {
+    /// The source of the board.
+    scope: Option<SourceName>,
+    /// The board's position, and its cache and incremental scopes folded down from the root.
+    board: ItemId,
+    scope_of_board: BoardScope,
+    /// The chart ids taken in the board: the registry's names and the inline ids given so far
+    /// (Python's `used_chart_ids`); a nested board or tab pane starts over from the names.
+    used: BTreeSet<String>,
+}
+
 /// The inline queries of the charts a ref brought in.
 fn imported_inline_queries(patch: &mut Patch, imports: &Imports) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
@@ -1074,10 +1090,6 @@ struct Found<'f> {
     /// Every chart name any board declares: Python's one registry, which each board's ids are
     /// made unique against.
     names: BTreeSet<String>,
-    /// The chart ids taken in the board the walk is in: the registry's names and the inline ids
-    /// given so far in this board (Python's `used_chart_ids`); a nested board or tab pane starts
-    /// over from the names.
-    used: BTreeSet<String>,
     /// The public id of each inline chart, by its position id.
     public: BTreeMap<ChartId, String>,
     /// The charts a nested board declares.
@@ -1085,8 +1097,6 @@ struct Found<'f> {
     /// The nested board that declares each variable of one.
     variable_boards: BTreeMap<String, ItemId>,
     file: &'f ProjectPath,
-    /// The source of the board the walk is in.
-    scope: Option<SourceName>,
     scopes: Scopes,
     /// Declared charts' inline queries, stamped once every placement is known.
     pending: Vec<Pending>,
@@ -1101,9 +1111,6 @@ struct Found<'f> {
     queries: Vec<(String, <Query as Leaf>::Patch)>,
     /// The names of the queries hoisted from a variable's `options.query` text.
     synthetic: BTreeSet<String>,
-    /// The board the walk is in, and its cache and incremental scopes folded down from the root.
-    board: ItemId,
-    scope_of_board: BoardScope,
     boards: BTreeMap<ItemId, BoardScope>,
     /// The board each query of the root's map belongs to.
     query_owners: BTreeMap<String, ItemId>,
@@ -1114,16 +1121,15 @@ struct Found<'f> {
 }
 
 impl Found<'_> {
-    fn own_variable_query(&mut self, var: &str, key: &str) {
-        self.own_query(key);
+    fn own_variable_query(&mut self, var: &str, key: &str, board: &ItemId) {
+        self.own_query(key, board);
         if self.imported_variables.contains(var) {
             self.imported_queries.insert(key.to_string());
         }
     }
 
-    fn own_query(&mut self, key: &str) {
-        self.query_owners
-            .insert(key.to_string(), self.board.clone());
+    fn own_query(&mut self, key: &str, board: &ItemId) {
+        self.query_owners.insert(key.to_string(), board.clone());
     }
 }
 
@@ -1232,7 +1238,7 @@ impl Scopes {
 
 /// Swaps a chart's inline query for the id of the query hoisted from `steps`, and returns it.
 fn hoist_query(
-    chart: &mut ChartAuthored,
+    chart: &mut ChartPatch,
     steps: &[Step],
     file: &ProjectPath,
 ) -> Result<Option<(String, <Query as Leaf>::Patch)>, HoistError> {
@@ -1253,25 +1259,25 @@ fn hoist_query(
 
 /// The chart names the root and every nested board declare.
 fn declared_names(patch: &Patch) -> BTreeSet<String> {
-    fn walk(l: &LayoutAuthored, out: &mut BTreeSet<String>) {
-        fn board(it: &LayoutItemAuthored) -> Option<&BoardBodyAuthored> {
+    fn walk(l: &LayoutPatch, out: &mut BTreeSet<String>) {
+        fn board(it: &LayoutItemPatch) -> Option<&BoardBodyPatch> {
             match it {
-                LayoutItemAuthored::Board(b) => Some(&b.body),
+                LayoutItemPatch::Board(b) => Some(&b.body),
                 _ => None,
             }
         }
-        let boards: Vec<&BoardBodyAuthored> = match l {
-            LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => {
+        let boards: Vec<&BoardBodyPatch> = match l {
+            LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => {
                 items.iter().filter_map(board).collect()
             }
-            LayoutAuthored::Grid(g) => g
+            LayoutPatch::Grid(g) => g
                 .items
                 .iter()
                 .flatten()
                 .filter_map(|c| c.item.as_ref())
                 .filter_map(board)
                 .collect(),
-            LayoutAuthored::Tabs(t) => t.values().map(|t| &t.body).collect(),
+            LayoutPatch::Tabs(t) => t.values().map(|t| &t.body).collect(),
         };
         for b in boards {
             out.extend(b.charts.keys().cloned());
@@ -1298,15 +1304,15 @@ fn authored_names<'k>(mut names: impl Iterator<Item = &'k String>) -> Result<(),
 
 /// A board that writes no layout is its own charts, in authored order, as rows (none, for a board
 /// with no charts: Python's empty `rows`).
-fn default_rows<'k>(names: impl Iterator<Item = &'k String>) -> Result<LayoutAuthored, HoistError> {
+fn default_rows<'k>(names: impl Iterator<Item = &'k String>) -> Result<LayoutPatch, HoistError> {
     let items = names
         .map(|k| {
             ChartId::try_from(k.as_str())
-                .map(LayoutItemAuthored::Chart)
+                .map(LayoutItemPatch::Chart)
                 .map_err(|_| HoistError::BadChartName(k.clone()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(LayoutAuthored::Rows(items))
+    Ok(LayoutPatch::Rows(items))
 }
 
 /// Where a chart is authored: under `charts:` by its name, or, for an inline chart (named by its
@@ -1323,32 +1329,33 @@ fn chart_path(id: &str) -> Vec<String> {
 }
 
 fn layout<'a>(
-    l: &'a mut LayoutAuthored,
+    l: &'a mut LayoutPatch,
     at: &mut Vec<Step<'a>>,
     found: &mut Found<'_>,
+    here: &mut Here,
 ) -> Result<(), HoistError> {
     match l {
-        LayoutAuthored::Rows(items) => list("rows", "row", items, at, found),
-        LayoutAuthored::Cols(items) => list("cols", "col", items, at, found),
-        LayoutAuthored::Grid(g) => {
+        LayoutPatch::Rows(items) => list("rows", "row", items, at, found, here),
+        LayoutPatch::Cols(items) => list("cols", "col", items, at, found, here),
+        LayoutPatch::Grid(g) => {
             at.push(Step::Key("grid"));
             at.push(Step::Key("items"));
             for (i, cell) in g.items.iter_mut().flatten().enumerate() {
                 if let Some(it) = &mut cell.item {
                     at.push(Step::Index(i));
                     at.push(Step::Key("item"));
-                    item(it, &format!("grid{i}"), at, found)?;
+                    item(it, &format!("grid{i}"), at, found, here)?;
                     at.truncate(at.len() - 2);
                 }
             }
             at.truncate(at.len() - 2);
             Ok(())
         }
-        LayoutAuthored::Tabs(t) => {
+        LayoutPatch::Tabs(t) => {
             at.push(Step::Key("tabs"));
             for (i, tab) in t.values_mut().enumerate() {
                 at.push(Step::Index(i));
-                nested_board(&mut tab.body, at, found)?;
+                nested_board(&mut tab.body, at, found, here)?;
                 at.pop();
             }
             at.pop();
@@ -1360,14 +1367,15 @@ fn layout<'a>(
 fn list<'a>(
     key: &'a str,
     prefix: &str,
-    items: &'a mut [LayoutItemAuthored],
+    items: &'a mut [LayoutItemPatch],
     at: &mut Vec<Step<'a>>,
     found: &mut Found<'_>,
+    here: &mut Here,
 ) -> Result<(), HoistError> {
     at.push(Step::Key(key));
     for (i, it) in items.iter_mut().enumerate() {
         at.push(Step::Index(i));
-        item(it, &format!("{prefix}{i}"), at, found)?;
+        item(it, &format!("{prefix}{i}"), at, found, here)?;
         at.pop();
     }
     at.pop();
@@ -1400,48 +1408,49 @@ fn step_loc(step: &Step) -> String {
 }
 
 fn item<'a>(
-    it: &'a mut LayoutItemAuthored,
+    it: &'a mut LayoutItemPatch,
     fallback: &str,
     at: &mut Vec<Step<'a>>,
     found: &mut Found<'_>,
+    here: &mut Here,
 ) -> Result<(), HoistError> {
     match it {
-        LayoutItemAuthored::InlineChart(_) => {
+        LayoutItemPatch::InlineChart(_) => {
             let id = ChartId::at(at);
-            if let LayoutItemAuthored::InlineChart(chart) =
-                std::mem::replace(it, LayoutItemAuthored::Chart(id.clone()))
+            if let LayoutItemPatch::InlineChart(chart) =
+                std::mem::replace(it, LayoutItemPatch::Chart(id.clone()))
             {
                 let mut chart = *chart;
                 let text = match chart.id_text() {
                     Tri::Value(t) => Some(t.as_str()),
                     _ => None,
                 };
-                let public = inline_id(text, fallback, &mut found.used);
+                let public = inline_id(text, fallback, &mut here.used);
                 found.public.insert(id.clone(), public);
                 at.push(Step::Key("query"));
                 if let Some((key, mut query)) = hoist_query(&mut chart, at, found.file)? {
-                    stamp(&mut query, found.scope.as_ref());
-                    found.own_query(&key);
+                    stamp(&mut query, here.scope.as_ref());
+                    found.own_query(&key, &here.board);
                     found.queries.push((key, query));
                 }
                 at.pop();
                 found
                     .scopes
                     .inline
-                    .insert(id.as_str().to_string(), found.scope.clone());
+                    .insert(id.as_str().to_string(), here.scope.clone());
                 found
                     .scopes
                     .board_of
-                    .insert(id.as_str().to_string(), found.board.clone());
+                    .insert(id.as_str().to_string(), here.board.clone());
                 found
                     .charts
                     .push((id.as_str().to_string(), String::new(), None, chart.into()));
             }
         }
-        LayoutItemAuthored::Board(nested) => nested_board(&mut nested.body, at, found)?,
-        LayoutItemAuthored::Chart(id) => found.scopes.placed.push((
+        LayoutItemPatch::Board(nested) => nested_board(&mut nested.body, at, found, here)?,
+        LayoutItemPatch::Chart(id) => found.scopes.placed.push((
             id.as_str().to_string(),
-            found.scope.clone(),
+            here.scope.clone(),
             at.iter().map(step_loc).collect::<Vec<_>>().join("."),
         )),
     }
@@ -1451,9 +1460,10 @@ fn item<'a>(
 /// A board nested in a layout, or a tab's pane: its charts, queries and variables join the
 /// root's, scoped to its position.
 fn nested_board<'a>(
-    body: &'a mut BoardBodyAuthored,
+    body: &'a mut BoardBodyPatch,
     at: &mut Vec<Step<'a>>,
     found: &mut Found<'_>,
+    parent: &Here,
 ) -> Result<(), HoistError> {
     if !has_content!(body) {
         return Err(HoistError::FieldInvalid(Box::new(
@@ -1467,26 +1477,28 @@ fn nested_board<'a>(
     if body.layout.is_none() {
         body.layout = Some(default_rows(body.charts.keys())?);
     }
-    let inner = scope(&body.source, found.scope.as_ref())?;
+    let inner = scope(&body.source, parent.scope.as_ref())?;
     found.scopes.boards.extend(inner.clone());
-    let outer = std::mem::replace(&mut found.scope, inner);
     let board = ItemId::at(at);
-    let folded = found.scope_of_board.under(
+    let folded = parent.scope_of_board.under(
         &body.cache,
         &body.incremental,
         &at.iter().map(step_loc).collect::<Vec<_>>(),
     )?;
     found.boards.insert(board.clone(), folded.clone());
-    let outer_board = std::mem::replace(&mut found.board, board);
-    let outer_board_scope = std::mem::replace(&mut found.scope_of_board, folded);
-    let outer_used = std::mem::replace(&mut found.used, found.names.clone());
+    let here = &mut Here {
+        scope: inner,
+        board,
+        scope_of_board: folded,
+        used: found.names.clone(),
+    };
     for (name, chart) in body.charts.iter_mut() {
         if let Some(chart) = chart {
             let steps = [Step::Key("charts"), Step::Key(name), Step::Key("query")];
             if let Some((key, query)) = hoist_query(chart, &steps, found.file)? {
                 found.pending.push(Pending {
                     chart: name.clone(),
-                    board: found.board.clone(),
+                    board: here.board.clone(),
                     key,
                     query,
                 });
@@ -1498,11 +1510,11 @@ fn nested_board<'a>(
         found
             .scopes
             .board_of
-            .insert(name.clone(), found.board.clone());
+            .insert(name.clone(), here.board.clone());
         found
             .scopes
             .declared_in
-            .insert(name.clone(), found.scope.clone());
+            .insert(name.clone(), here.scope.clone());
     }
     let board_at: String = at.iter().map(step_loc).collect::<Vec<_>>().join(".");
     // The placed file holding this board, the one a duplicate is named by.
@@ -1519,8 +1531,8 @@ fn nested_board<'a>(
             },
         ));
     for (name, mut query) in std::mem::take(&mut body.queries) {
-        stamp(&mut query, found.scope.as_ref());
-        found.own_query(&name);
+        stamp(&mut query, here.scope.as_ref());
+        found.own_query(&name, &here.board);
         found.declared_in.insert(
             name.clone(),
             board_model::ids::ItemId::at(at).as_str().to_string(),
@@ -1531,23 +1543,19 @@ fn nested_board<'a>(
         body
             .variables
             .keys()
-            .map(|name| (name.clone(), found.board.clone())),
+            .map(|name| (name.clone(), here.board.clone())),
     );
     for (name, v) in body.variables.iter_mut() {
-        promote_column!(name, v, found)?;
+        promote_column!(name, v, found, here)?;
     }
     let mut vars = body.variables.iter_mut().map(|(n, v)| {
         let (options_slot, query_slot) = authored_query_slots(v);
         (n, options_slot, query_slot)
     });
-    hoist_variable_queries(&mut vars, at, found)?;
+    hoist_variable_queries(&mut vars, at, found, here)?;
     if let Some(l) = &mut body.layout {
-        layout(l, at, found)?;
+        layout(l, at, found, here)?;
     }
-    found.scope = outer;
-    found.board = outer_board;
-    found.scope_of_board = outer_board_scope;
-    found.used = outer_used;
     Ok(())
 }
 
@@ -1564,7 +1572,7 @@ fn patch_query_slots(
 
 /// The same two slots of an authored variable.
 fn authored_query_slots(
-    var: &mut VariableAuthored,
+    var: &mut VariablePatch,
 ) -> (Option<&mut Tri<OptionsQuery>>, &mut Tri<VariableQuery>) {
     let options = match &mut var.options {
         Tri::Value(options) => Some(&mut options.query),
@@ -1588,6 +1596,7 @@ fn hoist_variable_queries<'a, 'f>(
     vars: &mut dyn Iterator<Item = VariableSlot<'a>>,
     below: &[Step<'a>],
     found: &mut Found<'f>,
+    here: &Here,
 ) -> Result<(), HoistError> {
     for (var_name, slot, query_slot) in vars {
         let place = |tail: &'static [&'static str]| {
@@ -1600,9 +1609,9 @@ fn hoist_variable_queries<'a, 'f>(
             if let Tri::Value(OptionsQuery::Sql(sql)) = &*slot {
                 let name = place(&["options", "query"]);
                 let mut query = sql_query(sql)?;
-                stamp(&mut query, found.scope.as_ref());
+                stamp(&mut query, here.scope.as_ref());
                 found.synthetic.insert(name.as_str().to_string());
-                found.own_variable_query(var_name, name.as_str());
+                found.own_variable_query(var_name, name.as_str(), &here.board);
                 found.queries.push((name.as_str().to_string(), query));
                 *slot = Tri::Value(OptionsQuery::Name(name));
             }
@@ -1610,8 +1619,8 @@ fn hoist_variable_queries<'a, 'f>(
         if let Tri::Value(VariableQuery::Inline(inline)) = &*query_slot {
             let name = place(&["query"]);
             let mut query: <Query as Leaf>::Patch = (**inline).clone().into();
-            stamp(&mut query, found.scope.as_ref());
-            found.own_variable_query(var_name, name.as_str());
+            stamp(&mut query, here.scope.as_ref());
+            found.own_variable_query(var_name, name.as_str(), &here.board);
             found.queries.push((name.as_str().to_string(), query));
             *query_slot = Tri::Value(VariableQuery::Name(name));
         }
@@ -1646,6 +1655,7 @@ fn promote_column_query(
     var: &str,
     (field, column): (&str, &str),
     found: &mut Found<'_>,
+    here: &Here,
 ) -> Result<QueryName, HoistError> {
     let at = format!("variables.{var}.{field}");
     let Some((table, name)) = column.rsplit_once('.') else {
@@ -1677,15 +1687,15 @@ fn promote_column_query(
         )));
     }
     let query_name = format!("_var_options_{var}");
-    if found.scope.is_none() {
+    if here.scope.is_none() {
         return Err(source_required(&query_name));
     }
     let mut query = sql_query(&format!(
         "SELECT DISTINCT {name} FROM {table} ORDER BY {name}"
     ))?;
-    stamp(&mut query, found.scope.as_ref());
+    stamp(&mut query, here.scope.as_ref());
     found.synthetic.insert(query_name.clone());
-    found.own_variable_query(var, &query_name);
+    found.own_variable_query(var, &query_name, &here.board);
     found.queries.push((query_name.clone(), query));
     QueryName::try_from(query_name.as_str())
         .map_err(|e| HoistError::QueryId(format!("{query_name}: {e}")))

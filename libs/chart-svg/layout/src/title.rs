@@ -88,6 +88,8 @@ pub(crate) const TITLE_ASCENT_RATIO: f64 = 0.8;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartTitle {
     pub lines: Vec<String>,
+    /// What each drawn line measures painted in the title's face: the width its text node's box spans.
+    pub widths: Vec<f64>,
     /// The whole title when the lines cut it, which the last line's hover shows.
     pub cut: Option<String>,
     pub subtitle: Option<ChartSubtitle>,
@@ -115,6 +117,8 @@ pub struct ChartTitle {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartSubtitle {
     pub lines: Vec<String>,
+    /// What each drawn line measures painted in the subtitle's face.
+    pub widths: Vec<f64>,
     /// The whole subtitle when the lines cut it.
     pub cut: Option<String>,
     pub size: f64,
@@ -131,9 +135,6 @@ pub fn dy_quirk(size: f64) -> f64 {
     measure::baseline_shift("top", size) - (size * TITLE_ASCENT_RATIO).round()
 }
 
-/// A Vega text mark's line height past its font size (`vega_fit::TitleInk::LINE_ADVANCE_EXTRA`).
-const LINE_PITCH_EXTRA: f64 = 2.0;
-
 impl ChartTitle {
     /// The block as Vega's title group inks it (`vega_fit::TitleInk`): what a facet composite stacks
     /// above its grid. With no title the subtitle is the block's only row.
@@ -147,7 +148,7 @@ impl ChartTitle {
 
     /// Each title line with its baseline from the block's top.
     pub fn title_lines(&self) -> impl Iterator<Item = (&str, f64)> {
-        let pitch = self.size + LINE_PITCH_EXTRA;
+        let pitch = crate::text::line_height(self.size);
         self.lines.iter().enumerate().map(move |(i, line)| (line.as_str(), self.metrics.ascent + i as f64 * pitch))
     }
 
@@ -156,7 +157,7 @@ impl ChartTitle {
     /// no title. The first row's top sits `ascent - baseline_shift` (0 or 1 px) below the block's top (Vega's
     /// `dy_quirk`, `vega_fit::TitleInk`), the leading row being the title, or the subtitle alone.
     pub fn subtitle_lines(&self) -> impl Iterator<Item = (&str, f64)> {
-        let title_pitch = self.size + LINE_PITCH_EXTRA;
+        let title_pitch = crate::text::line_height(self.size);
         let above = match self.lines.len() {
             0 => 0.0,
             n => (n - 1) as f64 * title_pitch + self.size + SUBTITLE_PADDING,
@@ -164,7 +165,7 @@ impl ChartTitle {
         self.subtitle.iter().flat_map(move |sub| {
             let lead = if self.lines.is_empty() { sub.size } else { self.size };
             let first = above - dy_quirk(lead) + measure::baseline_shift("top", sub.size);
-            sub.lines.iter().enumerate().map(move |(i, line)| (line.as_str(), first + i as f64 * (sub.size + LINE_PITCH_EXTRA)))
+            sub.lines.iter().enumerate().map(move |(i, line)| (line.as_str(), first + i as f64 * crate::text::line_height(sub.size)))
         })
     }
 }
@@ -196,17 +197,17 @@ impl ChartTitle {
         };
         let title = face(&self.family, &self.features, self.size, &self.weight, style.font.style.as_str(), style.font.color.as_str()).set("class", "role-title-text");
         let last = self.lines.len().saturating_sub(1);
-        let lines = self.title_lines().enumerate().map(|(i, (text, baseline))| {
+        let lines = self.title_lines().zip(&self.widths).enumerate().map(|(i, ((text, baseline), width))| {
             let attrs = if i == 0 { title.clone().set("data-authored-kind", "title") } else { title.clone() };
-            text_revealing_full_name(Role::Title, (x, top + baseline), attrs, text, self.cut.as_deref().filter(|_| i == last))
+            text_revealing_full_name(Role::Title, (x, top + baseline), attrs, (text, *width), self.size, self.cut.as_deref().filter(|_| i == last))
         });
         let sub = self.subtitle.as_ref().map(|sub| {
             let font = &style.base.subtitle.font;
             let attrs = face(&sub.family, &sub.features, sub.size, &sub.weight, font.style.as_str(), font.color.as_str()).set("class", "role-title-subtitle");
             let last = sub.lines.len().saturating_sub(1);
-            self.subtitle_lines().enumerate().map(move |(i, (text, baseline))| {
+            self.subtitle_lines().zip(&sub.widths).enumerate().map(move |(i, ((text, baseline), width))| {
                 let attrs = if i == 0 { attrs.clone().set("data-authored-kind", "subtitle") } else { attrs.clone() };
-                text_revealing_full_name(Role::Title, (x, top + baseline), attrs, text, sub.cut.as_deref().filter(|_| i == last))
+                text_revealing_full_name(Role::Title, (x, top + baseline), attrs, (text, *width), sub.size, sub.cut.as_deref().filter(|_| i == last))
             }).collect::<Vec<_>>()
         });
         lines.chain(sub.into_iter().flatten()).collect()
@@ -315,10 +316,17 @@ fn titled((law, measure): (Law, Measure), chart_id: &str, text: &str, subtitle: 
     };
     let ascent = (lead * TITLE_ASCENT_RATIO).round_ties_even();
     let metrics = TitleMetrics { ascent, tail: lead + sub_block + offset - ascent };
-    let extra = lines.saturating_sub(1) as f64 * (size + LINE_PITCH_EXTRA) + sub_lines.saturating_sub(1) as f64 * (sub_face.font.size + LINE_PITCH_EXTRA);
+    let extra = lines.saturating_sub(1) as f64 * crate::text::line_height(size) + sub_lines.saturating_sub(1) as f64 * crate::text::line_height(sub_face.font.size);
     let body_quirk = -dy_quirk(lead) + if lines > 0 && sub_fitted.is_some() { dy_quirk(sub_face.font.size) - dy_quirk(size) } else { 0.0 };
+    let painted = |rows: &[String], family: &str, features: &[String], size: f64, weight: &FontWeightValue, italic: bool| -> Result<Vec<f64>, Diagnostic> {
+        let font = painted_font(family, features, size, weight, italic)?;
+        rows.iter().map(|row| book.weighted_advance(row, &font).map_err(diag::err_internal)).collect()
+    };
+    let title_widths = painted(&title_rows, &family, &title_features, size, &weight, slot.font.style.as_str() == "italic")?;
+    let sub_widths = painted(&sub_rows, sub_family, &sub_features, sub_face.font.size, &sub_face.font.weight, sub_italic)?;
     let subtitle = sub_fitted.as_ref().map(|sub| ChartSubtitle {
         lines: sub_rows,
+        widths: sub_widths,
         cut: sub_cut.then(|| sub.text.to_string()),
         size: sub_face.font.size,
         weight: sub_face.font.weight.clone(),
@@ -327,6 +335,7 @@ fn titled((law, measure): (Law, Measure), chart_id: &str, text: &str, subtitle: 
     });
     Ok(Some((ChartTitle {
         lines: title_rows,
+        widths: title_widths,
         cut: title_cut.then(|| cased.clone()),
         subtitle,
         metrics,
@@ -344,7 +353,7 @@ fn titled((law, measure): (Law, Measure), chart_id: &str, text: &str, subtitle: 
 /// The face a title or subtitle paints in, as the one measure its wrap and its cut read. A weight
 /// naming no axis value (`semibold`) measures at the face's default instance: it is measured
 /// unweighted and the browser paints it at its default weight (`font_measure.py`).
-fn painted_font<'a>(family: &'a str, features: &'a [String], size: f64, weight: &FontWeightValue, italic: bool) -> Result<Font<'a>, Diagnostic> {
+pub(crate) fn painted_font<'a>(family: &'a str, features: &'a [String], size: f64, weight: &FontWeightValue, italic: bool) -> Result<Font<'a>, Diagnostic> {
     let weight = match weight {
         FontWeightValue::Number(n) => Some(*n as f32),
         FontWeightValue::Name(name) => measure::fonts::css_weight_axis(name).map_err(diag::err_internal)?,

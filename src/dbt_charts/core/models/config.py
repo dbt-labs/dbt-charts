@@ -30,7 +30,7 @@ from dbt_charts.core.models.constraints import (
     Requires,
     ValueIn,
 )
-from dbt_charts.core.models.primitives import HtmlPolicy
+from dbt_charts.core.models.primitives import HtmlPolicyCeiling
 from dbt_charts.core.project import assert_relpath
 
 # The shape `published_to:` must take. Cloud mounts a project at
@@ -415,9 +415,9 @@ class Config(ConfigMappingBase):
     execution: ExecutionConfig
     geo_sources: ConfigNode
     # Deployment wins (DCT_HTML_POLICY_CEILING), then this project ceiling, then the board field.
-    # Default (trusted-raw) is permissive — no ceiling — for local development.
-    # Cloud pins DCT_HTML_POLICY_CEILING=safe-subset at the deployment level.
-    html_policy_ceiling: HtmlPolicy
+    # Default (trusted_raw) is permissive — no ceiling — for local development.
+    # Cloud pins DCT_HTML_POLICY_CEILING at the deployment level.
+    html_policy_ceiling: HtmlPolicyCeiling
     inspector: InspectorConfig
     rendering: RenderingConfig
     server: ServerConfig

@@ -43,7 +43,6 @@ macro_rules! unit {
 
         impl model_core::Leaf for $name {
             type Whole = $name;
-            type Authored = Option<$name>;
             type Patch = Option<$name>;
             const MERGE: model_core::Merge = model_core::Merge::Override;
             const EXPR: model_core::TypeExpr = model_core::TypeExpr::Keyed(
@@ -95,7 +94,6 @@ model_core::from_scalar!(Fraction, f64);
 
 impl model_core::Leaf for Fraction {
     type Whole = Fraction;
-    type Authored = Option<Fraction>;
     type Patch = Option<Fraction>;
     const MERGE: model_core::Merge = model_core::Merge::Override;
     const EXPR: model_core::TypeExpr = model_core::TypeExpr::Keyed(
@@ -147,7 +145,6 @@ macro_rules! float_or_int {
 
         impl model_core::Leaf for $name {
             type Whole = $name;
-            type Authored = Option<$name>;
             type Patch = Option<$name>;
             const MERGE: model_core::Merge = model_core::Merge::Override;
             const EXPR: model_core::TypeExpr = model_core::TypeExpr::Either(

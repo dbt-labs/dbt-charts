@@ -1317,3 +1317,125 @@ def test_a_markdown_template_placeholder_is_the_tiles_number(
         "Orders,Revenue",
         '"4,000",$20',
     ]
+
+
+def _refuse_export(detail: bytes) -> Handler:
+    def handler(request: urllib.request.Request) -> bytes:
+        raise urllib.error.HTTPError(
+            request.full_url, 403, "Forbidden", Message(), io.BytesIO(detail)
+        )
+
+    return handler
+
+
+PERSONAL_TOKEN_REFUSAL = (
+    b'{"detail":"User-scoped API keys are not allowed to export documents",'
+    b'"status":403}'
+)
+
+
+def test_a_personal_access_token_gets_a_bundle_without_the_dashboard_layout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    routes = _routes(_fixture("export.json"))
+    routes[("GET", f"/unstable/documents/{DOC}/export")] = _refuse_export(
+        PERSONAL_TOKEN_REFUSAL
+    )
+    _install(monkeypatch, routes)
+
+    import_omni(DOC, out=tmp_path, base_url=BASE, force=False)
+
+    assert _files(tmp_path) == {
+        "outline.md",
+        "source.json",
+        "queries.json",
+        "queries/1.json",
+        "queries/1.sql",
+        "queries/2.json",
+        "queries/2.sql",
+        "queries/3.json",
+        "queries/3.sql",
+        "png/dashboard.png",
+    }
+    assert (tmp_path / "queries.json").read_bytes() == _fixture("queries.json")
+    source = json.loads((tmp_path / "source.json").read_text())
+    assert source["raw_sha256"] == hashlib.sha256(_fixture("queries.json")).hexdigest()
+    outline = (tmp_path / "outline.md").read_text()
+    for expected in (
+        "**query** `1` 'Closed Won'",
+        "**query** `3` 'Retired tile'",
+        "queries/1.sql (orders)",
+        "filter: orders.status EQUALS values=['Closed Won']",
+        "table calc: calc_1 'Running total'",
+        "## Not fetched: Omni does not export a dashboard to a personal access token",
+        "dashboard filters",
+        "every page but the first",
+        "at each query's saved filters",
+        "An Omni org API key fetches all of these.",
+    ):
+        assert expected in outline, expected
+    assert "## Dashboard filters" not in outline
+
+
+def test_any_other_refused_export_still_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    routes = _routes(_fixture("export.json"))
+    routes[("GET", f"/unstable/documents/{DOC}/export")] = _refuse_export(
+        b'{"detail":"You do not have permission to view this document."}'
+    )
+    _install(monkeypatch, routes)
+
+    with pytest.raises(BundleError, match="HTTP 403"):
+        import_omni(DOC, out=tmp_path / "out", base_url=BASE, force=False)
+
+
+def _personal_token_routes() -> dict[tuple[str, str], Handler]:
+    routes = _routes(_fixture("export.json"))
+    routes[("GET", f"/unstable/documents/{DOC}/export")] = _refuse_export(
+        PERSONAL_TOKEN_REFUSAL
+    )
+    return routes
+
+
+def test_a_personal_access_token_bundle_names_a_failed_render_and_is_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    routes = _personal_token_routes()
+    routes[("GET", f"/v1/dashboards/{DOC}/download/j1/status")] = lambda r: (
+        b'{"status": "error", "error": "All queries failed."}'
+    )
+    _install(monkeypatch, routes)
+
+    import_omni(DOC, out=tmp_path / "b", base_url=BASE, force=False)
+
+    outline = (tmp_path / "b" / "outline.md").read_text()
+    assert (
+        "- `png/dashboard.png`: Omni render j1 failed: All queries failed." in outline
+    )
+    assert not list((tmp_path / "b").glob("png/*"))
+    assert (tmp_path / "b" / "queries/1.sql").exists()
+
+
+def test_a_personal_access_token_on_a_document_without_saved_queries_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    routes = _personal_token_routes()
+    routes[("GET", f"/v1/documents/{DOC}/queries")] = lambda r: b'{"queries": []}'
+    _install(monkeypatch, routes)
+
+    with pytest.raises(BundleError, match="has no saved queries"):
+        import_omni(DOC, out=tmp_path / "b", base_url=BASE, force=False)
+
+
+def test_a_personal_access_token_where_no_query_plans_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    routes = _personal_token_routes()
+    routes[("POST", "/v1/query/run")] = lambda r: (
+        b'{"status": "FAILED", "error_type": "QUERY_ERROR", "error_message": "x"}\n'
+    )
+    _install(monkeypatch, routes)
+
+    with pytest.raises(BundleError, match="no tile could be planned: 3 QUERY_ERROR"):
+        import_omni(DOC, out=tmp_path / "b", base_url=BASE, force=False)

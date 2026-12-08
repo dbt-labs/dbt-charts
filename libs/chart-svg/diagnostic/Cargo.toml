@@ -9,7 +9,7 @@ description = "Structured diagnostics: a registered code plus the params Python 
 test-support = []
 
 [dependencies]
-d3rs = { path = "../d3rs" }
+pyrepr = { path = "../pyrepr" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 

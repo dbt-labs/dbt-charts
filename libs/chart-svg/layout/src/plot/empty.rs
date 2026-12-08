@@ -27,8 +27,8 @@ pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Re
     let center = (area.x + area.width / 2.0, area.y + area.height / 2.0);
     let headline = ink(text_face)?;
     let text = display_text::language::tr("chart.no_results", None, &[])?;
-    let line = |ink: &Ink, at: (f64, f64), text: &str, kind: &str| Node::text(Role::Label, (at.0, at.1 + baseline_shift("middle", ink.size)), ink.attrs(Some("middle")).set("data-authored-kind", kind), text);
-    let mut nodes = vec![line(&headline, center, text.as_str(), "no_results")];
+    let line = |ink: &Ink, at: (f64, f64), text: &str, kind: &str| crate::text::plain(book, Role::Label, (at.0, at.1 + baseline_shift("middle", ink.size)), ink.attrs(Some("middle")).set("data-authored-kind", kind), text).map_err(diag::err_internal);
+    let mut nodes = vec![line(&headline, center, text.as_str(), "no_results")?];
     if let Some((face, filters)) = filters {
         let ink = ink(face)?;
         let measured = Font { family: stand_in_family(face.family.as_ref()), size: face.size, weight: Some(400.0), italic: false, features: &[] };
@@ -36,7 +36,7 @@ pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Re
         let at = (center.0, center.1 + headline.size / 2.0 + LINE_GAP + ink.size / 2.0);
         let full = (fitted != filters).then_some(filters);
         let attrs = ink.attrs(Some("middle")).set("data-authored-kind", "no_results_filters");
-        nodes.push(crate::text::text_revealing_full_name(Role::Label, (at.0, at.1 + baseline_shift("middle", ink.size)), attrs, &fitted, full));
+        nodes.push(crate::text::lines_label_node(book, Role::Label, (at.0, at.1 + baseline_shift("middle", ink.size)), attrs, &[fitted], full, at.0, 0.0).map_err(diag::err_internal)?);
     }
     Ok(nodes)
 }

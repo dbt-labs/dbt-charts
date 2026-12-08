@@ -7,7 +7,7 @@
 //! about 87 KB.
 
 use crate::board::BoardBody;
-use model_core::{parse_patch, Leaf, Tri};
+use model_core::{parse, Leaf, Tri};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::OnceLock;
@@ -85,7 +85,7 @@ fn fold_in(
                 .join(", "),
         )
     })?;
-    let parsed = parse_patch::<BoardBody>(&node, None);
+    let parsed = parse::<BoardBody>(&node, None);
     if let Some(e) = parsed.errors.first() {
         return Err(invalid(format!("{} at {:?}", e.diagnostic.code, e.path())));
     }

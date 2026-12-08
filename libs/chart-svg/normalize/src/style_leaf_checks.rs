@@ -2,10 +2,10 @@
 //! (`validate_label_template`, `validate_label_where`), wherever the style that holds them is authored.
 
 use crate::compile::CompileError;
-use board_model::chart::ChartAuthored;
+use board_model::chart::ChartPatch;
 use board_model::style::style::Style;
 use diagnostic::{diag, Diagnostic};
-use model_core::{Leaf, LeafValues, ToPatch, Tri};
+use model_core::{Leaf, LeafValues, Tri};
 use std::collections::BTreeMap;
 use template::{parse, Kind};
 
@@ -58,9 +58,9 @@ pub fn style_leaf_checks(
     Ok(())
 }
 
-fn chart_refusal(chart: &ChartAuthored, at: &dyn Fn(&str) -> String) -> Option<Diagnostic> {
+fn chart_refusal(chart: &ChartPatch, at: &dyn Fn(&str) -> String) -> Option<Diagnostic> {
     match chart {
-        ChartAuthored::Pie(c) | ChartAuthored::Donut(c) => first_refusal(&c.clone().to_patch(), at),
+        ChartPatch::Pie(c) | ChartPatch::Donut(c) => first_refusal(&c.clone(), at),
         _ => None,
     }
 }

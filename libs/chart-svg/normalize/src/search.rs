@@ -5,8 +5,8 @@
 /// The version of the index's JSON shape; the host refuses another.
 pub const INDEX_VERSION: u32 = 1;
 
-use board_model::chart::{ChartAuthored, ChartQuery};
-use board_model::query::QueryAuthored;
+use board_model::chart::{ChartPatch, ChartQuery};
+use board_model::query::QueryPatch;
 use model_core::Tri;
 use project::ProjectPath;
 use std::collections::BTreeSet;
@@ -46,7 +46,7 @@ fn text(slot: &Tri<board_model::facet::DisplayText>) -> Option<String> {
     }
 }
 
-fn chart_query(chart: &ChartAuthored, id: &str, file: &ProjectPath) -> Option<String> {
+fn chart_query(chart: &ChartPatch, id: &str, file: &ProjectPath) -> Option<String> {
     let query = match chart.clone().query_mut()? {
         Tri::Value(ChartQuery::Hoisted(id)) => id.clone(),
         _ => return None,
@@ -92,7 +92,7 @@ pub fn board_facts(
         .map(|(name, q)| QueryFact {
             name: name.clone(),
             sql: match q {
-                Some(QueryAuthored::Sql(q)) => q.sql.clone().filter(|s| !s.is_empty()),
+                Some(QueryPatch::Sql(q)) => q.sql.clone().filter(|s| !s.is_empty()),
                 _ => None,
             },
         })

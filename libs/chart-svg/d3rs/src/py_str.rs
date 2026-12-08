@@ -1,5 +1,7 @@
 //! Python `str` semantics the ports share: what `str.isspace()` and
 //! `" ".join(s.split())` mean for non-ASCII input.
+//!
+//! parity: deleted at render Phase 5 (delete), with the Python it matches.
 
 /// Python's `str.isspace()`: `\s` in a `str` pattern and the set `str.strip()`
 /// removes. Unicode `White_Space` plus the separators `\x1c`-`\x1f`, which

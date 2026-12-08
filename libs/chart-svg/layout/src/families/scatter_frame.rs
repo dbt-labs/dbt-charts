@@ -118,9 +118,10 @@ fn width(book: &FontBook, face: &Face, text: &str) -> Result<f64, Diagnostic> {
     book.painted_advance(text, measure::stand_in_family(&face.family), face.size, weight, &face.features).map_err(diag::err_internal)
 }
 
-fn text_node(role: Role, at: (f64, f64), anchor: &str, face: &Face, body: &str) -> Node {
+fn text_node(book: &FontBook, role: Role, at: (f64, f64), anchor: &str, face: &Face, body: &str) -> Result<Node, Diagnostic> {
     let attrs = Attrs::new().set("text-anchor", anchor).vega("font-family", face.family.as_str()).num("font-size", face.size).set("font-style", if face.italic { "italic" } else { "normal" }).set("font-weight", weight_css(&face.weight)).set("fill", face.color.as_str()).font_features(&face.features);
-    Node::text(role, at, attrs, body)
+    let ink = crate::text::line_ink(at, width(book, face, body)?, face.size, anchor);
+    Ok(Node::text(role, at, attrs, body, ink))
 }
 
 fn solid(r: f64) -> PathData {
@@ -241,11 +242,11 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             body.push(Node::line(Role::Axis, (*at, fy), (*at, fy + FRAME_TICK), x.line.clone()));
         }
         if labeled {
-            body.push(text_node(Role::Axis, (*at, fy + FRAME_TICK + X_LABEL_DROP), "middle", x.labels, label));
+            body.push(text_node(book, Role::Axis, (*at, fy + FRAME_TICK + X_LABEL_DROP), "middle", x.labels, label)?);
         }
     }
     if let Some((face, text)) = x.title {
-        body.push(text_node(Role::Axis, (plot_left + pw / 2.0, fy + FRAME_TICK + X_TITLE_DROP), "middle", face, text));
+        body.push(text_node(book, Role::Axis, (plot_left + pw / 2.0, fy + FRAME_TICK + X_TITLE_DROP), "middle", face, text)?);
     }
     let fx = crisp(plot_left);
     let (yl, yh) = (crisp(py(y.ends.extent.0)), crisp(py(y.ends.extent.1)));
@@ -260,11 +261,11 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             body.push(Node::line(Role::Axis, (fx - FRAME_TICK, *at), (fx, *at), y.line.clone()));
         }
         if labeled {
-            body.push(text_node(Role::Axis, (fx - FRAME_TICK - LABEL_GAP, at + y_label_dy), "end", y.labels, label));
+            body.push(text_node(book, Role::Axis, (fx - FRAME_TICK - LABEL_GAP, at + y_label_dy), "end", y.labels, label)?);
         }
     }
     if let Some((face, text)) = y.title {
-        body.push(text_node(Role::Axis, (content_left, yh - TITLE_OVER_FRAME), "start", face, text));
+        body.push(text_node(book, Role::Axis, (content_left, yh - TITLE_OVER_FRAME), "start", face, text)?);
     }
 
     let multi = !spec.symbols.is_empty();
@@ -278,7 +279,7 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             let center = (key_x + KEY_SYMBOL_X, key_base - key.face.size * MIDDLE_DROP);
             let ink = plane.series()[*series].paint.css();
             let [ring, mark] = point_nodes(Glyph::Open(spec.symbols[*series], radius), &ink, &canvas, halo, center, Role::Legend, crate::contract::legend_symbol_attrs(false));
-            let label = text_node(Role::Legend, (key_x + KEY_NAME_X, key_base), "start", &key.face, name);
+            let label = text_node(book, Role::Legend, (key_x + KEY_NAME_X, key_base), "start", &key.face, name)?;
             let attrs = crate::contract::legend_label_attrs(None, false);
             let attrs = match &view {
                 Some(view) => view.clickable(attrs, &plane.series()[*series].display),

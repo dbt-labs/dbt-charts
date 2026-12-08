@@ -19,7 +19,7 @@ use crate::style::annotations::{
 use diagnostic::diag;
 use diagnostic::Diagnostic;
 use model_core::{
-    satisfied, Authored, Cx, Doc, Entry, FromNode, Kind, Leaf, MapRead, Model, Node, Patch,
+    satisfied, Cx, Doc, Entry, FromNode, Kind, Leaf, MapRead, Model, Node, Patch,
     ReadScalar, ScalarValue as Value, Spell, Tri,
 };
 use model_derive::Model;
@@ -146,14 +146,10 @@ pub(crate) fn call(text: &str) -> Option<(&str, &str)> {
     Some((c.get(1)?.as_str(), c.get(2)?.as_str().trim()))
 }
 
-pub(crate) fn repr(s: &str) -> String {
-    diagnostic::py_repr(&serde_json::Value::String(s.to_string()))
-}
-
 fn number(arg: &str, what: &str) -> Result<f64, String> {
     arg.trim()
         .parse::<f64>()
-        .map_err(|_| format!("{what} takes a number, got {}", repr(arg)))
+        .map_err(|_| format!("{what} takes a number, got {}", pyrepr::py_str_repr(arg)))
 }
 
 fn num(v: f64) -> Result<Value, String> {
@@ -218,7 +214,7 @@ fn anchor_call(text: &str) -> Result<Option<Vec<(&'static str, Value)>>, String>
         _ => {
             return Err(format!(
                 "function {} is not an anchor function; anchors take {AGGREGATE_FUNCTIONS}, now(), current(day | week | month | quarter | year), with no nesting or arithmetic",
-                repr(text.trim())
+                pyrepr::py_str_repr(text.trim())
             ))
         }
     }))
@@ -229,7 +225,7 @@ fn fit_call(text: &str) -> Result<Vec<(&'static str, Value)>, String> {
     let bad = || {
         format!(
             "fit {} is not a fit function; use linear(), polynomial(<order 2 or more>), exponential(), log() or power()",
-            repr(text)
+            pyrepr::py_str_repr(text)
         )
     };
     let (name, arg) = call(text).ok_or_else(bad)?;
@@ -253,7 +249,7 @@ fn interval_call(text: &str) -> Result<Vec<(&'static str, Value)>, String> {
     let bad = || {
         format!(
             "interval {} is not an interval function; use confidence(<pct>) or prediction(<pct>), with pct between 0 and 100",
-            repr(text)
+            pyrepr::py_str_repr(text)
         )
     };
     let (name, arg) = call(text).ok_or_else(bad)?;
@@ -760,7 +756,7 @@ impl NoteAnnotation {
     /// A note takes both x and y, or neither; only `min()` and `max()` can derive the other
     /// coordinate. The schema states the rule as a `constraint`; this reads it off the authored
     /// note, whose anchors are typed.
-    pub fn pairing(note: &Authored<NoteAnnotation>) -> Vec<Diagnostic> {
+    pub fn pairing(note: &Patch<NoteAnnotation>) -> Vec<Diagnostic> {
         let extreme = |a: &Tri<NoteAnchor>| {
             matches!(a, Tri::Value(NoteAnchor(AnchorScalar::Aggregate(g)))
                 if matches!(g.r#fn, Some(AggregateFn::Min | AggregateFn::Max)))

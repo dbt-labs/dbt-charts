@@ -1,10 +1,11 @@
 //! An axis title's reserve past the label band and its own placement, flat under or over an x axis or
 //! rotated beside a y axis.
 
-use scene::{Attrs, Chars, Escape, Node, Role, Run, Shape, Transform};
+use scene::{Attrs, Chars, Escape, Node, Role, Run, Transform};
 
 use crate::chrome::axis_style::{AxisTitleStyle, XEdge};
 use crate::contract::{axis_title_attrs, LabelKey};
+use crate::plot::rail::RailFonts;
 use crate::text::line_height;
 
 /// A title's lines past the first, in pixels: Vega draws newline-separated text
@@ -83,19 +84,20 @@ pub fn x_title_extra(title: &AxisTitleStyle, text: &str) -> f64 {
 /// rotated category axis's own Vega `axisTitleLayout` law. `None` when `axis_title_band` would
 /// return `0.0` for this `text`/`style` pair.
 pub fn axis_title_at(
+    fonts: &impl RailFonts,
     text: &str,
     style: &AxisTitleStyle,
     center_x: f64,
     title_y: f64,
     key: Option<LabelKey>,
-) -> Option<Node> {
+) -> Result<Option<Node>, String> {
     if axis_title_band(style, text) == 0.0 {
-        return None;
+        return Ok(None);
     }
     // The title lives inside Vega's axis group, which the ticks and
     // gridlines already crisp-shift by +0.5 — the title inherits it too.
     let x = center_x + 0.5;
-    Some(axis_title_group(text, style, (x, title_y), None, x, key))
+    axis_title_group(fonts, text, style, (x, title_y), None, x, key).map(Some)
 }
 
 /// A title's text runs: one line as characters, a wrapped title's lines as `<tspan>`s, those after the first
@@ -120,13 +122,14 @@ pub fn title_runs(text: &str, size: f64, line_x: f64, cut: Option<&str>) -> Vec<
 /// The title group around `text` anchored at `at`, rotated by `turn` degrees about it when given; a
 /// wrapped title's lines after the first step `lineHeight` from `line_x`.
 fn axis_title_group(
+    fonts: &impl RailFonts,
     text: &str,
     style: &AxisTitleStyle,
     at: (f64, f64),
     turn: Option<f64>,
     line_x: f64,
     key: Option<LabelKey>,
-) -> Node {
+) -> Result<Node, String> {
     let f = &style.font;
     let size = f.size_or(11.0);
     let attrs = Attrs::new()
@@ -136,28 +139,30 @@ fn axis_title_group(
         .set("font-weight", f.weight_str())
         .set("fill", f.color.as_deref().unwrap_or("#8A8C8F"));
     let runs = title_runs(text, size, line_x, None);
-    let mut title = Node::new(Role::Axis, attrs, Shape::Text { at, bounds: None, runs });
+    let mut title = crate::text::node(fonts, Role::Axis, at, attrs, runs)?;
     if let Some(deg) = turn {
         title = title.with_transform(Transform::Rotate { deg, about: Some(at) });
     }
-    Node::group(Role::Axis, axis_title_attrs(key.map(LabelKey::kind)), vec![title])
+    Ok(Node::group(Role::Axis, axis_title_attrs(key.map(LabelKey::kind)), vec![title]))
 }
 
 /// [`emit_axis_title_bottom`] as a node.
 pub fn axis_title_bottom(
+    fonts: &impl RailFonts,
     text: &str,
     style: &AxisTitleStyle,
     center_x: f64,
     label_baseline_y: f64,
     label_font_size: f64,
     key: Option<LabelKey>,
-) -> Option<Node> {
+) -> Result<Option<Node>, String> {
     let padding = style.padding.unwrap_or(10.0);
-    axis_title_at(text, style, center_x, label_baseline_y + label_font_size + padding, key)
+    axis_title_at(fonts, text, style, center_x, label_baseline_y + label_font_size + padding, key)
 }
 
 /// [`axis_title_flat`] as a node.
 pub fn axis_title_flat(
+    fonts: &impl RailFonts,
     text: &str,
     style: &AxisTitleStyle,
     center_x: f64,
@@ -165,10 +170,11 @@ pub fn axis_title_flat(
     label_font_size: f64,
     key: Option<LabelKey>,
     edge: XEdge,
-) -> Option<Node> {
+) -> Result<Option<Node>, String> {
     match edge {
-        XEdge::Bottom => axis_title_bottom(text, style, center_x, label_baseline_y, label_font_size, key),
+        XEdge::Bottom => axis_title_bottom(fonts, text, style, center_x, label_baseline_y, label_font_size, key),
         XEdge::Top => axis_title_at(
+            fonts,
             text,
             style,
             center_x,
@@ -187,15 +193,16 @@ pub fn axis_title_flat(
 /// left) and `1.0` for a right-side axis (rotate 90°, title sits further
 /// right). No-op when `axis_title_band` would return `0.0`.
 pub fn axis_title_rotated(
+    fonts: &impl RailFonts,
     text: &str,
     style: &AxisTitleStyle,
     label_edge_x: f64,
     center_y: f64,
     sign: f64,
     key: Option<LabelKey>,
-) -> Option<Node> {
+) -> Result<Option<Node>, String> {
     if axis_title_band(style, text) == 0.0 {
-        return None;
+        return Ok(None);
     }
     let size = style.font.size_or(11.0);
     let padding = style.padding.unwrap_or(10.0);
@@ -208,5 +215,5 @@ pub fn axis_title_rotated(
     // by +0.5 in both coordinates — the title's y (its position ALONG the
     // axis) inherits it too, same as the bottom title's x above.
     let y = center_y + 0.5;
-    Some(axis_title_group(text, style, (title_x, y), Some(angle), title_x, key))
+    axis_title_group(fonts, text, style, (title_x, y), Some(angle), title_x, key).map(Some)
 }

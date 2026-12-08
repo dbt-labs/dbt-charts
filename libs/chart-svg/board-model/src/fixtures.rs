@@ -92,7 +92,7 @@ where
         });
         return Err(FixtureError(msgs.collect()));
     }
-    T::build_authored(parsed.twin, &model_core::At::ROOT).map_err(|u| FixtureError(u.paths))
+    T::build(parsed.twin, &model_core::At::ROOT).map_err(|u| FixtureError(u.paths))
 }
 
 /// Parse `value` as the authored form of `T` and read it as a patch layer: what a chart's own `style:` sets of it.
@@ -103,7 +103,7 @@ where
     let text = serde_json::to_string(value).map_err(|e| FixtureError(vec![e.to_string()]))?;
     let node: Node = yaml::parse_node(&text)
         .map_err(|ds| FixtureError(ds.iter().map(|d| d.message().unwrap_or_default()).collect()))?;
-    let parsed = model_core::parse_patch::<T>(&node, None);
+    let parsed = model_core::parse::<T>(&node, None);
     if parsed.errors.is_empty() {
         Ok(parsed.twin)
     } else {
@@ -238,7 +238,7 @@ pub fn resolved_theme_over(
     let text = serde_json::to_string(style).map_err(|e| FixtureError(vec![e.to_string()]))?;
     let node: Node = yaml::parse_node(&text)
         .map_err(|ds| FixtureError(ds.iter().map(|d| d.message().unwrap_or_default()).collect()))?;
-    let parsed = model_core::parse_patch::<crate::style::style::Style>(&node, None);
+    let parsed = model_core::parse::<crate::style::style::Style>(&node, None);
     if !parsed.errors.is_empty() {
         let msgs = parsed.errors.iter().map(|e| {
             format!(

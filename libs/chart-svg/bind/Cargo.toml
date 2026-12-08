@@ -5,6 +5,7 @@ edition = "2021"
 description = "The bind stage: a normalized board plus its datasets to a bound board. Data-derived facts only; no measuring, no nodes."
 
 [dependencies]
+pyrepr = { path = "../pyrepr" }
 board-model = { path = "../board-model" }
 color = { package = "dbt-charts-color", path = "../color" }
 model-core = { path = "../model-core" }

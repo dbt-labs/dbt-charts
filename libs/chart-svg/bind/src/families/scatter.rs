@@ -135,7 +135,7 @@ fn tooltip_beside_date_y(id: &ChartId, chart: &ScatterChart, run: &RunResult, pl
         return Ok(None);
     }
     let name = placed.public_id;
-    let message = format!("Chart {}: tooltip is not supported beside a date-valued y ({}); a scatter draws no hover card for it. Remove tooltip, or plot the date on x.", diagnostic::py_repr(&serde_json::json!(name)), diagnostic::py_repr(&serde_json::json!(y)));
+    let message = format!("Chart {}: tooltip is not supported beside a date-valued y ({}); a scatter draws no hover card for it. Remove tooltip, or plot the date on x.", pyrepr::py_repr(&serde_json::json!(name)), pyrepr::py_repr(&serde_json::json!(y)));
     Ok(Some(Failure {
         chart: id.clone(),
         diagnostic: Diagnostic::raised_by_resolve(message).with_sink_param("chart_id", name.into()),
@@ -1872,7 +1872,7 @@ pub fn bind(
                 .labels
                 .as_ref()
                 .map(|labels| -> Result<_, Diagnostic> {
-                    let mut captions = crate::families::line::layer_labels(labels, placed, &p, &locale, &ds.rows, &datums, (sliced.then_some(&panel_of[..]), partition.panels.len()), described_as)?;
+                    let mut captions = crate::families::line::layer_labels(labels, placed, &p, (&locale, layer_format), &ds.rows, &datums, (sliced.then_some(&panel_of[..]), partition.panels.len()), described_as)?;
                     if layer.x != x_field {
                         // A row whose own rows hold no cell of the base's x column has no caption.
                         let sites = std::mem::take(&mut captions.sites);
@@ -1929,7 +1929,7 @@ pub fn bind(
                         _ => {}
                     }
                     let Layer::Bar(bar_layer) = layer.layer else { unreachable!("a bar layer draws bars") };
-                    bar.bars.labels = super::bar::layer_value_labels(&super::bar::LayerLabelsOf { prelude: &p, run, rows: &ds.rows, datums: &datums, describe: &described_as, locale: &locale }, bar_layer, layer_bar)?;
+                    bar.bars.labels = super::bar::layer_value_labels(&super::bar::LayerLabelsOf { prelude: &p, run, rows: &ds.rows, datums: &datums, describe: &described_as, locale: &locale, format: layer_format }, bar_layer, layer_bar)?;
                     bar.clip = if pinned { pin_clips[layer_no] } else { floor != 0.0 };
                     bar.bars.ranged = ranged;
                     bar.bars.double_stroke = bar.bars.radius > 0.0 && !bar.clip && !ranged;

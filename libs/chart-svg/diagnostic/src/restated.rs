@@ -40,7 +40,7 @@ fn dumps(v: &Value) -> String {
             format!("{{{}}}", items.join(", "))
         }
         Value::Number(n) if n.is_f64() => {
-            d3rs::py_float::float_repr(n.as_f64().unwrap_or_default())
+            pyrepr::float_repr(n.as_f64().unwrap_or_default())
         }
         _ => v.to_string(),
     }

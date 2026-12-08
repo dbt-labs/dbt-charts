@@ -851,3 +851,19 @@ def test_unknown_skill_points_each_surface_at_its_own_listing() -> None:
 def test_semantic_query_skill_is_served_but_never_listed() -> None:
     assert "semantic-query" not in {s.name for s in list_skills().skills}
     assert get_skill("semantic-query").name == "semantic-query"
+
+
+def test_diagnostic_codes_cited_in_skills_are_registered() -> None:
+    """An agent copying a code into `warnings_ignore` from a skill ships a board
+    that fails to compile when the code is unregistered."""
+    from dbt_charts.core.diagnostics import REGISTRY
+
+    code_re = re.compile(r"\b(?:WARN|ERR)-[A-Z0-9]+(?:-[A-Z0-9]+)*")
+    unregistered = {
+        f"{path.parent.name}/{path.name}": sorted(
+            set(code_re.findall(path.read_text(encoding="utf-8")))
+            - set(REGISTRY.codes())
+        )
+        for path in SKILL_MARKDOWN
+    }
+    assert {k: v for k, v in unregistered.items() if v} == {}

@@ -1251,7 +1251,7 @@ pub fn complete_ordinal_rows(
             let dim_desc = if dim_fields.is_empty() {
                 String::new()
             } else {
-                format!(" ({})", dim_fields.iter().zip(&combos[slot]).map(|(dim, value)| format!("{dim}={}", diagnostic::py_repr(value))).collect::<Vec<_>>().join(", "))
+                format!(" ({})", dim_fields.iter().zip(&combos[slot]).map(|(dim, value)| format!("{dim}={}", pyrepr::py_repr(value))).collect::<Vec<_>>().join(", "))
             };
             return Err(diagnostic::Diagnostic::new(
                 &diagnostic::codes::ERR_GAP_FILL_BUCKET_COLLISION,

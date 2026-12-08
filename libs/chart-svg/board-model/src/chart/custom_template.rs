@@ -4,9 +4,9 @@
 //! Python's pydantic words a malformed header's reason; the engine words its own, so the code is the
 //! contract there, and the reason is exact for every other refusal.
 
-use super::custom::CustomChartAuthored;
+use super::custom::CustomChartPatch;
 use super::Columns;
-use diagnostic::{py_repr, py_str_repr};
+use pyrepr::{py_repr, py_str_repr};
 use indexmap::IndexMap;
 use model_core::{Spell, Tri};
 use serde_json::Value as Json;
@@ -195,7 +195,7 @@ impl Header {
 
     /// The chart's fields against the header, defaults filled: `Err` is the reason of
     /// `ERR-CUSTOM-FIELDS`.
-    pub fn validate(&self, c: &CustomChartAuthored) -> Result<(Fields, Fields), String> {
+    pub fn validate(&self, c: &CustomChartPatch) -> Result<(Fields, Fields), String> {
         let authored: [(&str, &Tri<Columns>); 7] = [
             ("x", &c.x),
             ("y", &c.y),

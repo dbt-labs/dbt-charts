@@ -13,13 +13,14 @@
 
 use crate::files::ProjectFiles;
 use crate::hoist::BoardScope;
+use crate::names::under;
 use crate::rhythm;
 use crate::slug::slugify;
 use crate::variables::{default_of, Var, VariableFacts};
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored, NestedBoardAuthored};
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch, NestedBoardPatch};
 use indexmap::IndexMap;
-use board_model::board::{Board, BoardBodyAuthored};
-use board_model::board::value::VisibleAuthored;
+use board_model::board::{Board, BoardBodyPatch};
+use board_model::board::value::VisiblePatch;
 use board_model::facet::DisplayText;
 use board_model::ids::{BoardId, ChartId, ItemId, QueryId};
 use diagnostic::{diag, Diagnostic};
@@ -231,7 +232,7 @@ impl fmt::Display for FactsError {
 
 impl std::error::Error for FactsError {}
 
-type Authored = <Board as Leaf>::Authored;
+type Authored = <Board as Leaf>::Patch;
 
 type Patch = <Board as Leaf>::Patch;
 
@@ -294,7 +295,7 @@ impl LayoutFacts {
         id: &Option<BoardId>,
         title: &Tri<DisplayText>,
         vars: Vec<(&String, Option<bool>, Var<'_>)>,
-        layout: &Option<LayoutAuthored>,
+        layout: &Option<LayoutPatch>,
         file: &ProjectPath,
         files: &dyn ProjectFiles,
         today: Date,
@@ -336,7 +337,7 @@ impl LayoutFacts {
 struct Shell<'a> {
     titled: bool,
     vars: Vec<(&'a String, Option<bool>, Var<'a>)>,
-    layout: Option<&'a LayoutAuthored>,
+    layout: Option<&'a LayoutPatch>,
 }
 
 fn titled(title: &Tri<DisplayText>) -> bool {
@@ -344,7 +345,7 @@ fn titled(title: &Tri<DisplayText>) -> bool {
 }
 
 impl<'a> Shell<'a> {
-    fn of(body: &'a BoardBodyAuthored) -> Self {
+    fn of(body: &'a BoardBodyPatch) -> Self {
         Shell {
             titled: titled(&body.title),
             vars: body
@@ -387,14 +388,6 @@ struct Walk<'a> {
     refused: Option<Diagnostic>,
 }
 
-/// `segment` under the board's authored path, `None` where the board has none.
-fn under(prefix: &Option<String>, segment: &str) -> Option<String> {
-    prefix.as_ref().map(|p| match p.is_empty() {
-        true => segment.to_string(),
-        false => format!("{p}.{segment}"),
-    })
-}
-
 /// The authored path of the layout item `item_id` (`row2`, `col0`, `grid1`) of a board at
 /// `prefix`.
 fn item_path(prefix: &Option<String>, item_id: &str) -> Result<Option<String>, FactsError> {
@@ -416,16 +409,16 @@ fn item_path(prefix: &Option<String>, item_id: &str) -> Result<Option<String>, F
 }
 
 /// The hidden checkbox variable a nested board with `details:` holds its state in.
-fn details_variable(body: &BoardBodyAuthored, item_id: &str) -> Option<String> {
+fn details_variable(body: &BoardBodyPatch, item_id: &str) -> Option<String> {
     matches!(body.details, Tri::Value(_)).then(|| match &body.id {
         Some(own) => own.as_str().to_string(),
         None => format!("_details_{item_id}"),
     })
 }
 
-fn item_details_variable(item: &LayoutItemAuthored, item_id: &str) -> Option<String> {
+fn item_details_variable(item: &LayoutItemPatch, item_id: &str) -> Option<String> {
     match item {
-        LayoutItemAuthored::Board(nested) => details_variable(&nested.body, item_id),
+        LayoutItemPatch::Board(nested) => details_variable(&nested.body, item_id),
         _ => None,
     }
 }
@@ -437,26 +430,26 @@ fn tab_variable(id: &str) -> String {
 
 /// The hidden variables Python generates for the layout of board `id`: the tab selector, or the
 /// state of each direct child with `details:`.
-fn layout_variables(layout: Option<&LayoutAuthored>, id: &str, first_row: usize) -> Vec<String> {
+fn layout_variables(layout: Option<&LayoutPatch>, id: &str, first_row: usize) -> Vec<String> {
     match layout {
-        Some(LayoutAuthored::Rows(items)) => items
+        Some(LayoutPatch::Rows(items)) => items
             .iter()
             .enumerate()
             .filter_map(|(i, item)| item_details_variable(item, &format!("row{}", i + first_row)))
             .collect(),
-        Some(LayoutAuthored::Cols(items)) => items
+        Some(LayoutPatch::Cols(items)) => items
             .iter()
             .enumerate()
             .filter_map(|(i, item)| item_details_variable(item, &format!("col{i}")))
             .collect(),
-        Some(LayoutAuthored::Grid(g)) => g
+        Some(LayoutPatch::Grid(g)) => g
             .items
             .iter()
             .flatten()
             .enumerate()
             .filter_map(|(i, cell)| item_details_variable(cell.item.as_ref()?, &format!("grid{i}")))
             .collect(),
-        Some(LayoutAuthored::Tabs(t)) if t.values().next().is_some() => {
+        Some(LayoutPatch::Tabs(t)) if t.values().next().is_some() => {
             std::iter::once(tab_variable(id))
                 .chain(
                     t.values()
@@ -476,7 +469,7 @@ fn parent_dir(path: &ProjectPath) -> &str {
 impl Walk<'_> {
     fn body(
         &mut self,
-        body: &BoardBodyAuthored,
+        body: &BoardBodyPatch,
         id: &str,
         dir: &str,
         pos: &ItemId,
@@ -559,20 +552,20 @@ impl Walk<'_> {
 
     fn layout(
         &mut self,
-        layout: &LayoutAuthored,
+        layout: &LayoutPatch,
         id: &str,
         dir: &str,
         pos: &ItemId,
         level: u32,
     ) -> Result<(), FactsError> {
         match layout {
-            LayoutAuthored::Rows(items) => {
+            LayoutPatch::Rows(items) => {
                 self.items(items, "row", id, dir, &pos.key("rows"), level)
             }
-            LayoutAuthored::Cols(items) => {
+            LayoutPatch::Cols(items) => {
                 self.items(items, "col", id, dir, &pos.key("cols"), level)
             }
-            LayoutAuthored::Grid(g) => {
+            LayoutPatch::Grid(g) => {
                 let base = pos.key("grid").key("items");
                 for (i, cell) in g.items.iter().flatten().enumerate() {
                     if let Some(item) = &cell.item {
@@ -582,13 +575,13 @@ impl Walk<'_> {
                 }
                 Ok(())
             }
-            LayoutAuthored::Tabs(t) => self.tabs(t, id, dir, pos, level),
+            LayoutPatch::Tabs(t) => self.tabs(t, id, dir, pos, level),
         }
     }
 
     fn items(
         &mut self,
-        items: &[LayoutItemAuthored],
+        items: &[LayoutItemPatch],
         prefix: &str,
         id: &str,
         dir: &str,
@@ -613,7 +606,7 @@ impl Walk<'_> {
     /// One layout item; `item_id` is its position-local id (`row0`, `grid2`).
     fn item(
         &mut self,
-        item: &LayoutItemAuthored,
+        item: &LayoutItemPatch,
         item_id: &str,
         parent: &str,
         dir: &str,
@@ -622,7 +615,7 @@ impl Walk<'_> {
     ) -> Result<(), FactsError> {
         let id = format!("{parent}_{item_id}");
         match item {
-            LayoutItemAuthored::Chart(name) => {
+            LayoutItemPatch::Chart(name) => {
                 let name = name.as_str();
                 if is_board_file(name) {
                     self.import(name, &id, dir, pos, level)?;
@@ -633,11 +626,11 @@ impl Walk<'_> {
                 }
                 Ok(())
             }
-            LayoutItemAuthored::Board(nested) => {
+            LayoutItemPatch::Board(nested) => {
                 let inner = item_path(&self.prefix, item_id)?;
                 self.nested(&nested.body, item_id, inner, &id, dir, pos, level)
             }
-            LayoutItemAuthored::InlineChart(_) => Ok(()),
+            LayoutItemPatch::InlineChart(_) => Ok(()),
         }
     }
 
@@ -645,7 +638,7 @@ impl Walk<'_> {
     #[allow(clippy::too_many_arguments)]
     fn nested(
         &mut self,
-        body: &BoardBodyAuthored,
+        body: &BoardBodyPatch,
         item_id: &str,
         inner: Option<String>,
         id: &str,
@@ -669,7 +662,7 @@ impl Walk<'_> {
 
     fn tabs(
         &mut self,
-        t: &IndexMap<String, NestedBoardAuthored>,
+        t: &IndexMap<String, NestedBoardPatch>,
         id: &str,
         dir: &str,
         pos: &ItemId,
@@ -704,8 +697,8 @@ impl Walk<'_> {
                 shown: t
                     .values()
                     .map(|tab| match &tab.visible {
-                        Tri::Value(VisibleAuthored::Flag(drawn)) => Some(*drawn),
-                        Tri::Value(VisibleAuthored::Expression(_) | VisibleAuthored::Probe(_)) => None,
+                        Tri::Value(VisiblePatch::Flag(drawn)) => Some(*drawn),
+                        Tri::Value(VisiblePatch::Expression(_) | VisiblePatch::Probe(_)) => None,
                         _ => Some(true),
                     })
                     .collect(),

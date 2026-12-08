@@ -7,19 +7,15 @@ BigQuery uses:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
-from dbt_charts.core.dialects.base import SQLDialect
+from dbt_charts.core.dialects.base import SQLDialect, error_chain
 
 
 class BigQueryDialect(SQLDialect):
     """BigQuery dialect with @paramN parameter style.
 
     BigQuery uses named parameters with @ prefix.
-
-    max_query_duration_seconds is enforced here via the job's job_timeout_ms
-    (set on QueryJobConfig at connection setup in backends/dbt_core.py), not SQL —
-    BigQuery has no session-level statement_timeout syntax. This dialect does
-    not override statement_timeout_sql(); the base no-op is correct.
 
     Example:
         >>> dialect = BigQueryDialect()
@@ -34,6 +30,49 @@ class BigQueryDialect(SQLDialect):
     # https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical
     escapes_backslashes = True
     uses_named_params = True
+
+    def resolve_timeout_seconds(
+        self,
+        creds: dict[str, Any],  # type-state: explicit_any — raw source_config
+        seconds: int,
+    ) -> int:
+        """Narrow the ceiling to a profile that caps itself harder.
+
+        dbt-bigquery reads an unset or ``0`` timeout as one day, so neither narrows.
+        """
+        authored = creds.get(
+            "job_execution_timeout_seconds"
+        )  # type-state: silent_fallback — absent means the profile sets no cap
+        if not authored:
+            return seconds
+        if authored < 0:
+            raise ValueError(
+                f"job_execution_timeout_seconds must be >= 0, got {authored!r}"
+            )
+        return min(seconds, authored)
+
+    def connect_credentials(
+        self,
+        creds: dict[str, Any],  # type-state: explicit_any — raw source_config
+        seconds: int,
+    ) -> dict[str, Any]:  # type-state: explicit_any — raw source_config
+        """Put the resolved cap on the credentials' ``job_execution_timeout_seconds``.
+
+        dbt-bigquery sets every job's ``job_timeout_ms`` from it, falling back
+        to a day, so a cap set anywhere else on the client never reaches a job.
+        """
+        return {**creds, "job_execution_timeout_seconds": seconds}
+
+    def is_statement_timeout_error(self, exc: Exception) -> bool:
+        """Return True when BigQuery stopped the job at its ``job_timeout_ms``."""
+        from google.api_core.exceptions import GoogleAPICallError  # noqa: PLC0415 — optional extra
+
+        return any(
+            isinstance(error, GoogleAPICallError)
+            and bool(error.errors)
+            and error.errors[0].get("reason") == "stopped"
+            for error in error_chain(exc)
+        )
 
     def zoned_date_expr(self, column: str, time_zone: str) -> str:
         """Read the DATETIME as UTC, then take its date in `time_zone`."""

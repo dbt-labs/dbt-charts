@@ -7,7 +7,7 @@
 use crate::compile::CompileError;
 use crate::hoist::HoistError;
 use board_model::ids::QueryId;
-use board_model::query::QueryAuthored;
+use board_model::query::QueryPatch;
 use board_model::sql_analysis::{
     Analysis, Guard, Lint, ParseError, SqlAnalysis, SqlOutcome, SqlRequest,
 };
@@ -183,7 +183,7 @@ pub fn analyze_queries(
 ) -> Result<(BTreeMap<QueryId, QueryFacts>, Vec<Diagnostic>), CompileError> {
     let mut asked = Vec::new();
     for (key, query) in &patch.body.queries {
-        let Some(QueryAuthored::Sql(q)) = query else {
+        let Some(QueryPatch::Sql(q)) = query else {
             continue;
         };
         let Some(sql) = q.sql.as_deref() else {

@@ -4,7 +4,7 @@
 //! later pass, so an `Ok` here is a value, not a verdict. A default is a value (`FactsDefault`),
 //! or a daterange preset id kept as written.
 
-use board_model::variable::{DefaultValue, InputType, VariableAuthored, VariablePatch};
+use board_model::variable::{DefaultValue, InputType, VariablePatch};
 use board_model::variable_value::{Atom, VariableValue};
 use model_core::{Engine, Tri};
 
@@ -49,26 +49,10 @@ fn is_blank(v: &DefaultValue) -> bool {
     matches!(v, DefaultValue::Text(s) if s.trim().is_empty())
 }
 
-/// The three fields of a variable declaration a default depends on, whichever form it was read in.
+/// The three fields of a variable declaration a default depends on.
 pub(crate) struct Var<'a> {
     pub input: Option<&'a InputType>,
     pub default: Option<&'a DefaultValue>,
-}
-
-impl<'a> From<&'a VariableAuthored> for Var<'a> {
-    fn from(var: &'a VariableAuthored) -> Self {
-        Var {
-            input: match &var.input {
-                Some(Engine::Value(i)) => Some(i),
-                _ => None,
-            },
-            default: match &var.default {
-                Tri::Value(DefaultValue::Null) => None,
-                Tri::Value(v) => Some(v),
-                _ => None,
-            },
-        }
-    }
 }
 
 impl<'a> From<&'a VariablePatch> for Var<'a> {

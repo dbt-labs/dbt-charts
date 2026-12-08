@@ -73,8 +73,8 @@ pub fn validate_spec(spec: &str) -> Result<(), String> {
         if let Some(l) = letter.filter(|l| !"aAbBcCdDefFgGhHIjklLmMnpPqQrRsSTuUVwWxXyYzZ".contains(*l)) {
             return Err(format!(
                 "Invalid temporal format spec {}: unknown directive %{}",
-                diagnostic::py_repr(&serde_json::json!(spec)),
-                diagnostic::py_repr(&serde_json::json!(l.to_string())),
+                pyrepr::py_repr(&serde_json::json!(spec)),
+                pyrepr::py_repr(&serde_json::json!(l.to_string())),
             ));
         }
     }

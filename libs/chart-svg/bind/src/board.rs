@@ -1527,7 +1527,7 @@ fn truncation_warnings(board: &Board, styles: &ChartStyles, run: &RunResult) -> 
     for (id, chart) in &board.body.charts {
         let Some(query) = crate::query_id(chart)? else { continue };
         read.insert(query);
-        if let Some(cut) = run.truncations.get(query) {
+        if let Some(cut) = crate::cut_of(chart, run)? {
             let public = styles
                 .public_ids
                 .iter()
@@ -1735,7 +1735,7 @@ pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult)
         _ => {
             return Err(Diagnostic::raised_by_resolve(format!(
                 "ValueError: Cannot coerce {} to bool; expected true/false/1/0/yes/no",
-                diagnostic::py_str_repr(&text)
+                pyrepr::py_str_repr(&text)
             )))
         }
     };

@@ -4,7 +4,7 @@
 
 use bind::temporal::{floor_to_bucket_start, next_bucket, TimeUnit};
 use d3rs::calendar::{civil_from_days, days_from_civil};
-use diagnostic::Diagnostic;
+use diagnostic::{diag, Diagnostic};
 
 use super::TimeAxis;
 use crate::plot::time_cadence::{decision_width, label_rows, Rows, LABEL_GAP_SPACES};
@@ -27,23 +27,41 @@ impl TimeAxis<'_> {
     /// `clip_width` across: a period clipped by the extent's ends loses its label when the text plus a
     /// space does not fit its slice. Periods are never thinned (the caller bails first on a thinned
     /// layout). `None` where no boundary falls past the extent's start: the labels stay on their ticks.
+    /// `zoned`: the extent is instants and the periods are the board zone's, their boundaries and
+    /// spans returned as instants.
     pub(super) fn intervals(
         &self,
         period: TimeUnit,
         fiscal_start: u8,
         clip_width: f64,
+        zoned: bool,
     ) -> Result<Option<Intervals>, Diagnostic> {
         let (lo, hi) = self.extent;
+        let at = |wall: f64| -> Result<f64, Diagnostic> {
+            if zoned {
+                bind::time_zone::instant_day(wall).map_err(diag::err_internal)
+            } else {
+                Ok(wall)
+            }
+        };
+        let (wall_lo, wall_hi) = if zoned {
+            (
+                bind::time_zone::wall_day(lo).map_err(diag::err_internal)?,
+                bind::time_zone::wall_day(hi).map_err(diag::err_internal)?,
+            )
+        } else {
+            (lo, hi)
+        };
         let font = &self.labels.font;
-        let (y, m, d) = civil_from_days(lo.floor() as i64);
+        let (y, m, d) = civil_from_days(wall_lo.floor() as i64);
         let mut start = floor_to_bucket_start((y, m, d), period, fiscal_start);
         let mut periods = Vec::new();
-        while days_from_civil(start.0, start.1, start.2) as f64 <= hi {
+        while days_from_civil(start.0, start.1, start.2) as f64 <= wall_hi {
             let end = next_bucket(start, period);
             periods.push((
                 start,
-                days_from_civil(start.0, start.1, start.2) as f64,
-                days_from_civil(end.0, end.1, end.2) as f64,
+                at(days_from_civil(start.0, start.1, start.2) as f64)?,
+                at(days_from_civil(end.0, end.1, end.2) as f64)?,
             ));
             start = end;
         }

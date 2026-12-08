@@ -1,0 +1,3 @@
+kind: Fixes
+body: Colors written as `lab()`, `lch()`, `oklab()` or `oklch()` are accepted as a board background and read as their real color wherever the engine judges contrast, such as which gridlines value labels keep off.
+time: 2026-12-07T18:00:00.000000000Z

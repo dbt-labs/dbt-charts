@@ -8,6 +8,7 @@
 
 use diagnostic::diag::err_name_invalid;
 use diagnostic::Diagnostic;
+use model_core::join;
 use yaml::{Kind, Node, Value};
 
 /// Python's `str.isidentifier()`.
@@ -27,11 +28,8 @@ pub(crate) fn refuse(node: &Node, rooted: bool) -> Result<(), Diagnostic> {
 }
 
 /// `segment` under the board's authored path, `None` where the board has none.
-fn under(prefix: &Option<String>, segment: &str) -> Option<String> {
-    prefix.as_ref().map(|p| match p.is_empty() {
-        true => segment.to_string(),
-        false => format!("{p}.{segment}"),
-    })
+pub(crate) fn under(prefix: &Option<String>, segment: &str) -> Option<String> {
+    prefix.as_ref().map(|p| join(p, segment))
 }
 
 fn check(kind: &str, name: &str, path: Option<String>, fallback: &str) -> Result<(), Diagnostic> {

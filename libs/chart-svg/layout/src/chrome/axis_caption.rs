@@ -7,6 +7,7 @@
 use ::bind::formats::locale::active_number_locale;
 use ::bind::formats::ResolvedFormat;
 use ::bind::table_dates::{strftime, Moment};
+use d3rs::calendar::MS_PER_DAY;
 use d3rs::format::{format, format_float};
 use scene::Node;
 
@@ -18,7 +19,6 @@ use crate::contract::{axis_description, axis_frame, linear_value_text, span_desc
 /// How many values a discrete domain lists before it elides the middle
 /// (`domainCaption`'s `maxlen`, 7).
 const MAX_LISTED_VALUES: usize = 7;
-pub const MS_PER_DAY: f64 = 86_400_000.0;
 
 /// Vega-Lite's numeric scale types with a continuous domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

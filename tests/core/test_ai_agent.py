@@ -50,7 +50,7 @@ def test_build_agent_system_prompt_composes_skills_index_before_tool_guidance(
     monkeypatch, tmp_path: Path
 ) -> None:
     """Prompt composes the skills index ahead of the tool guidance — not full
-    skill bodies or the inlined syntax reference."""
+    skill bodies or the inlined YAML reference."""
     from dbt_charts.ai import agent
 
     monkeypatch.setattr(agent, "build_skills_index", lambda: "SKILL_INDEX")
@@ -82,7 +82,7 @@ def test_build_agent_system_prompt_uses_descriptions_not_full_bodies(
     tmp_path: Path,
 ) -> None:
     """Real (unmocked) prompt carries skill descriptions, not their bodies, and
-    no longer inlines the full DBT_CHARTS_SYNTAX.md reference."""
+    no longer inlines the full YAML reference."""
     from dbt_charts.agent_api.skills import skill_description
     from dbt_charts.ai import agent
 
@@ -95,7 +95,7 @@ def test_build_agent_system_prompt_uses_descriptions_not_full_bodies(
     assert skill_description("chart") in prompt
     # ...but its body text is not.
     assert "# dbt Charts" not in prompt
-    # The syntax reference is not pasted in full, and no `docs` tool is offered.
+    # The YAML reference is not pasted in full, and no `docs` tool is offered.
     assert "Unknown chart fields are rejected." not in prompt
     assert "docs(" not in prompt
 

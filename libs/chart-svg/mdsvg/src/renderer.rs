@@ -14,7 +14,8 @@
 //! horizontal_rule` and their own `_table_cell_runs`/`_measure_table_row_
 //! layout`/`_render_table_row` helpers, which lay a cell out through the
 //! one `_layout_lines`/`_emit_lines` prose reads), and
-//! `TextRun`. `used_faces` is renamed `used_fonts` (guarded token).
+//! `TextRun`. Every run is measured in the face the style paints it in (`text_font`, `code_font`),
+//! shaped by `measure::shaped`.
 //!
 //! `measure_blocks`/`render_block_window` are also ported — the public
 //! contract a column packer needs (mdsvg owns line breaking; a caller
@@ -27,21 +28,21 @@
 //! an alias Pygments does not know takes the plain branch. A raw HTML block
 //! paints as the escaped text of its source (`_render_raw_html_block` with
 //! `allow_raw_html=False`, the constructor default and the only value the
-//! `none` and `safe-subset` tiers reach); with `allow_raw_html=True`
-//! (`trusted-raw`) it is the `foreignObject` of `raw_html::sanitize`. Block and inline
+//! `none` and `safe_subset` tiers reach); with `allow_raw_html=True`
+//! (`trusted_raw`) it is the `foreignObject` of `raw_html::sanitize`. Block and inline
 //! images paint at their authored, `data:`-decoded (`images.rs`), or
 //! fallback size; a file or remote size read is not ported and refuses by
 //! name.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::HashMap;
 
 use crate::css::css_font_family_stack;
 use crate::highlight::{highlight_code, CodeSegment};
 use crate::images::{data_uri_image_size, is_data_uri, ImageSize};
-use crate::parser::{parse as parse_markdown, PY_INT_MAX_STR_DIGITS};
+use mdparse::parser::{parse as parse_markdown, PY_INT_MAX_STR_DIGITS};
 use crate::style::Style;
-use crate::types::{
+use mdparse::types::{
     AnyBlock, Blockquote, CodeBlock, Document, Heading, ImageBlock, ListItem, OrderedList,
     Paragraph, RawHtmlBlock, Span, SpanType, Start, Table, TableCell, TableRow, UnorderedList,
 };
@@ -49,9 +50,8 @@ use crate::utils::collapse_spaces;
 use d3rs::invariant::{at, broken, Invariant};
 use d3rs::py_float::{py_float_sum, py_fsum, py_sum, PyNum};
 use d3rs::py_str::is_py_space;
-use measure::fonts::{
-    split_token_precise, wrap_measured_pieces, FontMeasurer, FontSlot, FontSlots, WrapPiece,
-};
+use measure::fonts::{split_token_precise, wrap_measured_pieces, WrapPiece};
+use measure::shaped::{Font, FontBook};
 use scene::{AttrValue, Attrs, Chars, Child, Element, Escape, Extent, Node, Role, Shape};
 use sha2::{Digest, Sha256};
 
@@ -269,6 +269,9 @@ fn compute_class_prefix(style: &Style) -> String {
 
 // Vertical chip geometry constants — see Python's docstring for the
 // measured-font derivation.
+/// The served monospace face a code stack falls back on.
+const MONO_FACE: &str = "'Source Code Pro'";
+
 const CHIP_CAP_HEIGHT_RATIO: f64 = 0.72;
 const CHIP_DESCENDER_RATIO: f64 = 0.20;
 
@@ -341,6 +344,18 @@ fn round_half(size: f64) -> f64 {
     // `f64::round`'s round-half-away-from-zero — `round_ties_even` is the
     // one that agrees with it on the .25/.75 ties this snaps to.
     (size * 2.0).round_ties_even() / 2.0
+}
+
+/// The font a run of text paints in. A bold run takes `bold_font_weight`; any other takes its block's
+/// weight (a heading's, `normal` included; a body block's `normal` defers to the body rule), else the body rule's. Every run of a heading paints in the heading family.
+fn text_font<'s>(style: &'s Style, size: f64, block_weight: Option<&str>, is_bold: bool, is_italic: bool, is_heading: bool) -> Font<'s> {
+    let (family, features) = if is_heading { style.heading_face() } else { (style.font_family.as_str(), style.font_features.as_slice()) };
+    let weight = if is_bold {
+        Some(style.bold_font_weight.as_str())
+    } else {
+        block_weight.filter(|weight| is_heading || *weight != "normal").or(style.font_weight.as_deref())
+    };
+    Font { family, size, weight: numeric_weight(weight).map(|w| w as f32), italic: is_italic, features }
 }
 
 fn numeric_weight(value: Option<&str>) -> Option<f64> {
@@ -572,6 +587,7 @@ pub struct TextRun {
     /// A code run painted on a background chip; tables paint code without one.
     pub chip: bool,
     pub is_link: bool,
+    pub is_strike: bool,
     pub url: Option<String>,
     pub image: Option<InlineImage>,
 }
@@ -607,6 +623,7 @@ impl TextRun {
             is_code: false,
             chip: false,
             is_link: false,
+            is_strike: false,
             url: None,
             image: None,
         }
@@ -621,6 +638,7 @@ impl TextRun {
             && self.is_italic == other.is_italic
             && self.is_code == other.is_code
             && self.is_link == other.is_link
+            && self.is_strike == other.is_strike
             && self.url == other.url
     }
 
@@ -636,40 +654,34 @@ impl TextRun {
     }
 }
 
-pub struct SVGRenderer {
+pub struct SVGRenderer<'a> {
     pub style: Style,
     class_prefix: String,
-    measurer: std::sync::Arc<FontMeasurer>,
+    book: &'a FontBook,
+    /// The code rule's stack, ending in the served monospace face: the stack's `monospace` keyword
+    /// paints in a monospace face, and a stack naming no served one would measure as Inter.
+    code_family: String,
     mono_char_width: Cell<Option<f64>>,
-    mono_slot: Option<FontSlot>,
-    bold_measurer: Option<std::sync::Arc<FontMeasurer>>,
-    italic_measurer: Option<std::sync::Arc<FontMeasurer>>,
-    bold_italic_measurer: Option<std::sync::Arc<FontMeasurer>>,
-    heading_measurer: Option<std::sync::Arc<FontMeasurer>>,
-    /// The regular font a weight can be re-instanced from; `None` for a
-    /// renderer built from a bare font path (`from_font_path`).
-    regular_slot: Option<FontSlot>,
-    italic_slot: Option<FontSlot>,
-    heading_slot: Option<FontSlot>,
+    /// The body face's ascent and descent in ems: where a line's baseline sits in its box.
+    ascent_em: f64,
+    descent_em: f64,
     max_content_width: Cell<f64>,
-    used_fonts: RefCell<HashSet<&'static str>>,
     /// Python's `fetch_image_sizes` (default false): whether an image block asks
     /// its source for an intrinsic size. Off, an image is sized by its authored
     /// `{width= height=}` or the style alone. On is not ported and refuses.
     fetch_image_sizes: bool,
     /// Python's `allow_raw_html` (default false): whether a raw HTML block is sanitized into a `foreignObject`
-    /// (`board.html_policy == "trusted-raw"`) rather than painted as the text of its source.
+    /// (`board.html_policy == "trusted_raw"`) rather than painted as the text of its source.
     allow_raw_html: bool,
     /// Python's `dash_fitter`: the host's law for stretching a divider's dash pattern to the
     /// rule's length. Unset, the authored pattern is drawn as is.
     dash_fit: Option<fn(&str, f64) -> String>,
 }
 
-impl SVGRenderer {
-    /// Mirrors `SVGRenderer.__init__(style=..., fonts=...)` — the only
-    /// construction shape the Python host reaches (`font_path`/`mono_font_path`/
-    /// system-default fallbacks are not ported; see the module doc).
-    pub fn new(style: Style, fonts: FontSlots) -> Result<Self, String> {
+impl<'a> SVGRenderer<'a> {
+    /// Mirrors `SVGRenderer.__init__(style=...)`: every run is measured in the face `style` paints it
+    /// with, shaped by `book`.
+    pub fn new(style: Style, book: &'a FontBook) -> Result<Self, String> {
         // The `ValueError` of `Style.__post_init__` is reported as
         // `ERR-STYLE-CSS-VALUE-INVALID` (`codes_compile.py`, message_template
         // `Invalid style value for markdown text: {detail}.`), so a style that
@@ -677,64 +689,23 @@ impl SVGRenderer {
         style.validate_css().map_err(|detail| {
             format!("ERR-STYLE-CSS-VALUE-INVALID: Invalid style value for markdown text: {detail}.")
         })?;
-        let measurer_for = |slot: &FontSlot| -> Result<std::sync::Arc<FontMeasurer>, String> {
-            let m = slot.measurer();
-            if !m.is_available() {
-                return Err(format!(
-                    "Precise text measurement is required, but font {:?} is unavailable",
-                    slot.file.name
-                ));
-            }
-            Ok(m)
-        };
-
-        let measurer = measurer_for(&fonts.regular)?;
-        let bold_measurer = fonts.bold.as_ref().map(measurer_for).transpose()?;
-        let italic_measurer = fonts.italic.as_ref().map(measurer_for).transpose()?;
-        let bold_italic_measurer = fonts.bold_italic.as_ref().map(measurer_for).transpose()?;
-        let heading_measurer = fonts.heading.as_ref().map(measurer_for).transpose()?;
         let class_prefix = compute_class_prefix(&style);
+        let body = book.run("", &text_font(&style, 1.0, None, false, false, false))?;
+        let code_family = format!("{}, {MONO_FACE}", style.code_face().0);
 
         Ok(SVGRenderer {
             style,
             class_prefix,
-            measurer,
+            book,
+            code_family,
             mono_char_width: Cell::new(None),
-            mono_slot: fonts.mono.clone(),
-            bold_measurer,
-            italic_measurer,
-            bold_italic_measurer,
-            heading_measurer,
-            regular_slot: Some(fonts.regular.clone()),
-            italic_slot: fonts.italic.clone(),
-            heading_slot: fonts.heading.clone(),
+            ascent_em: body.ascent,
+            descent_em: body.descent,
             max_content_width: Cell::new(0.0),
-            used_fonts: RefCell::new(HashSet::new()),
             fetch_image_sizes: false,
             allow_raw_html: false,
             dash_fit: None,
         })
-    }
-
-    /// The constructor's `font_path=`/`mono_font_path=` arm: measures against
-    /// the file as it is, never re-weighting it to a requested `font-weight`
-    /// (that needs the `fonts=` arm's fonts).
-    pub fn from_font_path(
-        style: Style,
-        font_path: String,
-        mono_font_path: String,
-    ) -> Result<Self, String> {
-        let fonts = FontSlots {
-            regular: FontSlot::new(font_path),
-            bold: None,
-            italic: None,
-            bold_italic: None,
-            mono: Some(FontSlot::new(mono_font_path)),
-            heading: None,
-        };
-        let mut renderer = Self::new(style, fonts)?;
-        renderer.regular_slot = None;
-        Ok(renderer)
     }
 
     /// Mirrors the constructor's `dash_fitter=` keyword.
@@ -755,55 +726,31 @@ impl SVGRenderer {
         self
     }
 
-    /// A measurer for `font_face` re-weighted to `weight`, or `None` if not
-    /// possible (no font slot, or the file has no weight axis to move).
-    fn measurer_at_weight(
-        &self,
-        font_face: Option<&FontSlot>,
-        weight: f64,
-    ) -> Option<std::sync::Arc<FontMeasurer>> {
-        let font_face = font_face?;
-        if !font_face.measurer().supports_weight() {
-            return None;
-        }
-        let measurer = font_face.measurer_at(weight as f32);
-        if measurer.is_available() {
-            Some(measurer)
-        } else {
-            None
-        }
-    }
-
     /// Load precise monospace measurement on first actual code use.
     fn ensure_mono_char_width(&self) -> Result<f64, String> {
         if let Some(w) = self.mono_char_width.get() {
             return Ok(w);
         }
-        let mono_slot = self
-            .mono_slot
-            .as_ref()
-            .ok_or_else(|| "Precise monospace measurement is required, but no monospace FontMeasurer is available".to_string())?;
-        let mono_measurer = mono_slot.measurer();
-        if !mono_measurer.is_available() {
-            return Err(format!(
-                "Precise text measurement is required, but font {:?} is unavailable",
-                mono_slot.file.name
-            ));
-        }
-        let width = mono_measurer.measure("M", 1.0);
+        let width = self.book.run("M", &self.code_font(1.0))?.advance;
         self.mono_char_width.set(Some(width));
         Ok(width)
     }
 
-    /// Which of the supplied `FontSlots` this renderer has reached so far.
-    /// Renamed from Python's `used_faces` (guarded token).
-    pub fn used_fonts(&self) -> HashSet<&'static str> {
-        self.used_fonts.borrow().clone()
+    /// The font an inline code run or code block paints in: the code rule's.
+    fn code_font(&self, size: f64) -> Font<'_> {
+        let style = &self.style;
+        let weight = if style.code_font_weight.is_empty() { "400" } else { style.code_font_weight.as_str() };
+        Font {
+            family: &self.code_family,
+            size,
+            weight: numeric_weight(Some(weight)).map(|w| w as f32),
+            italic: style.code_font_style == "italic",
+            features: style.code_face().1,
+        }
     }
 
-    /// Measure text width against the font that will actually be
-    /// painted. See the Python docstring for the full fallback ladder;
-    /// this is a line-for-line port of it.
+    /// Measure text width in the font it paints in: `text_font` for a run of text, `code_font` for
+    /// a code run.
     // Same eight-parameter signature as `renderer.py::_measure_text`.
     #[allow(clippy::too_many_arguments)]
     fn measure_text(
@@ -816,91 +763,12 @@ impl SVGRenderer {
         font_weight: Option<&str>,
         is_heading: bool,
     ) -> Result<f64, String> {
-        if is_mono {
-            let mono_size = self.inline_code_size(font_size);
-            self.used_fonts.borrow_mut().insert("mono");
-            return Ok(text.chars().count() as f64 * self.ensure_mono_char_width()? * mono_size);
-        }
-
-        let weight = numeric_weight(font_weight);
-
-        // Only the plain run of a heading paints in the heading family; an
-        // emphasized span inside it falls through to the body bold/italic
-        // font, since `FontSlots` carries no heading-bold/heading-italic
-        // combination to measure it against.
-        if is_heading && !is_bold && !is_italic {
-            if let Some(heading_slot) = &self.heading_slot {
-                let measurer = weight
-                    .and_then(|w| self.measurer_at_weight(Some(heading_slot), w))
-                    .or_else(|| self.heading_measurer.clone());
-                if let Some(measurer) = measurer {
-                    self.used_fonts.borrow_mut().insert("heading");
-                    return Ok(measurer.measure(text, font_size));
-                }
-            }
-        }
-
-        if let Some(weight) = weight {
-            if !is_bold {
-                let font_face = if is_italic {
-                    self.italic_slot.as_ref()
-                } else {
-                    self.regular_slot.as_ref()
-                };
-                if let Some(weighted) = self.measurer_at_weight(font_face, weight) {
-                    self.used_fonts.borrow_mut().insert(if is_italic {
-                        "italic"
-                    } else {
-                        "regular"
-                    });
-                    return Ok(weighted.measure(text, font_size));
-                }
-            }
-        }
-
-        if is_bold && is_italic {
-            let (measurer, label) = if let Some(m) = &self.bold_italic_measurer {
-                (Some(m), "bold_italic")
-            } else if let Some(m) = &self.italic_measurer {
-                (Some(m), "italic")
-            } else if let Some(m) = &self.bold_measurer {
-                (Some(m), "bold")
-            } else {
-                (None, "")
-            };
-            if let Some(measurer) = measurer {
-                self.used_fonts.borrow_mut().insert(label);
-                return Ok(measurer.measure(text, font_size));
-            }
-            self.used_fonts.borrow_mut().insert("regular");
-            let width = self.measurer.measure(text, font_size);
-            let bold_ratio = self.style.bold_char_width_ratio / self.style.char_width_ratio;
-            let italic_ratio = self.style.italic_char_width_ratio / self.style.char_width_ratio;
-            return Ok(width * bold_ratio * italic_ratio);
-        }
-
-        if is_bold {
-            if let Some(m) = &self.bold_measurer {
-                self.used_fonts.borrow_mut().insert("bold");
-                return Ok(m.measure(text, font_size));
-            }
-            self.used_fonts.borrow_mut().insert("regular");
-            let width = self.measurer.measure(text, font_size);
-            return Ok(width * (self.style.bold_char_width_ratio / self.style.char_width_ratio));
-        }
-
-        if is_italic {
-            if let Some(m) = &self.italic_measurer {
-                self.used_fonts.borrow_mut().insert("italic");
-                return Ok(m.measure(text, font_size));
-            }
-            self.used_fonts.borrow_mut().insert("regular");
-            let width = self.measurer.measure(text, font_size);
-            return Ok(width * (self.style.italic_char_width_ratio / self.style.char_width_ratio));
-        }
-
-        self.used_fonts.borrow_mut().insert("regular");
-        Ok(self.measurer.measure(text, font_size))
+        let font = if is_mono {
+            self.code_font(self.inline_code_size(font_size))
+        } else {
+            text_font(&self.style, font_size, font_weight, is_bold, is_italic, is_heading)
+        };
+        Ok(self.book.run(text, &font)?.advance)
     }
 
     fn render_blocks_to_elements(
@@ -2446,6 +2314,48 @@ impl SVGRenderer {
         Ok((lines, drop))
     }
 
+    /// Half the body font's own bullet (U+2022) ink width at the body size.
+    fn bullet_radius(&self) -> Result<f64, String> {
+        let body = text_font(&self.style, self.style.base_font_size, None, false, false, false);
+        Ok(self.book.ink_width('\u{2022}', &body)? / 2.0)
+    }
+
+    /// A task item's marker: an empty box, or a checked one, in the bullet's ink. Its right edge is
+    /// where the bullet's would be, and it is four bullet radii on a side.
+    fn task_box(&self, right: f64, center_y: f64, bullet_radius: f64, checked: bool) -> Vec<Element> {
+        let side = 4.0 * bullet_radius;
+        let (left, top) = (right - side, center_y - side / 2.0);
+        let ink = || t(self.style.text_color.clone());
+        // The 1px stroke is centered on the edge, so the rect sits half a stroke inside the box.
+        let mut parts = vec![el(
+            "rect",
+            vec![
+                ("x", g(left + 0.5)),
+                ("y", g(top + 0.5)),
+                ("width", g(side - 1.0)),
+                ("height", g(side - 1.0)),
+                ("fill", t("none")),
+                ("stroke", ink()),
+                ("stroke-width", t("1")),
+            ],
+            vec![],
+        )];
+        if checked {
+            let at = |fx: f64, fy: f64| format!("{} {}", print::geometry(left + fx * side), print::geometry(top + fy * side));
+            parts.push(el(
+                "path",
+                vec![
+                    ("d", t(format!("M{} L{} L{}", at(0.22, 0.52), at(0.42, 0.72), at(0.78, 0.28)))),
+                    ("fill", t("none")),
+                    ("stroke", ink()),
+                    ("stroke-width", t("1")),
+                ],
+                vec![],
+            ));
+        }
+        parts
+    }
+
     /// Render an unordered list.
     fn render_unordered_list(
         &self,
@@ -2456,11 +2366,11 @@ impl SVGRenderer {
         let mut current_y = 0.0;
 
         let bullet_indent = self.style.list_indent;
+        let bullet_radius = self.bullet_radius()?;
 
         for item in &ul.items {
             // WHY: journalism-style prose lists read quieter with a small
             // marker and a tight, stable gap from marker edge to text.
-            let bullet_radius: f64 = 1.5;
             let bullet_gap: f64 = 6.5;
             let bullet_x = ctx.x + bullet_indent - bullet_gap - bullet_radius;
             let item_ctx = ctx.with_indent(bullet_indent).with_offset(current_y);
@@ -2473,16 +2383,24 @@ impl SVGRenderer {
                 + (self.style.base_font_size * self.style.line_height / 2.0)
                 + drop;
 
-            elements.push(el(
-                "circle",
-                vec![
-                    ("cx", g(bullet_x)),
-                    ("cy", g(bullet_y)),
-                    ("r", g(bullet_radius)),
-                    ("fill", t(self.style.text_color.clone())),
-                ],
-                vec![],
-            ));
+            match item.task {
+                None => elements.push(el(
+                    "circle",
+                    vec![
+                        ("cx", g(bullet_x)),
+                        ("cy", g(bullet_y)),
+                        ("r", g(bullet_radius)),
+                        ("fill", t(self.style.text_color.clone())),
+                    ],
+                    vec![],
+                )),
+                Some(checked) => elements.extend(self.task_box(
+                    bullet_x + bullet_radius,
+                    bullet_y,
+                    bullet_radius,
+                    checked,
+                )),
+            }
 
             let (item_elements, item_height) = self.paint_text_lines(
                 &lines,
@@ -2572,8 +2490,8 @@ impl SVGRenderer {
 
     /// How far below a line box's top edge that line's baseline sits.
     fn baseline_offset(&self, font_size: f64, line_height_multiplier: f64) -> f64 {
-        let ascent = self.measurer.ascent_em() * font_size;
-        let descent = self.measurer.descent_em() * font_size;
+        let ascent = self.ascent_em * font_size;
+        let descent = self.descent_em * font_size;
         let half_leading = (font_size * line_height_multiplier - ascent - descent) / 2.0;
         half_leading + ascent
     }
@@ -2957,13 +2875,17 @@ impl SVGRenderer {
             if run.is_code {
                 style_parts.extend(self.code_inline_style_parts(font_size));
             }
+            let underlined = run.is_link && self.style.link_underline;
             if run.is_link {
                 style_parts.push(format!("fill: {}", self.style.link_color));
-                style_parts.extend(
-                    self.link_text_decoration_style()
-                        .into_iter()
-                        .map(str::to_string),
-                );
+                // A struck link keeps its underline: the shorthand carries both lines.
+                style_parts.extend(self.link_text_decoration_style().into_iter().map(|part| match part {
+                    "text-decoration: underline" if run.is_strike => "text-decoration: underline line-through".to_string(),
+                    part => part.to_string(),
+                }));
+            }
+            if run.is_strike && !underlined {
+                style_parts.push("text-decoration: line-through".to_string());
             }
 
             let mut style_attr: Vec<(&'static str, AttrValue)> = Vec::new();
@@ -3012,6 +2934,7 @@ impl SVGRenderer {
                     is_code: span.span_type == SpanType::Code || span.code,
                     chip: span.span_type == SpanType::Code || span.code,
                     is_link: span.span_type == SpanType::Link,
+                    is_strike: span.strike,
                     url: if span.span_type == SpanType::Link {
                         span.url.clone()
                     } else {
@@ -3301,10 +3224,10 @@ pub fn render(
     width: f64,
     padding: f64,
     style: Style,
-    fonts: FontSlots,
+    book: &FontBook,
 ) -> Result<RenderResult, String> {
     let blocks = parse_markdown(markdown);
-    let renderer = SVGRenderer::new(style, fonts)?;
+    let renderer = SVGRenderer::new(style, book)?;
     renderer.render_content(&blocks, width, padding)
 }
 

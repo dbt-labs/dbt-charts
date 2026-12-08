@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from dbt_charts.agent_api.skills import get_skill
 from dbt_charts.ai.prompts import (
     PROJECT_INSTRUCTIONS_MAX_CHARS,
@@ -11,7 +13,6 @@ from dbt_charts.ai.prompts import (
     load_project_instructions,
     load_prompt,
     load_shared_prompt,
-    read_syntax_guide,
 )
 from dbt_charts.cli.filesystem_project import FilesystemProject
 
@@ -179,6 +180,21 @@ class TestSharedPromptComposition:
         assert "Tables: orders" in prompt
         assert "title: Existing" in prompt
 
+    @pytest.mark.parametrize(
+        "prompt_type", ["yaml_generation", "dashboard_design", "report_generation"]
+    )
+    def test_authoring_prompts_compose_chart_and_styling_skills_only(
+        self, prompt_type: str
+    ) -> None:
+        """The generated skills are the whole YAML reference: no hand-written
+        syntax file rides along, and the styling page is composed because the
+        surfaces that build these prompts offer no ``get_skill`` to load it."""
+        prompt = build_dbt_charts_system_prompt(prompt_type)
+
+        assert "# dbt Charts" in prompt
+        assert "# Styling" in prompt
+        assert "# dbt charts YAML Syntax" not in prompt
+
     def test_dashboard_prompt_composes_board_layout(self) -> None:
         assert "# Board Layout" in build_dbt_charts_system_prompt("dashboard_design")
         assert "# Board Layout" not in build_dbt_charts_system_prompt("yaml_generation")
@@ -238,14 +254,6 @@ class TestBuildSkillsIndex:
         index = build_skills_index()
 
         assert "get_skill" in index
-
-
-class TestReadSyntaxGuide:
-    def test_returns_the_packaged_syntax_guide(self) -> None:
-        assert read_syntax_guide().startswith("# dbt charts YAML Syntax")
-
-    def test_tells_the_agent_a_link_is_the_board_slug(self) -> None:
-        assert "A board link is the target board's slug" in read_syntax_guide()
 
 
 class TestSkillsIndexPromptReferencesRealTools:

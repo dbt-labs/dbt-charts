@@ -24,7 +24,7 @@ use board_model::style::variables::PresetsDisplay;
 use board_model::variable::{refine_options, DefaultValue, Enabled, InputType, OptionsQuery, Variable, VariableQuery};
 use std::collections::BTreeMap;
 use board_model::variable_value::{Atom, VariableValue};
-use d3rs::py_float::float_repr;
+use pyrepr::float_repr;
 use diagnostic::{diag, refuse, Diagnostic};
 use display_text::language::tr;
 use model_core::Engine;
@@ -721,10 +721,10 @@ fn member_text(member: &Option<&Atom>) -> String {
 fn list_repr(members: &[Option<Atom>]) -> String {
     let repr = |member: &Option<Atom>| match member {
         None => "None".to_string(),
-        Some(Atom::Text(text)) => diagnostic::py_str_repr(text),
+        Some(Atom::Text(text)) => pyrepr::py_str_repr(text),
         Some(Atom::Date(iso)) => match iso_date(iso) {
             Some(date) => format!("datetime.date({}, {}, {})", date.year(), date.month(), date.day()),
-            None => diagnostic::py_str_repr(iso),
+            None => pyrepr::py_str_repr(iso),
         },
         Some(atom) => text_of(atom),
     };
@@ -882,11 +882,11 @@ fn option_text(cell: &serde_json::Value, (dataset, at, column): (&Dataset, usize
         serde_json::Value::Null => return Err(diag::err_internal("a null option reached its text")),
         serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
             let declared = dataset.schema.get(column).map_err(diag::err_internal)?;
-            let value = crate::py_cell::cell_value(cell, declared, dataset.cell_text.get(at).and_then(|tags| tags.get(column)));
-            if let Some(crate::py_cell::Unreadable(why)) = value.downcast_object_ref::<crate::py_cell::Unreadable>() {
+            let value = crate::parity::py_cell::cell_value(cell, declared, dataset.cell_text.get(at).and_then(|tags| tags.get(column)));
+            if let Some(crate::parity::py_cell::Unreadable(why)) = value.downcast_object_ref::<crate::parity::py_cell::Unreadable>() {
                 return Err(Diagnostic::refused(refuse!("a select option holding {why} is not supported")));
             }
-            crate::py_order::py_str(&value).ok_or_else(|| diag::err_internal(format!("option cell {cell} has no Python `str`")))?
+            crate::parity::py_order::py_str(&value).ok_or_else(|| diag::err_internal(format!("option cell {cell} has no Python `str`")))?
         }
     })
 }
@@ -896,13 +896,13 @@ fn option_text(cell: &serde_json::Value, (dataset, at, column): (&Dataset, usize
 /// else the first column.
 pub fn option_value_column<'a>(columns: &[&'a str], query: &str, variable: &str, column: Option<&str>) -> Result<Option<&'a str>, Diagnostic> {
     if let Some(column) = column {
-        let found = crate::column_refs::match_column(column, columns, &format!("variable {}", diagnostic::py_str_repr(variable)))?;
+        let found = crate::column_refs::match_column(column, columns, &format!("variable {}", pyrepr::py_str_repr(variable)))?;
         return match found {
             Some(found) => Ok(Some(found)),
             None => Err(diag::err_variable_options_column_missing(variable, column, query, columns.join(", "))),
         };
     }
-    let at = format!("options query {}", diagnostic::py_str_repr(query));
+    let at = format!("options query {}", pyrepr::py_str_repr(query));
     for wanted in ["value", "label", "name", "id"] {
         if let Some(found) = crate::column_refs::match_column(wanted, columns, &at)? {
             return Ok(Some(found));
@@ -961,7 +961,7 @@ fn query_option_counts(name: &str, variable: &Variable, run: &RunResult, queries
     let Some(count_column) = variable.options.as_ref().and_then(|o| o.count_column.as_deref()) else { return Ok(Vec::new()) };
     let Some((key, dataset, value_key)) = option_column(name, variable, run, queries)? else { return Ok(Vec::new()) };
     let columns: Vec<&str> = dataset.rows[0].keys().map(String::as_str).collect();
-    let count_key = crate::column_refs::match_column(count_column, &columns, &format!("variable {}", diagnostic::py_str_repr(name)))?
+    let count_key = crate::column_refs::match_column(count_column, &columns, &format!("variable {}", pyrepr::py_str_repr(name)))?
         .ok_or_else(|| diag::err_variable_count_column_missing(name, count_column, key.as_str(), columns.join(", ")))?;
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     for (at, row) in dataset.rows.iter().enumerate() {

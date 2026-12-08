@@ -67,6 +67,11 @@ pub fn bar_corner_radius(authored: f64, thickness: f64, length: f64) -> f64 {
     authored.min(THICKNESS_SHARE * thickness).min(length / 2.0)
 }
 
+/// `svg_utils.px`: Python's `round`, half to even; never `-0`.
+pub fn px(v: f64) -> f64 {
+    v.round_ties_even() + 0.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

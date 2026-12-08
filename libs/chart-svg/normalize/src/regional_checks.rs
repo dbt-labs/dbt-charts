@@ -5,9 +5,9 @@
 //! the locale's own.
 
 use crate::tree::nested;
-use board_model::regional::RegionalAuthored;
+use board_model::regional::RegionalPatch;
 use diagnostic::{diag, Diagnostic};
-use model_core::{LeafValues, ToPatch, Tri};
+use model_core::{LeafValues, Tri};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -86,10 +86,10 @@ pub(crate) fn check(patch: &Patch) -> Result<(), Diagnostic> {
         _ => Set(BTreeMap::new()),
     };
     for board in nested(layout) {
-        let Some(regional): Option<&RegionalAuthored> = board.regional else {
+        let Some(regional): Option<&RegionalPatch> = board.regional else {
             continue;
         };
-        let authored = Set::of(&regional.clone().to_patch());
+        let authored = Set::of(regional);
         let differing: Vec<&str> = FIELDS
             .into_iter()
             .filter(|field| authored.writes(field) && authored.resolved(field) != root.resolved(field))

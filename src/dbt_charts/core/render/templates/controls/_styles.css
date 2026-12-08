@@ -706,6 +706,20 @@
 .dbt-tab-pane-loading > :not(.dbt-chart-spinner) {
   opacity: 0;
 }
+.dbt-reload-error {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1000;
+  max-height: 40vh;
+  overflow: auto;
+  padding: 10px 16px;
+  background: #b91c1c;
+  color: #fff;
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
 @keyframes dbt-spin {
   to { transform: rotate(360deg); }
 }

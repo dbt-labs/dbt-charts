@@ -34,13 +34,13 @@ charts:
     type: kpi
     value: v
     style:
-      preferred_width: 500
+      preferred_width: 400
   c2:
     query: q
     type: kpi
     value: v
     style:
-      preferred_width: 500
+      preferred_width: 400
 """
 
 

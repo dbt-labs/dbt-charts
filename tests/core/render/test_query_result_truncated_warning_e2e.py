@@ -123,6 +123,20 @@ def test_fires_when_query_result_truncated(monkeypatch: pytest.MonkeyPatch) -> N
     assert w.fix
 
 
+def test_a_cut_chart_draws_the_incomplete_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = _BOARD_YAML.replace(
+        "type: table\n    columns:\n      - x", "type: bar\n    x: x\n    y: x"
+    )
+    executor = _make_executor(text, monkeypatch, True)
+
+    svg = render(executor.ctx, executor.ledger, format="svg").output
+    assert 'data-dbt-truncated="max_rows"' in svg
+    assert "Incomplete · truncated by row limit" in svg
+    assert "data-dbt-truncated-notice=" in svg
+
+
 def test_fires_when_the_fetch_stopped_at_the_byte_budget() -> None:
     """A fetch that stopped at max_result_bytes kept only rows under the budget,
     so nothing downstream re-cuts them: the reason itself must reach the warning."""

@@ -196,7 +196,7 @@ impl NumberLocale {
 
     /// `Regional.format_locale` for a defined number locale: the board's own d3 definition and magnitude words
     /// (en-US's where it states none), which `format_locale` takes with no numerals and d3's default `nan`.
-    pub fn defined(definition: &board_model::regional::NumberLocaleAuthored) -> Result<NumberLocale, String> {
+    pub fn defined(definition: &board_model::regional::NumberLocalePatch) -> Result<NumberLocale, String> {
         use model_core::Tri;
         let required = |what: &str| format!("a defined number locale reaches bind with no `{what}`");
         let words = |words: &Tri<board_model::regional::MagnitudeWords>, house: &[String; 4]| match words {

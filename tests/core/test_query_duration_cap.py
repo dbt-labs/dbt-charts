@@ -472,3 +472,41 @@ class TestLivePostgresStatementTimeout:
         # full 5s pg_sleep duration — proof Postgres cancelled the statement
         # itself rather than us abandoning the wait client-side.
         assert elapsed < 3
+
+
+class TestLiveBigQueryJobTimeout:
+    """Proves BigQuery itself stops a job at the cap. Runs on Application Default
+    Credentials locally."""
+
+    def test_a_job_past_the_cap_is_stopped_by_bigquery(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        project = os.environ.get("DCT_TEST_BIGQUERY_PROJECT")
+        if not project:
+            pytest.skip("DCT_TEST_BIGQUERY_PROJECT not set")
+        source_config = {
+            "type": "bigquery",
+            "method": "oauth",
+            "project": project,
+            "dataset": "dundersign",
+            "max_query_duration_seconds": 1,
+        }
+        # Must run far longer than the 1s cap.
+        sql = (
+            "SELECT COUNT(*) FROM UNNEST(GENERATE_ARRAY(1, 1000000)) AS a "
+            "CROSS JOIN UNNEST(GENERATE_ARRAY(1, 100000)) AS b "
+            "WHERE MOD(a * b, 7) = 3"
+        )
+        sql_adapter = _sql_adapter(tmp_path, local_project, "bigquery")
+
+        result = sql_adapter.run_resolved(
+            _prepared(sql), SqlQuery(sql=sql, source="warehouse"), source_config
+        )
+        sql_adapter.close()
+
+        # Code, not elapsed time: BigQuery takes tens of seconds to stop a job
+        # past its timeout. Only its own stop maps to this code; dbt abandoning
+        # the wait raises a plain TimeoutError.
+        assert result.error is not None
+        assert result.error.code is ERR_QUERY_DURATION_EXCEEDED
+        assert "max_query_duration_seconds=1s" in str(result.error)

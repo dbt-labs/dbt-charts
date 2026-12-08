@@ -3,11 +3,11 @@
 //! theme's own `palettes:` may use), and a `style.roles` address no palette satisfies.
 
 use crate::scope::own_patch;
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::BoardBodyAuthored;
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::BoardBodyPatch;
 use board_model::cascade;
 use board_model::chart::kpi::KpiBackground;
-use board_model::chart::ChartAuthored;
+use board_model::chart::ChartPatch;
 use board_model::palette::hook::{python_refusal, unknown_name, unusable_name};
 use board_model::palette::{
     color_from_theme, palette_list, palette_names, resolve_palette_ref, ThemeColors,
@@ -121,25 +121,25 @@ fn background_fault(node: &serde_json::Value, name_only: bool, path: &str) -> Op
 }
 
 /// Nested boards first, as Python recurses before it checks a board's own style.
-fn nested(layout: &LayoutAuthored, out: &mut Vec<StylePatch>) {
-    fn board(it: &LayoutItemAuthored) -> Option<&BoardBodyAuthored> {
+fn nested(layout: &LayoutPatch, out: &mut Vec<StylePatch>) {
+    fn board(it: &LayoutItemPatch) -> Option<&BoardBodyPatch> {
         match it {
-            LayoutItemAuthored::Board(b) => Some(&b.body),
+            LayoutItemPatch::Board(b) => Some(&b.body),
             _ => None,
         }
     }
-    let boards: Vec<&BoardBodyAuthored> = match layout {
-        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => {
+    let boards: Vec<&BoardBodyPatch> = match layout {
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => {
             items.iter().filter_map(board).collect()
         }
-        LayoutAuthored::Grid(g) => g
+        LayoutPatch::Grid(g) => g
             .items
             .iter()
             .flatten()
             .filter_map(|c| c.item.as_ref())
             .filter_map(board)
             .collect(),
-        LayoutAuthored::Tabs(t) => t.values().map(|tab| &tab.body).collect(),
+        LayoutPatch::Tabs(t) => t.values().map(|tab| &tab.body).collect(),
     };
     for b in boards {
         if let Some(inner) = &b.layout {
@@ -181,7 +181,7 @@ pub fn palette_checks(
             })
         });
         found.extend(styled.unwrap_or_default());
-        if let ChartAuthored::Kpi(k) = chart {
+        if let ChartPatch::Kpi(k) = chart {
             if let Tri::Value(KpiBackground::Gradient(gradient)) = &k.style.background {
                 found.extend(background_fault(
                     &model_core::Spell::spell(gradient),
@@ -263,7 +263,7 @@ fn role_error(style: &Style) -> Option<Diagnostic> {
         let why = match address.starts_with("single_series[") {
             true => format!(
                 "{} is a chart-level token and cannot be bound in a theme role; bind a palette address such as category[N], chrome[N], diverge[N], info[N], negative[N], positive[N], sequence[N] or warning[N]",
-                diagnostic::py_str_repr(address)
+                pyrepr::py_str_repr(address)
             ),
             false => color_from_theme(name, &theme).err()?.0,
         };

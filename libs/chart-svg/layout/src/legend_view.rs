@@ -275,14 +275,14 @@ fn tracked(text_w: f64, text: &str, size: f64) -> f64 {
 }
 
 /// The words that fit `available`, the control's text width at `size` being `text_width`: the full label, else the glyph alone.
-fn clear_text_fitting(text_width: impl Fn(&str, f64) -> Result<f64, String>, available: f64, size: f64) -> Result<&'static str, String> {
+fn clear_text_fitting(text_width: &impl Fn(&str, f64) -> Result<f64, String>, available: f64, size: f64) -> Result<&'static str, String> {
     Ok(if tracked(text_width(CLEAR_FULL, size)?, CLEAR_FULL, size) <= available { CLEAR_FULL } else { CLEAR_GLYPH })
 }
 
 /// The control, hidden: a static picture states the held values in the filter bar and the runtime
 /// reveals it. `font` is the labels' (family, size, weight, style); `ink` is receded halfway and
 /// hover restores it (`data-dbt-clear-ink`).
-pub fn clear_node(view: &LegendView, text: &str, ink: &str, x: f64, top: f64, font: (&str, f64, &str, &str)) -> Node {
+pub fn clear_node(view: &LegendView, text: &str, width: f64, ink: &str, x: f64, top: f64, font: (&str, f64, &str, &str)) -> Node {
     let (family, label_size, weight, style) = font;
     let size = clear_size(label_size);
     let attrs = Attrs::new()
@@ -298,7 +298,8 @@ pub fn clear_node(view: &LegendView, text: &str, ink: &str, x: f64, top: f64, fo
         .set("data-dbt-clear-var", view.param())
         .set("data-dbt-clear-next", view.cleared())
         .set("data-dbt-clear-ink", ink);
-    Node::text(Role::Chrome, (x, top + measure::baseline_shift("top", size)), attrs, text)
+    let at = (x, top + measure::baseline_shift("top", size));
+    Node::text(Role::Chrome, at, attrs, text, crate::text::line_ink(at, width, size, "start"))
 }
 
 /// The control of a direct-label rail `pane_w` wide: left-aligned at `x`, one gap below the lowest
@@ -328,8 +329,8 @@ pub fn clear_control(
     } else {
         bounds.1 - size
     };
-    let text = clear_text_fitting(text_width, pane_w, size)?;
-    Ok(Some(clear_node(view, text, ink, x, top, font)))
+    let text = clear_text_fitting(&text_width, pane_w, size)?;
+    Ok(Some(clear_node(view, text, tracked(text_width(text, size)?, text, size), ink, x, top, font)))
 }
 
 /// What the placement of a boxed legend's clear control reads off the legend: where its last row and its box stand.
@@ -376,7 +377,7 @@ pub fn legend_clear(view: &LegendView, legend: &ClearBox, ink: &str, font: (&str
         let width = tracked(text_width(text, ink_size)?, text, ink_size);
         let spot = spots.iter().find(|&&(x, top)| x + width <= inset.right && top >= inset.top && top + ink_size <= inset.bottom);
         if let Some(&(x, top)) = spot {
-            return Ok(Some(clear_node(view, text, ink, x, top, font)));
+            return Ok(Some(clear_node(view, text, width, ink, x, top, font)));
         }
     }
     Ok(None)

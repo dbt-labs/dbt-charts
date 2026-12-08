@@ -12,7 +12,7 @@
 //!   "padding": 0.0,
 //!   "fetch_image_sizes": false,
 //!   "style": { ...Style fields, any subset... },
-//!   "fonts": { "regular": {"path": "...", "weight": null, "font_number": 0}, ... }
+//!   "fonts_dir": "dbt-charts/src/dbt_charts/core/render/fonts"
 //! }
 //! ```
 //!
@@ -29,7 +29,7 @@
 use std::io::{Read, Write};
 
 use mdsvg::style::Style;
-use measure::fonts::FontSlots;
+use measure::shaped::FontBook;
 
 #[derive(serde::Deserialize)]
 struct CliRequest {
@@ -40,7 +40,8 @@ struct CliRequest {
     padding: f64,
     #[serde(default)]
     style: Style,
-    fonts: FontSlots,
+    /// The directory of served font files the renderer measures through.
+    fonts_dir: std::path::PathBuf,
     #[serde(default)]
     fetch_image_sizes: bool,
 }
@@ -188,8 +189,12 @@ fn main() {
         Err(e) => fail(format!("bad request: {e}")),
     };
 
-    let blocks = mdsvg::parser::parse(&request.markdown);
-    let renderer = match mdsvg::renderer::SVGRenderer::new(request.style, request.fonts) {
+    let blocks = mdparse::parser::parse(&request.markdown);
+    let book = match FontBook::load_dir(&request.fonts_dir) {
+        Ok(book) => book,
+        Err(e) => fail(e),
+    };
+    let renderer = match mdsvg::renderer::SVGRenderer::new(request.style, &book) {
         Ok(r) => r.with_fetch_image_sizes(request.fetch_image_sizes),
         Err(e) => fail(e),
     };

@@ -12,12 +12,9 @@ consumers share the same prompt quality.
 from __future__ import annotations
 
 import json
-from importlib.resources import files
 
 from dbt_charts.ai.llm import OpenAIAdapter
-from dbt_charts.ai.prompts import load_prompt, render_prompt_template
-
-PROMPTS_DIR = files("dbt_charts.ai").joinpath("prompts")
+from dbt_charts.ai.prompts import PROMPTS_DIR, load_prompt, render_prompt_template
 
 
 def get_sql_generation_guidance() -> str:

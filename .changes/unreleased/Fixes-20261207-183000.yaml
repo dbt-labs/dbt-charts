@@ -1,0 +1,3 @@
+kind: Fixes
+body: Markdown `~~strikethrough~~` and `- [ ]` / `- [x]` task lists render instead of printing their markup, list bullets are sized from the body font, a callout's `>` quote takes the message's ink, and a callout cut to its line limit shows its full words on hover.
+time: 2026-12-07T18:30:00.000000000Z

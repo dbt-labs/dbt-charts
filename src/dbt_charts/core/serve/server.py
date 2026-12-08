@@ -112,6 +112,7 @@ if TYPE_CHECKING:
     from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.registered_views.loader import load_builtin_registry
 from dbt_charts.core.registered_views.router import RouteRouter
+from dbt_charts.core.render.controls import livereload_source
 from dbt_charts.core.render.dir_context import directory_listing
 from dbt_charts.core.render.nav import render_nav_html
 from dbt_charts.core.render.template_loader import favicon_href
@@ -370,6 +371,7 @@ def _render_structured_errors_html(
     error_palette: Mapping[str, str] | None = None,
     chrome: str = "",
     chart_errors_status: int = 200,
+    livereload: bool = False,
 ) -> HTMLResponse:
     """Render a BoardRenderResult error result as a structured HTML page.
 
@@ -380,6 +382,9 @@ def _render_structured_errors_html(
     ``chrome`` is the nav fragment from ``_error_nav`` — empty for the error
     sites with no directory to anchor a nav on (``/inspect/*``, the app-wide
     handler), so those pages render exactly as before.
+
+    ``livereload`` makes the page reload itself when a watched file changes, so
+    a board broken on first load recovers once it is fixed.
     """
 
     if status_override is not None:
@@ -415,6 +420,7 @@ def _render_structured_errors_html(
         issues_url=_issues_url(),
         internal_code=ERR_INTERNAL.code,
         chrome=chrome,
+        livereload_script=livereload_source() if livereload else "",
     )
     return HTMLResponse(content=html, status_code=status)
 
@@ -686,6 +692,7 @@ def _render_board_file(
             error_palette=_error_palette_for_theme(board_theme),
             chrome=error_chrome,
             chart_errors_status=500,
+            livereload=True,
         )
 
     if not stream:
@@ -716,11 +723,14 @@ def _render_board_file(
             response = _render_structured_errors_html(
                 BoardRenderResult(status="failed", board_error=exc.to_diagnostic()),
                 request_path=board_name.name,
+                livereload=True,
             )
         except Exception as exc:  # noqa: BLE001 — HTTP boundary: a raise after the first chunk would leave the page loading forever
             logger.exception("Error rendering %s", file_path.relpath)
             response = _render_structured_errors_html(
-                _synthetic_error(str(exc)), request_path=board_name.name
+                _synthetic_error(str(exc)),
+                request_path=board_name.name,
+                livereload=True,
             )
         yield _serve_template("loaded.html.j2").render()
         yield bytes(response.body).decode("utf-8")
@@ -1340,7 +1350,7 @@ def create_server(
 
         Browser tabs opened via ``dct serve`` connect here via EventSource.
         When a board file or dbt_charts.yml changes, the server pushes
-        ``data: reload`` and the tab calls ``location.reload()``. The stream
+        ``data: reload`` and the tab repaints its board in place. The stream
         ends when the server closes the watch, which is how CTRL-C reaches it.
         """
 
@@ -1590,6 +1600,7 @@ def create_server(
                         name.stem,
                         app.state.server_nav and not embed,
                     ),
+                    livereload=True,
                 )
             if "_window" in request.query_params:
                 return _window_response(

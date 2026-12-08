@@ -37,7 +37,7 @@ variables:
     default: All
 style:
   variables:
-    position: title-inline
+    position: title_inline
 queries:
   q:
     type: values
@@ -571,7 +571,7 @@ text: Body copy.
 
 
 def test_inline_title_band_title_carries_selection_boxes() -> None:
-    """The title-inline band builds its own title group, not the shared one."""
+    """The title_inline band builds its own title group, not the shared one."""
     svg = render_board_to_svg(
         """
 title: Banded
@@ -581,7 +581,7 @@ variables:
     default: East
 style:
   variables:
-    position: title-inline
+    position: title_inline
 queries:
   q:
     type: values
@@ -926,7 +926,7 @@ rows:
 def test_nested_inline_band_tags_the_title_not_the_variables_beside_it() -> None:
     """A leaf kind names one authored key, so it may not span two.
 
-    ``style.variables.position: title-inline`` puts the board's title and its
+    ``style.variables.position: title_inline`` puts the board's title and its
     variable controls in one band, and ``should_use_title_inline_band`` only
     fires when there *are* visible variables — so the band always holds both.
     Tagging the band wrapper ``kind="title"`` makes the nearest-kind lookup

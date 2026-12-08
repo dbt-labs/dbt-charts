@@ -46,9 +46,6 @@
 macro_rules! union_leaf {
     ($t:ty, $expr:expr) => {
         impl ::model_core::FromNode for $t {
-            fn authored(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Self::Authored {
-                <Self as ::model_core::ReadScalar>::read(node, cx)
-            }
             fn patch(node: &::model_core::Node, cx: &mut ::model_core::Cx) -> Self::Patch {
                 <Self as ::model_core::ReadScalar>::read(node, cx)
             }
@@ -58,7 +55,6 @@ macro_rules! union_leaf {
         }
         impl ::model_core::Leaf for $t {
             type Whole = $t;
-            type Authored = Option<$t>;
             type Patch = Option<$t>;
             const MERGE: ::model_core::Merge = ::model_core::Merge::Override;
             const EXPR: ::model_core::TypeExpr = $expr;
@@ -152,7 +148,7 @@ pub enum Chart {
     Custom(CustomChart),
 }
 
-impl ChartAuthored {
+impl ChartPatch {
     /// The `query:` slot, for every family that reads a query (a callout reads none): where
     /// normalize swaps an inline query for its hoisted id.
     pub fn query_mut(&mut self) -> Option<&mut model_core::Tri<ChartQuery>> {
@@ -176,7 +172,7 @@ impl ChartAuthored {
     }
 }
 
-impl ChartAuthored {
+impl ChartPatch {
     /// The display text a chart's public id is slugged from: a KPI's `label`, every other
     /// family's `title` (Python's `generate_inline_chart_id`).
     pub fn id_text(&self) -> &model_core::Tri<DisplayText> {
@@ -198,7 +194,7 @@ impl ChartAuthored {
     }
 }
 
-impl ChartAuthored {
+impl ChartPatch {
     /// The `query:` slot of every layer, for the families that draw layers (bar, line, area and
     /// scatter): where normalize swaps a layer's query name for its hoisted id.
     pub fn layer_queries_mut(&mut self) -> Vec<&mut model_core::Tri<LayerQuery>> {
@@ -213,16 +209,16 @@ impl ChartAuthored {
             .iter_mut()
             .flatten()
             .map(|layer| match layer {
-                layer::CartesianLayerAuthored::Bar(l) => &mut l.base.query,
-                layer::CartesianLayerAuthored::Line(l) => &mut l.base.query,
-                layer::CartesianLayerAuthored::Area(l) => &mut l.base.query,
-                layer::CartesianLayerAuthored::Scatter(l) => &mut l.base.query,
+                layer::CartesianLayerPatch::Bar(l) => &mut l.base.query,
+                layer::CartesianLayerPatch::Line(l) => &mut l.base.query,
+                layer::CartesianLayerPatch::Area(l) => &mut l.base.query,
+                layer::CartesianLayerPatch::Scatter(l) => &mut l.base.query,
             })
             .collect()
     }
 }
 
-impl ChartAuthored {
+impl ChartPatch {
     /// The `type:` the chart was written with.
     pub fn family(&self) -> &'static str {
         match self {
@@ -249,7 +245,7 @@ impl ChartAuthored {
 }
 
 impl Chart {
-    /// The fields every family but a callout takes (`ChartAuthored::base`).
+    /// The fields every family but a callout takes (`ChartPatch::base`).
     pub fn base(&self) -> Option<&ChartBase> {
         Some(match self {
             Self::Scatter(c) => &c.cartesian.shared.base,
@@ -269,9 +265,9 @@ impl Chart {
     }
 }
 
-impl ChartAuthored {
+impl ChartPatch {
     /// The fields every family but a callout takes.
-    pub fn base(&self) -> Option<&ChartBaseAuthored> {
+    pub fn base(&self) -> Option<&ChartBasePatch> {
         Some(match self {
             Self::Scatter(c) => &c.cartesian.shared.base,
             Self::Bar(c) | Self::Histogram(c) | Self::Funnel(c) => &c.cartesian.shared.base,
@@ -290,7 +286,7 @@ impl ChartAuthored {
     }
 }
 
-impl ChartAuthored {
+impl ChartPatch {
     /// The column `style.value.format` formats: a KPI's `value` channel.
     pub fn value_columns(&self) -> Option<columns::SlotColumns<'_>> {
         match self {
@@ -319,7 +315,7 @@ impl ChartAuthored {
     }
 }
 
-impl ChartAuthored {
+impl ChartPatch {
     /// The hoisted query of the chart itself, and of each layer in order (`None` for a layer with
     /// no query of its own, which draws the chart's).
     pub fn query_slots(
@@ -353,9 +349,9 @@ impl ChartAuthored {
     }
 }
 
-impl ChartAuthored {
+impl ChartPatch {
     /// The heading and base every family takes but a KPI (which labels itself) and a callout.
-    pub fn shared(&self) -> Option<&SharedChartFieldsAuthored> {
+    pub fn shared(&self) -> Option<&SharedChartFieldsPatch> {
         Some(match self {
             Self::Scatter(c) => &c.cartesian.shared,
             Self::Bar(c) | Self::Histogram(c) | Self::Funnel(c) => &c.cartesian.shared,
@@ -441,10 +437,10 @@ impl ChartAuthored {
         };
         out.extend(layers.iter().flatten().enumerate().filter_map(|(at, layer)| {
             let label = match layer {
-                layer::CartesianLayerAuthored::Bar(l) => &l.base.label,
-                layer::CartesianLayerAuthored::Line(l) => &l.base.label,
-                layer::CartesianLayerAuthored::Area(l) => &l.base.label,
-                layer::CartesianLayerAuthored::Scatter(l) => &l.base.label,
+                layer::CartesianLayerPatch::Bar(l) => &l.base.label,
+                layer::CartesianLayerPatch::Line(l) => &l.base.label,
+                layer::CartesianLayerPatch::Area(l) => &l.base.label,
+                layer::CartesianLayerPatch::Scatter(l) => &l.base.label,
             };
             Some((format!("layers[{at}].label"), first_set([label.as_ref()]).map(String::as_str)?))
         }));
@@ -455,19 +451,19 @@ impl ChartAuthored {
 /// Declares, once, which `style.charts.<slot>` each chart variant's own `style:` folds into (Python's
 /// `_AUTHORED_FAMILY_TO_MONOLITHIC_KEY`: a histogram and a funnel read the bar slot, a donut the
 /// pie slot, a `map` the geoshape slot and a `bubble_map` the point-map slot) and builds from it
-/// [`ChartAuthored::style_overlay`].
+/// [`ChartPatch::style_overlay`].
 macro_rules! family_slots {
     ($($variant:ident $(| $alias:ident)* => $slot:ident),* $(,)?) => {
-        impl ChartAuthored {
+        impl ChartPatch {
             /// This chart's own `style:` as a board-style layer: `charts.<slot>` carrying it, the
             /// shape the chart-local fold applies over its placement's scope. `None` for a chart
             /// that authored no style, and for a custom chart, which has no slot (`compile` refuses
             /// custom charts before it asks).
             pub fn style_overlay(&self) -> Option<<Style as Leaf>::Patch> {
-                use model_core::{Empty, ToPatch};
+                use model_core::Empty;
                 match self {
                     $(Self::$variant(c) $(| Self::$alias(c))* => {
-                        let own = c.style.clone().to_patch();
+                        let own = c.style.clone();
                         if own.is_empty() {
                             return None;
                         }
@@ -507,10 +503,9 @@ macro_rules! family_slots {
             /// Replace this chart's own `style:` with the family style `scope` holds for its slot:
             /// the total the board is built from. A custom chart has no slot and keeps its own.
             pub fn adopt_style(&mut self, scope: &<Style as Leaf>::Patch) {
-                use model_core::ToAuthored;
                 match self {
                     $(Self::$variant(c) $(| Self::$alias(c))* => {
-                        c.style = (*scope.charts.$slot).to_authored_ref();
+                        c.style = (*scope.charts.$slot).clone();
                     })*
                     Self::Custom(_) => {}
                 }

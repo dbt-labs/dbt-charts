@@ -16,6 +16,7 @@ thread_local! {
     static ACTIVE: RefCell<Option<Rc<Locale>>> = const { RefCell::new(None) };
     static WEEK_START: Cell<u8> = const { Cell::new(0) };
     static STATED_WEEK_START: Cell<Option<u8>> = const { Cell::new(None) };
+    static FISCAL_YEAR_START: Cell<u8> = const { Cell::new(1) };
 }
 
 struct Restore(Option<Rc<Locale>>);
@@ -65,6 +66,24 @@ pub fn with_stated_week_start<T>(stated: Option<u8>, render: impl FnOnce() -> T)
     }
     let _reset = Reset(previous);
     render()
+}
+
+/// Run `render` with `month` (1 = January) as the month the board's fiscal year opens in.
+pub fn with_fiscal_year_start<T>(month: u8, render: impl FnOnce() -> T) -> T {
+    let previous = FISCAL_YEAR_START.with(|active| active.replace(month));
+    struct Reset(u8);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FISCAL_YEAR_START.with(|active| active.set(self.0));
+        }
+    }
+    let _reset = Reset(previous);
+    render()
+}
+
+/// The month the board's fiscal year opens in, which a date axis states none of its own follows; January outside a scope.
+pub fn active_fiscal_year_start() -> u8 {
+    FISCAL_YEAR_START.with(Cell::get)
 }
 
 /// The first weekday the board's time locale states (0 = Sunday); `None` when it states none, which lets weekly rows

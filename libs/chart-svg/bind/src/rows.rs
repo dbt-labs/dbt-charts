@@ -635,7 +635,7 @@ pub fn python_str(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Bool(b) => if *b { "True" } else { "False" }.to_string(),
-        Value::Number(n) if n.is_f64() => diagnostic::py_repr(value),
+        Value::Number(n) if n.is_f64() => pyrepr::py_repr(value),
         other => other.to_string(),
     }
 }

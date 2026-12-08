@@ -151,7 +151,7 @@ pub fn parse(name: &str) -> Option<Preset> {
 pub fn not_a_preset(name: &str) -> String {
     format!(
         "daterange value must be [start, end] or a preset ({GRAMMAR}), got {}",
-        diagnostic::py_str_repr(name)
+        pyrepr::py_str_repr(name)
     )
 }
 

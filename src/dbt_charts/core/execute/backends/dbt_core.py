@@ -131,8 +131,7 @@ class _SourcePool:
         # Precomputed once per pool (dialect + cap are both fixed per source):
         # the timeout SQL to run once at connection setup, or None when the
         # dialect has no server-side SQL mechanism (DuckDB returns None;
-        # BigQuery's cap is a job-level setting applied in _ensure_connected,
-        # ClickHouse's, Redshift's and SQL Server's are credentials applied just below).
+        # credential-shaped caps are applied just below).
         self._timeout_sql = self._dialect.statement_timeout_sql(self._timeout_seconds)
         # The config every worker thread hands build_adapter: `source_config`
         # itself unless the dialect's cap is credential-shaped and it put the
@@ -350,10 +349,6 @@ class _SourcePool:
 
         return bigquery.QueryJobConfig(
             default_dataset=bigquery_default_dataset(self._source_config),
-            # BigQuery has no session-level statement_timeout SQL — the cap
-            # is a job-level setting instead of the dialect SQL mechanism
-            # every other network warehouse uses.
-            job_timeout_ms=self._timeout_seconds * 1000,
         )
 
     def _ensure_connected(

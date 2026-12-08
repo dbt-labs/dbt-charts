@@ -5,13 +5,11 @@ from __future__ import annotations
 import contextlib
 
 from dbt_charts.core.fonts import (
-    SOURCE_CODE_PRO_FONT_FAMILY,
     get_face,
     get_font_path,
     registry_family,
 )
-from mdsvg import Style as MdsvgStyle
-from mdsvg.fonts import FontFace, FontFaces, FontMeasurer
+from mdsvg.fonts import FontMeasurer
 
 _font_measurers: dict[str, FontMeasurer] = {}
 
@@ -113,70 +111,3 @@ def css_weight_to_axis(weight: str | float) -> float:
     if keyword is not None:
         return keyword
     return float(weight)
-
-
-def _face_for(family: str, style: str, weight: float) -> FontFace | None:
-    """Build an mdsvg face for a registry row, instanced at *weight* if variable.
-
-    Returns ``None`` when the family ships no such style — mdsvg then estimates that
-    run from the regular face. That is a real loss of precision, but better than
-    measuring against a file we do not have.
-    """
-    try:
-        face = get_face(family, style)
-    except KeyError:
-        return None
-    # Only variable faces carry a weight range, and asking a static file to instance
-    # a wght axis it does not have is a caller error mdsvg raises on.
-    return FontFace(
-        path=str(face.measure_path),
-        weight=weight if face.weight_range is not None else None,
-    )
-
-
-def markdown_font_faces(font_family: str, style: MdsvgStyle) -> FontFaces:
-    """Build the set of faces mdsvg should measure for a render in *style*.
-
-    Takes the whole style rather than loose weights so the measured faces cannot
-    drift from the weights that style will paint with.
-
-    Each run is measured against the file it will be painted from rather than scaled
-    off the regular face by a constant. That matters more than it sounds: mdsvg's
-    fallback ratios assume bold is ~21% wider and italic ~8% wider, while the real
-    faces measure bold at ~3% wider and Source Serif italic at ~14% *narrower*.
-    """
-    primary = registry_family(font_family)
-    # mdsvg spells "no explicit weight" as None, which leaves the browser on its
-    # default of 400 — so that is the weight we measure.
-    text_weight = style.font_weight
-    text_axis = css_weight_to_axis(400.0 if text_weight is None else text_weight)
-    bold_axis = css_weight_to_axis(style.bold_font_weight)
-
-    regular = _face_for(primary, "normal", text_axis)
-    if regular is None:
-        # Family is not vendored, so the browser will paint it from a system font we
-        # cannot read. get_font_path resolves the same stand-in measurement has always
-        # used; there is no better answer available.
-        regular = FontFace(path=get_font_path(font_family))
-
-    # Empty heading_font_family means the heading rule inherits font_family (mdsvg's
-    # own contract on the field), so the heading face is the same font file as
-    # `regular` — but still instanced at its own heading_axis (heading_font_weight),
-    # not text_axis, so it is not simply `regular` again. Passing it through anyway
-    # keeps this branch symmetric with the family-override case rather than
-    # special-casing "no override" as `heading=None`.
-    heading_family = style.heading_font_family or font_family
-    heading_axis = css_weight_to_axis(style.heading_font_weight)
-    heading_primary = registry_family(heading_family)
-    heading = _face_for(heading_primary, "normal", heading_axis)
-    if heading is None:
-        heading = FontFace(path=get_font_path(heading_family))
-
-    return FontFaces(
-        regular=regular,
-        bold=_face_for(primary, "normal", bold_axis),
-        italic=_face_for(primary, "italic", text_axis),
-        bold_italic=_face_for(primary, "italic", bold_axis),
-        mono=FontFace(path=str(get_face(SOURCE_CODE_PRO_FONT_FAMILY).measure_path)),
-        heading=heading,
-    )

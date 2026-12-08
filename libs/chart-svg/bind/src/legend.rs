@@ -136,7 +136,7 @@ pub fn unresolved_warning(chart_id: &str, authored: Option<&[String]>, domain: &
     if unmatched.is_empty() {
         return None;
     }
-    let values = unmatched.iter().map(|value| diagnostic::py_str_repr(value)).collect::<Vec<_>>().join(", ");
+    let values = unmatched.iter().map(|value| pyrepr::py_str_repr(value)).collect::<Vec<_>>().join(", ");
     let listed = if domain.is_empty() { "none configured".to_string() } else { domain.join(", ") };
     let path = diagnostic::ModelPath(["charts", chart_id, "style", "key", "legend", "values"].map(String::from).to_vec());
     let warning = diag::warn_legend_values_unresolved(chart_id, values, listed).at_path(path);

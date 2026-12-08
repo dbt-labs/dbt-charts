@@ -4,7 +4,8 @@
 use std::collections::{BTreeSet, HashSet};
 
 use column_types::ColumnTypes;
-use diagnostic::{py_str_repr, Diagnostic};
+use diagnostic::Diagnostic;
+use pyrepr::py_str_repr;
 use serde_json::{Map, Value};
 
 use crate::rows::{py_scalar_key, PyKey};

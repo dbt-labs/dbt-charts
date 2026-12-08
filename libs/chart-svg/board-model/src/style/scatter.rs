@@ -15,7 +15,7 @@ use crate::style::marks::{
 };
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
-use model_core::{Authored, Cx, FromNode, Leaf, Merge, Node, ReadScalar, Tri, TypeExpr};
+use model_core::{Patch, Cx, FromNode, Leaf, Merge, Node, ReadScalar, Tri, TypeExpr};
 use model_derive::Model;
 
 string_enum!(
@@ -150,7 +150,7 @@ pub struct ScatterChartStyle {
 
 impl ScatterChartStyle {
     /// A `default: true` rule is allowed only last in a column's rule list.
-    pub fn default_position(style: &Authored<ScatterChartStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<ScatterChartStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()

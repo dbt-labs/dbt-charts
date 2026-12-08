@@ -11,7 +11,7 @@ use board_model::board::layout::{Layout, LayoutItem, Placement};
 use board_model::board::{items, BoardBody};
 use board_model::ids::{BoardId, ItemId};
 use diagnostic::{diag, Diagnostic};
-use mdsvg::types::{AnyBlock, ListItem, Paragraph};
+use mdparse::types::{AnyBlock, ListItem, Paragraph};
 
 use crate::board::assemble::{board_geometry, Facts};
 use crate::board::prose::{choose_grid, grid_span, slot_width, text_setup, Source};
@@ -197,7 +197,7 @@ fn item_lines(text: &Text, item: &ListItem, width: f64) -> Result<usize, Diagnos
 }
 
 /// The text a member draws, set up the way sizing and drawing set it up.
-fn setup<F: Facts>(facts: &F, member: &Member) -> Result<Text, Diagnostic> {
+fn setup<'a, F: Facts>(facts: &'a F, member: &Member<'a>) -> Result<Text<'a>, Diagnostic> {
     let Source { style, text, book, pictures, trusted_raw } = facts.prose(&member.at, member.text)?;
     text_setup(style, text, book, pictures, trusted_raw)
 }

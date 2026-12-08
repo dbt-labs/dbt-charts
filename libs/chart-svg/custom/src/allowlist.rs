@@ -99,7 +99,7 @@ fn css_fetch_re() -> &'static Regex {
 /// `url(#id)` (checked separately). No quotes, angle brackets, `&` or `;`.
 fn paint_value_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9#.,%()/\s+-]*$").expect("static regex"))
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_#.,%()/\s+-]*$").expect("static regex"))
 }
 
 fn javascript_re() -> &'static Regex {

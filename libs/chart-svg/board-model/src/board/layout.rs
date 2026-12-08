@@ -2,7 +2,7 @@
 //! sibling authored keys, and the items they place.
 //!
 //! An item is a chart by [`ChartId`] or a nested board. An inline chart is a third arm of the
-//! authored form only (`LayoutItemAuthored::InlineChart`): normalize hoists it into
+//! authored form only (`LayoutItemPatch::InlineChart`): normalize hoists it into
 //! `Board.charts` under a tree-position id and the built layout holds that id.
 
 use crate::board::value::{Length, Visible};
@@ -73,7 +73,7 @@ pub enum LayoutItem {
 /// A [`LayoutItem`] as parsed: a bare string is a chart name, a mapping a nested board.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
-pub enum LayoutItemAuthored {
+pub enum LayoutItemPatch {
     Chart(ChartId),
     Board(<NestedBoard as Leaf>::Whole),
     /// A chart written in place: a mapping with a `type`, or `{name: {type: ..}}` with any name
@@ -82,7 +82,7 @@ pub enum LayoutItemAuthored {
     InlineChart(Box<<Chart as Leaf>::Whole>),
 }
 
-impl Spell for LayoutItemAuthored {
+impl Spell for LayoutItemPatch {
     fn spell(&self) -> serde_json::Value {
         match self {
             Self::Chart(id) => id.spell(),
@@ -93,9 +93,8 @@ impl Spell for LayoutItemAuthored {
 }
 
 impl Leaf for LayoutItem {
-    type Whole = LayoutItemAuthored;
-    type Authored = Option<LayoutItemAuthored>;
-    type Patch = Option<LayoutItemAuthored>;
+    type Whole = LayoutItemPatch;
+    type Patch = Option<LayoutItemPatch>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
         &<NestedBoard as Leaf>::EXPR,
@@ -111,19 +110,16 @@ impl Leaf for LayoutItem {
 
 impl Build for LayoutItem {
     fn build(slot: Self::Patch, at: &model_core::At<'_>) -> Result<Self, Unset> {
-        Self::build_authored(slot, at)
-    }
-    fn build_authored(slot: Self::Authored, at: &model_core::At<'_>) -> Result<Self, Unset> {
         match slot {
             None => Err(Unset {
                 paths: vec![at.to_string()],
             }),
-            Some(LayoutItemAuthored::Chart(id)) => Ok(Self::Chart { id, visible: None }),
-            Some(LayoutItemAuthored::Board(b)) => {
+            Some(LayoutItemPatch::Chart(id)) => Ok(Self::Chart { id, visible: None }),
+            Some(LayoutItemPatch::Board(b)) => {
                 build_payload::<NestedBoard>(b, at).map(Self::Board)
             }
             // The hoisted chart is a `Chart { id, .. }`; an unhoisted one has no id to hold.
-            Some(LayoutItemAuthored::InlineChart(_)) => Err(Unset {
+            Some(LayoutItemPatch::InlineChart(_)) => Err(Unset {
                 paths: vec![at.to_string()],
             }),
         }
@@ -131,19 +127,16 @@ impl Build for LayoutItem {
 }
 
 impl FromNode for LayoutItem {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::whole(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::whole(node, cx)
     }
     fn whole(node: &Node, cx: &mut Cx) -> Option<Self::Whole> {
         match &node.kind {
             Kind::Scalar(Value::Str(_)) => {
-                <ChartId as FromNode>::whole(node, cx).map(LayoutItemAuthored::Chart)
+                <ChartId as FromNode>::whole(node, cx).map(LayoutItemPatch::Chart)
             }
             Kind::Map(m) if m.contains_key("type") => <Chart as FromNode>::whole(node, cx)
-                .map(|c| LayoutItemAuthored::InlineChart(Box::new(c))),
+                .map(|c| LayoutItemPatch::InlineChart(Box::new(c))),
             Kind::Map(m) => match m.iter().next() {
                 // A lone key over a typed mapping names a chart, whatever the key: Python takes the
                 // chart arm whenever the board arm fails, so `{title: {type: ..}}` is a chart there.
@@ -153,9 +146,9 @@ impl FromNode for LayoutItem {
                             if matches!(v.get("type").map(|t| &t.value.kind), Some(Kind::Scalar(Value::Str(_))))) =>
                 {
                     <Chart as FromNode>::whole(&entry.value, cx)
-                        .map(|c| LayoutItemAuthored::InlineChart(Box::new(c)))
+                        .map(|c| LayoutItemPatch::InlineChart(Box::new(c)))
                 }
-                _ => <NestedBoard as FromNode>::whole(node, cx).map(LayoutItemAuthored::Board),
+                _ => <NestedBoard as FromNode>::whole(node, cx).map(LayoutItemPatch::Board),
             },
             _ => {
                 cx.mismatch(node, "a chart name or a nested board");
@@ -298,7 +291,7 @@ pub fn authored_path_in(
 
 /// [`authored_path`] in a parsed root layout, before normalize builds it.
 pub fn authored_path_parsed(
-    root: Option<&LayoutAuthored>,
+    root: Option<&LayoutPatch>,
     at: &ItemId,
 ) -> Result<Vec<String>, String> {
     let missing = || format!("the position {at} names no layout item");
@@ -308,16 +301,16 @@ pub fn authored_path_parsed(
         out.push(key.to_string());
         let Some(i) = index else { continue };
         let item = match (key, layout) {
-            ("rows", Some(LayoutAuthored::Rows(v))) | ("cols", Some(LayoutAuthored::Cols(v))) => {
+            ("rows", Some(LayoutPatch::Rows(v))) | ("cols", Some(LayoutPatch::Cols(v))) => {
                 v.get(i)
             }
-            ("items", Some(LayoutAuthored::Grid(g))) => g
+            ("items", Some(LayoutPatch::Grid(g))) => g
                 .items
                 .iter()
                 .flatten()
                 .nth(i)
                 .and_then(|cell| cell.item.as_ref()),
-            ("tabs", Some(LayoutAuthored::Tabs(t))) => {
+            ("tabs", Some(LayoutPatch::Tabs(t))) => {
                 let (label, tab) = t.get_index(i).ok_or_else(missing)?;
                 out.push(label.clone());
                 layout = tab.body.layout.as_ref();
@@ -327,8 +320,8 @@ pub fn authored_path_parsed(
         };
         out.push(i.to_string());
         match item.ok_or_else(missing)? {
-            LayoutItemAuthored::Board(nested) => layout = nested.body.layout.as_ref(),
-            LayoutItemAuthored::Chart(_) | LayoutItemAuthored::InlineChart(_) => {}
+            LayoutItemPatch::Board(nested) => layout = nested.body.layout.as_ref(),
+            LayoutItemPatch::Chart(_) | LayoutItemPatch::InlineChart(_) => {}
         }
     }
     Ok(out)

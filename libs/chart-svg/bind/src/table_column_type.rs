@@ -7,7 +7,8 @@
 
 use board_model::style::table::TableColumnType;
 use column_types::{CellRow, ColumnType, ColumnTypes};
-use diagnostic::{diag, py_str, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_str;
 use serde_json::{Map, Number, Value};
 
 use crate::rows::coerce_numeric_cell;

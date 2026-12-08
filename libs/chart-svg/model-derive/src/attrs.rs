@@ -7,7 +7,7 @@ use syn::{Attribute, Error, Expr, Ident, Lit, LitStr, Path, Result, Token, Type}
 #[derive(Default, Clone)]
 pub struct FieldAttrs {
     pub absent: Option<String>,
-    /// `omit = ".."` on an `Option<T>`: the field may be left out; its twins are `T`'s own.
+    /// `omit = ".."` on an `Option<T>`: the field may be left out; its twin is `T`'s own.
     pub omit: Option<String>,
     /// `default_empty`: a map, list or model left unset builds empty.
     pub default_empty: bool,

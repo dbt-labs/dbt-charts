@@ -38,13 +38,13 @@ pub fn wordcount(s: &str) -> usize {
 }
 
 /// `str.center(width)`: CPython's `pad`, which puts the odd space on the left when `width` is odd. A width past
-/// [`crate::py_arith::REPEAT_CAP`] is refused, as a repeat that long is.
+/// [`crate::parity::py_arith::REPEAT_CAP`] is refused, as a repeat that long is.
 pub fn center(s: &str, width: i64) -> Result<String, Failure> {
     let len = s.chars().count() as i64;
     if width <= len {
         return Ok(s.to_string());
     }
-    if width > crate::py_arith::REPEAT_CAP as i64 {
+    if width > crate::parity::py_arith::REPEAT_CAP as i64 {
         return Err(Failure::Unported(format!("`center` to a width of {width}")));
     }
     let margin = width - len;

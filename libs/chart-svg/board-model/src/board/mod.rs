@@ -42,10 +42,10 @@ pub use value::{Extends, HorizontalCap, Length, SingleRowBoolProbe, VerticalCap,
 string_enum!(
     /// How HTML in a board's body text renders.
     ///
-    /// `safe-subset` is reserved for a parser-checked allowlist and currently renders as
-    /// `none`. `trusted-raw` writes raw HTML through `foreignObject`: for first-party
+    /// `safe_subset` is reserved for a parser-checked allowlist and currently renders as
+    /// `none`. `trusted_raw` writes raw HTML through `foreignObject`: for first-party
     /// boards only, it is not a sandbox.
-    HtmlPolicy { Escaped = "none", SafeSubset = "safe-subset", TrustedRaw = "trusted-raw" }
+    HtmlPolicy { Escaped = "none", SafeSubset = "safe_subset", TrustedRaw = "trusted_raw" }
 );
 
 /// Collapsible section metadata for a board. A bare string is the collapsed `summary`.

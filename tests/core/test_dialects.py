@@ -16,6 +16,7 @@ import pytest
 import redshift_connector
 from dbt.adapters.snowflake.connections import SnowflakeConnectionManager
 from dbt_common.exceptions import DbtDatabaseError
+from google.cloud.bigquery.job.base import _error_result_to_exception
 from snowflake.connector.errors import ProgrammingError
 from trino.exceptions import TrinoQueryError
 
@@ -237,8 +238,34 @@ class TestBigQueryDialect:
         assert dialect.param(2) == "@param2"
 
     def test_statement_timeout_sql_is_noop(self, dialect: BigQueryDialect) -> None:
-        """BigQuery's timeout is a job-level setting, not SQL — see sql_adapter.py."""
+        """BigQuery's cap rides the credentials, not SQL."""
         assert dialect.statement_timeout_sql(60) is None
+
+    def test_a_job_stopped_at_its_timeout_is_recognized(
+        self, dialect: BigQueryDialect
+    ) -> None:
+        stopped = {"reason": "stopped", "message": "Job timed out after 7s"}
+        error = _error_result_to_exception(stopped, [stopped])
+        assert dialect.is_statement_timeout_error(_as_dbt_raises(error)) is True
+
+    @pytest.mark.parametrize("reason", ["invalidQuery", "rateLimitExceeded"])
+    def test_other_errors_are_not_timeouts(
+        self, dialect: BigQueryDialect, reason: str
+    ) -> None:
+        result = {"reason": reason, "message": "no"}
+        error = _error_result_to_exception(result, [result])
+        assert dialect.is_statement_timeout_error(_as_dbt_raises(error)) is False
+
+    @pytest.mark.parametrize("authored", [None, 0])
+    def test_a_profile_without_a_cap_narrows_nothing(
+        self, dialect: BigQueryDialect, authored: int | None
+    ) -> None:
+        creds = {"job_execution_timeout_seconds": authored}
+        assert dialect.resolve_timeout_seconds(creds, 120) == 120
+
+    def test_a_negative_profile_cap_is_refused(self, dialect: BigQueryDialect) -> None:
+        with pytest.raises(ValueError, match="job_execution_timeout_seconds"):
+            dialect.resolve_timeout_seconds({"job_execution_timeout_seconds": -1}, 120)
 
 
 class TestRedshiftDialect:

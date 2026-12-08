@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 
-use diagnostic::{diag, py_str_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_str_repr;
 use serde_json::{Map, Value};
 
 use crate::wide::{wide_series_display, WIDE_SERIES_SEPARATOR};

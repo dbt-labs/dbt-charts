@@ -16,7 +16,7 @@ const STRIP_GAP: f64 = 12.0;
 
 enum Item {
     Swatch { x: f64, fill: String },
-    Label { x: f64, text: String },
+    Label { x: f64, text: String, width: f64 },
 }
 
 /// The face a strip's two labels are set in.
@@ -51,14 +51,20 @@ impl StripKey {
         // One value is named once, after its swatch.
         let single = first == last;
         let last = if title.is_empty() { last } else { format!("{last} {title}") };
-        let (mut x, mut items) = if single { (0.0, Vec::new()) } else { (measure(&first)? + LABEL_GAP, vec![Item::Label { x: 0.0, text: first }]) };
+        let (mut x, mut items) = if single {
+            (0.0, Vec::new())
+        } else {
+            let width = measure(&first)?;
+            (width + LABEL_GAP, vec![Item::Label { x: 0.0, text: first, width }])
+        };
         for fill in fills {
             items.push(Item::Swatch { x, fill: fill.clone() });
             x += SWATCH_PITCH;
         }
         x += LABEL_GAP - (SWATCH_PITCH - SWATCH);
-        let width = x + measure(&last)?;
-        items.push(Item::Label { x, text: last });
+        let last_width = measure(&last)?;
+        let width = x + last_width;
+        items.push(Item::Label { x, text: last, width: last_width });
         Ok(StripKey { items, family: face.family.to_string(), size, weight: face.weight.to_string(), color: face.color.to_string(), features: face.features.to_vec(), width, height: SWATCH.max(size) + STRIP_GAP })
     }
 
@@ -80,14 +86,14 @@ impl StripKey {
             .iter()
             .map(|item| match item {
                 Item::Swatch { x: sx, fill } => Node::rect(Role::Legend, (x + sx, y + (row - SWATCH) / 2.0, SWATCH, SWATCH), Attrs::new().set("fill", fill.as_str())),
-                Item::Label { x: lx, text } => {
+                Item::Label { x: lx, text, width } => {
                     let attrs = Attrs::new()
                         .vega("font-family", self.family.as_str())
                         .num("font-size", size)
                         .set("font-weight", self.weight.as_str())
                         .set("fill", self.color.as_str())
                         .font_features(&self.features);
-                    Node::text(Role::Legend, (x + lx, baseline), attrs, text.as_str())
+                    Node::text(Role::Legend, (x + lx, baseline), attrs, text.as_str(), crate::text::line_ink((x + lx, baseline), *width, size, "start"))
                 }
             })
             .collect()

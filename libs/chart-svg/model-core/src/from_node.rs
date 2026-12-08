@@ -16,7 +16,6 @@ pub trait ReadScalar: Sized {
 /// A spine type that reads from a [`Node`]. Derived by `Model` for every
 /// struct and enum; implemented here for scalars and containers.
 pub trait FromNode: Leaf {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored;
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch;
     /// The whole value (`Leaf::Whole`), as an enum payload holds it.
     fn whole(node: &Node, cx: &mut Cx) -> Option<Self::Whole>;
@@ -31,25 +30,17 @@ pub trait FromNode: Leaf {
 /// A type read from a map it shares with its parent (`#[flatten]`, a `keys`
 /// enum, a tagged union's payload): it claims its own keys and leaves the rest.
 pub trait FromMap: FromNode {
-    fn authored_in(m: &mut MapRead, cx: &mut Cx) -> Self::Authored;
     fn patch_in(m: &mut MapRead, cx: &mut Cx) -> Self::Patch;
 }
 
-/// Parse `node` as `T`'s authored twin.
-pub fn parse<T: FromNode>(node: &Node, retired: Option<&dyn Retired>) -> Parse<T::Authored> {
-    let mut cx = Cx::new::<T>(retired);
-    let twin = T::authored(node, &mut cx);
-    cx.finish(twin)
-}
-
-/// Parse `node` as `T`'s patch twin (`meta.yml`, a theme, `extends`).
-pub fn parse_patch<T: FromNode>(node: &Node, retired: Option<&dyn Retired>) -> Parse<T::Patch> {
+/// Parse `node` as `T`'s twin: the whole value, or a layer (`meta.yml`, a theme, `extends`).
+pub fn parse<T: FromNode>(node: &Node, retired: Option<&dyn Retired>) -> Parse<T::Patch> {
     let mut cx = Cx::new::<T>(retired);
     let twin = T::patch(node, &mut cx);
     cx.finish(twin)
 }
 
-/// The shared body of a derived `authored` / `patch`: the node must be a map;
+/// The shared body of a derived `patch`: the node must be a map;
 /// `read` claims keys; what it leaves unclaimed is an error. `keys` lists the keys a map of the
 /// type can hold, built only to word the error for a node that is not one.
 pub fn read_map<R: Default>(
@@ -243,20 +234,9 @@ pub fn read_list<T: Default>(
     read(node, cx)
 }
 
-/// An `Option<T>` field with `absent`, authored form: null is the absent state,
-/// else `T` as written (a leaf's value, or a model's mapping).
-pub fn read_nullable<T: FromNode>(node: &Node, cx: &mut Cx) -> Tri<<T::Authored as Lift>::Value>
-where
-    T::Authored: Lift,
-{
-    if matches!(node.kind, Kind::Scalar(Value::Null)) {
-        return Tri::Null;
-    }
-    T::authored(node, cx).lift().map_or(Tri::Unset, Tri::Value)
-}
-
-/// [`read_nullable`] for a patch layer.
-pub fn read_nullable_patch<T: FromNode>(node: &Node, cx: &mut Cx) -> Tri<<T::Patch as Lift>::Value>
+/// An `Option<T>` field with `absent`: null is the absent state, else `T` as written (a leaf's
+/// value, or a model's mapping).
+pub fn read_nullable<T: FromNode>(node: &Node, cx: &mut Cx) -> Tri<<T::Patch as Lift>::Value>
 where
     T::Patch: Lift,
 {
@@ -404,13 +384,10 @@ impl<T: ReadScalar, R: ReadScalar> ReadScalar for Engine<T, R> {
     }
 }
 
-/// A scalar-shaped spine type: `Authored` and `Patch` are `Option<Self>`.
+/// A scalar-shaped spine type: its `Patch` is `Option<Self>`.
 macro_rules! leaf_from_node {
     ($($t:ty),*) => {$(
         impl FromNode for $t {
-            fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-                <$t as ReadScalar>::read(node, cx)
-            }
             fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
                 <$t as ReadScalar>::read(node, cx)
             }
@@ -423,9 +400,6 @@ macro_rules! leaf_from_node {
 leaf_from_node!(bool, i32, i64, u32, u64, usize, f32, f64, String);
 
 impl<T: FromNode> FromNode for Vec<T> {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::whole(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::whole(node, cx)
     }
@@ -450,9 +424,6 @@ impl<T: FromNode> FromNode for Vec<T> {
 }
 
 impl<T: FromNode> FromNode for Box<T> {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Box::new(T::authored(node, cx))
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Box::new(T::patch(node, cx))
     }
@@ -468,9 +439,6 @@ impl<T: FromNode> FromNode for Box<T> {
 }
 
 impl<T: ReadScalar + Leaf, R: ReadScalar + Leaf> FromNode for Engine<T, R> {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -498,9 +466,6 @@ fn read_entries<R>(
 }
 
 impl<V: FromNode> FromNode for IndexMap<String, V> {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        read_entries(node, cx, V::authored)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         read_entries(node, cx, V::patch)
     }
@@ -541,9 +506,6 @@ macro_rules! from_scalar {
             }
         }
         impl $crate::FromNode for $t {
-            fn authored(node: &$crate::Node, cx: &mut $crate::Cx) -> Self::Authored {
-                <$t as $crate::ReadScalar>::read(node, cx)
-            }
             fn patch(node: &$crate::Node, cx: &mut $crate::Cx) -> Self::Patch {
                 <$t as $crate::ReadScalar>::read(node, cx)
             }

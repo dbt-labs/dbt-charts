@@ -16,7 +16,8 @@ use board_model::variable::{
     DefaultValue, InputType, Member, StaticOptions, Variable, VariableDataType,
 };
 use board_model::variable_value::{Atom, VariableValue};
-use diagnostic::{diag, py_repr, py_str_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::{py_repr, py_str_repr};
 use indexmap::IndexMap;
 use jiff::civil::{Date as Day, ISOWeekDate, Weekday};
 use model_core::Engine;
@@ -87,9 +88,7 @@ impl Val {
             Self::Bool(true) => "True".into(),
             Self::Bool(false) => "False".into(),
             Self::Int(i) => i.to_string(),
-            Self::Float(f) if f.is_nan() => "nan".into(),
-            Self::Float(f) if f.is_infinite() => (if *f > 0.0 { "inf" } else { "-inf" }).into(),
-            Self::Float(f) => py_repr(&Value::from(*f)),
+            Self::Float(f) => pyrepr::float_repr(*f),
             Self::Str(s) => py_str_repr(s),
             Self::Date(iso) => {
                 let n = |r: std::ops::Range<usize>| iso[r].parse::<u32>().unwrap_or(0);
@@ -663,7 +662,7 @@ pub struct Resolved {
 
 /// The `problem` an `invalid` refusal states.
 fn problem(refusal: &Diagnostic) -> String {
-    refusal.params.get("problem").map_or_else(String::new, diagnostic::py_str)
+    refusal.params.get("problem").map_or_else(String::new, pyrepr::py_str)
 }
 
 fn declaration_path(name: &str, fields: &[&str]) -> diagnostic::ModelPath {

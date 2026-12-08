@@ -132,12 +132,12 @@ impl FacetXAxis for PanelX<'_> {
 
     /// The axis drawn as a single plot draws it, its plot origin at `(plot_left, plot_bottom)` less
     /// the plot's height.
-    fn nodes(&self, _style: &(), plot_left: f64, plot_w: f64, (plot_bottom, floor_y): (f64, f64), _fonts: &FontBook) -> Result<Vec<Node>, String> {
+    fn nodes(&self, _style: &(), plot_left: f64, plot_w: f64, (plot_bottom, floor_y): (f64, f64), fonts: &FontBook) -> Result<Vec<Node>, String> {
         // A top axis hangs from the plot's top edge less its own offset, which the composer passes as the edge; the floor is the plot's.
         let origin = if self.plot.axis_styles().x.side == Edge::Top { plot_bottom } else { plot_bottom - self.height };
         let draw = || -> Result<Option<Node>, Diagnostic> {
             let (plan, size) = self.plan(plot_w)?;
-            x_axis_group(&plan, (self.height, floor_y - origin), &Rules::of(self.plot, size)?)
+            x_axis_group(fonts, &plan, (self.height, floor_y - origin), &Rules::of(self.plot, size)?)
         };
         Ok(draw().map_err(|e| e.to_string())?.into_iter().map(|axis| axis.translate(plot_left, origin)).collect())
     }
@@ -378,6 +378,7 @@ impl<'a> Facet<'a> {
         // A narrowed panel draws its own x axis in its cell (`cell_x_axis`).
         let narrowed = self.plot.panels_narrow_x();
         let (mut body, y_at, _, _, _) = plot_body(
+            self.env.book,
             self.plot,
             &plan,
             |plot, size, _off| {
@@ -419,7 +420,7 @@ impl<'a> Facet<'a> {
         )?;
         // A narrowed panel's own x axis follows its marks and ghost layer.
         if narrowed {
-            body.extend(x_axis_group(&plan, (size.height, size.height), &Rules::of(self.plot, size)?)?);
+            body.extend(x_axis_group(self.env.book, &plan, (size.height, size.height), &Rules::of(self.plot, size)?)?);
         }
         let (left_marks, right_marks) = match self.marks {
             Some(metrics) => lines::edge_overhang(self.plot, index, metrics, size)?,
@@ -658,6 +659,7 @@ impl<'a> Facet<'a> {
         let plan = plan_panel(self.chart, PanelAt { index, size, stand_off: 0.0, marks: None, decision_width: self.decision_width, title_extent: self.title_extent, x_title_extent: self.x_title_extent, left_primary: false, row_title: !self.cell_categories }, self.env)?;
         let layer = &self.plot.layers()[0];
         let (mut body, y_at, _, _, _) = plot_body(
+            self.env.book,
             self.plot,
             &plan,
             |plot, size, _off| {
@@ -691,7 +693,7 @@ impl<'a> Facet<'a> {
         }
         // Independent scales: each cell draws its own value axis along its bottom, which is cell ink.
         if self.independent {
-            body.extend(x_axis_group(&plan, (height, height), &rules)?);
+            body.extend(x_axis_group(self.env.book, &plan, (height, height), &rules)?);
             ink.union(&cell_axis_ink(value_x(&plan)?, 0.0));
         }
         for (at, stroke) in rules.vertical() {

@@ -6,6 +6,7 @@ publish = false
 description = "Runtime of the typed spine: Tri, Engine, FieldTable, merge strategies and the specificity walk. No dbt Charts concepts."
 
 [dependencies]
+pyrepr = { path = "../pyrepr" }
 diagnostic = { path = "../diagnostic" }
 indexmap = "2"
 regex = "1"

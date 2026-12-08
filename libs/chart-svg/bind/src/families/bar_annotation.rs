@@ -6,7 +6,8 @@ use board_model::chart::{BarChart, Columns};
 use board_model::style::bar::StackMode;
 use color::Rgba;
 use diagnostic::diag::{err_annotation_unsupported, err_internal};
-use diagnostic::{py_str, Diagnostic};
+use diagnostic::Diagnostic;
+use pyrepr::py_str;
 use serde_json::Value;
 
 use crate::annotation::{self, Point, XKind};

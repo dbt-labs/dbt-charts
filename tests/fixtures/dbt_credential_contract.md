@@ -79,7 +79,7 @@ dbt-duckdb 1.10.0
 
 ## postgres
 
-dbt-postgres 1.10.0
+dbt-postgres 1.11.0
 
 ### `dbt.adapters.postgres.connections.PostgresCredentials`
 
@@ -98,6 +98,7 @@ dbt-postgres 1.10.0
 - `sslkey`
 - `sslrootcert`
 - `application_name`
+- `autocommit`
 - `retries`
 
 Aliases:

@@ -1,0 +1,3 @@
+kind: Fixes
+body: A KPI whose value is text too wide for its card now cuts it to fit with an ellipsis and warns `WARN-KPI-VALUE-TRUNCATED`, instead of running into the next card.
+time: 2026-12-07T11:40:25.080174-08:00

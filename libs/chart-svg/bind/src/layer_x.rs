@@ -254,7 +254,7 @@ impl Slots {
 /// the shared domain stays in paint order.
 pub fn paint_order_warning(chart_id: &str, x_field: &str, layer_only: &[Value]) -> Diagnostic {
     const SAMPLE: usize = 3;
-    let mut sample: Vec<String> = layer_only.iter().take(SAMPLE).map(diagnostic::py_repr).collect();
+    let mut sample: Vec<String> = layer_only.iter().take(SAMPLE).map(pyrepr::py_repr).collect();
     if layer_only.len() > SAMPLE {
         sample.push("…".to_string());
     }

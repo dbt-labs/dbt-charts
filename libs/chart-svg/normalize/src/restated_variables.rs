@@ -9,8 +9,8 @@
 //! datepicker, a checkbox or a slider. An integral number is spelled as an integer, as the YAML
 //! `1` and `1.0` are not told apart here.
 
-use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::BoardBodyAuthored;
+use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::BoardBodyPatch;
 use board_model::variable::{
     DefaultValue, InputSignals, InputType, Member, OptionsQuery, StaticOptions,
 };
@@ -138,13 +138,13 @@ pub(crate) fn variables(
 }
 
 fn nested<'k>(
-    layout: &'k LayoutAuthored,
+    layout: &'k LayoutPatch,
     at: &mut Vec<board_model::ids::Step<'k>>,
     imported: &std::collections::BTreeSet<String>,
     out: &mut Vec<Diagnostic>,
 ) {
     use board_model::ids::{ItemId, Step};
-    let board = |body: &'k BoardBodyAuthored, at: &mut Vec<Step<'k>>, out: &mut Vec<Diagnostic>| {
+    let board = |body: &'k BoardBodyPatch, at: &mut Vec<Step<'k>>, out: &mut Vec<Diagnostic>| {
         let prefix = dotted(&ItemId::at(at));
         for (name, var) in &body.variables {
             if !imported.contains(name) {
@@ -155,14 +155,14 @@ fn nested<'k>(
             nested(inner, at, imported, out);
         }
     };
-    let item = |item: &'k LayoutItemAuthored, at: &mut Vec<Step<'k>>, out: &mut Vec<Diagnostic>| {
-        if let LayoutItemAuthored::Board(b) = item {
+    let item = |item: &'k LayoutItemPatch, at: &mut Vec<Step<'k>>, out: &mut Vec<Diagnostic>| {
+        if let LayoutItemPatch::Board(b) = item {
             board(&b.body, at, out);
         }
     };
     match layout {
-        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => {
-            at.push(Step::Key(if matches!(layout, LayoutAuthored::Rows(_)) {
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => {
+            at.push(Step::Key(if matches!(layout, LayoutPatch::Rows(_)) {
                 "rows"
             } else {
                 "cols"
@@ -174,7 +174,7 @@ fn nested<'k>(
             }
             at.pop();
         }
-        LayoutAuthored::Grid(g) => {
+        LayoutPatch::Grid(g) => {
             at.push(Step::Key("grid"));
             at.push(Step::Key("items"));
             for (i, cell) in g.items.iter().flatten().enumerate() {
@@ -187,7 +187,7 @@ fn nested<'k>(
             }
             at.truncate(at.len() - 2);
         }
-        LayoutAuthored::Tabs(t) => {
+        LayoutPatch::Tabs(t) => {
             at.push(Step::Key("tabs"));
             for (i, tab) in t.values().enumerate() {
                 at.push(Step::Index(i));

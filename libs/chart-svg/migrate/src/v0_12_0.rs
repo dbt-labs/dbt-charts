@@ -48,7 +48,7 @@ use serde_json::Value as Json;
 use crate::decl::{
     path, Declarations, Deletion, DocumentRewrite, Grammars, Move, Rewritten, Rewrote,
 };
-use crate::pyrepr::repr_json;
+use pyrepr::py_repr;
 use crate::v0_11_0::{respell_secondary_ink, retired_scaffold_token_map};
 
 const TITLE_SIZE_REASON: &str = "A board title's size comes from the heading ramp, so this key set none. Set `style.fonts.heading.sizes` (or `style.fonts.section.sizes`) to size board and section titles, or a chart's own `style.title.font.size`.";
@@ -150,7 +150,7 @@ fn visible(source: &[String], value: &Json) -> Result<Visible, String> {
         format!(
             "Cannot migrate `{}: {}`. Migrate this field manually.",
             source.join("."),
-            repr_json(value)
+            py_repr(value)
         )
     })
 }

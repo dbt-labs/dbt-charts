@@ -24,7 +24,7 @@ mod query;
 
 pub use geom::{compose, Affine, Bounds, Transform};
 pub use path::{PathCommand, PathData};
-pub use query::{drawn, labels, marks, walk, Drawn, MarkBox, Walk};
+pub use query::{drawn, marks, texts, walk, Drawn, MarkBox, Walk};
 
 /// A width and height in user units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -279,9 +279,9 @@ pub enum Shape {
     Path(PathData),
     /// `<polygon>` when `closed`, else `<polyline>`.
     Poly { points: Vec<(f64, f64)>, closed: bool },
-    /// The anchor point, the box layout measured for the text (`None` until a
-    /// layout measures it) and its runs; no runs prints an empty `<text/>`.
-    Text { at: (f64, f64), bounds: Option<Bounds>, runs: Vec<Run> },
+    /// The anchor point, the box layout measured for the text and its runs; no runs prints an empty
+    /// `<text/>`, whose box is the empty one at its anchor.
+    Text { at: (f64, f64), bounds: Bounds, runs: Vec<Run> },
     Group(Vec<Node>),
     /// `<a>`: the href, in the attributes, wraps the datum's mark.
     Link(Vec<Node>),
@@ -337,9 +337,7 @@ impl Node {
         }
         if matches!(role, Role::Mark { .. }) {
             match &shape {
-                Shape::Rect { .. } | Shape::Circle { .. } | Shape::Line { .. } | Shape::Path(_) | Shape::Poly { .. } => {}
-                Shape::Text { bounds: Some(_), .. } => {}
-                Shape::Text { .. } => panic!("a text mark needs its measured box, or `marks` cannot place it"),
+                Shape::Rect { .. } | Shape::Circle { .. } | Shape::Line { .. } | Shape::Path(_) | Shape::Poly { .. } | Shape::Text { .. } => {}
                 other => panic!("a mark is a primitive with geometry, not {other:?}"),
             }
         }
@@ -379,30 +377,22 @@ impl Node {
         Self::new(role, attrs, Shape::Group(children))
     }
 
-    /// A text run at `at`, its content escaped as `Escape::Attr` escapes character data.
-    pub fn text(role: Role, at: (f64, f64), attrs: Attrs, text: impl Into<String>) -> Self {
+    /// A text run at `at` that layout measured to cover `bounds`, its content escaped as
+    /// `Escape::Attr` escapes character data.
+    pub fn text(role: Role, at: (f64, f64), attrs: Attrs, text: impl Into<String>, bounds: Bounds) -> Self {
         let runs = vec![Run::Chars(Chars::new(text, Escape::Attr))];
-        Self::new(role, attrs, Shape::Text { at, bounds: None, runs })
+        Self::new(role, attrs, Shape::Text { at, bounds, runs })
     }
 
-    /// `<text/>`: a label with no content that still stands for its datum.
+    /// `<text/>`: a label with no content that still stands for its datum, its box empty at `at`.
     pub fn empty_text(role: Role, at: (f64, f64), attrs: Attrs) -> Self {
-        Self::new(role, attrs, Shape::Text { at, bounds: None, runs: Vec::new() })
+        Self::new(role, attrs, Shape::Text { at, bounds: Bounds::empty_at(at), runs: Vec::new() })
     }
 
     /// The characters of a text node's top-level runs; `None` for any other shape.
     pub fn text_content(&self) -> Option<String> {
         let Shape::Text { runs, .. } = &self.shape else { return None };
         Some(runs.iter().filter_map(|run| if let Run::Chars(chars) = run { Some(chars.text.as_str()) } else { None }).collect())
-    }
-
-    /// The box layout measured for this text. Panics on any other shape, a layout bug as in
-    /// [`Node::new`].
-    #[allow(clippy::panic)]
-    pub fn with_text_bounds(mut self, measured: Bounds) -> Self {
-        let Shape::Text { bounds, .. } = &mut self.shape else { panic!("only a text node has a measured box") };
-        *bounds = Some(measured);
-        self
     }
 
     /// Markup layout does not own, as written.
@@ -445,7 +435,7 @@ impl Node {
 
     /// The geometric box in this node's own frame (before its transform), no
     /// stroke: path extrema come from the commands, text from its measured box.
-    /// `None` for a node that draws nothing measurable (definitions, markup, a path with no point, text with no measured box).
+    /// `None` for a node that draws nothing measurable (definitions, markup, a path with no point, a text with no runs).
     pub fn bounds(&self) -> Option<Bounds> {
         match &self.shape {
             Shape::Rect { x, y, w, h, .. } => Some(Bounds { x1: *x, y1: *y, x2: x + w, y2: y + h }),
@@ -453,7 +443,7 @@ impl Node {
             Shape::Line { x1, y1, x2, y2 } => Bounds::of_points([(*x1, *y1), (*x2, *y2)]),
             Shape::Path(path) => path.bounds(),
             Shape::Poly { points, .. } => Bounds::of_points(points.iter().copied()),
-            Shape::Text { bounds, .. } => *bounds,
+            Shape::Text { bounds, runs, .. } => (!runs.is_empty()).then_some(*bounds),
             Shape::Group(children) | Shape::Link(children) | Shape::Svg { children, .. } => children
                 .iter()
                 .filter_map(|child| child.bounds().map(|b| b.transformed(&child.affine())))

@@ -9,7 +9,7 @@ use crate::style::chart_base::GeoChartStyle;
 use crate::style::marks::{BasemapStyle, RingedPointMarkStyle, RingedPointMarkStyleConditional};
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
-use model_core::{Authored, Tri};
+use model_core::{Patch, Tri};
 use model_derive::Model;
 
 string_enum!(
@@ -100,7 +100,7 @@ pub struct PointMapChartStyle {
 
 impl PointMapChartStyle {
     /// A `default: true` rule is allowed only last in a column's rule list.
-    pub fn default_position(style: &Authored<PointMapChartStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<PointMapChartStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()

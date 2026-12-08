@@ -121,11 +121,11 @@ pub fn marks(nodes: &[Node]) -> Vec<MarkBox<'_>> {
         .collect()
 }
 
-/// The measured box of every `Role::Label` text under `nodes` that has one, in the frame of the
-/// slice given, in paint order.
-pub fn labels(nodes: &[Node]) -> Vec<Bounds> {
+/// The measured box of every text under `nodes` that has one, whatever its role (ticks, titles,
+/// legend entries, value labels), in the frame of the slice given, in paint order.
+pub fn texts(nodes: &[Node]) -> Vec<Bounds> {
     walk(nodes)
-        .filter(|(node, _)| matches!(node.role, Role::Label))
+        .filter(|(node, _)| matches!(node.shape, Shape::Text { .. }))
         .filter_map(|(node, map)| Some(node.bounds()?.transformed(&map)))
         .collect()
 }

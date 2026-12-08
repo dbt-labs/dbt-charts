@@ -451,7 +451,7 @@ impl Merged {
     }
 
     fn fiscal_start(&self) -> Option<&u32> {
-        self.x(|p| sparse(&p.fiscal_year_start_month))
+        self.x(|p| p.fiscal_year_start_month.as_ref())
     }
 
     fn ticks_time_unit(&self) -> Option<&Engine<TimeUnit, Auto>> {
@@ -831,7 +831,7 @@ impl<'a> AxisLadder<'a> {
                         serde_json::Value::String(text) => text
                             .trim()
                             .parse()
-                            .map_err(|_| Diagnostic::raised_by_resolve(format!("ValueError: could not convert string to float: {}", diagnostic::py_str_repr(text)))),
+                            .map_err(|_| Diagnostic::raised_by_resolve(format!("ValueError: could not convert string to float: {}", pyrepr::py_str_repr(text)))),
                         other => {
                             let kind = match other {
                                 serde_json::Value::Null => "NoneType",
@@ -911,10 +911,11 @@ impl<'a> AxisLadder<'a> {
         self.merged.fill().copied().unwrap_or(FillMode::Null)
     }
 
-    /// `fiscal_year_start_month`: the month a fiscal year opens in, `None` for a calendar year.
+    /// `fiscal_year_start_month`: the month a fiscal year opens in, `None` for a calendar year. An axis that states none
+    /// follows the board's `regional.fiscal_year_start_month`.
     pub fn fiscal_start(&self) -> Option<crate::bound::Month> {
-        let set = self.merged.fiscal_start()?;
-        let month = crate::bound::Month::new(u8::try_from(*set).expect("the model bounds the fiscal start month to 1..=12")).expect("the model bounds the fiscal start month to 1..=12");
+        let set = self.merged.fiscal_start().map_or_else(crate::time_locale::active_fiscal_year_start, |month| u8::try_from(*month).expect("the model bounds the fiscal start month to 1..=12"));
+        let month = crate::bound::Month::new(set).expect("the model bounds the fiscal start month to 1..=12");
         (month.get() != 1).then_some(month)
     }
 

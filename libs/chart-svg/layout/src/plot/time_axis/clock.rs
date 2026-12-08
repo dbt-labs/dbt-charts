@@ -8,7 +8,7 @@
 //! Where no clock vocabulary applies (a span of a year or more, or a day-sized tick step against
 //! a count too small) the ticks and their d3 text stay the continuous axis's own. Day labels, centered
 //! at noon between midnight ticks, replace the clock labels when asked for or when the ticks are
-//! a day or more apart, and the data's first and last instants are named where there is room.
+//! a day or more apart (the days of the board zone for an aware column), and the data's first and last instants are named where there is room.
 //!
 //! A line or area axis names points beside the ticks (`Clock::points`); a scatter builds the
 //! same plan but draws only the clock ticks (no end points, no day labels: `scatter_axis.rs:675, 908-934`).
@@ -466,7 +466,7 @@ impl TimeAxis<'_> {
     fn day_intervals(&self, plot_w: f64) -> Result<Option<Vec<Bare>>, Diagnostic> {
         let (lo, hi) = self.extent;
         let Some(Intervals { ticks, spans }) =
-            self.intervals(TimeUnit::YearMonthDate, 1, plot_w)?
+            self.intervals(TimeUnit::YearMonthDate, 1, plot_w, self.aware)?
         else {
             return Ok(None);
         };

@@ -103,13 +103,13 @@ pub(crate) fn unknown_type(given: &str, templates: &[String]) -> Option<String> 
         return Some(format!(
             "Unknown chart type {}. dbt Charts draws that shape as {recipe}. Run `dct skills \
              chart` for the chart reference. Supported chart types: {supported}.",
-            diagnostic::py_str_repr(given)
+            pyrepr::py_str_repr(given)
         ));
     }
     if !keys.iter().any(|k| UNSUPPORTED.contains(&k.as_str())) {
         return None;
     }
-    let given = diagnostic::py_str_repr(given);
+    let given = pyrepr::py_str_repr(given);
     Some(match templates.iter().find(|t| keys.contains(&normalize(t))) {
         Some(template) => format!(
             "Unknown chart type {given}. This project has a template for that shape: use `type: \

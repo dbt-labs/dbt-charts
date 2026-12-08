@@ -14,8 +14,21 @@ fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     }
 }
 
-/// Each feature's join key text, read by the dotted `path` from the datum Vega holds: a GeoJSON item as the document spells
-/// it, a TopoJSON feature as `topojson.feature` builds it.
+/// The text a lookup cell or a feature key joins on: its JS string, except that against a numeric-keyed source an
+/// integer-like key is its number, so a zero-padded `"06"` joins feature `6`.
+pub fn join_text(source: &GeoInput, value: Option<&Value>) -> Result<String, Diagnostic> {
+    let number = match value {
+        Some(key) if source.key_format == "numeric" && is_integer_key(key) => match key {
+            Value::String(text) => text.trim().parse::<f64>().ok(),
+            other => other.as_f64(),
+        },
+        _ => None,
+    };
+    number.map_or_else(|| js_string(value), |n| Ok(d3rs::js_math::js_number_string(n)))
+}
+
+/// Each feature's join key text ([`join_text`]), read by the dotted `path` from the datum Vega holds: a GeoJSON item as
+/// the document spells it, a TopoJSON feature as `topojson.feature` builds it.
 pub fn join_keys(source: &GeoInput, decoded: &Decoded, path: &str) -> Result<Vec<String>, Diagnostic> {
     let first = path.split('.').next();
     if matches!(first, Some("id" | "properties")) {
@@ -26,11 +39,11 @@ pub fn join_keys(source: &GeoInput, decoded: &Decoded, path: &str) -> Result<Vec
             .map(|feature| {
                 let root = if first == Some("id") { feature.id.as_ref() } else { Some(&feature.properties) };
                 let value = rest.map_or(root, |rest| rest.split('.').try_fold(root, |value, key| Some(member(value?, key))).flatten());
-                js_string(value)
+                join_text(source, value)
             })
             .collect();
     }
-    let walk = |root: &Value| js_string(path.split('.').try_fold(Some(root), |value, key| Some(member(value?, key))).flatten());
+    let walk = |root: &Value| join_text(source, path.split('.').try_fold(Some(root), |value, key| Some(member(value?, key))).flatten());
     if source.format_type == "json" {
         return decoded.items.iter().map(walk).collect();
     }
@@ -43,16 +56,7 @@ pub fn join_keys(source: &GeoInput, decoded: &Decoded, path: &str) -> Result<Vec
 
 /// `normalize_data_types` (`families/geo/js_cell.rs`): a mapping cell is Python's `str(value)`; a list keeps its elements.
 pub fn normalized(row: &Map<String, Value>) -> Map<String, Value> {
-    row.iter().map(|(key, cell)| (key.clone(), if cell.is_object() { Value::String(python_repr(cell)) } else { cell.clone() })).collect()
-}
-
-/// Python's `repr` of a JSON value, a mapping or list nested as Python prints it.
-fn python_repr(value: &Value) -> String {
-    match value {
-        Value::Array(items) => format!("[{}]", items.iter().map(python_repr).collect::<Vec<_>>().join(", ")),
-        Value::Object(map) => format!("{{{}}}", map.iter().map(|(key, value)| format!("{}: {}", diagnostic::py_str_repr(key), python_repr(value))).collect::<Vec<_>>().join(", ")),
-        scalar => diagnostic::py_repr(scalar),
-    }
+    row.iter().map(|(key, cell)| (key.clone(), if cell.is_object() { Value::String(pyrepr::py_repr(cell)) } else { cell.clone() })).collect()
 }
 
 /// JavaScript's `String(cell)` (`families/geo/js_cell.rs`): a list joins its elements with commas, a null element empty.

@@ -10,9 +10,10 @@ use crate::files::{is_path_ref, ProjectFiles, ReadError};
 use board_model::board::theme::{is_built_in, BASE_THEME};
 use board_model::board::Board;
 use board_model::names::{ThemeName, WarningCode};
-use diagnostic::{codes, diag, py_str_repr, Diagnostic, Level};
+use diagnostic::{codes, diag, Diagnostic, Level};
+use pyrepr::py_str_repr;
 use migrate::{read_board, Date, THEME_RENAMES};
-use model_core::{parse_patch, Leaf, Tri};
+use model_core::{parse, Leaf, Tri};
 use project::ProjectPath;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -374,7 +375,7 @@ impl<'a> Cx<'a> {
         anchor_images(&mut node, parent(path)).map_err(FoldError::Diagnostic)?;
         crate::shape::refuse(&node).map_err(|d| invalid(vec![d]))?;
         crate::names::refuse(&node, true).map_err(|d| invalid(vec![d]))?;
-        let parsed = parse_patch::<Board>(&node, None);
+        let parsed = parse::<Board>(&node, None);
         if !parsed.errors.is_empty() {
             let templates = crate::custom::available(self.files)?;
             return Err(invalid(
@@ -502,8 +503,8 @@ fn anchor_images(node: &mut Node, dir: &str) -> Result<(), Diagnostic> {
 /// A project image destination: not a remote origin or `data:` URI, and not built by a template.
 fn written_image_refs(markdown: &str) -> Vec<String> {
     let mut seen = Vec::new();
-    for url in mdsvg::types::image_urls(&mdsvg::parse(markdown)) {
-        if mdsvg::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%") && !seen.iter().any(|s| s == url) {
+    for url in mdparse::types::image_urls(&mdparse::parse(markdown)) {
+        if mdparse::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%") && !seen.iter().any(|s| s == url) {
             seen.push(url.to_string());
         }
     }

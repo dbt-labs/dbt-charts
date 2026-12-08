@@ -27,6 +27,7 @@
 
 use crate::chrome::divider::{Divider, GappedDivider};
 use crate::chrome::font::Font;
+use crate::geom::px;
 use bind::support_table::{entry_lines, format_cell, CellValue, EntryLines, StripBody, StripEntry, StripNumerals, SupportTableConfig, SupportTableEntry};
 use bind::temporal::TimeUnit;
 use diagnostic::{codes, Diagnostic};
@@ -791,25 +792,6 @@ pub fn axis_offset(style: &SupportTableStyle, label_padding: f64, label_size: f6
     labels + title
 }
 
-/// Round-half-to-even, matching Python's `round()`, which ties
-/// to even, not Rust's `f64::round` (half-away-from-zero). Kept as its own
-/// copy, same reasoning as `sizing.rs`'s and `table.rs`'s: each family module
-/// keeps a private copy rather than reaching across module boundaries for
-/// one three-line helper.
-fn python_round(x: f64) -> f64 {
-    let floor = x.floor();
-    let diff = x - floor;
-    if diff < 0.5 {
-        floor
-    } else if diff > 0.5 {
-        floor + 1.0
-    } else if (floor as i64) % 2 == 0 {
-        floor
-    } else {
-        floor + 1.0
-    }
-}
-
 /// Closed-form `title.offset` correction for a titled `position: top`
 /// support_table strip:
 /// `title.offset = existing_offset + correction` is written once, at spec-build time,
@@ -825,7 +807,7 @@ fn python_round(x: f64) -> f64 {
 /// independent of strip height, series count and chart type at the three
 /// font-size tiers the board renders at (14/18/24).
 pub fn support_table_title_offset_correction(title_font_size: f64) -> f64 {
-    11.0 - title_font_size + python_round(0.79 * title_font_size)
+    11.0 - title_font_size + px(0.79 * title_font_size)
 }
 
 /// Union the composed strip's own text ink into `b`, in plot coordinates —
@@ -896,6 +878,7 @@ pub fn composed_left_overhang(rows: &[ComposedRow]) -> f64 {
 /// `plot_w + axis_y.labels.padding` on the right and end at
 /// `−axis_y.labels.padding` on the left.
 pub fn composed_rows_nodes(
+    fonts: &impl crate::plot::rail::RailFonts,
     rows: &[ComposedRow],
     style: &SupportTableStyle,
     ay_label_padding: f64,
@@ -932,7 +915,8 @@ pub fn composed_rows_nodes(
         let row_y = origin_y + row_y_base(i, style, axis_offset) + baseline;
         let mut cells = Vec::new();
         for (cell, copy_dx) in row.cells.iter().flat_map(|cell| row.copy_dx.iter().map(move |dx| (cell, dx))) {
-            let text = Node::text(
+            let text = crate::text::plain(
+                fonts,
                 Role::Label,
                 (origin_x + cell.x + row.dx + copy_dx, row_y),
                 crate::contract::cell_label_attrs(&cell.aria)?
@@ -942,12 +926,12 @@ pub fn composed_rows_nodes(
                     .set("font-weight", font_weight.clone())
                     .set("fill", font_color),
                 cell.text.as_str(),
-            );
+            )?;
             cells.push(link(cell.href.as_deref(), text));
         }
         out.push(crate::contract::mark_group("text", "strip", cells)?);
         let row_label_color = row.label_color.as_deref().unwrap_or(label_color);
-        let stub = Node::text(Role::Label, (stub_x + row.stub_dx, row_y), Attrs::new().set("text-anchor", stub_anchor).vega("font-family", label_face.family).font_features(label_face.features).num("font-size", label_size).quick_some("font-style", style.label.font.style.as_deref()).set("font-weight", label_weight.clone()).set("fill", row_label_color), row.label.as_str());
+        let stub = crate::text::plain(fonts, Role::Label, (stub_x + row.stub_dx, row_y), Attrs::new().set("text-anchor", stub_anchor).vega("font-family", label_face.family).font_features(label_face.features).num("font-size", label_size).quick_some("font-style", style.label.font.style.as_deref()).set("font-weight", label_weight.clone()).set("fill", row_label_color), row.label.as_str())?;
         out.push(link(undefined, stub));
         if style.row.divider.visible && i + 1 < rows.len() {
             let y = origin_y + inter_row_y_base(i, style, axis_offset);
@@ -1811,13 +1795,13 @@ mod tests {
             svg[start..idx].split(&format!("{name}=\"")).nth(1).unwrap().split('"').next().unwrap().to_string()
         };
 
-        let right = print::print(&composed_rows_nodes(&rows, &s, 6.0, 100.0, 200.0, 300.0, true, 0.0, &|_, node| node).unwrap());
+        let right = print::print(&composed_rows_nodes(crate::test_book(), &rows, &s, 6.0, 100.0, 200.0, 300.0, true, 0.0, &|_, node| node).unwrap());
         assert_eq!(attr(&right, "$1", "text-anchor"), "end");
         assert_eq!(attr(&right, "$1", "x"), "257", "cell right-aligned at center + dx");
         assert_eq!(attr(&right, "Revenue", "text-anchor"), "start");
         assert_eq!(attr(&right, "Revenue", "x"), "306", "stub past plot_w + padding");
 
-        let left = print::print(&composed_rows_nodes(&rows, &s, 6.0, 100.0, 200.0, 300.0, false, 0.0, &|_, node| node).unwrap());
+        let left = print::print(&composed_rows_nodes(crate::test_book(), &rows, &s, 6.0, 100.0, 200.0, 300.0, false, 0.0, &|_, node| node).unwrap());
         assert_eq!(attr(&left, "$1", "text-anchor"), "end", "a left axis right-aligns its cells too");
         assert_eq!(attr(&left, "$1", "x"), "257");
         assert_eq!(attr(&left, "Revenue", "text-anchor"), "end");
@@ -1850,7 +1834,7 @@ mod tests {
         }
         let s = label_style();
         for stubs_on_right in [true, false] {
-            let svg = print::print(&composed_rows_nodes(&out, &s, 6.0, 240.0, 0.0, 0.0, stubs_on_right, 0.0, &|_, node| node).unwrap());
+            let svg = print::print(&composed_rows_nodes(crate::test_book(), &out, &s, 6.0, 240.0, 0.0, 0.0, stubs_on_right, 0.0, &|_, node| node).unwrap());
             let cells: Vec<(f64, String)> = svg
                 .split("<g class=\"mark-text role-mark strip\"")
                 .skip(1)
@@ -2332,7 +2316,7 @@ mod tests {
             &series_ink, None, false)
         .unwrap();
         assert_eq!(out.len(), 4, "3 series rows + 1 aggregate row");
-        let svg = print::print(&composed_rows_nodes(&out, &s, 6.0, 100.0, 0.0, 0.0, false, 0.0, &|_, node| node).unwrap());
+        let svg = print::print(&composed_rows_nodes(crate::test_book(), &out, &s, 6.0, 100.0, 0.0, 0.0, false, 0.0, &|_, node| node).unwrap());
         assert_eq!(
             svg.matches("<line").count(),
             3,

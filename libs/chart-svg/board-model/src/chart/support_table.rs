@@ -264,7 +264,7 @@ impl SupportTableSpec {
                     };
                     let label = format!(
                         "chart.support_table has duplicate per_series entries for {{per_series: {}}}. Remove the duplicate.",
-                        diagnostic::py_repr(&serde_json::Value::String(name.clone()))
+                        pyrepr::py_repr(&serde_json::Value::String(name.clone()))
                     );
                     ((name, None, true), label)
                 }

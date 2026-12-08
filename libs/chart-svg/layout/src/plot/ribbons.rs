@@ -67,7 +67,7 @@ pub fn label_node(face: &LabelFace, text: &str, width: f64, (from, to): (&Ribbon
     }
     let ink_box = text_ink(at_x, cy, width, size, align, "middle");
     let bounds = Bounds { x1: ink_box.x1, y1: ink_box.y1, x2: ink_box.x2, y2: ink_box.y2 };
-    Ok(Node::text(Role::Label, (at_x, cy + measure::baseline_shift("middle", size)), attrs, text).with_text_bounds(bounds))
+    Ok(Node::text(Role::Label, (at_x, cy + measure::baseline_shift("middle", size)), attrs, text, bounds))
 }
 
 /// The bars a panel draws, kept while it draws them so the ribbons between them can be painted under.

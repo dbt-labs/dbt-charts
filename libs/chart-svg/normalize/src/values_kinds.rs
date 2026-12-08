@@ -2,7 +2,7 @@
 //! `column_types.literal_schema` reads it off the literals.
 
 use crate::chart_checks::Patch;
-use board_model::query::{QueryAuthored, ValuesQueryAuthored};
+use board_model::query::{QueryPatch, ValuesQueryPatch};
 use diagnostic::{diag, Diagnostic};
 use model_core::Tri;
 use serde_json::{json, Map, Value};
@@ -141,7 +141,7 @@ fn check(path: &str, values: &[Cell]) -> Result<Value, Diagnostic> {
 /// `ValuesQuery.declared_schema`: each column's declared type, read off its
 /// literals, in the `ColumnType` wire form. With no rows there is no literal to
 /// read: the authored columns are declared as strings.
-pub fn values_schema(q: &ValuesQueryAuthored) -> Result<Map<String, Value>, Diagnostic> {
+pub fn values_schema(q: &ValuesQueryPatch) -> Result<Map<String, Value>, Diagnostic> {
     let rows = q.rows.as_deref().unwrap_or_default();
     let mut names: Vec<&String> = Vec::new();
     match &q.columns {
@@ -175,7 +175,7 @@ pub fn values_schema(q: &ValuesQueryAuthored) -> Result<Map<String, Value>, Diag
 /// The first values query, in board order, with a column that mixes kinds or holds only nulls.
 pub fn values_kind_error(patch: &Patch) -> Option<Diagnostic> {
     patch.body.queries.values().flatten().find_map(|query| match query {
-        QueryAuthored::Values(q) => values_schema(q).err(),
+        QueryPatch::Values(q) => values_schema(q).err(),
         _ => None,
     })
 }

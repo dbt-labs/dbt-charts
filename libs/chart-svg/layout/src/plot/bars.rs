@@ -237,10 +237,9 @@ pub fn horizontal_categories(plot: &Plane) -> Result<Option<(usize, f64)>, Diagn
 
 use crate::contract::ROLE_HEADER;
 
-/// How far the hover band extends, and Vega-Lite's default mark color, which
-/// the hover layer authors no color over.
+/// How far the hover band extends, and the paint of its hit targets, which are never on screen.
 const HOVER_BAND_EXTEND_FRACTION: f64 = 0.05;
-const HOVER_FILL: &str = "#4c78a8";
+const HOVER_FILL: &str = "transparent";
 
 /// The end of a bar that rounds: the one away from zero along its measure.
 #[derive(Clone, Copy, PartialEq)]
@@ -780,8 +779,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none(), patch), at(0.0), selection_recede(plot, datum))?;
         let segment = match off.as_deref_mut() {
             Some(off) => {
-                let mark = paint.for_mark(rect.2.min(rect.3), "none", 0.0);
-                let ink = patch.color.as_deref().unwrap_or_else(|| mark.ink.as_deref().unwrap_or(&mark.fill));
+                let ink = patch.color.as_deref().unwrap_or_else(|| paint.ink());
                 // The hover runtime draws against the hover's own scale onto the plot's pixels, not the unit scale `at` goes through.
                 let (start, stop) = direction(y);
                 let pixels = Continuous::new(y.scale.transform(), [start, stop], if horizontal { [0.0, size.width] } else { [size.height, 0.0] });
@@ -853,7 +851,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let mut ahead = Painted { marks: nodes.clone(), y_first: false, rules_at: 0, nested_rules: Vec::new(), labels: Vec::new(), late: None, names: None, diagnostics: Vec::new(), foreground: Vec::new(), defs: None, line_slots: Vec::new() };
         diagnostic::collect(|| over(&mut ahead)).0?;
         let end = ahead.marks.len();
-        let captions = if horizontal { LayerCaptions::default() } else { LayerCaptions::read(&mut ahead.marks, std::slice::from_ref(&(0..end)), size.height, book).map_err(diag::err_internal)? };
+        let captions = if horizontal { LayerCaptions::default() } else { LayerCaptions::read(&mut ahead.marks, std::slice::from_ref(&(0..end)), size.height) };
         (DataMark::plot_marks(&ahead.marks), captions)
     } else {
         (DataMark::plot_marks(&nodes), LayerCaptions::default())
@@ -882,7 +880,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let width = |text: &str| book.raw_advance(text, &torn_font(torn_style)).map_err(|error| format!("{error:?}"));
         let cap_labels = CapLabels { family: &torn_style.family, size: torn_style.size, weight: &weight, color: torn_style.color.as_deref(), ink: &torn_style.ink, canvas, text: &text, width: &width };
         // The caps' own refusal (`torn_outlier::caps`) is a cap band too short for them; any other error is internal.
-        nodes.extend(law.caps(caps, linear, &cap_labels).map_err(|message| if message.starts_with("bar: outlier caps") { diag::err_torn_outlier_unsupported(chart_id, "when its caps do not fit the cap band; raise style.outliers.cap.band or the chart height") } else { diag::err_internal(message) })?);
+        nodes.extend(law.caps(caps, linear, &cap_labels, book).map_err(|message| if message.starts_with("bar: outlier caps") { diag::err_torn_outlier_unsupported(chart_id, "when its caps do not fit the cap band; raise style.outliers.cap.band or the chart height") } else { diag::err_internal(message) })?);
     }
     if let (Some(off), Some(cut)) = (off, &style.off_chart) {
         nodes.extend(off.labels(&cut.texts, book)?);

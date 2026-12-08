@@ -11,7 +11,8 @@
 //! builds every field from the resolved board theme).
 
 use d3rs::invariant::{broken, Invariant};
-use crate::css::{is_css_breaking, python_repr};
+use crate::css::is_css_breaking;
+use pyrepr::py_str_repr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -145,11 +146,6 @@ pub struct Style {
     pub image_enforce_aspect_ratio: bool,
     pub image_preserve_aspect_ratio: String,
 
-    // Text measurement — last-resort estimates
-    pub char_width_ratio: f64,
-    pub bold_char_width_ratio: f64,
-    pub italic_char_width_ratio: f64,
-
     pub text_align: TextAlign,
 }
 
@@ -252,10 +248,6 @@ impl Default for Style {
             image_enforce_aspect_ratio: false,
             image_preserve_aspect_ratio: "xMidYMid meet".to_string(),
 
-            char_width_ratio: 0.48,
-            bold_char_width_ratio: 0.58,
-            italic_char_width_ratio: 0.447,
-
             text_align: TextAlign::Left,
         }
     }
@@ -328,7 +320,7 @@ impl Style {
             if !name.ends_with("font_family") && text.chars().any(is_css_breaking) {
                 return Err(format!(
                     "Style.{name} is not valid CSS: {}",
-                    python_repr(text)
+                    py_str_repr(text)
                 ));
             }
         }

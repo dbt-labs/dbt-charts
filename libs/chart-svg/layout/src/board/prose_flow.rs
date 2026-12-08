@@ -6,7 +6,7 @@
 
 use diagnostic::Diagnostic;
 use mdsvg::renderer::{BlockMetrics, SVGRenderer};
-use mdsvg::types::{AnyBlock, Document};
+use mdparse::types::{AnyBlock, Document};
 
 use crate::board::column_packer::{pack_earned, PackUnit};
 use crate::board::prose::span_boxes;
@@ -24,9 +24,9 @@ pub struct Grid {
 }
 
 /// A text block and what it is measured in.
-pub struct Text {
+pub struct Text<'a> {
     pub blocks: Document,
-    pub renderer: SVGRenderer,
+    pub renderer: SVGRenderer<'a>,
     pub pad: f64,
     /// `max_chars_to_px(regular, size, 1)`: one character of the body face.
     pub char_px: f64,
@@ -36,7 +36,7 @@ pub struct Text {
     pub diagnostics: Vec<diagnostic::Diagnostic>,
 }
 
-impl Text {
+impl Text<'_> {
     /// The width the text wraps at inside a span. The cap trims the measure, not the span,
     /// so every left edge stays on a card content edge.
     pub fn measure(&self, span_text: f64) -> f64 {
@@ -249,14 +249,14 @@ mod tests {
 
     #[test]
     fn a_heading_goes_with_the_wide_table_under_it() {
-        let blocks = mdsvg::parse("Body.\n\n## Results\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Next\n\nMore.");
+        let blocks = mdparse::parse("Body.\n\n## Results\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Next\n\nMore.");
         assert_eq!(spanning(&blocks, true), vec![false, true, true, true, false]);
         assert_eq!(spanning(&blocks, false), vec![false; 5]);
     }
 
     #[test]
     fn a_heading_ending_the_text_goes_with_the_next_row() {
-        let blocks = mdsvg::parse("Body.\n\n## Results");
+        let blocks = mdparse::parse("Body.\n\n## Results");
         assert_eq!(spanning(&blocks, false), vec![false, true]);
     }
 }

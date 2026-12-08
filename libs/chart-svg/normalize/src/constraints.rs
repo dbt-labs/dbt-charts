@@ -31,10 +31,11 @@ use board_model::style::{
     point_map::PointMapChartStyle, scatter::ScatterChartStyle,
     table::{TableColumnConfig, TableRowStyle},
 };
-use diagnostic::{py_repr, Diagnostic, ModelPath};
+use diagnostic::{Diagnostic, ModelPath};
+use pyrepr::py_repr;
 use model_core::schema::Schema;
 use model_core::{
-    bad_item, clash, satisfied, set_keys, Condition, Constraint, ConstraintKind, Doc, Unanswerable,
+    bad_item, clash, join, satisfied, set_keys, Condition, Constraint, ConstraintKind, Doc, Unanswerable,
     Value as Scalar,
 };
 use model_core::{parse, FromNode};
@@ -68,7 +69,7 @@ fn is_theme_and_extends(c: &Constraint) -> bool {
     c.kind == ConstraintKind::AtMostOneOf && c.fields == ["theme", "extends"]
 }
 
-/// A query mapping is judged by `hoist` (`QueryAuthored::violation`), which names the query.
+/// A query mapping is judged by `hoist` (`QueryPatch::violation`), which names the query.
 const QUERY_MODELS: [&str; 3] = ["SqlQuery", "ValuesQuery", "SchemaQuery"];
 
 /// Style models whose rules Python asks of the merged value, never of one layer: a theme may set
@@ -191,7 +192,7 @@ pub(crate) fn refuse(node: &Node) -> Vec<Diagnostic> {
 /// A `default: true` rule anywhere but last in its column's list: a positional rule over an element
 /// field, which no `constraint` kind tests, so each model with a `conditional` answers it itself.
 fn misplaced_defaults(model: &str, node: &Node, at: &str) -> Vec<Diagnostic> {
-    fn of<T: FromNode>(node: &Node, check: fn(&T::Authored) -> Vec<Diagnostic>) -> Vec<Diagnostic> {
+    fn of<T: FromNode>(node: &Node, check: fn(&T::Patch) -> Vec<Diagnostic>) -> Vec<Diagnostic> {
         check(&parse::<T>(node, None).twin)
     }
     let found = match model {
@@ -573,13 +574,6 @@ fn check(
         }
     }
     Ok((false, Vec::new()))
-}
-
-fn join(at: &str, key: &str) -> String {
-    match at.is_empty() {
-        true => key.to_string(),
-        false => format!("{at}.{key}"),
-    }
 }
 
 fn located(d: Diagnostic, path: &str) -> Diagnostic {

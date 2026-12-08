@@ -252,7 +252,7 @@ pub fn order(left: &Value, op: &str, right: &Value) -> Option<bool> {
 /// `True`/`False`, an int, `repr` of a float, a string as it is. `None` for any other kind and for
 /// an undefined name, which the caller words.
 pub fn py_str(value: &Value) -> Option<String> {
-    if let Some(cell) = crate::py_cell::cell(value) {
+    if let Some(cell) = crate::parity::py_cell::cell(value) {
         return Some(cell.py_str());
     }
     match value.kind() {
@@ -260,7 +260,7 @@ pub fn py_str(value: &Value) -> Option<String> {
         ValueKind::Bool => Some(if value.is_true() { "True" } else { "False" }.to_string()),
         ValueKind::String => value.as_str().map(str::to_string),
         ValueKind::Number if value.is_integer() => Some(value.to_string()),
-        ValueKind::Number => f64::try_from(value.clone()).ok().map(d3rs::py_float::float_repr),
+        ValueKind::Number => f64::try_from(value.clone()).ok().map(pyrepr::float_repr),
         _ => None,
     }
 }

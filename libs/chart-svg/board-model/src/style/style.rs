@@ -64,7 +64,7 @@ impl Gap {
             _ => return f64::read(node, cx).map(Self),
         };
         let Some(px) = pixel_length(text) else {
-            let got = diagnostic::py_repr(&serde_json::Value::String(text.clone()));
+            let got = pyrepr::py_repr(&serde_json::Value::String(text.clone()));
             cx.invalid(
                 node.span,
                 format!(
@@ -84,9 +84,6 @@ impl From<f64> for Gap {
 }
 
 impl FromNode for Gap {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read_authored(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read_authored(node, cx)
     }
@@ -103,7 +100,6 @@ impl Spell for Gap {
 
 impl Leaf for Gap {
     type Whole = Gap;
-    type Authored = Option<Gap>;
     type Patch = Option<Gap>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(

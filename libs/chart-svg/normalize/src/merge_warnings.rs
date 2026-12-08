@@ -3,7 +3,7 @@
 //! authors a heading margin, and a board's own file that restates a theme or a cascaded value.
 
 use crate::extends::Patch;
-use board_model::board::layout::LayoutAuthored;
+use board_model::board::layout::LayoutPatch;
 use board_model::board::theme::built_in_theme;
 use diagnostic::{diag, Diagnostic, ModelPath};
 use model_core::{LeafValues, SetLeaves};
@@ -35,12 +35,12 @@ struct Held<T> {
     value: T,
 }
 
-fn layout_name(l: &LayoutAuthored) -> (&'static str, Option<usize>) {
+fn layout_name(l: &LayoutPatch) -> (&'static str, Option<usize>) {
     match l {
-        LayoutAuthored::Rows(v) => ("rows", Some(v.len())),
-        LayoutAuthored::Cols(v) => ("cols", Some(v.len())),
-        LayoutAuthored::Grid(_) => ("grid", None),
-        LayoutAuthored::Tabs(_) => ("tabs", None),
+        LayoutPatch::Rows(v) => ("rows", Some(v.len())),
+        LayoutPatch::Cols(v) => ("cols", Some(v.len())),
+        LayoutPatch::Grid(_) => ("grid", None),
+        LayoutPatch::Tabs(_) => ("tabs", None),
     }
 }
 
@@ -76,7 +76,7 @@ fn replaced(
 /// restating an equal value loses nothing.
 fn replaced_layouts<'a>(layers: impl Iterator<Item = (&'a str, &'a Patch)>) -> Vec<MergeWarning> {
     let mut tags: Option<Held<&'a Vec<String>>> = None;
-    let mut layout: Option<Held<&'a LayoutAuthored>> = None;
+    let mut layout: Option<Held<&'a LayoutPatch>> = None;
     let mut out = Vec::new();
     for (source, patch) in layers {
         if let Some(new) = &patch.tags {

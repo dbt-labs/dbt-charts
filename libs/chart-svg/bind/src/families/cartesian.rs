@@ -332,6 +332,7 @@ pub fn painted_series(y_field: &str, title: &str, derived: &DerivedChart, fill: 
         key: SeriesKey::Measure(y_field.to_string()),
         display: title.to_string(),
         slot: 0,
+        rung: None,
         paint: Paint::Solid(fill),
         ink: color::parse_css_color(&ink).map_err(diag::err_internal)?,
         authored: None,
@@ -1321,9 +1322,9 @@ pub fn color_series(
         .zip(&fills)
         .enumerate()
         .map(|(position, (value, literal))| {
-            let slot = match scale {
-                Some(scale) => slot_for(scale, value, palette.len()).map_err(diag::err_internal)?,
-                None => position,
+            let (slot, rung) = match scale {
+                Some(scale) => (slot_for(scale, value, palette.len()).map_err(diag::err_internal)?, scale.rung(value).map_err(diag::err_internal)?),
+                None => (position, None),
             };
             let fill = color::parse_css_color(literal).map_err(diag::err_internal)?;
             let ink = color::label_ink(&hex(fill), &hex(canvas), board_ink).map_err(diag::err_internal)?;
@@ -1331,6 +1332,7 @@ pub fn color_series(
                 key: SeriesKey::Value(Key::Text(value.clone())),
                 display: value.clone(),
                 slot,
+                rung,
                 paint: Paint::Solid(fill),
                 ink: color::parse_css_color(&ink).map_err(diag::err_internal)?,
                 authored: Some(literal.clone()),
@@ -1350,7 +1352,7 @@ pub fn continuous_series(values: &[(f64, String)], scale: &ContinuousColor, canv
             let css = scale.fill(*value);
             let paint = color::parse_css_color(&css).map_err(diag::err_internal)?;
             let ink = color::label_ink(&hex(paint), &hex(canvas), board_ink).map_err(diag::err_internal)?;
-            Ok(Series { key: SeriesKey::Value(Key::Num { value: *value, text: text.clone() }), display: text.clone(), slot: 0, paint: Paint::Verbatim { rgba: paint, css }, ink: color::parse_css_color(&ink).map_err(diag::err_internal)?, authored: None })
+            Ok(Series { key: SeriesKey::Value(Key::Num { value: *value, text: text.clone() }), display: text.clone(), slot: 0, rung: None, paint: Paint::Verbatim { rgba: paint, css }, ink: color::parse_css_color(&ink).map_err(diag::err_internal)?, authored: None })
         })
         .collect()
 }

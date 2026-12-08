@@ -10,7 +10,7 @@
 //! registered generator. This is a port of the Python `hint_generator`s' difflib
 //! `get_close_matches` for the codes in [`PORTED`].
 
-use crate::py_str_repr;
+use pyrepr::py_str_repr;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 

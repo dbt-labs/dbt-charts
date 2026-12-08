@@ -1,4 +1,4 @@
-"""Tests for variables.position: title-inline (title + controls on one band)."""
+"""Tests for variables.position: title_inline (title + controls on one band)."""
 
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ variables:
     default: west
 style:
   variables:
-    position: title-inline
+    position: title_inline
 queries:
   q:
     type: values
@@ -214,7 +214,7 @@ variables:
       static: [open, won]
 style:
   variables:
-    position: title-inline
+    position: title_inline
 queries:
   q:
     type: values
@@ -237,7 +237,7 @@ rows:
         svg = _svg(executor)
 
         # In fallback mode the title and variables render as separate groups,
-        # so the strip keeps normal leading-edge flow instead of title-inline
+        # so the strip keeps normal leading-edge flow instead of title_inline
         # far-edge packing.
         assert "data-dbt-variables-box" in svg
         assert 'data-dbt-align="start"' in svg
@@ -268,7 +268,7 @@ variables:
     default: west
 style:
   variables:
-    position: title-inline
+    position: title_inline
 queries:
   q:
     type: values
@@ -347,7 +347,7 @@ rows:
     def test_title_font_color_applies_in_both_layout_modes(
         self, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        inline = self._render("title-inline", local_project)
+        inline = self._render("title_inline", local_project)
         top = self._render("top", local_project)
         # Both modes must produce a <text> carrying the board's title color.
         assert 'style="fill: #7a7a7a"' in inline, inline[:500]
@@ -355,7 +355,7 @@ rows:
 
 
 class TestTitleFontSizeCascadeSymmetry:
-    """The title-inline band must size the title against the board's inner
+    """The title_inline band must size the title against the board's inner
     width, not the narrow title column it shares with the variable controls.
     Otherwise a short title in a wide board renders one tier smaller (H2 18px
     instead of H1 24px) the moment a filter is added, because the title's
@@ -414,16 +414,16 @@ rows:
     def test_title_font_size_matches_in_both_layout_modes(
         self, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        inline = self._title_font_size("title-inline", local_project)
+        inline = self._title_font_size("title_inline", local_project)
         top = self._title_font_size("top", local_project)
         assert inline == top, (
             f"title font-size differs across position modes: "
-            f"title-inline={inline}, top={top}"
+            f"title_inline={inline}, top={top}"
         )
 
 
 class TestTitleInlineVariablesJustifyContent:
-    """Variable controls in a title-inline band must pack against the right
+    """Variable controls in a title_inline band must pack against the right
     edge of the band, beside the title. With the default `flex-start` they
     float mid-band against the title column when the title is short, which
     looks wrong — the band's whole point is title left / controls right.
@@ -441,7 +441,7 @@ variables:
 width: 1440
 style:
   variables:
-    position: title-inline
+    position: title_inline
 queries:
   q:
     type: values

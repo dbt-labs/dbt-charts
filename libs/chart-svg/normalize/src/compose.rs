@@ -8,10 +8,11 @@
 //! is told which keys those are and reads their references as the file's own.
 
 use crate::hoist::HoistError;
-use crate::slug::{is_space, is_word};
+use crate::slug::is_word;
 use crate::sql::query_id;
 use board_model::ids::{QueryId, QueryName};
-use board_model::query::QueryAuthored;
+use board_model::query::QueryPatch;
+use d3rs::py_str::is_py_space;
 use diagnostic::diag;
 use indexmap::IndexMap;
 use model_core::Tri;
@@ -115,16 +116,16 @@ fn references(sql: &str) -> (Vec<String>, Vec<String>) {
         let Some((inside, _)) = tag.split_once("}}") else {
             continue;
         };
-        let Some(rest) = inside.trim_matches(is_space).strip_prefix("queries.") else {
+        let Some(rest) = inside.trim_matches(is_py_space).strip_prefix("queries.") else {
             continue;
         };
         let end = rest.find(|c: char| !is_word(c)).unwrap_or(rest.len());
         let (name, tail) = rest.split_at(end);
-        let tail = tail.trim_start_matches(is_space);
+        let tail = tail.trim_start_matches(is_py_space);
         if name.is_empty() {
             continue;
         }
-        match tail.strip_prefix('.').map(|t| t.trim_matches(is_space)) {
+        match tail.strip_prefix('.').map(|t| t.trim_matches(is_py_space)) {
             None if tail.is_empty() => plain.push(name.to_string()),
             Some("cache") => cached.push(name.to_string()),
             _ => {}
@@ -165,10 +166,10 @@ pub(crate) fn check_composed(name: &str, composed: &[String]) -> Result<(), Hois
 fn setup_sql_composes(
     own: &ProjectPath,
     id: &QueryId,
-    query: &Option<QueryAuthored>,
+    query: &Option<QueryPatch>,
 ) -> Result<(), HoistError> {
     match query {
-        Some(QueryAuthored::Sql(q)) if matches!(&q.setup_sql, Tri::Value(s) if s.contains("{{ queries.")) =>
+        Some(QueryPatch::Sql(q)) if matches!(&q.setup_sql, Tri::Value(s) if s.contains("{{ queries.")) =>
         {
             let name = id.label(own);
             Err(HoistError::refused(diag::err_setup_sql_composes_query(
@@ -188,10 +189,10 @@ fn setup_sql_composes(
 /// is composed by none, so it closes no cycle.
 pub(crate) fn refuse_cycles(
     own: &ProjectPath,
-    queries: &IndexMap<String, Option<QueryAuthored>>,
+    queries: &IndexMap<String, Option<QueryPatch>>,
     scoped: &BTreeSet<String>,
 ) -> Result<(), HoistError> {
-    let mut sorted: BTreeMap<QueryId, (&String, &Option<QueryAuthored>)> = BTreeMap::new();
+    let mut sorted: BTreeMap<QueryId, (&String, &Option<QueryPatch>)> = BTreeMap::new();
     for (key, query) in queries {
         sorted.insert(query_id(key, own)?, (key, query));
     }
@@ -201,7 +202,7 @@ pub(crate) fn refuse_cycles(
     let mut deps: BTreeMap<&QueryId, Vec<QueryId>> = BTreeMap::new();
     for (id, (key, query)) in &sorted {
         let composed = match query {
-            Some(QueryAuthored::Sql(sql)) => {
+            Some(QueryPatch::Sql(sql)) => {
                 composed_queries(sql.sql.as_deref().unwrap_or_default())
             }
             _ => Vec::new(),
@@ -212,7 +213,7 @@ pub(crate) fn refuse_cycles(
         } else {
             own
         };
-        if let Some(QueryAuthored::Sql(sql)) = query {
+        if let Some(QueryPatch::Sql(sql)) = query {
             let (plain, cached) = references(sql.sql.as_deref().unwrap_or_default());
             let refs = plain
                 .into_iter()
@@ -262,7 +263,7 @@ fn unknown_ref(
     holder: &QueryId,
     key: &str,
     name: &str,
-    queries: &BTreeMap<QueryId, (&String, &Option<QueryAuthored>)>,
+    queries: &BTreeMap<QueryId, (&String, &Option<QueryPatch>)>,
 ) -> HoistError {
     let available: Vec<String> = queries
         .keys()

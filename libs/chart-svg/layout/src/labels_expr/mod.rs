@@ -261,7 +261,7 @@ impl Val {
 
     fn property(&self, key: &Val) -> Res<Val> {
         let key = match key.to_primitive(val::Hint::String) {
-            Val::Num(n) => val::num_to_str(n),
+            Val::Num(n) => d3rs::js_math::js_number_string(n),
             other => other.to_js_string(),
         };
         let own = match self {

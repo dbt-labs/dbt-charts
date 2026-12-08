@@ -91,7 +91,8 @@ use board_model::style::marks::{
     labels_drawn, BarLabelPosition, BarMarkStyle, LabelAnchor, LabelVisible, PointLabelsStyle,
 };
 use board_model::style::table::SupportTablePosition;
-use diagnostic::{codes, diag, py_str_repr, Diagnostic};
+use diagnostic::{codes, diag, Diagnostic};
+use pyrepr::py_str_repr;
 use model_core::{first_set, Engine, Leaf, Tri};
 
 use super::line::PlacedX;
@@ -273,13 +274,15 @@ pub(crate) struct LayerLabelsOf<'a> {
     /// A label's own description over its datum and row, where the labels are described; `None` leaves it bare.
     pub describe: &'a LabelDescribe<'a>,
     pub locale: &'a NumberLocale,
+    /// The layer's own format, the one its hover prints in, which a label with no format of its own takes.
+    pub format: &'a ResolvedFormat,
 }
 
 /// A bar layer's value labels (`layer_bar_labels`): one per drawn row at its plain value, in the layer's own merged label
-/// style over the chart's. The text is the template's line, else the `field:` cell, else the value, which prints in the
-/// house register only where the layer authors its format (`label_is_house`), and is the raw number otherwise.
+/// style over the chart's. The text is the template's line, else the `field:` cell, else the value in the house register of
+/// the label's own format, else of the layer's.
 pub(crate) fn layer_value_labels(of: &LayerLabelsOf<'_>, layer: &BarLayer, marks: &BarMarkStyle) -> Result<Vec<BarLabels>, Diagnostic> {
-    let LayerLabelsOf { prelude: p, run, rows, datums, describe, locale } = *of;
+    let LayerLabelsOf { prelude: p, run, rows, datums, describe, locale, format: layer_format } = *of;
     let style = &marks.labels;
     if !labels_drawn(&style.labels.base.visible) {
         return Ok(Vec::new());
@@ -298,10 +301,7 @@ pub(crate) fn layer_value_labels(of: &LayerLabelsOf<'_>, layer: &BarLayer, marks
             column_format(Kind::Number, Tiers { own: Some(&own), ..Tiers::default() }, p.formats(), None, None, &measures)
         })
         .transpose()?;
-    let paint = |value: f64| match &format {
-        Some(format) => format.paint_house(locale, value),
-        None => Ok(value_labels::raw_number(value)),
-    };
+    let paint = |value: f64| format.as_ref().unwrap_or(layer_format).paint_house(locale, value);
     let field_is_text = style.labels.base.field.as_ref().is_some_and(|field| value_labels::field_is_text(rows, field));
     let sites = datums
         .iter()
@@ -2613,7 +2613,7 @@ pub fn bars(
             .map(|(at, (read, rows))| {
                 let decoded = decode(read.dataset)?;
                 let xs = decoded.keys(read.x);
-                let cell = |row: &LayerRow| diagnostic::py_str(read.dataset.rows[row.row].get(read.x).unwrap_or(&Value::Null));
+                let cell = |row: &LayerRow| pyrepr::py_str(read.dataset.rows[row.row].get(read.x).unwrap_or(&Value::Null));
                 let points = rows
                     .iter()
                     .filter_map(|row| row.y.map(|y| (row, y)))
@@ -3088,7 +3088,7 @@ pub fn bars(
             return Ok((column_format(Kind::Number, tiers, p.formats(), None, None, &drawn)?, None));
         }
         match &own {
-            None => value_format.label_fallback(run.filter(|_| axis_labeled)),
+            None => value_format.label_fallback(run.filter(|_| !normalized), axis_labeled),
             Some(own) => Ok((column_format(Kind::Number, Tiers { own: Some(own), ..Tiers::default() }, p.formats(), None, None, &drawn)?, None)),
         }
     };
@@ -3666,7 +3666,7 @@ pub fn bars(
                 .as_ref()
                 .map(|style| {
                     let described_as = |datum: &Datum, row: &serde_json::Map<String, Value>| described.then(|| layers::layer_caption(x_title, datum, || crate::rows::row_str(row, read.x), &claimant.name)).transpose();
-                    super::line::layer_labels(style, placed, &p, &locale, &read.dataset.rows, &datums, (sliced.then_some(&panel_of_row[..]), partition.panels.len()), described_as)
+                    super::line::layer_labels(style, placed, &p, (&locale, &layer_format), &read.dataset.rows, &datums, (sliced.then_some(&panel_of_row[..]), partition.panels.len()), described_as)
                 })
                 .transpose()?;
             // A line or area layer past the scale's pair is cut by the plot clip, its points dropped (`layer_clip`, `cut_pair`): on the
@@ -3711,7 +3711,7 @@ pub fn bars(
                 // The engine's label description on a numeric x leaves the x text empty.
                 let described = !tooltip_format.spec.is_empty();
                 let describe = |datum: &Datum, row: &Map<String, Value>| described.then(|| layers::layer_caption(x_title, datum, || if numeric_x { String::new() } else { row_str(row, read.x) }, &claimant.name)).transpose();
-                drawn.bars.labels = layer_value_labels(&LayerLabelsOf { prelude: &p, run, rows: &read.dataset.rows, datums: &datums, describe: &describe, locale: &locale }, bar, bar_marks)?;
+                drawn.bars.labels = layer_value_labels(&LayerLabelsOf { prelude: &p, run, rows: &read.dataset.rows, datums: &datums, describe: &describe, locale: &locale, format: &layer_format }, bar, bar_marks)?;
             }
             layer_marks.push((mark, datums, captions));
         }

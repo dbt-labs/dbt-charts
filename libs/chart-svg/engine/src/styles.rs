@@ -43,7 +43,7 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
     let mut styles = ChartStyles { theme_background: compiled.theme_background.clone(), chart_variables, variable_queries, public_ids: compiled.structure.index.public_ids.clone(), chart_boards, input_auto_detected: compiled.structure.index.input_auto_detected.clone(), templates: compiled.structure.templates.clone(), focus_siblings, ..ChartStyles::default() };
     // Every placement in one scope shares one copy of its style.
     let mut scopes: BTreeMap<(Option<&str>, bool), Arc<Resolved<Style>>> = BTreeMap::new();
-    let root_own = match &compiled.structure.patch.body.style {
+    let root_own = match &compiled.structure.patch().body.style {
         model_core::Tri::Value(own) => Some(&**own),
         model_core::Tri::Unset | model_core::Tri::Null => None,
     };
@@ -53,7 +53,7 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
         let nested = compiled.nested.iter().filter(|(key, _)| at.as_str().strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with('.')));
         let scope = nested.max_by_key(|(key, _)| key.len()).map(|(key, _)| key.as_str());
         let name = layout.charts.get(at).ok_or_else(|| missing("chart", at.as_str()))?;
-        let family = compiled.structure.patch.body.charts.get(name).and_then(|chart| chart.as_ref()).map(|chart| chart.family());
+        let family = compiled.structure.patch().body.charts.get(name).and_then(|chart| chart.as_ref()).map(|chart| chart.family());
         let funnel = family == Some("funnel");
         let scope_style = scope.map_or(&compiled.style, |key| &compiled.nested[key]);
         let shared = match scopes.entry((scope, funnel)) {
@@ -69,7 +69,7 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
         let total = family_titled(&folded, family)?;
         styles.placed.insert(at.clone(), total);
         styles.own.insert(at.clone(), own.clone());
-        let authored = compiled.structure.patch.body.charts.get(name).and_then(|chart| chart.as_ref());
+        let authored = compiled.structure.patch().body.charts.get(name).and_then(|chart| chart.as_ref());
         let layer = authored.and_then(|chart| Some((chart.family_slot()?, normalize::compile::chart_layer(chart, scope_style)?)));
         if let Some((slot, layer)) = &layer {
             styles.own_typed.insert(at.clone(), bind::visibility::typed_colors(slot, layer));
@@ -77,8 +77,8 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
         if let Some(palette) = layer.and_then(|(slot, layer)| bind::palette_warning::authored_palette(slot, &layer)) {
             styles.own_palette_names.insert(at.clone(), palette);
         }
-        if let Some(board_model::chart::ChartAuthored::Funnel(funnel)) = authored {
-            if model_core::ToPatch::to_patch(funnel.style.clone()).cartesian.painted.base.preferred_width.is_some() {
+        if let Some(board_model::chart::ChartPatch::Funnel(funnel)) = authored {
+            if funnel.style.cartesian.painted.base.preferred_width.is_some() {
                 styles.own_width_pinned.insert(at.clone());
             }
         }

@@ -376,37 +376,6 @@ pub fn str_to_num(s: &str) -> f64 {
     body.parse::<f64>().map_or(f64::NAN, |n| sign * n)
 }
 
-/// `Number::toString(10)`: the shortest round-trip digits, laid out the way ECMAScript 6.1.6.1.20 prescribes.
-pub fn num_to_str(n: f64) -> String {
-    if n.is_nan() {
-        return "NaN".into();
-    }
-    if n == 0.0 {
-        return "0".into();
-    }
-    if n.is_infinite() {
-        return if n > 0.0 { "Infinity" } else { "-Infinity" }.into();
-    }
-    let sci = format!("{:e}", n.abs());
-    let (mantissa, exp) = sci.split_once('e').expect("a float prints in scientific form");
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let e: i32 = exp.parse().expect("an exponent");
-    let k = digits.len() as i32;
-    let point = e + 1;
-    let body = if k <= point && point <= 21 {
-        format!("{digits}{}", "0".repeat((point - k) as usize))
-    } else if 0 < point && point <= 21 {
-        format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
-    } else if -6 < point && point <= 0 {
-        format!("0.{}{digits}", "0".repeat((-point) as usize))
-    } else {
-        let sign = if point - 1 < 0 { '-' } else { '+' };
-        let power = (point - 1).abs();
-        if k == 1 { format!("{digits}e{sign}{power}") } else { format!("{}.{}e{sign}{power}", &digits[..1], &digits[1..]) }
-    };
-    if n < 0.0 { format!("-{body}") } else { body }
-}
-
 /// `RegExp.prototype.source`: the pattern escaped so it reads back as a literal.
 pub fn regex_source(source: &str) -> String {
     if source.is_empty() {
@@ -503,7 +472,7 @@ impl Val {
             Val::Undefined => "undefined".into(),
             Val::Null => "null".into(),
             Val::Bool(b) => b.to_string(),
-            Val::Num(n) => num_to_str(*n),
+            Val::Num(n) => d3rs::js_math::js_number_string(*n),
             Val::Str(s) => s.as_str().to_owned(),
             Val::Date(ms) => date::to_date_string(*ms),
             Val::Regex(source, flags) => format!("/{}/{}", regex_source(source), sorted_flags(flags)),
@@ -635,25 +604,6 @@ pub fn js_rem(a: f64, b: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn numbers_print_as_ecmascript_prints_them() {
-        for (n, s) in [
-            (0.0, "0"),
-            (-0.0, "0"),
-            (1.5, "1.5"),
-            (100.0, "100"),
-            (1e21, "1e+21"),
-            (123456789012345680000.0, "123456789012345680000"),
-            (1.5e-7, "1.5e-7"),
-            (0.000001, "0.000001"),
-            (0.1 + 0.2, "0.30000000000000004"),
-            (-1234.5, "-1234.5"),
-            (f64::INFINITY, "Infinity"),
-        ] {
-            assert_eq!(num_to_str(n), s, "{n:?}");
-        }
-    }
 
     #[test]
     fn strings_read_as_numbers_the_way_ecmascript_reads_them() {

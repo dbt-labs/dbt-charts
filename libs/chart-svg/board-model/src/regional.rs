@@ -7,10 +7,9 @@ use crate::names::{NumberLocaleName, TimeLocaleName, TimeZoneName};
 use crate::string_enum;
 use diagnostic::{diag, Diagnostic};
 use model_core::{
-    build_leaf, from_scalar, Bounds, Cx, FromNode, Keywords, Kind, Leaf, Merge, Node, ReadScalar,
-    Scalar, Spell, TypeExpr,
+    build_leaf, from_scalar, Bounds, Cx, FromNode, Keywords, Kind, Leaf, Merge, Node, Patch, ReadScalar,
+    Scalar, Spell, Tri, TypeExpr,
 };
-use model_core::{Authored, Tri};
 use model_derive::Model;
 use regex::Regex;
 
@@ -42,9 +41,6 @@ string_enum!(
 macro_rules! leaf {
     ($t:ty, $expr:expr) => {
         impl FromNode for $t {
-            fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-                Self::read(node, cx)
-            }
             fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
                 Self::read(node, cx)
             }
@@ -54,7 +50,6 @@ macro_rules! leaf {
         }
         impl Leaf for $t {
             type Whole = $t;
-            type Authored = Option<$t>;
             type Patch = Option<$t>;
             const MERGE: Merge = Merge::Override;
             const EXPR: TypeExpr = $expr;
@@ -93,7 +88,6 @@ impl Spell for PositiveInt {
 from_scalar!(PositiveInt, u32);
 impl Leaf for PositiveInt {
     type Whole = PositiveInt;
-    type Authored = Option<PositiveInt>;
     type Patch = Option<PositiveInt>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Keyed(
@@ -128,7 +122,6 @@ impl Spell for Month {
 from_scalar!(Month, u32);
 impl Leaf for Month {
     type Whole = Month;
-    type Authored = Option<Month>;
     type Patch = Option<Month>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Keyed(
@@ -325,7 +318,7 @@ fn need<'a, T>(field: &'a Option<T>, name: &str) -> Result<&'a T, String> {
     field.as_ref().ok_or_else(|| format!("a defined time locale reaches the engine with no `{name}`"))
 }
 
-impl TimeLocaleAuthored {
+impl TimeLocalePatch {
     /// The definition's first weekday, 0 = Sunday; a field missing here is one validation already refused.
     pub fn first_weekday(&self) -> Result<u8, String> {
         Ok(match need(&self.week_start, "week_start")? {
@@ -426,7 +419,7 @@ pub struct Regional {
     /// IANA time zone of the board's clock: the date daterange presets resolve on, the zone of the data-freshness stamp, and the zone a query timestamp carrying a zone or offset prints, buckets and ticks in. Warehouse queries run in this zone too, so SQL date truncation and casts agree with the printed times.
     #[model(fill = "UTC")]
     pub time_zone: TimeZoneName,
-    /// Calendar month (1=Jan..12=Dec) the board's fiscal year opens in: the anchor of the `fiscal_` daterange presets (`this_fiscal_quarter`). Chart axes keep their own `fiscal_year_start_month`.
+    /// Calendar month (1=Jan..12=Dec) the board's fiscal year opens in: the anchor of the `fiscal_` daterange presets (`this_fiscal_quarter`). A date axis follows it unless its `axis_x.fiscal_year_start_month` states its own.
     #[model(fill = 1)]
     pub fiscal_year_start_month: Month,
 }
@@ -435,7 +428,7 @@ impl Regional {
     /// `Regional._currency_has_a_place`: a `currency` replaces the symbol in the number
     /// locale's currency template, so a defined template that prints none leaves it nowhere.
     /// Hand-written: it reads a field of the nested locale, which no `constraint` kind does.
-    pub fn currency_has_a_place(regional: &Authored<Regional>) -> Vec<Diagnostic> {
+    pub fn currency_has_a_place(regional: &Patch<Regional>) -> Vec<Diagnostic> {
         let Tri::Value(locale) = &regional.locale else {
             return Vec::new();
         };

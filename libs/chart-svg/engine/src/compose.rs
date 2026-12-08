@@ -28,7 +28,7 @@ use board_model::chart::Chart as ModelChart;
 use board_model::ids::{BoardId, ChartId, ItemId};
 use board_model::style::page::TimestampPosition;
 use board_model::style::style::Style;
-use d3rs::py_float::float_repr;
+use pyrepr::float_repr;
 use diagnostic::{diag, Diagnostic};
 use layout::board::assemble::{board_geometry, Laid, LaidBoard, LaidItem, Placed, PlacedBoard};
 use layout::board::band::TitleShift;
@@ -52,11 +52,7 @@ use crate::slot::{total_style, Slots, Words};
 use crate::spacing::{self, Space, SpaceBox};
 use crate::{Background, EngineFacts};
 use layout::board::assemble::leaf;
-
-/// `svg_utils.px`: Python's `round`, half to even.
-pub(crate) fn px(v: f64) -> f64 {
-    v.round_ties_even()
-}
+use layout::geom::px;
 
 /// `translate_group`: no wrapper for a translate that does nothing.
 fn translated(nodes: Vec<Node>, x: f64, y: f64) -> Vec<Node> {
@@ -1146,7 +1142,7 @@ pub(crate) fn board<F: EngineFacts>(
             .borrow_mut()
             .extend(contrast::check_ink_contrast(ink, root_canvas.as_deref())?);
     }
-    // The root's title is resolved once more by the title-inline check, and its band resolves it five times in
+    // The root's title is resolved once more by the title_inline check, and its band resolves it five times in
     // place of a stacked title's three passes (`should_use_title_inline_band`).
     let checked = total.variables.position == board_model::style::variables::VariablesPosition::TitleInline && words.title.is_some() && !controls.list.is_empty();
     let failed: std::collections::BTreeSet<ItemId> = bound.drawn().charts(board).into_iter().filter(|(at, _)| bound.charts().get(at).is_some_and(|chart| chart.family.is_err())).map(|(at, _)| at).collect();
@@ -1304,12 +1300,18 @@ pub(crate) fn board<F: EngineFacts>(
         children.push(newline());
     }
     let page_title = title_text(body).unwrap_or("dbt Charts");
+    let cut_notice = if composer.slots.any_cut() {
+        Some(display_text::language::tr("board.cut_notice", None, &[]).map_err(diag::err_internal)?)
+    } else {
+        None
+    };
     let attrs = frame::root_attrs(
         style,
         total.font.family.as_str(),
         page_title,
         &run.env.rendered_at,
         run.env.page_runtime,
+        cut_notice.as_deref(),
     )?;
     let svg = Node::new(
         Role::Chrome,
@@ -1592,6 +1594,17 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             }
             other => other,
         };
+        // A cut chart's marker takes a band off the foot of its slot, which the family draws above. It follows the bound
+        // chart, as its natural height did, so a wide error card keeps it too.
+        let marker = match drawn.map(|chart| &chart.family) {
+            Some(Ok(_)) => crate::slot::cut_marker(self.facts, slot, placed.width, self.book)?,
+            _ => None,
+        };
+        let above = Placed {
+            height: placed.height - marker.as_ref().map_or(0.0, |marker| marker.height),
+            ..placed.clone()
+        };
+        let placed = &above;
         // A live table placed on a board opens rows in place, and its card grows with them.
         let grows = self.run.env.page_runtime && matches!(body, Some(Ok(Family::Table(_))));
         // A family's own plan or draw that refuses is this chart's refusal; the error card's is the board's.
@@ -2098,6 +2111,16 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             }
         })?;
         self.claim_placement(id, placed.width, before, sunk);
+        let (extent_height, children) = match &marker {
+            Some(marker) => (
+                extent_height + marker.height,
+                children
+                    .into_iter()
+                    .chain([marker.node(extent_height)])
+                    .collect(),
+            ),
+            None => (extent_height, children),
+        };
         let family = match slot.chart {
             ModelChart::Kpi(_) => "kpi",
             ModelChart::Table(_) => "table",
@@ -2212,6 +2235,10 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             {
                 attrs.set("data-dbt-magnitude-colored", "true")
             }
+            _ => attrs,
+        };
+        let attrs = match (slot.cut, drawn.map(|chart| &chart.family)) {
+            (Some(reason), Some(Ok(_))) => attrs.set("data-dbt-truncated", reason.as_str()),
             _ => attrs,
         };
         let canvas = match (body, drawn.and_then(|chart| chart.frame.as_ref())) {
@@ -2464,7 +2491,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             &facts.variable,
             if open { "false" } else { "true" },
         )?;
-        let bar = chrome::draw_details_bar(style, label, open, &href, placed.width);
+        let bar = chrome::draw_details_bar(self.book, style, label, open, &href, placed.width)?;
         let summary_height = chrome::summary_height(style);
         if !open {
             return Ok((vec![bar], summary_height));
@@ -2592,6 +2619,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         let fill_canvas = self.slots.canvas_of(&board.at.key("tabs").index(open))?;
         let fill = (pane_fill, pane_ink, fill_canvas.as_deref());
         let mut nodes = vec![chrome::draw_tab_strip(
+            self.book,
             style,
             &strip,
             fill,

@@ -17,6 +17,8 @@
 //!    and `%s` reads the wall clock in the host's zone. The hosts run in UTC ([`HOST_ZONE`]).
 //!
 //! A year before 1000 is not modeled (`wrap_strftime` pads it): a board's timestamp is a recent instant.
+//!
+//! parity: deleted at render Phase 5 (delete), with the Python it matches.
 
 use crate::calendar::{civil_from_days, days_from_civil, is_leap_year};
 use crate::time_format::Locale;

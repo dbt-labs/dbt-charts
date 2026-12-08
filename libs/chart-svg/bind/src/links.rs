@@ -5,7 +5,7 @@ use board_model::board::{items, Board, BoardBody, LayoutItem};
 use board_model::ids::ItemId;
 use board_model::variable::InputType;
 use board_model::chart::ChartLink;
-use board_model::primitives::{LinkOpen, LinkSpec};
+use board_model::primitives::{link_scheme, LinkOpen, LinkSpec};
 use diagnostic::{diag, Diagnostic};
 use model_core::{Engine, Tri};
 use serde::Deserialize;
@@ -23,26 +23,6 @@ pub struct LinkContext {
 const PASSTHROUGH_PREFIXES: &[&str] =
     &["http://", "https://", "mailto:", "#", "?", "command:", "cursor://", "vscode://", "file://"];
 const BOARD_SUFFIXES: &[&str] = &[".yml", ".yaml", ".md", ".markdown"];
-
-/// The scheme a browser navigates `href` with, `None` when relative. WHATWG parsing strips leading
-/// C0 controls and spaces (U+0000-U+0020) and removes tab, LF and CR anywhere before the scheme is
-/// read, and folds case (the scheme is `[a-z][a-z0-9+.\-]*(?=:)`).
-pub fn link_scheme(href: &str) -> Option<String> {
-    let normalized: String = href
-        .trim_start_matches(|c: char| c <= ' ')
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect::<String>()
-        .to_lowercase();
-    let mut chars = normalized.char_indices();
-    if !chars.next().is_some_and(|(_, c)| c.is_ascii_lowercase()) {
-        return None;
-    }
-    let end = chars
-        .find(|&(_, c)| !(c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-')))
-        .map_or(normalized.len(), |(i, _)| i);
-    normalized[end..].starts_with(':').then(|| normalized[..end].to_string())
-}
 
 /// `svg_utils.checked_href`: `href` unchanged when it has no scheme or an
 /// `http`, `https` or `mailto` one, else `ERR-LINK-SCHEME-UNSAFE-AT-RENDER` naming
@@ -337,7 +317,7 @@ pub fn row_column(row: &serde_json::Map<String, serde_json::Value>, column: &str
 /// The row's cell of the column a placeholder names, in the spelling the row has it (`match_column`).
 pub fn row_cell<'a>(row: &'a serde_json::Map<String, serde_json::Value>, column: &str) -> Result<Option<&'a serde_json::Value>, Diagnostic> {
     let columns: Vec<&str> = row.keys().map(String::as_str).collect();
-    Ok(crate::column_refs::match_column(column, &columns, &format!("link placeholder {}", diagnostic::py_str_repr(column)))?.and_then(|spelled| row.get(spelled)))
+    Ok(crate::column_refs::match_column(column, &columns, &format!("link placeholder {}", pyrepr::py_str_repr(column)))?.and_then(|spelled| row.get(spelled)))
 }
 
 /// The refusal for a placeholder naming neither a channel the chart encodes nor a column of its row.

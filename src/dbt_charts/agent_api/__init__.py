@@ -122,7 +122,6 @@ if TYPE_CHECKING:
     from dbt_charts.agent_api.source_bundle import BundleError as BundleError
     from dbt_charts.agent_api.validate import ValidateResult as ValidateResult
     from dbt_charts.agent_api.validate_query import QueryDiagnostic as QueryDiagnostic
-    from dbt_charts.agent_api.warmup import warm_process as warm_process
     from dbt_charts.core.attribution import (
         attribute as attribute,
         set_surface as set_surface,
@@ -239,7 +238,6 @@ __all__ = [
     "board_import_closure",
     "compile_editor_buffer",
     "EditorCompileResult",
-    "warm_process",
 ]
 
 # `schema_hints` and `validate_query` (the functions) are deliberately NOT
@@ -258,7 +256,6 @@ __all__ = [
 # instead of importing every submodule (and the compile/execute/dbt_common
 # stack several of them drag in) eagerly at `import dbt_charts.agent_api` time.
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
-    "warm_process": ("dbt_charts.agent_api.warmup", "warm_process"),
     "hover_runtime_source": (
         "dbt_charts.core.render.chart_interactivity",
         "hover_runtime_source",

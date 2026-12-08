@@ -20,6 +20,11 @@ impl Bounds {
         })
     }
 
+    /// The box of no area at `(x, y)`: what a text with no characters covers.
+    pub fn empty_at((x, y): (f64, f64)) -> Self {
+        Bounds { x1: x, y1: y, x2: x, y2: y }
+    }
+
     pub fn union(self, other: Bounds) -> Bounds {
         Bounds { x1: self.x1.min(other.x1), y1: self.y1.min(other.y1), x2: self.x2.max(other.x2), y2: self.y2.max(other.y2) }
     }

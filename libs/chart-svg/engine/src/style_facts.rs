@@ -93,8 +93,8 @@ pub fn swatches(style: &Resolved<Style>) -> Result<Swatches, Diagnostic> {
     let theme = ThemeColors { palettes: &palettes, roles: &total.roles, single_series: None, category: None };
     let roles = total
         .roles
-        .iter()
-        .map(|(role, token)| Ok((role.clone(), color_from_theme(token, &theme).map_err(|e| diag::err_internal(e.0))?)))
+        .keys()
+        .map(|role| Ok((role.clone(), color_from_theme(role, &theme).map_err(|e| diag::err_internal(e.0))?)))
         .collect::<Result<_, Diagnostic>>()?;
     let role_palettes = palettes
         .iter()

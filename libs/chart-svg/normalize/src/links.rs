@@ -4,31 +4,8 @@
 use crate::chart_checks::Patch;
 use crate::compile::CompileError;
 use crate::host_facts::link_slots;
+use board_model::primitives::link_scheme;
 use diagnostic::{diag, Diagnostic};
-
-/// The scheme a browser navigates `href` with, `None` when relative.
-/// WHATWG parsing strips leading C0 controls and spaces and removes tab, LF and CR anywhere
-/// before the scheme is read, and folds case.
-fn link_scheme(href: &str) -> Option<String> {
-    let normalized: String = href
-        .trim_start_matches(|c: char| c <= ' ')
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect::<String>()
-        .to_lowercase();
-    let mut chars = normalized.char_indices();
-    if !chars.next().is_some_and(|(_, c)| c.is_ascii_lowercase()) {
-        return None;
-    }
-    let end = chars
-        .find(|&(_, c)| {
-            !(c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-'))
-        })
-        .map_or(normalized.len(), |(i, _)| i);
-    normalized[end..]
-        .starts_with(':')
-        .then(|| normalized[..end].to_string())
-}
 
 /// A scheme holds none of `/?#`, so a prefix with one cannot be completed into a scheme by data.
 const ANCHOR_CHARS: [char; 3] = ['/', '?', '#'];

@@ -10,7 +10,7 @@ use d3rs::invariant::Invariant;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use crate::unicode_unassigned::is_unassigned;
+use pyrepr::unicode_unassigned::is_unassigned;
 use d3rs::py_str::is_py_space;
 
 /// `css.py:9` `CSS_BREAKING_CHARS_RE` = `[<>;{}"'\\*\x00-\x1f\x7f]`: not a
@@ -121,47 +121,6 @@ pub fn css_font_family_stack(stack: &str) -> String {
         .join(", ")
 }
 
-/// Python's `str.isprintable()` for one character: the space, or a character in
-/// a letter, mark, number, punctuation or symbol category. Every other category
-/// (`Cc`, `Cf`, `Cs`, `Co`, `Cn`, `Zl`, `Zp`, `Zs`) is non-printable; `Cn` is
-/// the interpreter's own assignment (`is_unassigned`), not the regex crate's.
-fn is_py_printable(ch: char) -> bool {
-    static PRINTABLE: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r"^[\p{L}\p{M}\p{N}\p{P}\p{S}]$").held("static pattern"));
-    ch == ' ' || (!is_unassigned(ch) && PRINTABLE.is_match(ch.encode_utf8(&mut [0; 4])))
-}
-
-/// Python's `repr(str)`, for the `{value!r}` in `style.py:290`'s message: a
-/// single-quoted literal (double-quoted when the value holds `'` and no `"`),
-/// with the quote, `\\`, `\t`, `\n`, `\r` escaped and every non-printable
-/// character written as `\xNN`, `\uNNNN` or `\UNNNNNNNN`.
-pub fn python_repr(value: &str) -> String {
-    let quote = if value.contains('\'') && !value.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push(quote);
-    for ch in value.chars() {
-        match ch {
-            c if c == quote || c == '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            c if is_py_printable(c) => out.push(c),
-            c if (c as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c if (c as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push_str(&format!("\\U{:08x}", c as u32)),
-        }
-    }
-    out.push(quote);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,21 +211,5 @@ mod tests {
         for ch in "#(),.:%/ -_aZ9é\u{80}\u{a0}".chars() {
             assert!(!is_css_breaking(ch), "{ch:?}");
         }
-    }
-
-    #[test]
-    fn python_repr_matches_python() {
-        assert_eq!(python_repr("red;}"), "'red;}'");
-        assert_eq!(python_repr("it's"), "\"it's\"");
-        assert_eq!(python_repr("say \"x\""), "'say \"x\"'");
-        assert_eq!(python_repr("it's \"q\""), "'it\\'s \"q\"'");
-        assert_eq!(python_repr("a\\b"), "'a\\\\b'");
-        assert_eq!(python_repr("tab\t nl\n cr\r"), "'tab\\t nl\\n cr\\r'");
-        assert_eq!(python_repr("\x7f\x00\x1f"), "'\\x7f\\x00\\x1f'");
-        assert_eq!(python_repr("é😀"), "'é😀'");
-        assert_eq!(
-            python_repr("\u{a0}\u{ad}\u{2028}\u{200b}\u{e000}\u{10ffff}"),
-            "'\\xa0\\xad\\u2028\\u200b\\ue000\\U0010ffff'"
-        );
     }
 }

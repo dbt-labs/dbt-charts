@@ -63,14 +63,11 @@ fn marks_carry_their_role_fields_and_skip_everything_else() {
 }
 
 #[test]
-fn labels_are_the_measured_boxes_of_label_text_in_the_slices_frame() {
+fn texts_are_the_measured_boxes_of_every_text_whatever_its_role() {
     let measured = Bounds { x1: 1.0, y1: 2.0, x2: 5.0, y2: 6.0 };
-    let label = |role| Node::text(role, (1.0, 6.0), Attrs::new(), "7").with_text_bounds(measured);
-    let tree = vec![
-        Node::group(Role::Chrome, Attrs::new(), vec![label(Role::Label), label(Role::Title)]).translate(10.0, 20.0),
-        Node::text(Role::Label, (0.0, 0.0), Attrs::new(), "unmeasured"),
-    ];
-    assert_eq!(labels(&tree), [Bounds { x1: 11.0, y1: 22.0, x2: 15.0, y2: 26.0 }]);
+    let text = |role| Node::text(role, (1.0, 6.0), Attrs::new(), "7", measured);
+    let tree = vec![Node::group(Role::Chrome, Attrs::new(), vec![text(Role::Label), text(Role::Axis), text(Role::Title)]).translate(10.0, 20.0)];
+    assert_eq!(texts(&tree), [Bounds { x1: 11.0, y1: 22.0, x2: 15.0, y2: 26.0 }; 3]);
 }
 
 fn path(data: PathData) -> Bounds {
@@ -118,8 +115,8 @@ fn a_cubic_with_an_inflection_reaches_both_extrema() {
 }
 
 #[test]
-fn text_with_no_measured_box_has_no_bounds() {
-    assert_eq!(Node::text(Role::Label, (0.0, 0.0), Attrs::new(), "x").bounds(), None);
+fn an_empty_text_draws_nothing_to_measure() {
+    assert_eq!(Node::empty_text(Role::Label, (3.0, 4.0), Attrs::new()).bounds(), None);
 }
 
 #[test]
@@ -153,22 +150,16 @@ fn a_mark_is_a_primitive() {
 }
 
 #[test]
-#[should_panic(expected = "text mark")]
-fn a_text_mark_needs_its_measured_box() {
-    Node::text(mark(0), (0.0, 0.0), Attrs::new(), "x");
-}
-
-#[test]
 #[should_panic(expected = "geometry")]
 fn a_line_offset_never_goes_in_attrs() {
-    Node::text(Role::Label, (0.0, 0.0), Attrs::new().num("dy", 3.0), "x");
+    Node::text(Role::Label, (0.0, 0.0), Attrs::new().num("dy", 3.0), "x", Bounds::empty_at((0.0, 0.0)));
 }
 
 #[test]
 #[should_panic(expected = "geometry")]
 fn a_tspan_never_carries_geometry_in_attrs() {
     let tspan = Run::Tspan { x: None, y: None, dx: None, dy: None, attrs: Attrs::new().num("dx", 1.0), runs: Vec::new() };
-    Node::new(Role::Label, Attrs::new(), Shape::Text { at: (0.0, 0.0), bounds: None, runs: vec![tspan] });
+    Node::new(Role::Label, Attrs::new(), Shape::Text { at: (0.0, 0.0), bounds: Bounds::empty_at((0.0, 0.0)), runs: vec![tspan] });
 }
 
 #[test]
@@ -194,7 +185,7 @@ fn drawn_reads_a_stroke_width_from_the_nearest_ancestor_and_a_text_from_its_runs
     let found = drawn(std::slice::from_ref(&group), |role| *role == Role::Rule);
     assert_eq!(found.iter().map(|d| d.paint_num("stroke-width")).collect::<Vec<_>>(), vec![Some(2.0), Some(3.0)]);
     assert_box(found[0].bounds, (1.0, 5.0, 11.0, 5.0));
-    let label = Node::text(Role::Axis, (0.0, 0.0), Attrs::new(), "12%");
+    let label = Node::text(Role::Axis, (0.0, 0.0), Attrs::new(), "12%", Bounds::empty_at((0.0, 0.0)));
     assert_eq!(label.text_content().as_deref(), Some("12%"));
     assert_eq!(group.text_content(), None);
 }

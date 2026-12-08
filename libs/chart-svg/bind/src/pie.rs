@@ -272,7 +272,7 @@ pub fn bind_pie(
     let shares_total = py_float_sum(&thetas);
     if !shares_total.is_finite() {
         let shown = if shares_total.is_nan() { "nan" } else if shares_total < 0.0 { "-inf" } else { "inf" };
-        return render_failure(diag::err_pie_theta_invalid(placed.public_id, format!("theta {} sums to a non-finite total ({shown})", diagnostic::py_str_repr(theta))), true);
+        return render_failure(diag::err_pie_theta_invalid(placed.public_id, format!("theta {} sums to a non-finite total ({shown})", pyrepr::py_str_repr(theta))), true);
     }
     let total: f64 = thetas.iter().sum();
     if total <= 0.0 {
@@ -599,7 +599,7 @@ const RADIAL_SHAPES: &[(usize, &[&str])] = &[(1, &["theta"]), (2, &["color", "th
 fn bound_channels(chart: &PieChart, has_query: bool, family: &str, chart_id: &str, rows: &[Map<String, Value>]) -> Result<(Option<String>, Option<String>), Diagnostic> {
     let radial = &chart.radial;
     let columns: Vec<&str> = rows.first().map(|row| row.keys().map(String::as_str).collect()).unwrap_or_default();
-    let at = |path: &str| format!("chart {} {path}", diagnostic::py_str_repr(chart_id));
+    let at = |path: &str| format!("chart {} {path}", pyrepr::py_str_repr(chart_id));
     // `color:` stays as authored: the board's color plan (`channels.rs`, `checks.rs`) reads the authored spelling.
     let color = radial.color.as_ref().map(|color| color.as_str().to_string());
     if let Some(theta) = &radial.theta {
@@ -749,7 +749,7 @@ fn attached_table(at: &Attached<'_>, listed: &[usize], heading: Option<String>) 
     let scalar = |cell: Option<&Value>| match cell {
         None | Some(Value::Null) => Value::String(String::new()),
         Some(cell @ (Value::String(_) | Value::Number(_) | Value::Bool(_))) => cell.clone(),
-        Some(other) => Value::String(diagnostic::py_str(other)),
+        Some(other) => Value::String(pyrepr::py_str(other)),
     };
     let mut data = Vec::with_capacity(listed.len());
     for &i in listed {

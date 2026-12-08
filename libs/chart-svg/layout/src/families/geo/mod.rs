@@ -71,10 +71,11 @@ impl LabelFace {
     }
 
     /// `body` as a label with its baseline at `at`, ending there when `end_anchored`.
-    pub(super) fn text(&self, at: (f64, f64), body: &str, end_anchored: bool) -> Node {
+    pub(super) fn text(&self, book: &FontBook, at: (f64, f64), body: &str, end_anchored: bool) -> Result<Node, String> {
         let attrs = scene::Attrs::new().vega("font-family", self.family.as_str()).num("font-size", self.size).set("font-weight", self.weight.as_str()).set("fill", self.color.as_str()).font_features(&self.features);
         let attrs = if end_anchored { attrs.set("text-anchor", "end") } else { attrs };
-        Node::text(scene::Role::Label, at, attrs, body)
+        let ink = crate::text::line_ink(at, self.advance(book, body)?, self.size, if end_anchored { "end" } else { "start" });
+        Ok(Node::text(scene::Role::Label, at, attrs, body, ink))
     }
 }
 

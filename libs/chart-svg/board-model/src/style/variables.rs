@@ -12,7 +12,7 @@ use model_derive::Model;
 
 string_enum!(
     /// Variables strip placement.
-    VariablesPosition { Top = "top", Bottom = "bottom", TitleInline = "title-inline" }
+    VariablesPosition { Top = "top", Bottom = "bottom", TitleInline = "title_inline" }
 );
 
 string_enum!(
@@ -79,9 +79,6 @@ impl Spell for Presets {
 }
 
 impl FromNode for Presets {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -92,7 +89,6 @@ impl FromNode for Presets {
 
 impl Leaf for Presets {
     type Whole = Presets;
-    type Authored = Option<Presets>;
     type Patch = Option<Presets>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Keyed(
@@ -108,15 +104,15 @@ model_core::build_leaf!(Presets);
 #[model(constraint(range(compact_height, gt = 0)))]
 pub struct VariablesStyle {
     /// Variables strip placement: stacked under the title (top/bottom) or on
-    /// one horizontal band with the board title (title-inline).
+    /// one horizontal band with the board title (title_inline).
     pub position: VariablesPosition,
-    /// Bottom padding in pixels added below the title-inline band.
+    /// Bottom padding in pixels added below the title_inline band.
     pub title_inline_band_bottom_pad: f64,
     /// Gap between variable controls in pixels.
     pub gap: f64,
     /// Position of labels relative to their input controls (e.g. 'left', 'top').
     pub label_position: String,
-    /// When position is title-inline: max title column width in px. 0 means no cap.
+    /// When position is title_inline: max title column width in px. 0 means no cap.
     pub title_inline_title_max_width: f64,
     /// Variables panel base font style overrides.
     #[model(inherit_slot = "Style.font")]

@@ -65,8 +65,8 @@ use scene::Bounds;
 use crate::plot::label::tilted_anchor;
 
 use crate::geom::{Insets, Size};
-use crate::plot::label::{flush_align, parity_visible, vega_baseline, vega_line, vega_row, vega_space};
-use crate::plot::value_axis::{place_across_title, AxisTitle, PlacedTitle};
+use crate::plot::label::{flush_align, parity_visible, vega_baseline, vega_line, vega_space};
+use crate::plot::value_axis::{default_tick_count, place_across_title, AxisTitle, PlacedTitle};
 use crate::plot::label::{Align, Baseline};
 use crate::plot::time_cadence::{self, Cadence, Crowding, Words};
 use crate::time_labels::{generic_layout, openers_at, DroppedGrain, LabelUnit};
@@ -597,7 +597,7 @@ impl<'a> TimeAxis<'a> {
             None => zone_instants(
                 lo,
                 hi,
-                ((length / 40.0).ceil() as usize).max(1),
+                default_tick_count(length).max(1),
                 zone.as_ref(),
             ),
         };
@@ -745,12 +745,12 @@ impl<'a> TimeAxis<'a> {
                 let rows = rungs.iter().map(|label| label.text.matches('\n').count() + 1).max().unwrap_or(1);
                 // A line's title clears its whole block's height, though the rows hang down from the first baseline; a point plot's clears one row.
                 let first = vega_baseline(-(offset + self.labels.offset), Baseline::Bottom, size);
-                (first, if self.is_line() { size + (rows - 1) as f64 * vega_row(size) } else { size })
+                (first, if self.is_line() { size + (rows - 1) as f64 * crate::text::line_height(size) } else { size })
             })
         } else {
             (!rungs.is_empty()).then(|| {
                 let rows = rungs.iter().map(|label| label.text.matches('\n').count() + 1).max().unwrap_or(1);
-                (vega_baseline(plot.height + offset + self.labels.offset, Baseline::Top, size) + (rows - 1) as f64 * vega_row(size), size)
+                (vega_baseline(plot.height + offset + self.labels.offset, Baseline::Top, size) + (rows - 1) as f64 * crate::text::line_height(size), size)
             })
         };
         let band = title.padding + vega_line(0.0, Baseline::Top, title.font.size).1 + crate::chrome::axis_title::extra_title_lines(title.text, title.font.size);
@@ -1023,7 +1023,7 @@ impl<'a> TimeAxis<'a> {
             return Ok(None);
         }
         let Some(intervals::Intervals { ticks, spans }) =
-            self.intervals(period, fiscal_start, edge_width)?
+            self.intervals(period, fiscal_start, edge_width, false)?
         else {
             return Ok(None);
         };

@@ -33,6 +33,8 @@ pub struct Span {
     /// emphasis, or every span of an italic blockquote.
     pub bold: bool,
     pub italic: bool,
+    /// Drawn with a line through it (`~~struck~~`); any span type can be struck.
+    pub strike: bool,
 }
 
 impl Span {
@@ -57,6 +59,7 @@ impl Span {
             code: false,
             bold: false,
             italic: false,
+            strike: false,
         }
     }
 
@@ -105,6 +108,8 @@ pub struct Blockquote {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListItem {
     pub spans: Vec<Span>,
+    /// A GFM task item (`- [x] done`): whether it is checked; `None` for a plain item.
+    pub task: Option<bool>,
     pub children: Vec<AnyBlock>,
 }
 
@@ -232,6 +237,39 @@ pub fn image_urls(blocks: &[AnyBlock]) -> Vec<&str> {
     let mut out = Vec::new();
     walk(blocks, &mut out);
     out
+}
+
+/// The words `blocks` read as, for a hover: each span's text (an image its alt text), a block or
+/// list item per line, a table row's cells joined by spaces. Code keeps its text; a rule and raw
+/// HTML read as nothing.
+pub fn plain_text(blocks: &[AnyBlock]) -> String {
+    fn run(spans: &[Span]) -> String {
+        spans.iter().map(|s| s.text.as_str()).collect()
+    }
+    fn items(items: &[ListItem], out: &mut Vec<String>) {
+        for item in items {
+            out.push(run(&item.spans));
+            walk(&item.children, out);
+        }
+    }
+    fn walk(blocks: &[AnyBlock], out: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                AnyBlock::Paragraph(p) => out.push(run(&p.spans)),
+                AnyBlock::Heading(h) => out.push(run(&h.spans)),
+                AnyBlock::CodeBlock(c) => out.push(c.code.clone()),
+                AnyBlock::Blockquote(q) => walk(&q.blocks, out),
+                AnyBlock::UnorderedList(l) => items(&l.items, out),
+                AnyBlock::OrderedList(l) => items(&l.items, out),
+                AnyBlock::Table(t) => out.extend(std::iter::once(&t.header).chain(&t.rows).map(|row| row.cells.iter().map(|cell| run(&cell.spans)).collect::<Vec<_>>().join(" "))),
+                AnyBlock::ImageBlock(i) => out.push(i.alt.clone()),
+                AnyBlock::HorizontalRule(_) | AnyBlock::RawHtmlBlock(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(blocks, &mut out);
+    out.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 /// [`image_urls`]' destinations, each to rewrite in place, in the same order.

@@ -70,7 +70,8 @@ def to_html(
     Args:
         svg_content: The SVG content to wrap
         livereload: When True, embed the ``dct serve`` live-reload script that
-            reloads the tab on a file change. Off for static render / Cloud / MCP.
+            repaints the board in place on a file change; needs ``controls``.
+            Off for static render / Cloud / MCP.
         controls: True when the caller is a host that can re-run a board's
             queries. The page then carries the control runtime, which is what
             binds the drawn controls. Without it the page ships only
@@ -93,6 +94,7 @@ def to_html(
     from dbt_charts.core.render.controls import (
         controls_runtime_source,
         controls_stylesheet,
+        livereload_source,
         page_runtime_source,
     )
     from dbt_charts.core.render.template_loader import render_template
@@ -115,6 +117,9 @@ def to_html(
             )
         metadata[name] = html_module.unescape(match.group(1))
 
+    # Worded by the engine in the board's language, only when a limit cut a chart's data.
+    notice = re.search(r'\bdata-dbt-truncated-notice="([^"]*)"', opening_tag.group(1))
+    truncated_notice = html_module.unescape(notice.group(1)) if notice else ""
     page_title = metadata["page-title"]
     font_family = _css_font_family_stack(metadata["font-family"])
     board_background = metadata["page-background"]
@@ -135,7 +140,8 @@ def to_html(
         bg_style=bg_style,
         svg=svg_content,
         chrome=chrome,
-        livereload=livereload,
+        livereload_script=livereload_source() if livereload else "",
+        truncated_notice=truncated_notice,
         # The stylesheet and the page runtime always: the board itself ships no
         # interaction (a board is a picture). Only the controls are gated on a
         # host that can act on them.

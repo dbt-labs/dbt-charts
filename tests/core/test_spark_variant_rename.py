@@ -1,11 +1,11 @@
-"""Renamed spark variants (M2): bar / bar-normalize / columns.
+"""Renamed spark variants (M2): bar / bar_normalize / columns.
 
 Locks the rename table from the M2 in-cell visual encodings task:
 
 | New             | Replaces           | Semantics                                                   |
 |---|---|---|
 | `bar`           | `progress` (no max) | single horizontal bar, scaled to column-max, no track       |
-| `bar-normalize` | `progress` (w/ max) | single horizontal bar, scaled to explicit max, track on     |
+| `bar_normalize` | `progress` (w/ max) | single horizontal bar, scaled to explicit max, track on     |
 | `columns`       | `bars` + `histogram`| multi-value vertical bars                                   |
 """
 
@@ -66,12 +66,12 @@ class TestSparkBarVariantInTable:
 
 
 class TestSparkBarNormalizeVariantInTable:
-    """`spark.type: bar-normalize` — scale to explicit max, background track on."""
+    """`spark.type: bar_normalize` — scale to explicit max, background track on."""
 
     def test_background_track_rendered(self) -> None:
         data = [{"name": "a", "pct": 25}, {"name": "b", "pct": 75}]
         # Background + fill per row.
-        assert _spark_rects({"type": "bar-normalize", "max": 100}, data) == 2 * len(
+        assert _spark_rects({"type": "bar_normalize", "max": 100}, data) == 2 * len(
             data
         )
 
@@ -82,7 +82,7 @@ class TestSparkBarNormalizeVariantInTable:
             {"name": "c", "pct": 100},
         ]
         svg = _table_svg(
-            {"name": {}, "pct": {"spark": {"type": "bar-normalize", "max": 100}}}, data
+            {"name": {}, "pct": {"spark": {"type": "bar_normalize", "max": 100}}}, data
         )
         widths = [float(w) for w in re.findall(r'<rect\b[^>]*\swidth="([\d.]+)"', svg)]
 

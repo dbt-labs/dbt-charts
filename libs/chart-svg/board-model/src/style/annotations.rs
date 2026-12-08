@@ -1,7 +1,7 @@
 //! The theme defaults for rules, bands, notes and trends.
 //!
 //! Python models "not set at this tier" as `None`; the spine is the total
-//! normalized shape, so those leaves are plain `T` (the authored twin is
+//! normalized shape, so those leaves are plain `T` (the patch holds
 //! `Option<T>`) and only `Absent` fields are `Option<T>`. A leaf marked
 //! `SkipInheritSlots()` is `local`: the enclosing `marks` slot does not mirror it.
 //! `SkipInheritSlots(cascade=True)` is not `local` (it still mirrors leaves).
@@ -20,7 +20,7 @@ use crate::string_enum;
 use crate::style::font::FontSlant;
 use crate::style::legend::{LegendAlign, LegendEdge};
 use crate::unit::{Fraction, Px};
-use diagnostic::py_repr;
+use pyrepr::py_repr;
 use model_core::{Engine, Spell};
 use model_derive::Model;
 use serde_json::Value;
@@ -89,9 +89,6 @@ impl Spell for AnnotationFontWeight {
 }
 
 impl model_core::FromNode for AnnotationFontWeight {
-    fn authored(node: &model_core::Node, cx: &mut model_core::Cx) -> Self::Authored {
-        <Self as model_core::ReadScalar>::read(node, cx)
-    }
     fn patch(node: &model_core::Node, cx: &mut model_core::Cx) -> Self::Patch {
         <Self as model_core::ReadScalar>::read(node, cx)
     }
@@ -102,7 +99,6 @@ impl model_core::FromNode for AnnotationFontWeight {
 
 impl model_core::Leaf for AnnotationFontWeight {
     type Whole = AnnotationFontWeight;
-    type Authored = Option<AnnotationFontWeight>;
     type Patch = Option<AnnotationFontWeight>;
     const MERGE: model_core::Merge = model_core::Merge::Override;
     const EXPR: model_core::TypeExpr = model_core::TypeExpr::Keyed(
@@ -195,7 +191,6 @@ impl Spell for Dasharray {
 
 impl model_core::Leaf for Dasharray {
     type Whole = Dasharray;
-    type Authored = Option<Dasharray>;
     type Patch = Option<Dasharray>;
     const MERGE: model_core::Merge = model_core::Merge::Override;
     const EXPR: model_core::TypeExpr = model_core::TypeExpr::Keyed(

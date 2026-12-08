@@ -9,7 +9,9 @@ name = "mdsvg-cli"
 path = "src/bin/mdsvg_cli.rs"
 
 [dependencies]
+pyrepr = { path = "../pyrepr" }
 d3rs = { path = "../d3rs" }
+mdparse = { path = "../mdparse" }
 measure = { path = "../measure" }
 print = { path = "../print" }
 scene = { path = "../scene" }

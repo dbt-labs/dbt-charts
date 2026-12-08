@@ -360,7 +360,7 @@ pub(crate) fn hint(path: &[String], allowed: &[&str], board: &Node) -> Option<St
 /// Where a KPI's `tone`, `background` or `format` goes: they are style, not chart-root fields.
 fn kpi_root(field: &str, value: Option<&Node>) -> Option<String> {
     let written = || match value.map(|v| &v.kind) {
-        Some(Kind::Scalar(Value::Str(s))) => diagnostic::py_str_repr(s),
+        Some(Kind::Scalar(Value::Str(s))) => pyrepr::py_str_repr(s),
         _ => value.and_then(python_text).unwrap_or_default(),
     };
     Some(match field {

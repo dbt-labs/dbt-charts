@@ -77,7 +77,7 @@ pub(crate) fn with_document_style(slot: &mut Tri<Box<<Style as Leaf>::Patch>>) {
 }
 
 /// The same layer under a markdown page another board places, whose own style is all it has.
-pub(crate) fn with_placed_document_style(slot: &mut Tri<Box<<Style as Leaf>::Authored>>) {
+pub(crate) fn with_placed_document_style(slot: &mut Tri<Box<<Style as Leaf>::Patch>>) {
     document_style!(slot)
 }
 

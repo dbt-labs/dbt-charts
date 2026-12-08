@@ -401,6 +401,15 @@ fn in_style_order(plot: &bound::Plane, pool: &mut [(usize, usize)]) {
     pool.sort_by_key(|&(layer, series)| if layer == 0 { (0, ranks[series]) } else { (1, 0) });
 }
 
+/// A series a stop pin seats takes the style of its step, wrapped past the palette's end, so it draws the same on every chart.
+fn seated_styles(plot: &bound::Plane, by_layer: &mut [Vec<usize>]) {
+    for (series, drawn) in plot.series().iter().enumerate() {
+        if let Some((step, _)) = drawn.rung {
+            by_layer[0][series] = step % plot.line_palette().len();
+        }
+    }
+}
+
 /// The slot of the line palette's styles each series of each line layer draws in panel 0, by layer then series: the base's series,
 /// then each line layer's, in plain order for a few lines, then sharing between lines that stay apart, over the plot's own pixels
 /// (`layer_pool_key`: a layer's series are its own, whatever a base series is called).
@@ -439,6 +448,7 @@ pub fn line_slots(plot: &bound::Plane, metrics: Metrics, size: Size) -> Result<V
         for ((layer, series), slot) in pool.into_iter().zip(slots) {
             by_layer[layer][series] = slot;
         }
+        seated_styles(plot, &mut by_layer);
         return Ok(by_layer);
     }
     let mut traces: std::collections::HashMap<(usize, usize), crate::plot::line_styles::Trace> = std::collections::HashMap::new();
@@ -469,6 +479,7 @@ pub fn line_slots(plot: &bound::Plane, metrics: Metrics, size: Size) -> Result<V
     for ((layer, series), slot) in pool.into_iter().zip(slots) {
         by_layer[layer][series] = slot;
     }
+    seated_styles(plot, &mut by_layer);
     Ok(by_layer)
 }
 

@@ -19,9 +19,9 @@
 // table rendering).
 
 use super::*;
-use measure::fonts::{FontMeasurer, FontSlot};
+use measure::shaped::{Font, FontBook};
 use print::xml_escape_attr;
-use crate::parser::parse;
+use mdparse::parser::parse;
 use crate::style::TextAlign;
 use std::path::PathBuf;
 
@@ -55,21 +55,6 @@ fn fonts_dir() -> PathBuf {
     ))
 }
 
-fn inter_path(name: &str) -> String {
-    fonts_dir().join(name).to_str().unwrap().to_string()
-}
-
-fn test_fonts() -> FontSlots {
-    FontSlots {
-        regular: FontSlot::new(inter_path("InterVariable.ttf")),
-        bold: Some(FontSlot::new(inter_path("InterVariable.ttf"))),
-        italic: Some(FontSlot::new(inter_path("InterVariable-Italic.ttf"))),
-        bold_italic: None,
-        mono: Some(FontSlot::new(inter_path("SourceCodePro-Regular.ttf"))),
-        heading: None,
-    }
-}
-
 /// The printed form of a render's root: the goldens below assert on these bytes.
 fn svg_string(result: &RenderResult) -> String {
     print::print(&[result.svg()])
@@ -89,9 +74,8 @@ fn render_full(
     width: f64,
     padding: f64,
     style: Style,
-    fonts: FontSlots,
 ) -> Result<String, String> {
-    Ok(svg_string(&super::render(markdown, width, padding, style, fonts)?))
+    Ok(svg_string(&super::render(markdown, width, padding, style, book())?))
 }
 
 /// A window's elements as printed markup, one per line.
@@ -100,7 +84,7 @@ fn elements_string(result: &RenderResult) -> String {
 }
 
 fn render(markdown: &str, width: f64, style: Style) -> String {
-    render_full(markdown, width, 20.0, style, test_fonts()).unwrap()
+    render_full(markdown, width, 20.0, style).unwrap()
 }
 
 fn render_default(markdown: &str) -> String {
@@ -286,14 +270,14 @@ fn render_default_width(markdown: &str, width: f64) -> String {
 
 #[test]
 fn test_custom_padding() {
-    let svg = render_full("Hello", 400.0, 30.0, Style::default(), test_fonts()).unwrap();
+    let svg = render_full("Hello", 400.0, 30.0, Style::default()).unwrap();
     assert!(svg.contains("<svg"));
 }
 
 // --- TestMeasure ---
 
 fn measure(markdown: &str, width: f64) -> RenderResult {
-    super::render(markdown, width, 20.0, Style::default(), test_fonts()).unwrap()
+    super::render(markdown, width, 20.0, Style::default(), book()).unwrap()
 }
 
 #[test]
@@ -326,7 +310,7 @@ fn test_renderer_with_style() {
         text_color: "#123456".to_string(),
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let blocks = parse("Hello");
     let svg = svg_of(&renderer, &blocks, 400.0, 20.0).unwrap();
     assert!(svg.contains("#123456"));
@@ -334,34 +318,19 @@ fn test_renderer_with_style() {
 
 #[test]
 fn test_renderer_measure() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let blocks = parse("Hello");
     let size = renderer.render_content(&blocks, 400.0, 20.0).unwrap();
     assert_eq!(size.width, 400.0);
     assert!(size.height > 0.0);
 }
 
-#[test]
-fn test_renderer_raises_when_precise_font_measurement_unavailable() {
-    let fonts = FontSlots::new(FontSlot::new("/definitely/missing/font.ttf"));
-    match SVGRenderer::new(Style::default(), fonts) {
-        Ok(_) => panic!("expected missing-font error"),
-        Err(e) => assert!(e.contains("Precise text measurement")),
-    }
-}
-
 // --- TestFontFaces ---
 
 #[test]
 fn test_measure_text_italic_narrower_than_regular_with_real_fontface() {
-    let regular_path = fonts_dir().join("SourceSerif4Variable.ttf");
-    let italic_path = fonts_dir().join("SourceSerif4-Italic.ttf");
-    let fonts = FontSlots::new(FontSlot::new(regular_path.to_str().unwrap()));
-    let fonts = FontSlots {
-        italic: Some(FontSlot::new(italic_path.to_str().unwrap())),
-        ..fonts
-    };
-    let renderer = SVGRenderer::new(Style::default(), fonts).unwrap();
+    let style = Style { font_family: "'Source Serif 4', serif".to_string(), ..Style::default() };
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let sample = "so it may run to eighty and keep going indefinitely";
 
     let regular_width = renderer
@@ -374,48 +343,22 @@ fn test_measure_text_italic_narrower_than_regular_with_real_fontface() {
     assert!(italic_width < regular_width);
 }
 
-#[test]
-fn test_bold_measurement_uses_supplied_fontface_not_ratio() {
-    let variable_path = fonts_dir().join("InterVariable.ttf");
-    let mut regular = FontSlot::new(variable_path.to_str().unwrap());
-    regular.weight = Some(400.0);
-    let mut bold = FontSlot::new(variable_path.to_str().unwrap());
-    bold.weight = Some(700.0);
-    let fonts = FontSlots {
-        bold: Some(bold),
-        ..FontSlots::new(regular)
-    };
-    let renderer = SVGRenderer::new(Style::default(), fonts).unwrap();
-    let sample = "measured bold text width against regular";
-
-    let regular_width = renderer
-        .measure_text(sample, 14.0, false, false, false, None, false)
-        .unwrap();
-    let ratio_scaled =
-        regular_width * (renderer.style.bold_char_width_ratio / renderer.style.char_width_ratio);
-    let bold_width = renderer
-        .measure_text(sample, 14.0, true, false, false, None, false)
-        .unwrap();
-
-    assert!(regular_width < bold_width && bold_width < ratio_scaled);
-}
-
 // --- TestMaxContentWidth (subset reachable without lists/tables/code) ---
 
 #[test]
 fn test_zero_for_empty_content() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let result = renderer.render_content(&parse(""), 400.0, 20.0).unwrap();
     assert_eq!(result.max_content_width, 0.0);
 }
 
 #[test]
 fn test_wider_for_longer_paragraph_content() {
-    let short = SVGRenderer::new(Style::default(), test_fonts())
+    let short = SVGRenderer::new(Style::default(), book())
         .unwrap()
         .render_content(&parse("Hi"), 600.0, 20.0)
         .unwrap();
-    let long = SVGRenderer::new(Style::default(), test_fonts())
+    let long = SVGRenderer::new(Style::default(), book())
         .unwrap()
         .render_content(
             &parse(
@@ -430,7 +373,7 @@ fn test_wider_for_longer_paragraph_content() {
 
 #[test]
 fn test_includes_heading_text() {
-    let result = SVGRenderer::new(Style::default(), test_fonts())
+    let result = SVGRenderer::new(Style::default(), book())
         .unwrap()
         .render_content(
             &parse("# A reasonably long heading spanning several words"),
@@ -547,75 +490,6 @@ fn test_style_get_text_anchor_method() {
     );
 }
 
-// --- TestUsedFaces (test_fonts.py, renamed used_faces -> used_fonts) ---
-
-fn used_font_slots() -> FontSlots {
-    let roman = inter_path("InterVariable.ttf");
-    let italic = inter_path("InterVariable-Italic.ttf");
-    let mono = inter_path("SourceCodePro-Regular.ttf");
-    let mut regular = FontSlot::new(&roman);
-    regular.weight = None;
-    let mut bold = FontSlot::new(&roman);
-    bold.weight = Some(700.0);
-    let mut bold_italic = FontSlot::new(&italic);
-    bold_italic.weight = Some(700.0);
-    FontSlots {
-        regular,
-        bold: Some(bold),
-        italic: Some(FontSlot::new(&italic)),
-        bold_italic: Some(bold_italic),
-        mono: Some(FontSlot::new(&mono)),
-        heading: None,
-    }
-}
-
-fn render_used_fonts(markdown: &str) -> HashSet<&'static str> {
-    let renderer = SVGRenderer::new(Style::default(), used_font_slots()).unwrap();
-    svg_of(&renderer, &parse(markdown), 300.0, 0.0).unwrap();
-    renderer.used_fonts()
-}
-
-#[test]
-fn test_empty_before_rendering() {
-    let renderer = SVGRenderer::new(Style::default(), used_font_slots()).unwrap();
-    assert!(renderer.used_fonts().is_empty());
-}
-
-#[test]
-fn test_plain_text_reaches_only_regular() {
-    let fonts = render_used_fonts("Plain words");
-    assert_eq!(fonts, HashSet::from(["regular"]));
-}
-
-#[test]
-fn test_emphasis_reaches_italic() {
-    assert!(render_used_fonts("Some *emphasis* here").contains("italic"));
-}
-
-#[test]
-fn test_code_reaches_mono() {
-    assert!(render_used_fonts("Some `code` here").contains("mono"));
-}
-
-#[test]
-fn test_strong_reaches_bold() {
-    assert!(render_used_fonts("Some **strong** here").contains("bold"));
-}
-
-#[test]
-fn test_bold_italic_reaches_the_bold_italic_slot() {
-    assert!(render_used_fonts("Some ***both*** here").contains("bold_italic"));
-}
-
-#[test]
-fn test_accumulates_across_calls() {
-    let renderer = SVGRenderer::new(Style::default(), used_font_slots()).unwrap();
-    svg_of(&renderer, &parse("Plain"), 300.0, 0.0).unwrap();
-    svg_of(&renderer, &parse("*Emphasized*"), 300.0, 0.0).unwrap();
-    let fonts = renderer.used_fonts();
-    assert!(fonts.contains("regular") && fonts.contains("italic"));
-}
-
 // --- TestCodeBlocks ---
 
 #[test]
@@ -676,10 +550,57 @@ fn test_code_block_preserves_indentation() {
 // --- TestLists ---
 
 #[test]
+fn strikethrough_draws_a_line_through_only_the_struck_words() {
+    let svg = render_default("keep ~~gone~~ **~~both~~**");
+    assert!(!svg.contains('~'));
+    assert_eq!(svg.matches("text-decoration: line-through").count(), 2);
+    assert!(svg.contains(r#"style="text-decoration: line-through">gone</tspan>"#));
+    let link = render_default("~~[old](https://x.test)~~");
+    assert!(link.contains("text-decoration: underline line-through") && !link.contains("text-decoration: line-through"), "a struck link keeps its underline: {link}");
+}
+
+#[test]
+fn task_items_draw_a_box_in_place_of_the_bullet() {
+    let svg = render_default("- [x] done\n- [ ] todo\n- plain");
+    assert!(!svg.contains('['));
+    assert_eq!(svg.matches("<rect").count(), 2);
+    assert_eq!(svg.matches("<path").count(), 1);
+    assert_eq!(svg.matches("<circle").count(), 1);
+    let text_re = regex::Regex::new(r#"<text x="([^"]+)"[^>]*>done</text>"#).unwrap();
+    let rect_re = regex::Regex::new(r#"<rect x="([^"]+)" y="[^"]+" width="([^"]+)""#).unwrap();
+    let rect = rect_re.captures(&svg).unwrap();
+    let right: f64 = rect[1].parse::<f64>().unwrap() + rect[2].parse::<f64>().unwrap() + 0.5;
+    let text_left: f64 = text_re.captures(&svg).unwrap()[1].parse().unwrap();
+    assert!((text_left - right - 6.5).abs() < 0.02);
+}
+
+#[test]
+fn bold_italic_and_code_inside_bold_print_no_markup() {
+    let svg = render_default("***both*** and **bold `code` bold**");
+    assert!(!svg.contains('*') && !svg.contains('`'));
+    assert!(svg.contains("font-style: italic"));
+    assert!(svg.contains(">code</tspan>"));
+}
+
+fn bullet_radius(family: &str, font_size: f64) -> f64 {
+    let style = Style { font_family: family.to_string(), base_font_size: font_size, ..Style::default() };
+    let svg = render_full("- Item", 400.0, 20.0, style).unwrap();
+    let caps = regex::Regex::new(r#"<circle [^>]*r="([^"]+)""#).unwrap().captures(&svg).unwrap();
+    caps[1].parse().unwrap()
+}
+
+#[test]
+fn bullet_radius_is_half_the_body_fonts_bullet_glyph_scaled_by_body_size() {
+    assert!((bullet_radius("Inter", 14.0) - 2.19).abs() < 0.02);
+    assert!((bullet_radius("'Source Serif 4', serif", 14.0) - 1.5).abs() < 0.1, "the serif bullet barely moves from the old 1.5");
+    let small = bullet_radius("Inter", 14.0);
+    assert!((bullet_radius("Inter", 28.0) - 2.0 * small).abs() < 0.02);
+}
+
+#[test]
 fn test_unordered_list_has_bullets() {
     let svg = render_default("- Item 1\n- Item 2");
     assert!(svg.contains("<circle"));
-    assert!(svg.contains(r#"r="1.5""#));
     let marker_re = regex::Regex::new(r#"<circle cx="([^"]+)"[^>]*r="([^"]+)""#).unwrap();
     let text_re = regex::Regex::new(r#"<text x="([^"]+)"[^>]*>Item 1</text>"#).unwrap();
     let marker = marker_re.captures(&svg).unwrap();
@@ -934,7 +855,7 @@ fn test_chip_width_tracks_the_scaled_size() {
 #[test]
 fn test_chip_box_is_sized_off_the_code_size_not_the_host() {
     let chip_box = |style: Style| -> (String, String) {
-        let svg = render_full("Use `code` here", 400.0, 20.0, style, test_fonts()).unwrap();
+        let svg = render_full("Use `code` here", 400.0, 20.0, style).unwrap();
         let re = regex::Regex::new(r#"<rect [^>]*y="([\d.]+)"[^>]*height="([\d.]+)""#).unwrap();
         let m = re
             .captures(&svg)
@@ -1046,7 +967,7 @@ fn css_breaking_style_value_is_refused_by_name_when_the_renderer_is_built() {
         text_color: "red;} svg{background:url(//evil)}".to_string(),
         ..Style::default()
     };
-    let err = SVGRenderer::new(style, test_fonts()).err().expect("must refuse");
+    let err = SVGRenderer::new(style, book()).err().expect("must refuse");
     assert_eq!(
         err,
         "ERR-STYLE-CSS-VALUE-INVALID: Invalid style value for markdown text: \
@@ -1060,7 +981,7 @@ fn render_refuses_a_css_breaking_style_value_instead_of_painting_it() {
         hr_color: "red;".to_string(),
         ..Style::default()
     };
-    let err = render_full("hello", 400.0, 20.0, style, test_fonts()).unwrap_err();
+    let err = render_full("hello", 400.0, 20.0, style).unwrap_err();
     assert!(err.starts_with("ERR-STYLE-CSS-VALUE-INVALID: "), "{err}");
 }
 
@@ -1134,41 +1055,14 @@ fn test_round_half_non_ties_unaffected() {
     assert_eq!(round_half(11.6), 11.5);
 }
 
-// --- wrap_runs propagates a measurement failure instead of swallowing it
-// to a free 0.0 width ---
-//
-// `split_token_precise`'s own measure closure now uses `?` like every other
-// `measure(...)` call in `wrap_runs`, rather than `unwrap_or(0.0)`. For an
-// `is_code` run specifically, the guarding `if run.is_code && ... &&
-// measure(&run.text)? <= max_width` already `?`-propagates the identical
-// failure (mono-font absence is text-independent — it fails the same way
-// for the whole run and every substring) before this closure is ever
-// reached, so this test pins the refusal contract for that shape rather
-// than proving this one line unreachable-without-the-fix; it passes with
-// or without it. The fix still earns its place: it removes the one
-// `measure(...)` in this function that silently discarded an `Err`, which
-// a future change to the fallback loop's shape could make reachable.
-#[test]
-fn test_long_inline_code_with_no_mono_font_refuses_instead_of_zero_width() {
-    let fonts = FontSlots {
-        mono: None,
-        ..test_fonts()
-    };
-    let renderer = SVGRenderer::new(Style::default(), fonts).unwrap();
-    let long_code = "a".repeat(50);
-    let err = svg_of(&renderer, &parse(&format!("Use `{long_code}` here")), 80.0, 20.0)
-        .unwrap_err();
-    assert!(err.contains("monospace"));
-}
-
 fn ordered_list_refusal(markdown: &str) -> String {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     svg_of(&renderer, &parse(markdown), 400.0, 20.0).unwrap_err()
 }
 
 #[test]
 fn test_ordered_list_counts_past_u128_like_pythons_unbounded_int() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let digits = format!("{}0", u128::MAX);
     let svg = svg_of(&renderer, &parse(&format!("{digits}. item")), 400.0, 20.0).unwrap();
     assert!(svg.contains(&format!("{digits}.")));
@@ -1178,7 +1072,7 @@ fn test_ordered_list_counts_past_u128_like_pythons_unbounded_int() {
 
 #[test]
 fn test_ordered_list_past_pythons_int_limit_refuses_by_name() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let at_limit = "9".repeat(4300);
     assert!(svg_of(&renderer, &parse(&format!("{at_limit}. item")), 400.0, 20.0).is_ok());
     for past in ["9".repeat(4301), format!("0{at_limit}")] {
@@ -1191,14 +1085,14 @@ fn test_ordered_list_past_pythons_int_limit_refuses_by_name() {
 
 #[test]
 fn test_ordered_list_prints_the_widest_number_it_counts() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let svg = svg_of(&renderer, &parse(&format!("{}. item", u128::MAX)), 400.0, 20.0).unwrap();
     assert!(svg.contains(&format!("{}.", u128::MAX)));
 }
 
 #[test]
 fn test_a_hand_built_table_row_wider_than_its_header_refuses_by_name() {
-    use crate::types::{Span, Table, TableCell, TableRow};
+    use mdparse::types::{Span, Table, TableCell, TableRow};
     let cell = |text: &str| TableCell {
         spans: vec![Span::text(text)],
         align: None,
@@ -1207,7 +1101,7 @@ fn test_a_hand_built_table_row_wider_than_its_header_refuses_by_name() {
         header: TableRow { cells: vec![cell("a")] },
         rows: vec![TableRow { cells: vec![cell("b"), cell("c")] }],
     })];
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let err = svg_of(&renderer, &doc, 400.0, 20.0).unwrap_err();
     assert_eq!(err, "mdsvg-rs: a table row has more cells than its header");
 }
@@ -1223,7 +1117,7 @@ fn test_style_rule_bodies_has_every_rule_name() {
 // --- TestHeadingMarginPxOverrides ---
 
 fn measure_with(markdown: &str, width: f64, padding: f64, style: Style) -> RenderResult {
-    super::render(markdown, width, padding, style, test_fonts()).unwrap()
+    super::render(markdown, width, padding, style, book()).unwrap()
 }
 
 #[test]
@@ -1572,7 +1466,7 @@ fn test_chip_rect_y_aligns_with_cap_height_not_full_em() {
         code_font_scale: 1.0,
         ..Style::default()
     };
-    let svg = render_full("`word`", 400.0, 20.0, style, test_fonts()).unwrap();
+    let svg = render_full("`word`", 400.0, 20.0, style).unwrap();
 
     let rect_y: f64 = regex::Regex::new(r#"<rect[^>]*y="([^"]+)""#)
         .unwrap()
@@ -1615,7 +1509,7 @@ fn test_chip_rect_bottom_includes_descender_allowance() {
         code_font_scale: 1.0, // see the sibling test — isolate anchoring from sizing
         ..Style::default()
     };
-    let svg = render_full("`word`", 400.0, 20.0, style, test_fonts()).unwrap();
+    let svg = render_full("`word`", 400.0, 20.0, style).unwrap();
 
     let rect_caps = regex::Regex::new(r#"<rect[^>]*y="([^"]+)"[^>]*height="([^"]+)""#)
         .unwrap()
@@ -1650,9 +1544,9 @@ fn baselines(svg: &str) -> Vec<f64> {
         .collect()
 }
 
-fn expected_baseline_offset(measurer: &FontMeasurer, font_size: f64, line_height: f64) -> f64 {
-    let ascent = measurer.ascent_em() * font_size;
-    let descent = measurer.descent_em() * font_size;
+fn expected_baseline_offset(renderer: &SVGRenderer, font_size: f64, line_height: f64) -> f64 {
+    let ascent = renderer.ascent_em * font_size;
+    let descent = renderer.descent_em * font_size;
     (font_size * line_height - ascent - descent) / 2.0 + ascent
 }
 
@@ -1663,10 +1557,10 @@ fn test_paragraph_baseline_splits_the_leading() {
         line_height: 1.4,
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let svg = svg_of(&renderer, &parse("Body copy."), 400.0, 0.0).unwrap();
 
-    let expected = expected_baseline_offset(&renderer.measurer, 14.0, 1.4);
+    let expected = expected_baseline_offset(&renderer, 14.0, 1.4);
     assert!((baselines(&svg)[0] - expected).abs() < 0.01);
 }
 
@@ -1684,7 +1578,7 @@ fn test_heading_baseline_splits_the_leading_below_its_margin() {
         heading_margin_bottom_px: Some(10.0),
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style.clone(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style.clone(), book()).unwrap();
     // After a paragraph, so the heading draws the margin this test offsets by.
     let lead = renderer.render_content(&parse("Body."), 400.0, 0.0)
         .unwrap()
@@ -1693,7 +1587,7 @@ fn test_heading_baseline_splits_the_leading_below_its_margin() {
         .unwrap();
 
     let font_size = style.get_heading_size(1);
-    let expected = lead + 20.0 + expected_baseline_offset(&renderer.measurer, font_size, 1.1);
+    let expected = lead + 20.0 + expected_baseline_offset(&renderer, font_size, 1.1);
     assert!((baselines(&svg)[1] - expected).abs() < 0.01);
 }
 
@@ -1707,7 +1601,7 @@ fn test_line_advance_is_unchanged_by_where_the_baseline_sits() {
         line_height: 1.4,
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     // Narrow enough to wrap, so the two baselines are lines of one paragraph.
     let svg = svg_of(&renderer, &parse("One two three four five"), 60.0, 0.0)
         .unwrap();
@@ -1733,7 +1627,7 @@ fn test_heading_baseline_reports_the_line_the_heading_was_drawn_on() {
             heading_margin_bottom_px: Some(10.0),
             ..Style::default()
         };
-        let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+        let renderer = SVGRenderer::new(style, book()).unwrap();
         let svg = svg_of(&renderer, &parse("# Heading"), 400.0, 0.0).unwrap();
 
         let drawn = baselines(&svg)[0];
@@ -1755,7 +1649,7 @@ fn test_heading_text_box_is_the_block_without_its_margins() {
         heading_margin_bottom_px: Some(10.0),
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let block = renderer.render_content(&parse("# Heading"), 400.0, 0.0)
         .unwrap()
         .height;
@@ -1772,17 +1666,9 @@ fn test_heading_text_box_is_the_block_without_its_margins() {
 #[test]
 fn test_vertical_metrics_come_from_the_face() {
     // Both are em fractions of the loaded font, and both refuse to guess.
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
-    let measurer = &renderer.measurer;
-
-    assert!(measurer.ascent_em() > 0.0 && measurer.ascent_em() <= 2.0);
-    assert!(measurer.descent_em() > 0.0 && measurer.descent_em() <= 2.0);
-}
-
-#[test]
-#[should_panic(expected = "did not load")]
-fn test_vertical_metrics_refuse_to_guess_on_a_missing_font() {
-    let _ = FontMeasurer::new("/nonexistent/path/that/cannot/load.ttf", 0, None).ascent_em();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
+    assert!(renderer.ascent_em > 0.0 && renderer.ascent_em <= 2.0);
+    assert!(renderer.descent_em > 0.0 && renderer.descent_em <= 2.0);
 }
 
 #[test]
@@ -1797,7 +1683,7 @@ fn test_a_list_marker_sits_on_its_item_s_own_baseline() {
             base_font_size: font_size,
             ..Style::default()
         };
-        let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+        let renderer = SVGRenderer::new(style, book()).unwrap();
         let svg = svg_of(&renderer, &parse("1. First item"), 400.0, 0.0)
             .unwrap();
 
@@ -1823,7 +1709,7 @@ fn test_a_bullet_is_centered_on_its_item_s_text() {
         line_height: 1.8,
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let svg = svg_of(&renderer, &parse("- First item"), 400.0, 0.0).unwrap();
 
     let cy: f64 = regex::Regex::new(r#"<circle[^>]*\bcy="([\d.]+)""#)
@@ -1833,8 +1719,7 @@ fn test_a_bullet_is_centered_on_its_item_s_text() {
         .parse()
         .unwrap();
     let baseline = baselines(&svg)[0];
-    let measurer = &renderer.measurer;
-    let expected = baseline - (measurer.ascent_em() - measurer.descent_em()) / 2.0 * 14.0;
+    let expected = baseline - (renderer.ascent_em - renderer.descent_em) / 2.0 * 14.0;
     assert!((cy - expected).abs() < 0.01);
 }
 
@@ -1848,7 +1733,7 @@ fn test_a_heading_opening_a_document_sits_at_the_top_of_the_box() {
         heading_margin_bottom_px: Some(10.0),
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let svg = svg_of(&renderer, &parse("# Heading"), 400.0, 0.0).unwrap();
 
     assert!((baselines(&svg)[0] - renderer.first_baseline(&parse("# Heading"), 400.0).unwrap()).abs() < 0.01);
@@ -1860,7 +1745,7 @@ fn test_a_heading_opening_a_document_sits_at_the_top_of_the_box() {
             heading_margin_bottom_px: Some(10.0),
             ..Style::default()
         },
-        test_fonts(),
+        book(),
     )
     .unwrap();
     let wider_svg = svg_of(&wider, &parse("# Heading"), 400.0, 0.0).unwrap();
@@ -1879,7 +1764,7 @@ fn test_a_heading_after_a_paragraph_keeps_its_leading_margin() {
         heading_margin_bottom_px: Some(10.0),
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
 
     let opener = renderer.render_content(&parse("# Heading"), 400.0, 0.0)
         .unwrap()
@@ -1912,12 +1797,12 @@ fn test_the_collapsed_margin_comes_off_the_block_s_height() {
     };
     let blocks = parse("# Heading\n\nBody text.");
 
-    let drawn_height = SVGRenderer::new(drawn, test_fonts())
+    let drawn_height = SVGRenderer::new(drawn, book())
         .unwrap()
         .render_content(&blocks, 400.0, 0.0)
         .unwrap()
         .height;
-    let none_height = SVGRenderer::new(none, test_fonts())
+    let none_height = SVGRenderer::new(none, book())
         .unwrap()
         .render_content(&blocks, 400.0, 0.0)
         .unwrap()
@@ -1934,7 +1819,7 @@ fn test_a_heading_opening_a_blockquote_collapses_too() {
         heading_margin_bottom_px: Some(10.0),
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
 
     let quoted = renderer.render_content(&parse("> # Heading"), 400.0, 0.0)
         .unwrap()
@@ -1964,7 +1849,7 @@ fn hide_overflow_clip_id_matches_python() {
         code_block_overflow: crate::style::CodeBlockOverflow::Hide,
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let render = |md: &str| svg_of(&renderer, &parse(md), 400.0, 0.0).unwrap();
     let clip_id = |svg: &str| {
         let start = svg.find("code-clip-").expect("no clip id emitted");
@@ -1990,8 +1875,8 @@ Stage 0 target miss or a broad loss of selling capacity. Event sources \
 explain most of the decline, while target-aligned Stage 0 remained above \
 target and the funnel table stays the single source for the counts.";
 
-fn block_windows_renderer() -> SVGRenderer {
-    SVGRenderer::new(Style::default(), test_fonts()).unwrap()
+fn block_windows_renderer() -> SVGRenderer<'static> {
+    SVGRenderer::new(Style::default(), book()).unwrap()
 }
 
 #[test]
@@ -2192,59 +2077,6 @@ fn test_empty_heading_font_family_inherits_body_family() {
     assert!(md_rule_body(&svg, "heading").starts_with(" font-family: Georgia, serif;"));
 }
 
-// --- Heading measurement font ---
-
-fn heading_lines(heading: Option<FontSlot>, markdown: &str) -> (usize, HashSet<&'static str>) {
-    let fonts = FontSlots { heading, ..test_fonts() };
-    let renderer = SVGRenderer::new(Style::default(), fonts).unwrap();
-    let svg = svg_of(&renderer, &parse(markdown), 200.0, 0.0).unwrap();
-    (svg.matches("<text ").count(), renderer.used_fonts())
-}
-
-#[test]
-fn test_plain_heading_run_measures_against_the_heading_slot() {
-    let markdown = "# A heading that wraps only in the wide font";
-    let (body_lines, body_used) = heading_lines(None, markdown);
-    let wide = FontSlot::new(inter_path("SourceCodePro-Regular.ttf"));
-    let (wide_lines, wide_used) = heading_lines(Some(wide), markdown);
-    assert!(wide_lines > body_lines, "{wide_lines} vs {body_lines}");
-    assert!(!body_used.contains("heading"));
-    assert!(wide_used.contains("heading"));
-}
-
-#[test]
-fn test_emphasized_heading_span_keeps_the_body_font() {
-    let wide = FontSlot::new(inter_path("SourceCodePro-Regular.ttf"));
-    let (_, used) = heading_lines(Some(wide), "# **bold**");
-    assert!(!used.contains("heading"));
-}
-
-
-/// A static heading typeface (no `wght` axis to re-instance) still measures
-/// the heading, not the body, when a weight is requested: a `None` from the
-/// re-weighting must fall back to the un-reweighted heading typeface, never
-/// through to the body's.
-#[test]
-fn test_heading_measurement_uses_a_static_heading_typeface_with_a_weight() {
-    let heading_file = "SourceCodePro-Regular.ttf";
-    let fonts = FontSlots {
-        heading: Some(FontSlot::new(inter_path(heading_file))),
-        ..test_fonts()
-    };
-    let renderer = SVGRenderer::new(Style::default(), fonts).unwrap();
-    let sample = "measured heading text width against body";
-    let expected =
-        measure::fonts::cached_measurer(&inter_path(heading_file), 0, None).measure(sample, 14.0);
-    let body = renderer
-        .measure_text(sample, 14.0, false, false, false, None, false)
-        .unwrap();
-    let actual = renderer
-        .measure_text(sample, 14.0, false, false, false, Some("bold"), true)
-        .unwrap();
-    assert_eq!(actual, expected);
-    assert_ne!(actual, body);
-}
-
 // --- escaped style values (d2499ef6) ---
 
 /// Port of `libs/markdown-svg/tests/test_svg_attribute_escaping.py`: every
@@ -2385,7 +2217,7 @@ fn test_every_authored_font_family_is_css_escaped_at_every_site() {
 // `Style::default()` unless a test names its own style, padding 20.
 
 fn unfetched(markdown: &str, width: f64, style: Style) -> (String, f64) {
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let blocks = parse(markdown);
     let svg = svg_of(&renderer, &blocks, width, 20.0).unwrap();
     let height = renderer.render_content(&blocks, width, 20.0).unwrap().height;
@@ -2572,7 +2404,7 @@ fn image_block_in_a_blockquote_sits_inside_the_rule() {
 
 #[test]
 fn image_block_with_size_fetching_on_is_refused_by_name() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts())
+    let renderer = SVGRenderer::new(Style::default(), book())
         .unwrap()
         .with_fetch_image_sizes(true);
     let err = renderer
@@ -2583,7 +2415,7 @@ fn image_block_with_size_fetching_on_is_refused_by_name() {
 
 #[test]
 fn image_block_defaults_to_the_fallback_ratio_without_fetching() {
-    let svg = render_full("![Logo](u.png)", 400.0, 20.0, Style::default(), test_fonts())
+    let svg = render_full("![Logo](u.png)", 400.0, 20.0, Style::default())
         .unwrap();
     assert_eq!(
         image_lines(&svg)[0],
@@ -2595,7 +2427,7 @@ fn image_block_defaults_to_the_fallback_ratio_without_fetching() {
 const SVG_412X128: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MTIgMTI4Ii8+";
 
 fn image_with(md: &str, style: Style, fetch_image_sizes: bool) -> Result<String, String> {
-    let renderer = SVGRenderer::new(style, test_fonts())
+    let renderer = SVGRenderer::new(style, book())
         .unwrap()
         .with_fetch_image_sizes(fetch_image_sizes);
     let svg = svg_of(&renderer, &parse(md), 400.0, 20.0)?;
@@ -2680,7 +2512,7 @@ fn image_block_enforcing_the_aspect_ratio_never_fetches() {
         image_enforce_aspect_ratio: true,
         ..Style::default()
     };
-    let svg = render_full("![Logo](u.png)", 400.0, 20.0, style, test_fonts()).unwrap();
+    let svg = render_full("![Logo](u.png)", 400.0, 20.0, style).unwrap();
     assert_eq!(
         image_lines(&svg)[0],
         r#"  <image x="20" y="20" width="360" height="202.5" href="u.png" preserveAspectRatio="xMidYMid meet"/>"#
@@ -2693,7 +2525,7 @@ fn image_block_with_a_non_positive_fallback_ratio_is_refused_by_name() {
         image_fallback_aspect_ratio: 0.0,
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let err = svg_of(&renderer, &parse("![Logo](u.png)"), 400.0, 20.0)
         .unwrap_err();
     assert_eq!(err, "mdsvg-rs: image non-positive fallback aspect ratio not supported");
@@ -2709,7 +2541,7 @@ fn fenced_code_with_an_unported_language_refuses_by_name_while_highlighting_is_o
     };
     let md = "```toml\nx = 1\n```";
     let want = "mdsvg-rs: fenced code highlighting for language `toml` is not supported";
-    let err = render_full(md, 400.0, 20.0, style, test_fonts()).unwrap_err();
+    let err = render_full(md, 400.0, 20.0, style).unwrap_err();
     assert_eq!(err, want);
 }
 
@@ -2720,9 +2552,9 @@ fn fenced_code_paints_plain_without_a_language_or_without_highlighting() {
         ..Style::default()
     };
     // No fence language: Python takes the plain branch even with highlighting on.
-    assert!(render_full("```\nkey: value\n```", 400.0, 20.0, on.clone(), test_fonts()).is_ok());
+    assert!(render_full("```\nkey: value\n```", 400.0, 20.0, on.clone()).is_ok());
     // An alias Pygments does not know is the plain block, not a refusal.
-    let plain = render_full("```nosuchlang\nkey: value\n```", 400.0, 20.0, on, test_fonts());
+    let plain = render_full("```nosuchlang\nkey: value\n```", 400.0, 20.0, on);
     assert!(plain.unwrap().contains(">key: value</text>"));
     assert!(render("```yaml\nkey: value\n```", 400.0, Style::default()).contains("key: value"));
 }
@@ -2755,8 +2587,8 @@ fn a_yaml_fence_paints_one_tspan_per_pygments_token() {
 // --- Raw HTML (`renderer.py::_render_raw_html_block`, `allow_raw_html=False`) ---
 //
 // The constructor default, and the only value board prose reaches for the
-// `none` and `safe-subset` tiers (`boards.py` passes `allow_raw_html=
-// board.html_policy == "trusted-raw"`): a raw block is one plain-text
+// `none` and `safe_subset` tiers (`boards.py` passes `allow_raw_html=
+// board.html_policy == "trusted_raw"`): a raw block is one plain-text
 // paragraph of its source, never parsed, sanitized, or dropped.
 
 fn raw_html_as_paragraph(html: &str) -> Vec<AnyBlock> {
@@ -2766,7 +2598,7 @@ fn raw_html_as_paragraph(html: &str) -> Vec<AnyBlock> {
 }
 
 fn render_blocks_at(blocks: &Document, width: f64) -> (String, f64) {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     (
         svg_of(&renderer, blocks, width, 20.0).unwrap(),
         renderer.render_content(blocks, width, 20.0).unwrap().height,
@@ -2831,7 +2663,7 @@ const MAX_CONTENT_TABLE: &str =
     "| Region | Pipeline coverage |\n|---|---|\n| Americas | 3.2x |\n| EMEA | 2.9x |";
 
 fn max_content(markdown: &str) -> f64 {
-    SVGRenderer::new(Style::default(), test_fonts())
+    SVGRenderer::new(Style::default(), book())
         .unwrap()
         .max_content_width(&parse(markdown))
         .unwrap()
@@ -2839,15 +2671,15 @@ fn max_content(markdown: &str) -> f64 {
 
 fn max_content_cases() -> Vec<(&'static str, String, f64)> {
     vec![
-        ("paragraph", SENTENCE.to_string(), 414.27),
-        ("heading", format!("# {SENTENCE}"), 855.42),
-        ("bullets", format!("- {SENTENCE}\n- short"), 432.27),
-        ("nested bullets", format!("- top\n  - {SENTENCE}"), 450.27),
-        ("numbered", format!("1. {SENTENCE}"), 432.27),
-        ("blockquote", format!("> {SENTENCE}"), 430.27),
-        ("bold run", format!("Plain **{SENTENCE}** plain"), 485.49),
-        ("code span", format!("Run `{SENTENCE}` now"), 530.56),
-        ("table", MAX_CONTENT_TABLE.to_string(), 212.53),
+        ("paragraph", SENTENCE.to_string(), 413.08),
+        ("heading", format!("# {SENTENCE}"), 852.64),
+        ("bullets", format!("- {SENTENCE}\n- short"), 431.08),
+        ("nested bullets", format!("- top\n  - {SENTENCE}"), 449.08),
+        ("numbered", format!("1. {SENTENCE}"), 431.08),
+        ("blockquote", format!("> {SENTENCE}"), 429.08),
+        ("bold run", format!("Plain **{SENTENCE}** plain"), 497.54),
+        ("code span", format!("Run `{SENTENCE}` now"), 530.31),
+        ("table", MAX_CONTENT_TABLE.to_string(), 216.23),
         (
             "code block",
             "```\nlet x = 1;\nlonger_line_of_code(x, y, z)\n```".to_string(),
@@ -2857,14 +2689,14 @@ fn max_content_cases() -> Vec<(&'static str, String, f64)> {
         (
             "widest block wins",
             format!("{SENTENCE}\n\n# {SENTENCE} and more"),
-            990.82,
+            987.36,
         ),
         ("empty", String::new(), 0.0),
     ]
 }
 
 #[test]
-fn max_content_width_is_pythons_for_every_block_kind() {
+fn max_content_width_for_every_block_kind() {
     for (name, markdown, expected) in max_content_cases() {
         assert_eq!(max_content(&markdown), expected, "{name}");
     }
@@ -2877,7 +2709,7 @@ fn nothing_wraps_at_max_content_and_something_wraps_below() {
             continue;
         }
         let natural = max_content(&markdown);
-        let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+        let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
         let blocks = parse(&markdown);
         let height = |width: f64| renderer.render_content(&blocks, width, 0.0).unwrap().height;
         let unwrapped = height(10_000.0);
@@ -2893,10 +2725,10 @@ fn a_blockquote_asks_for_the_size_and_case_it_is_painted_at() {
         blockquote_font_case: "upper".to_string(),
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     for (markdown, expected) in [
-        (format!("> {SENTENCE}"), 825.54),
-        ("> Revenue is `net_revenue` minus **returns** overall".to_string(), 580.01),
+        (format!("> {SENTENCE}"), 821.59),
+        ("> Revenue is `net_revenue` minus **returns** overall".to_string(), 580.68),
     ] {
         assert_eq!(renderer.max_content_width(&parse(&markdown)).unwrap(), expected, "{markdown}");
     }
@@ -2924,7 +2756,7 @@ fn a_solid_horizontal_rule_is_the_unchanged_filled_rect() {
 #[test]
 fn a_hidden_horizontal_rule_keeps_its_space_and_paints_nothing() {
     let height = |style: Style| {
-        super::render(HR_MARKDOWN, 300.0, 20.0, style, test_fonts()).unwrap().height
+        super::render(HR_MARKDOWN, 300.0, 20.0, style, book()).unwrap().height
     };
     let hidden = Style { hr_visible: false, ..Style::default() };
     assert_eq!(height(hidden.clone()), height(Style::default()));
@@ -2934,7 +2766,7 @@ fn a_hidden_horizontal_rule_keeps_its_space_and_paints_nothing() {
 #[test]
 fn a_dash_fit_restretches_the_rule_to_its_width() {
     let style = Style { hr_dasharray: "6 3".to_string(), ..Style::default() };
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap().with_dash_fit(|dashes, length| format!("{dashes}@{length}"));
+    let renderer = SVGRenderer::new(style, book()).unwrap().with_dash_fit(|dashes, length| format!("{dashes}@{length}"));
     let svg = svg_string(&renderer.render_content(&parse_markdown(HR_MARKDOWN), 300.0, 20.0).unwrap());
     assert!(svg.contains(r#"stroke-dasharray="6 3@260""#), "{svg}");
 }
@@ -2989,7 +2821,7 @@ fn hidden_table_gridlines_paint_no_stroke_and_keep_the_height() {
     let hidden = Style { table_border_visible: false, ..Style::default() };
     assert!(!divider_svg(GRID_MARKDOWN, hidden.clone()).contains("stroke="));
     let height = |style: Style| {
-        super::render(GRID_MARKDOWN, 300.0, 20.0, style, test_fonts()).unwrap().height
+        super::render(GRID_MARKDOWN, 300.0, 20.0, style, book()).unwrap().height
     };
     assert_eq!(height(hidden), height(Style::default()));
 }
@@ -3006,7 +2838,7 @@ const GLUE_CODE_SPAN: &str = "The temporal axis lands on that row (`'25`) at the
 fn wrapped_lines(markdown: &str, width: f64, avoid_runts: bool) -> Vec<String> {
     let style = Style { avoid_runts, ..Style::default() };
     let base_font_size = style.base_font_size;
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let AnyBlock::Paragraph(paragraph) = &parse(markdown)[0] else {
         panic!("not a paragraph: {markdown}");
     };
@@ -3058,7 +2890,7 @@ fn test_no_break_between_inline_image_and_adjacent_punctuation() {
 
 // --- Inline images (`renderer.py::_inline_image`, `_layout_lines`, `_emit_line`) ---
 //
-// Pinned strings are Python's render at `test_fonts()`, padding 20, with
+// Pinned strings are this crate's render at `book()`, padding 20, with
 // `fetch_image_sizes=False`; `SQ40`/`SQ12` are square SVG data URIs and
 // `W412` is the 412x128 logo, substituted back for readability.
 
@@ -3071,7 +2903,7 @@ fn inline(md: &str, style: Style, width: f64) -> Result<(Vec<String>, f64, f64),
     for (uri, name) in subs {
         source = source.replace(name, uri);
     }
-    let renderer = SVGRenderer::new(style, test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style, book()).unwrap();
     let blocks = parse(&source);
     let svg = svg_of(&renderer, &blocks, width, 20.0)?;
     let height = renderer.render_content(&blocks, width, 20.0)?.height;
@@ -3101,12 +2933,12 @@ fn inline_image_sits_on_the_baseline_at_its_decoded_size() {
         400.0,
         &[
             r#"  <text x="20" y="60" font-size="14" class="text" text-anchor="start">Before </text>"#,
-            r#"  <image x="68.27" y="20" width="40" height="40" href="SQ40" preserveAspectRatio="xMidYMid meet"/>"#,
+            r#"  <image x="67.63" y="20" width="40" height="40" href="SQ40" preserveAspectRatio="xMidYMid meet"/>"#,
             "  <title>logo</title>",
-            r#"  <text x="112.21" y="60" font-size="14" class="text" text-anchor="start">after</text>"#,
+            r#"  <text x="111.56" y="60" font-size="14" class="text" text-anchor="start">after</text>"#,
         ],
         85.4072265625,
-        123.27,
+        122.01,
     );
 }
 
@@ -3123,7 +2955,7 @@ fn inline_image_takes_its_authored_size() {
             r#"  <text x="113.18" y="50" font-size="14" class="text" text-anchor="start">here</text>"#,
         ],
         75.4072265625,
-        123.06,
+        122.83,
     );
 }
 
@@ -3142,7 +2974,7 @@ fn inline_image_of_unknown_size_fills_the_line_at_the_fallback_ratio() {
             r#"  <text x="20" y="264.5" font-size="14" class="text" text-anchor="start">today</text>"#,
         ],
         289.9072265625,
-        111.5,
+        110.88,
     );
 }
 
@@ -3161,7 +2993,7 @@ fn inline_image_wider_than_the_column_scales_down_and_the_paragraph_wraps_around
             r#"  <text x="20" y="166.14" font-size="14" class="text" text-anchor="start">word word word.</text>"#,
         ],
         191.5431488925971,
-        1093.41,
+        1084.67,
     );
 }
 
@@ -3172,15 +3004,15 @@ fn list_marker_drops_with_an_image_line() {
         Style::default(),
         400.0,
         &[
-            r##"  <circle cx="30" cy="54.91" r="1.5" fill="#1a1a1a"/>"##,
+            r##"  <circle cx="29.31" cy="54.91" r="2.19" fill="#1a1a1a"/>"##,
             r#"  <image x="38" y="20" width="40" height="40" href="SQ40" preserveAspectRatio="xMidYMid meet"/>"#,
             "  <title>thumb</title>",
             r#"  <text x="81.94" y="60" font-size="14" class="text" text-anchor="start">Item one</text>"#,
-            r##"  <circle cx="30" cy="76.91" r="1.5" fill="#1a1a1a"/>"##,
+            r##"  <circle cx="29.31" cy="76.91" r="2.19" fill="#1a1a1a"/>"##,
             r#"  <text x="38" y="82" font-size="14" class="text" text-anchor="start">Item two</text>"#,
         ],
         107.4072265625,
-        119.47,
+        119.54,
     );
     assert_inline(
         "1. ![thumb](SQ40) Item one",
@@ -3193,7 +3025,7 @@ fn list_marker_drops_with_an_image_line() {
             r#"  <text x="81.94" y="60" font-size="14" class="text" text-anchor="start">Item one</text>"#,
         ],
         85.4072265625,
-        119.47,
+        119.54,
     );
 }
 
@@ -3205,11 +3037,11 @@ fn heading_image_no_taller_than_its_text_paints() {
         400.0,
         &[
             r#"  <text x="20" y="44.95" font-size="22.4" class="heading" text-anchor="start"><tspan style="font-weight: bold">Release </tspan></text>"#,
-            r#"  <image x="111.68" y="32.95" width="12" height="12" href="SQ12" preserveAspectRatio="xMidYMid meet"/>"#,
+            r#"  <image x="111.61" y="32.95" width="12" height="12" href="SQ12" preserveAspectRatio="xMidYMid meet"/>"#,
             "  <title>badge</title>",
         ],
         84.80000000000001,
-        103.68,
+        103.62,
     );
 }
 
@@ -3246,52 +3078,24 @@ fn centered_image_line_paints_start_anchored_segments_from_its_left_edge() {
         style,
         400.0,
         &[
-            r##"  <rect x="232.13" y="49" width="34" height="15.5" fill="#f3f4f6" rx="3"/>"##,
-            r#"  <text x="104.93" y="60" font-size="14" class="text" text-anchor="start">Before </text>"#,
-            r#"  <image x="153.2" y="20" width="40" height="40" href="SQ40" preserveAspectRatio="xMidYMid meet"/>"#,
+            r##"  <rect x="231.5" y="49" width="34" height="15.5" fill="#f3f4f6" rx="3"/>"##,
+            r#"  <text x="105.56" y="60" font-size="14" class="text" text-anchor="start">Before </text>"#,
+            r#"  <image x="153.18" y="20" width="40" height="40" href="SQ40" preserveAspectRatio="xMidYMid meet"/>"#,
             "  <title>logo</title>",
-            r#"  <text x="197.13" y="60" font-size="14" class="text" text-anchor="start">after <tspan dx="2" style="font-family: ui-monospace, &#x27;SF Mono&#x27;, Menlo, Consolas, monospace; fill: #be185d; font-size: 12.5px">code</tspan><tspan dx="2"> end</tspan></text>"#,
+            r#"  <text x="197.12" y="60" font-size="14" class="text" text-anchor="start">after <tspan dx="2" style="font-family: ui-monospace, &#x27;SF Mono&#x27;, Menlo, Consolas, monospace; fill: #be185d; font-size: 12.5px">code</tspan><tspan dx="2"> end</tspan></text>"#,
         ],
         85.4072265625,
-        190.15,
+        188.89,
     );
-}
-
-const SVG_120X40_URI: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iNDAiLz4=";
-
-/// A renderer built the way `callout.rs` builds its own: from bare font
-/// files, so a requested weight is measured at the file's own weight.
-fn from_font_path(style: Style) -> SVGRenderer {
-    SVGRenderer::from_font_path(
-        style,
-        inter_path("InterVariable.ttf"),
-        inter_path("SourceCodePro-Regular.ttf"),
-    )
-    .unwrap()
 }
 
 #[test]
 fn stacked_line_heights_sum_like_cpython() {
     let style = Style { base_font_size: 11.0, line_height: 1.35, ..Style::default() };
-    let size = from_font_path(style)
+    let size = SVGRenderer::new(style, book()).unwrap()
         .render_content(&parse(&["alpha"; 11].join(" ")), 60.0, 0.0)
         .unwrap();
     assert_eq!(size.height, 89.10000000000001);
-}
-
-#[test]
-fn a_bare_font_path_measures_a_heading_at_the_files_own_weight() {
-    let md = format!("# H ![x]({SVG_120X40_URI}){{height=40}} z");
-    let from_path = svg_of(&from_font_path(Style::default()), &parse(&md), 400.0, 0.0).unwrap();
-    assert!(from_path.contains(r#"<image x="28.68" y="0" width="120" height="40""#), "{from_path}");
-    let reweighted = svg_of(
-        &SVGRenderer::new(Style::default(), test_fonts()).unwrap(),
-        &parse(&md),
-        400.0,
-        0.0,
-    )
-    .unwrap();
-    assert!(!reweighted.contains(r#"<image x="28.68""#));
 }
 
 #[test]
@@ -3299,13 +3103,13 @@ fn first_baseline_is_the_first_line_s_own_ascent() {
     // `renderer.py::first_baseline`: a plain heading's baseline is its text
     // ascent; an inline image taller than the text grows the line, so the
     // baseline the title band aligns to is the image's height.
-    let renderer = SVGRenderer::new(Style::default(), test_fonts())
+    let renderer = SVGRenderer::new(Style::default(), book())
         .unwrap();
     let plain = parse("## Release");
     let multiplier = renderer.style.heading_line_height.unwrap_or(renderer.style.line_height);
     assert_eq!(
         renderer.first_baseline(&plain, 400.0).unwrap(),
-        expected_baseline_offset(&renderer.measurer, renderer.style.get_heading_size(2), multiplier)
+        expected_baseline_offset(&renderer, renderer.style.get_heading_size(2), multiplier)
     );
     let grown = parse(&format!("## Release ![badge]({SQ40}) notes"));
     assert_eq!(renderer.first_baseline(&grown, 400.0).unwrap(), 40.0);
@@ -3319,7 +3123,7 @@ fn first_baseline_is_the_first_line_s_own_ascent() {
 
 #[test]
 fn a_list_measures_one_advance_per_item_and_windows_by_item() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let blocks = parse("- first item\n- second item\n- third item");
     let metrics = &renderer.measure_blocks(&blocks, 300.0).unwrap()[0];
     assert_eq!(metrics.line_advances.len(), 3);
@@ -3365,24 +3169,24 @@ fn an_inline_image_in_a_table_cell_sits_on_the_cells_baseline() {
         Style::default(),
         400.0,
         &[
-            r##"  <rect x="20" y="20" width="137.72" height="37" fill="#f9fafb"/>"##,
+            r##"  <rect x="20" y="20" width="137.92" height="37" fill="#f9fafb"/>"##,
             r##"  <text x="28" y="42" class="text" font-size="14" font-weight="bold" text-anchor="start"><tspan style="font-weight: bold">a</tspan></text>"##,
-            r##"  <text x="149.72" y="42" class="text" font-size="14" font-weight="bold" text-anchor="end"><tspan style="font-weight: bold">b</tspan></text>"##,
+            r##"  <text x="149.92" y="42" class="text" font-size="14" font-weight="bold" text-anchor="end"><tspan style="font-weight: bold">b</tspan></text>"##,
             r##"  <text x="28" y="105" class="text" font-size="14" font-weight="normal" text-anchor="start">one </text>"##,
             r##"  <image x="56.77" y="65" width="40" height="40" href="SQ40" preserveAspectRatio="xMidYMid meet"/>"##,
             "  <title>x</title>",
             r##"  <text x="100.7" y="105" class="text" font-size="14" font-weight="normal" text-anchor="start">two</text>"##,
-            r##"  <text x="149.72" y="79" class="text" font-size="14" font-weight="normal" text-anchor="end">r</text>"##,
-            r##"  <rect x="20" y="20" width="137.72" height="100" fill="none" stroke="#e5e7eb"/>"##,
+            r##"  <text x="149.92" y="79" class="text" font-size="14" font-weight="normal" text-anchor="end">r</text>"##,
+            r##"  <rect x="20" y="20" width="137.92" height="100" fill="none" stroke="#e5e7eb"/>"##,
         ],
         140.0,
-        137.72,
+        137.93,
     );
 }
 
 #[test]
 fn a_paragraph_line_an_image_makes_taller_measures_at_its_own_height() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts())
+    let renderer = SVGRenderer::new(Style::default(), book())
         .unwrap();
     // A line an image makes taller than the rest advances by its own height (Python's
     // `measure_blocks` over the same paragraph and fonts: `(21.0, 45.4072265625)`).
@@ -3402,7 +3206,7 @@ fn a_paragraph_line_an_image_makes_taller_measures_at_its_own_height() {
 
 #[test]
 fn inline_image_fetch_and_fallback_refusals_match_the_block_image() {
-    let fetched = SVGRenderer::new(Style::default(), test_fonts())
+    let fetched = SVGRenderer::new(Style::default(), book())
         .unwrap()
         .with_fetch_image_sizes(true);
     assert_eq!(
@@ -3431,7 +3235,7 @@ fn whitespace_tokens_split_on_every_python_space() {
 }
 
 fn pieces_of(run: TextRun) -> Vec<WrapPiece<usize>> {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     renderer
         .run_pieces(&[run], 1000.0, 14.0, None, false)
         .unwrap()
@@ -3473,7 +3277,7 @@ fn a_numeric_weight_is_read_with_its_surrounding_whitespace_stripped() {
 fn table_columns_are_content_sized_and_the_long_cell_absorbs_wrapping() {
     let long = "This cell holds a great deal of explanatory text that must wrap ".repeat(2);
     let md = format!("| Region | Units | Notes |\n|---|---|---|\n| West | 812 | {long} |\n");
-    let svg = svg_string(&super::render(&md, 400.0, 0.0, Style::default(), test_fonts()).unwrap());
+    let svg = svg_string(&super::render(&md, 400.0, 0.0, Style::default(), book()).unwrap());
     let rule_xs: Vec<f64> = svg
         .lines()
         .filter(|l| l.contains("<line") && l.contains(r#"y1="0""#))
@@ -3484,7 +3288,7 @@ fn table_columns_are_content_sized_and_the_long_cell_absorbs_wrapping() {
     assert!(widths[2] > widths[0] && widths[2] > widths[1], "{widths:?}");
 
     let short = "| Region | Units |\n|---|---|\n| West | 812 |\n";
-    let svg = svg_string(&super::render(short, 600.0, 0.0, Style::default(), test_fonts()).unwrap());
+    let svg = svg_string(&super::render(short, 600.0, 0.0, Style::default(), book()).unwrap());
     let outer = svg
         .lines()
         .find(|l| l.contains("<rect") && l.contains(r#"fill="none""#))
@@ -3496,7 +3300,7 @@ fn table_columns_are_content_sized_and_the_long_cell_absorbs_wrapping() {
 #[test]
 fn a_ragged_table_row_is_clamped_to_the_header_width() {
     let md = "| A | B |\n|---|---|\n| 1 | 2 | 3 |\n| 4 |\n";
-    let svg = svg_string(&super::render(md, 300.0, 0.0, Style::default(), test_fonts()).unwrap());
+    let svg = svg_string(&super::render(md, 300.0, 0.0, Style::default(), book()).unwrap());
     let rules = svg.lines().filter(|l| l.contains("<line") && l.contains(r#"y1="0""#)).count();
     assert_eq!(rules, 1, "{svg}");
 }
@@ -3504,7 +3308,7 @@ fn a_ragged_table_row_is_clamped_to_the_header_width() {
 #[test]
 fn the_floor_width_does_not_split_a_token() {
     let md = "| A | llllllllllllllll tail |\n|---|---|\n";
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let table = match parse(md).remove(0) {
         AnyBlock::Table(t) => t,
         _ => panic!("expected table"),
@@ -3517,7 +3321,7 @@ fn the_floor_width_does_not_split_a_token() {
 
 #[test]
 fn a_table_cell_splits_on_python_whitespace_when_measuring_its_narrowest_width() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let extents = |md: &str| match parse(md).remove(0) {
         AnyBlock::Table(t) => renderer.table_column_extents(&t).unwrap().0[0],
         _ => panic!("expected table"),
@@ -3530,7 +3334,7 @@ fn a_table_cell_splits_on_python_whitespace_when_measuring_its_narrowest_width()
 
 #[test]
 fn a_whitespace_run_is_never_a_table_cell_token() {
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let narrowest = |md: &str| match parse(md).remove(0) {
         AnyBlock::Table(t) => renderer.table_column_extents(&t).unwrap().0[0],
         _ => panic!("expected table"),
@@ -3544,13 +3348,13 @@ fn a_whitespace_run_is_never_a_table_cell_token() {
 // --- Node shapes: what the renderer hands the scene, before anything prints it ---
 
 fn laid_out(markdown: &str) -> RenderResult {
-    super::render(markdown, 400.0, 0.0, Style::default(), test_fonts()).unwrap()
+    super::render(markdown, 400.0, 0.0, Style::default(), book()).unwrap()
 }
 
 fn laid_out_with(tweak: impl FnOnce(&mut Style), markdown: &str) -> RenderResult {
     let mut style = Style::default();
     tweak(&mut style);
-    super::render(markdown, 400.0, 0.0, style, test_fonts()).unwrap()
+    super::render(markdown, 400.0, 0.0, style, book()).unwrap()
 }
 
 /// An attribute as `print` writes it: its text, or its number at a hundredth.
@@ -3601,7 +3405,7 @@ fn an_unordered_list_is_a_bullet_then_a_text_per_item() {
     let result = laid_out("- one\n- two");
     let tags: Vec<&str> = result.elements.iter().map(|e| e.tag.as_str()).collect();
     assert_eq!(tags, ["circle", "text", "circle", "text"]);
-    assert_eq!(attr(&result.elements[0], "r"), "1.5");
+    assert_eq!(attr(&result.elements[0], "r"), "2.19");
     assert!(result.elements[0].children.is_empty());
     assert_eq!(result.elements[3].children, vec![quoted("two")]);
 }
@@ -3775,11 +3579,11 @@ fn test_inline_code_chip_reserves_its_padding_in_the_line() {
     let style = Style::default();
     let pad = style.inline_code_padding;
     let size = style.base_font_size;
-    let renderer = SVGRenderer::new(style.clone(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style.clone(), book()).unwrap();
     let before = renderer.measure_text("Use ", size, false, false, false, Some("normal"), false).unwrap();
     let code = renderer.measure_text("code", size, false, false, true, Some("normal"), false).unwrap();
 
-    let svg = render_full("Use `code`. Done", 400.0, 0.0, style, test_fonts()).unwrap();
+    let svg = render_full("Use `code`. Done", 400.0, 0.0, style).unwrap();
 
     let re = regex::Regex::new(r#"<rect x="([^"]+)"[^>]*width="([^"]+)""#).unwrap();
     let rect = re.captures(&svg).unwrap();
@@ -3802,13 +3606,13 @@ fn test_italic_blockquote_is_measured_in_the_italic_face() {
         code_background: "#eeeeee".to_string(),
         ..Style::default()
     };
-    let renderer = SVGRenderer::new(style.clone(), test_fonts()).unwrap();
+    let renderer = SVGRenderer::new(style.clone(), book()).unwrap();
     let size = style.base_font_size;
     let italic = renderer
         .measure_text("Quote with ", size, false, true, false, Some("normal"), false)
         .unwrap();
 
-    let svg = render_full("> Quote with `code`", 400.0, 0.0, style.clone(), test_fonts()).unwrap();
+    let svg = render_full("> Quote with `code`", 400.0, 0.0, style.clone()).unwrap();
 
     let re = regex::Regex::new(r##"<rect x="([^"]+)"[^>]*fill="#eeeeee""##).unwrap();
     let x: f64 = re.captures(&svg).unwrap()[1].parse().unwrap();
@@ -3823,7 +3627,7 @@ fn test_a_trailing_chip_keeps_its_right_padding_under_an_end_anchor() {
         ..Style::default()
     };
     let pad = style.inline_code_padding;
-    let svg = render_full("End with `code`", 300.0, 0.0, style, test_fonts()).unwrap();
+    let svg = render_full("End with `code`", 300.0, 0.0, style).unwrap();
 
     let rect = regex::Regex::new(r##"<rect x="([^"]+)"[^>]*width="([^"]+)""##).unwrap();
     let caps = rect.captures(&svg).unwrap();
@@ -3859,11 +3663,114 @@ fn a_raw_html_block_is_the_sanitized_foreign_object_python_draws() {
         (r"<p>a < b > c & d</p>", r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><p>a &lt; b &gt; c &amp; d</p></div></foreignObject>"#, 77.0),
         (r#"<abbr title=x>a</abbr><time datetime="2020-01-01">t</time><q cite="http://x">q</q><blockquote cite="/y">b</blockquote>"#, r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><abbr title="x">a</abbr><time datetime="2020-01-01">t</time><q cite="http://x">q</q><blockquote cite="/y">b</blockquote></div></foreignObject>"#, 77.0),
     ];
-    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap().with_allow_raw_html(true);
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap().with_allow_raw_html(true);
     for (markdown, expected, height) in rows {
         let rendered = renderer.render_content(&parse(markdown), 400.0, 20.0).unwrap();
         let drawn: Vec<String> = rendered.elements.iter().map(|e| print::print_content(&[Child::Element(e.clone())])).collect();
         assert_eq!(drawn, [expected.to_string()], "{markdown}");
         assert_eq!(rendered.height, *height, "{markdown}");
     }
+}
+
+// --- Measuring in the painted face (measure::shaped) ---
+
+fn book() -> &'static FontBook {
+    static BOOK: std::sync::OnceLock<FontBook> = std::sync::OnceLock::new();
+    BOOK.get_or_init(|| FontBook::load_dir(&fonts_dir()).expect("served faces"))
+}
+
+fn painted(family: &str, size: f64, weight: Option<f32>, italic: bool) -> f64 {
+    book().run("AVAVAV", &Font { family, size, weight, italic, features: &[] }).unwrap().advance
+}
+
+fn measured(renderer: &SVGRenderer, bold: bool, italic: bool, mono: bool, weight: Option<&str>, heading: bool) -> f64 {
+    renderer.measure_text("AVAVAV", 14.0, bold, italic, mono, weight, heading).unwrap()
+}
+
+#[test]
+fn a_word_measures_by_its_kerned_advance() {
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
+    let kerned = painted("Inter Variable", 14.0, None, false);
+    assert_eq!(measured(&renderer, false, false, false, None, false), kerned);
+    let font = Font { family: "Inter Variable", size: 14.0, weight: None, italic: false, features: &[] };
+    assert!(book().raw_advance("AVAVAV", &font).unwrap() - kerned > 1.0, "AV kerns in Inter");
+}
+
+#[test]
+fn a_line_breaks_where_the_kerned_words_stop_fitting() {
+    let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
+    let font = Font { family: "Inter Variable", size: 14.0, weight: None, italic: false, features: &[] };
+    let space = book().run(" ", &font).unwrap().advance;
+    let kerned = painted("Inter Variable", 14.0, None, false);
+    let runs = [TextRun::plain("AVAVAV AVAVAV")];
+    let fits = renderer.wrap_runs(&runs, 2.0 * kerned + space + 0.01, 14.0, None, false).unwrap();
+    assert_eq!(fits.len(), 1, "kerned, both words fit");
+    let raw = book().raw_advance("AVAVAV", &font).unwrap();
+    assert!(2.0 * raw + space > 2.0 * kerned + space + 0.01, "unkerned, they would not");
+}
+
+#[test]
+fn a_run_measures_in_its_painted_weight_and_style() {
+    let style = Style { font_family: "'Source Serif 4', serif".to_string(), bold_font_weight: "700".to_string(), ..Style::default() };
+    let renderer = SVGRenderer::new(style, book()).unwrap();
+    let family = "'Source Serif 4', serif";
+    assert_eq!(measured(&renderer, true, false, false, None, false), painted(family, 14.0, Some(700.0), false));
+    assert_eq!(measured(&renderer, false, true, false, None, false), painted(family, 14.0, None, true));
+    assert_eq!(measured(&renderer, true, true, false, None, false), painted(family, 14.0, Some(700.0), true));
+    assert_ne!(measured(&renderer, false, true, false, None, false), measured(&renderer, false, false, false, None, false));
+}
+
+#[test]
+fn a_heading_measures_in_the_heading_family_whatever_its_emphasis() {
+    let style = Style { heading_font_family: "'Source Serif 4', serif".to_string(), heading_font_weight: "600".to_string(), bold_font_weight: "700".to_string(), ..Style::default() };
+    let renderer = SVGRenderer::new(style, book()).unwrap();
+    let family = "'Source Serif 4', serif";
+    assert_eq!(measured(&renderer, false, false, false, Some("600"), true), painted(family, 14.0, Some(600.0), false));
+    assert_eq!(measured(&renderer, true, false, false, Some("600"), true), painted(family, 14.0, Some(700.0), false));
+    assert_eq!(measured(&renderer, false, true, false, Some("600"), true), painted(family, 14.0, Some(600.0), true));
+}
+
+#[test]
+fn a_normal_heading_weight_measures_at_400_whatever_the_body_weight() {
+    let style = Style { font_family: "'Inter Variable', sans-serif".to_string(), font_weight: Some("300".to_string()), heading_font_weight: "normal".to_string(), ..Style::default() };
+    let renderer = SVGRenderer::new(style, book()).unwrap();
+    let family = "'Inter Variable', sans-serif";
+    assert_eq!(measured(&renderer, false, false, false, Some("normal"), true), painted(family, 14.0, Some(400.0), false));
+    assert_eq!(measured(&renderer, false, false, false, Some("normal"), false), painted(family, 14.0, Some(300.0), false));
+}
+
+#[test]
+fn a_code_stack_naming_no_served_face_measures_in_the_served_monospace() {
+    let style = Style { code_font_family: "Menlo, monospace".to_string(), ..Style::default() };
+    let renderer = SVGRenderer::new(style, book()).unwrap();
+    let size = renderer.inline_code_size(14.0);
+    assert!((measured(&renderer, false, false, true, None, false) - 6.0 * 0.6 * size).abs() < 1e-9);
+}
+
+#[test]
+fn inline_code_measures_in_the_code_family_at_the_code_size() {
+    let style = Style { code_font_family: "'Source Code Pro', monospace".to_string(), ..Style::default() };
+    let renderer = SVGRenderer::new(style, book()).unwrap();
+    let size = renderer.inline_code_size(14.0);
+    assert!((measured(&renderer, false, false, true, None, false) - 6.0 * 0.6 * size).abs() < 1e-9);
+}
+
+#[test]
+fn a_family_the_book_does_not_serve_measures_in_the_next_served_face_of_its_stack() {
+    let renderer_of = |family: &str| SVGRenderer::new(Style { font_family: family.to_string(), ..Style::default() }, book()).unwrap();
+    let serif = measured(&renderer_of("Georgia, 'Source Serif 4', serif"), false, false, false, None, false);
+    assert_eq!(serif, painted("'Source Serif 4'", 14.0, None, false));
+    let inter = measured(&renderer_of("Georgia, serif"), false, false, false, None, false);
+    assert_eq!(inter, painted("Inter Variable", 14.0, None, false));
+}
+
+#[test]
+fn a_line_sits_on_the_baseline_of_its_painted_face() {
+    let style = Style { font_family: "'Source Serif 4', serif".to_string(), base_font_size: 14.0, line_height: 1.4, ..Style::default() };
+    let renderer = SVGRenderer::new(style, book()).unwrap();
+    let svg = svg_of(&renderer, &parse("Body copy."), 400.0, 0.0).unwrap();
+    let font = Font { family: "'Source Serif 4', serif", size: 14.0, weight: None, italic: false, features: &[] };
+    let run = book().run("", &font).unwrap();
+    let expected = (14.0 * 1.4 - run.ascent - run.descent) / 2.0 + run.ascent;
+    assert!((baselines(&svg)[0] - expected).abs() < 0.01);
 }

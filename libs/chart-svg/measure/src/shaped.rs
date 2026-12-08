@@ -359,6 +359,18 @@ impl FontBook {
         Ok(self.instances.lock().unwrap().entry(key).or_insert(made).clone())
     }
 
+    /// The width of `ch`'s ink at `font.size`, in the first face of `font`'s stack that draws it.
+    pub fn ink_width(&self, ch: char, font: &Font) -> Result<f64, String> {
+        self.stack(font)?
+            .iter()
+            .find_map(|held| {
+                let face = &held.face;
+                let bounds = face.glyph_bounding_box(face.glyph_index(ch)?)?;
+                Some(f64::from(bounds.width()) / f64::from(face.units_per_em()) * font.size)
+            })
+            .ok_or_else(|| format!("no face of {:?} draws {ch:?}", font.family))
+    }
+
     /// The advance, ascent and descent of `text` set on one line in `font`.
     pub fn run(&self, text: &str, font: &Font) -> Result<Run, String> {
         memoized(&self.runs, run_key(text, font), || self.shape(text, font))

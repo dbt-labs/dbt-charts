@@ -4,7 +4,10 @@ Covers:
 - /__livereload endpoint responds with text/event-stream content type
 - each watch change becomes one `data: reload` event
 - closing the watch ends the stream, and the stream leaves no subscriber behind
-- HTML board responses include the /__livereload script tag
+- HTML board responses include the /__livereload script tag, the swap it repaints
+  through, and the page parts a repaint refreshes
+- A board that fails to compile answers an error page that also listens, so it
+  recovers once the file is fixed
 - Non-HTML responses (SVG, PNG, PDF, YAML) do NOT include the script tag
 """
 
@@ -29,6 +32,7 @@ def simple_project(tmp_path: Path) -> Path:
     boards_dir = tmp_path / "charts"
     boards_dir.mkdir()
     (boards_dir / "hello.yml").write_text("title: Hello\nrows: []\n")
+    (boards_dir / "broken.yml").write_text("title: Broken\nrows:\n  - bogus: 1\n")
     return tmp_path
 
 
@@ -125,6 +129,51 @@ class TestLivereloadScriptInjection:
         assert _LIVERELOAD_SCRIPT in response.text, (
             f"Expected /__livereload in HTML response, body preview: {response.text[:500]}"
         )
+
+    def test_html_board_response_carries_what_a_repaint_swaps(
+        self, simple_project: Path
+    ) -> None:
+        """The repaint swaps the board, title, page style and nav theme in place.
+
+        It needs the shared swap on the page and a marker on each part it
+        refreshes; without them a ``theme:`` edit would leave the page half applied.
+        """
+        with TestClient(
+            create_server(FilesystemProject(simple_project)),
+        ) as client:
+            response = client.get("/hello/")
+        for part in (
+            "window.dbtSwapBoard",
+            "data-dbt-board",
+            "data-dbt-page-style",
+            "data-dbt-nav-theme",
+        ):
+            assert part in response.text, f"{part} missing from the served page"
+
+    def test_board_that_fails_to_compile_still_listens(
+        self, simple_project: Path
+    ) -> None:
+        """An error page carries the live-reload script, or the tab stays dead after the fix."""
+        with TestClient(
+            create_server(FilesystemProject(simple_project)),
+        ) as client:
+            response = client.get("/broken/")
+        assert response.status_code >= 400
+        assert "dbt-charts-wrapper" not in response.text
+        assert _LIVERELOAD_SCRIPT in response.text
+
+    def test_board_with_a_bad_alias_still_listens(self, simple_project: Path) -> None:
+        """The alias-error page listens too: fixing the typo must not need a refresh."""
+        (simple_project / "charts" / "aliased.yml").write_text(
+            "title: Aliased\naliases:\n  - reports/missing-slash/\nrows: []\n"
+        )
+        with TestClient(
+            create_server(FilesystemProject(simple_project)),
+        ) as client:
+            response = client.get("/aliased/")
+        assert response.status_code >= 400
+        assert "dbt-charts-wrapper" not in response.text
+        assert _LIVERELOAD_SCRIPT in response.text
 
     def test_svg_download_does_not_contain_livereload_script(
         self, simple_project: Path

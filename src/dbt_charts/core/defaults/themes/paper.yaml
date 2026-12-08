@@ -158,7 +158,7 @@ style:
         color_disabled: chrome[6]
       spark:
         # Spark progress track was renamed to `bar` upstream (single
-        # horizontal bar with optional track in `bar-normalize`).
+        # horizontal bar with optional track in `bar_normalize`).
         bar:
           background: chrome[4]
     tooltip:

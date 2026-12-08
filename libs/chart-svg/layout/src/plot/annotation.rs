@@ -158,10 +158,10 @@ impl DataMark {
         out
     }
 
-    /// The measured value labels among `nodes`, a slice whose origin is the plot's top-left
+    /// Every text among `nodes` (value labels, ticks, titles, legend entries), a slice whose origin is the plot's top-left
     /// `(left, top)`, in the plot's frame.
     pub fn labels_in(nodes: &[scene::Node], (left, top): (f64, f64)) -> Vec<Self> {
-        scene::labels(nodes).into_iter().map(|b| DataMark::Box(Bounds::new(b.x1 - left, b.y1 - top, b.x2 - left, b.y2 - top))).collect()
+        scene::texts(nodes).into_iter().map(|b| DataMark::Box(Bounds::new(b.x1 - left, b.y1 - top, b.x2 - left, b.y2 - top))).collect()
     }
 
     fn flatten(path: &scene::PathData, map: &scene::Affine) -> Vec<Vec<(f64, f64)>> {
@@ -442,6 +442,17 @@ mod tests {
     use ::bind::time_axis::testing::day;
     use ::bind::time_axis::{dates_outside, widen_extent, x_numbers_outside};
     use d3rs::scale::Band;
+
+    /// Every text among the nodes is ink the annotation keeps off, whatever its role: a value label, a tick label and a
+    /// legend entry, in the frame of the slice from its top-left.
+    #[test]
+    fn labels_in_reads_every_text_node_whatever_its_role() {
+        let at = |role, x1, y1| scene::Node::text(role, (x1, y1), scene::Attrs::new(), "7", scene::Bounds { x1, y1, x2: x1 + 10.0, y2: y1 + 5.0 });
+        let nodes = [at(scene::Role::Label, 40.0, 30.0), at(scene::Role::Axis, 50.0, 60.0), at(scene::Role::Legend, 70.0, 80.0)];
+        let read = DataMark::labels_in(&nodes, (30.0, 20.0));
+        let boxes: Vec<Bounds> = read.iter().flat_map(DataMark::boxes).collect();
+        assert_eq!(boxes, vec![Bounds::new(10.0, 10.0, 20.0, 15.0), Bounds::new(20.0, 40.0, 30.0, 45.0), Bounds::new(40.0, 60.0, 50.0, 65.0)]);
+    }
 
     /// A 200x100 plot at (30, 20) on a dated x and a 0..40M y.
     fn ctx<'a>(anns: &'a [Annotation], fonts: &'a FontBook) -> AnnotationCtx<'a> {

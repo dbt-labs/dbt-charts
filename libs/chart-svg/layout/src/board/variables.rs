@@ -10,7 +10,7 @@
 //!
 //! [`standalone`] is the band's width and packing edge; [`band`] places the controls by
 //! `lay_out_variables`'s rows and draws them as `render_variables_strip_svg` does; [`inline`] is the band beside
-//! the title under `style.variables.position: title-inline`: `resolve_title_variables_inline_widths`'
+//! the title under `style.variables.position: title_inline`: `resolve_title_variables_inline_widths`'
 //! column split, `should_use_title_inline_band`'s fit (at most two rows, none wider than the column;
 //! else `None` and the strip stacks under the title via [`standalone`]) and
 //! `compute_title_variables_inline_baseline_layout`'s shared baseline.
@@ -19,7 +19,8 @@ use bind::variables::{Bounds, Control, Controls, Ornament, Sizing, Widget};
 use board_model::facet::FontWeightValue;
 use board_model::style::style::Style;
 use board_model::style::variables::{ButtonsOverflow, VariablesPosition, VariablesStyle};
-use d3rs::py_float::{float_repr, format_g};
+use d3rs::py_float::format_g;
+use pyrepr::float_repr;
 use diagnostic::{diag, Diagnostic};
 use display_text::language::tr;
 use measure::shaped::{Font, FontBook};
@@ -48,7 +49,7 @@ impl Align {
 }
 
 /// `standalone_variables_band`: the width and packing edge of a band on its own line. An untitled
-/// board under `title-inline` keeps the edge its controls have beside a title; a titled one ran out
+/// board under `title_inline` keeps the edge its controls have beside a title; a titled one ran out
 /// of room beside it (`inline`), so its strip flows from the leading edge under the title.
 pub fn standalone(
     titled: bool,
@@ -118,8 +119,8 @@ pub struct Headline {
     pub one_line_width: f64,
 }
 
-/// The root's title-inline band: the band
-/// of a title and its controls when `position: title-inline` and the controls fit the column beside
+/// The root's title_inline band: the band
+/// of a title and its controls when `position: title_inline` and the controls fit the column beside
 /// the title in two rows, none wider than it; `None` when they do not, and the controls stack under
 /// the title (`standalone`). `inner` is the content width less the card padding on both sides.
 pub fn inline(

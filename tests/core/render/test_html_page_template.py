@@ -318,3 +318,30 @@ class TestHostilePageBackground:
         )
         with pytest.raises(RenderError):
             to_html(svg)
+
+
+class TestTruncatedNotice:
+    """The engine words the page notice on the root when a limit cut a chart's data;
+    the page shows it above the board."""
+
+    _ROOT = (
+        '<svg data-dbt-page-title="T" data-dbt-font-family="Inter" '
+        'data-dbt-page-background="#fff"'
+    )
+
+    def test_cut_board_shows_the_notice(self) -> None:
+        svg = self._ROOT + ' data-dbt-truncated-notice="Some &lt;numbers&gt;"></svg>'
+
+        html = to_html(svg)
+
+        notice = re.search(
+            r'<p class="dbt-truncated-notice" role="status">(.*?)</p>', html
+        )
+        assert notice is not None
+        assert notice.group(1) == "Some &lt;numbers&gt;"
+        assert html.index('class="dbt-truncated-notice"') < html.index(
+            '<div class="dbt-charts-wrapper"'
+        )
+
+    def test_uncut_board_has_no_notice(self) -> None:
+        assert 'class="dbt-truncated-notice"' not in to_html(self._ROOT + "></svg>")

@@ -343,9 +343,9 @@ rows:
 """
 
 
-@pytest.mark.parametrize("emoji_mode", ["monochrome", "system-default", "disabled"])
+@pytest.mark.parametrize("emoji_mode", ["monochrome", "system_default", "disabled"])
 def test_the_engines_stylesheet_is_the_one_the_current_renderer_writes(
-    emoji_mode: Literal["monochrome", "system-default", "disabled"],
+    emoji_mode: Literal["monochrome", "system_default", "disabled"],
 ) -> None:
     from dbt_charts.core.render.svg_utils import generate_svg_styles
 

@@ -10,7 +10,6 @@
 //!
 //! A field that also takes `auto` (a chart title font) is `Engine<Facet, Auto>`.
 
-use diagnostic::py_repr;
 use serde_json::Value;
 
 /// What a field means beyond what it holds; the schema emitter reads it.
@@ -27,10 +26,6 @@ pub fn one_of(values: &[&str]) -> String {
         None => String::new(),
     };
     format!("Input should be {list}")
-}
-
-fn repr(s: &str) -> String {
-    py_repr(&Value::String(s.to_string()))
 }
 
 /// The `pattern` of a color string, Python's `core/colors.py` shape check: a hex, an identifier,
@@ -236,7 +231,6 @@ macro_rules! open_names {
 
         impl model_core::Leaf for $name {
             type Whole = $name;
-            type Authored = Option<$name>;
             type Patch = Option<$name>;
             const MERGE: model_core::Merge = model_core::Merge::Override;
             const EXPR: model_core::TypeExpr = model_core::TypeExpr::Either(
@@ -338,7 +332,7 @@ fn absolute_alias(v: &str) -> Result<String, String> {
         true => Ok(v.to_string()),
         false => Err(format!(
             "Alias {} is not absolute: aliases must start with a leading /. Example: /old-reports/",
-            diagnostic::py_str_repr(v)
+            pyrepr::py_str_repr(v)
         )),
     }
 }
@@ -417,9 +411,6 @@ impl model_core::ReadScalar for FontWeightValue {
 }
 
 impl model_core::FromNode for FontWeightValue {
-    fn authored(node: &model_core::Node, cx: &mut model_core::Cx) -> Self::Authored {
-        <Self as model_core::ReadScalar>::read(node, cx)
-    }
     fn patch(node: &model_core::Node, cx: &mut model_core::Cx) -> Self::Patch {
         <Self as model_core::ReadScalar>::read(node, cx)
     }
@@ -430,7 +421,6 @@ impl model_core::FromNode for FontWeightValue {
 
 impl model_core::Leaf for FontWeightValue {
     type Whole = FontWeightValue;
-    type Authored = Option<FontWeightValue>;
     type Patch = Option<FontWeightValue>;
     const MERGE: model_core::Merge = model_core::Merge::Override;
     const EXPR: model_core::TypeExpr = model_core::TypeExpr::Keyed(
@@ -522,9 +512,6 @@ impl model_core::ReadScalar for FontWeight {
 }
 
 impl model_core::FromNode for FontWeight {
-    fn authored(node: &model_core::Node, cx: &mut model_core::Cx) -> Self::Authored {
-        <Self as model_core::ReadScalar>::read(node, cx)
-    }
     fn patch(node: &model_core::Node, cx: &mut model_core::Cx) -> Self::Patch {
         <Self as model_core::ReadScalar>::read(node, cx)
     }
@@ -535,7 +522,6 @@ impl model_core::FromNode for FontWeight {
 
 impl model_core::Leaf for FontWeight {
     type Whole = FontWeight;
-    type Authored = Option<FontWeight>;
     type Patch = Option<FontWeight>;
     const MERGE: model_core::Merge = model_core::Merge::Override;
     const EXPR: model_core::TypeExpr = model_core::TypeExpr::Literals(&FONT_WEIGHT_LITERALS);
@@ -555,7 +541,7 @@ fn color(v: &str) -> Result<String, String> {
     Err(format!(
         "{} is not a color: use hex, a CSS color name, a palette token (palette.slot), \
          or a color function such as rgb() or oklch()",
-        repr(v)
+        pyrepr::py_str_repr(v)
     ))
 }
 
@@ -649,7 +635,7 @@ fn normalize_stack(stack: &str) -> Result<String, String> {
     }) {
         return Err(format!(
             "{} is not a font family: remove any of ; {{ }} < > \" \\ * or a control character",
-            repr(stack)
+            pyrepr::py_str_repr(stack)
         ));
     }
     if stack.trim().is_empty() {
@@ -659,7 +645,7 @@ fn normalize_stack(stack: &str) -> Result<String, String> {
     for (at, raw) in stack.split(',').enumerate() {
         let entry = raw.trim();
         if entry.is_empty() {
-            return Err(format!("{} has an empty entry", repr(stack)));
+            return Err(format!("{} has an empty entry", pyrepr::py_str_repr(stack)));
         }
         if at > 0 {
             out.push_str(", ");
@@ -670,16 +656,16 @@ fn normalize_stack(stack: &str) -> Result<String, String> {
                 _ => {
                     return Err(format!(
                         "{} in {} is not a quoted family name",
-                        repr(entry),
-                        repr(stack)
+                        pyrepr::py_str_repr(entry),
+                        pyrepr::py_str_repr(stack)
                     ))
                 }
             }
         } else if entry.contains('\'') {
             return Err(format!(
                 "{} in {} has a stray quote",
-                repr(entry),
-                repr(stack)
+                pyrepr::py_str_repr(entry),
+                pyrepr::py_str_repr(stack)
             ));
         } else if entry
             .split_whitespace()

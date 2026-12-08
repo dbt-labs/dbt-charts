@@ -311,7 +311,6 @@ pub fn merge_patch_slot<P: Slot>(lower: &mut Tri<P>, upper: Tri<P>) {
 pub trait Leaf {
     /// The whole value in authored form; what `merge = override` replaces with.
     type Whole;
-    type Authored: Default + Lift;
     type Patch: Slot + Default + Lift + Empty + SetLeaves;
     /// The strategy used when a field does not declare one.
     const MERGE: Merge;
@@ -351,7 +350,6 @@ macro_rules! scalar {
     ($($t:ty => $s:ident),*) => {$(
         impl Leaf for $t {
             type Whole = $t;
-            type Authored = Option<$t>;
             type Patch = Option<$t>;
             const MERGE: Merge = Merge::Override;
             const EXPR: TypeExpr = TypeExpr::Scalar(Scalar::$s);
@@ -363,7 +361,6 @@ scalar!(bool => Bool, i32 => Int, i64 => Int, u32 => Int, u64 => Int, usize => I
 
 impl<T: Leaf> Leaf for Vec<T> {
     type Whole = Vec<T::Whole>;
-    type Authored = Option<Vec<T::Whole>>;
     type Patch = Option<Vec<T::Whole>>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::List(&T::EXPR);
@@ -371,7 +368,6 @@ impl<T: Leaf> Leaf for Vec<T> {
 
 impl<T: Leaf, R: Leaf> Leaf for Engine<T, R> {
     type Whole = Engine<T, R>;
-    type Authored = Option<Engine<T, R>>;
     type Patch = Option<Engine<T, R>>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Engine(&T::EXPR, &R::EXPR);
@@ -383,16 +379,10 @@ impl<T: Leaf, R: Leaf> crate::Build for Engine<T, R> {
             paths: vec![at.to_string()],
         })
     }
-    fn build_authored(slot: Self::Authored, at: &crate::At<'_>) -> Result<Self, crate::Unset> {
-        slot.ok_or_else(|| crate::Unset {
-            paths: vec![at.to_string()],
-        })
-    }
 }
 
 impl<V: Leaf> Leaf for IndexMap<String, V> {
     type Whole = IndexMap<String, V::Whole>;
-    type Authored = IndexMap<String, V::Authored>;
     type Patch = IndexMap<String, V::Patch>;
     const MERGE: Merge = Merge::ByKey;
     const EXPR: TypeExpr = TypeExpr::Map(&V::EXPR);
@@ -405,7 +395,6 @@ macro_rules! facet {
     ($t:ty, $name:literal, $base:ident) => {
         impl $crate::Leaf for $t {
             type Whole = $t;
-            type Authored = Option<$t>;
             type Patch = Option<$t>;
             const MERGE: $crate::Merge = $crate::Merge::Override;
             const EXPR: $crate::TypeExpr = $crate::TypeExpr::Facet($name, $crate::Scalar::$base);
@@ -415,7 +404,6 @@ macro_rules! facet {
     ($t:ty, $name:literal, $base:ident, $keywords:expr) => {
         impl $crate::Leaf for $t {
             type Whole = $t;
-            type Authored = Option<$t>;
             type Patch = Option<$t>;
             const MERGE: $crate::Merge = $crate::Merge::Override;
             const EXPR: $crate::TypeExpr = $crate::TypeExpr::Keyed(
@@ -427,11 +415,10 @@ macro_rules! facet {
     };
 }
 
-/// A boxed model: the twins are boxed too, so a deep model (`Style`, tens of KiB per twin) can be a
+/// A boxed model: the twin is boxed too, so a deep model (`Style`, tens of KiB per twin) can be a
 /// field of a shallow one without the shallow one's stack frames paying for it.
 impl<T: Leaf> Leaf for Box<T> {
     type Whole = Box<T::Whole>;
-    type Authored = Box<T::Authored>;
     type Patch = Box<T::Patch>;
     const MERGE: Merge = T::MERGE;
     const EXPR: TypeExpr = T::EXPR;
@@ -494,127 +481,6 @@ impl<L: Lift> Lift for Box<L> {
 impl<F: Fold> Fold for Box<F> {
     fn fold(lower: &mut Self::Value, upper: Self::Value) {
         F::fold(lower, *upper);
-    }
-}
-
-/// An authored twin read as the patch twin of the same model: the one conversion between the
-/// parse output of a whole board and a mergeable layer. A model's impl is generated from its field
-/// table, so a field whose twins cannot convert fails to compile; the whole-leaf types, whose twins
-/// are the same `Option<T>`, convert as themselves.
-pub trait ToPatch {
-    type Out;
-    fn to_patch(self) -> Self::Out;
-}
-
-impl<T> ToPatch for Option<T> {
-    type Out = Option<T>;
-    fn to_patch(self) -> Self::Out {
-        self
-    }
-}
-
-impl ToPatch for () {
-    type Out = ();
-    fn to_patch(self) -> Self::Out {}
-}
-
-impl<A: ToPatch> ToPatch for Box<A> {
-    type Out = Box<A::Out>;
-    fn to_patch(self) -> Self::Out {
-        Box::new((*self).to_patch())
-    }
-}
-
-impl<A: ToPatch> ToPatch for IndexMap<String, A> {
-    type Out = IndexMap<String, A::Out>;
-    fn to_patch(self) -> Self::Out {
-        self.into_iter().map(|(k, v)| (k, v.to_patch())).collect()
-    }
-}
-
-/// A nullable field's slot (`Tri` of the value inside a twin) converted: a value goes through its
-/// twin's conversion, unset and null stay.
-pub fn tri_to_patch<A>(slot: crate::Tri<A::Value>) -> crate::Tri<<A::Out as Lift>::Value>
-where
-    A: Lift + ToPatch,
-    A::Out: Lift,
-{
-    match slot {
-        crate::Tri::Unset => crate::Tri::Unset,
-        crate::Tri::Null => crate::Tri::Null,
-        crate::Tri::Value(v) => match A::put(v).to_patch().lift() {
-            Some(v) => crate::Tri::Value(v),
-            None => crate::Tri::Unset,
-        },
-    }
-}
-
-/// A patch twin read as the authored twin of the same model: the mirror of [`ToPatch`]. Normalize
-/// folds a scope's style as patches, but a board's charts live in `Patch<Board>` as authored values
-/// (a tagged-enum model's patch twin is `Option<Authored>`), and the board is built from them, so a
-/// folded style has to be written back into a chart's authored `style` before `Board::try_from`
-/// reads it. Generated from the field table like [`ToPatch`], and round-tripped against it.
-pub trait ToAuthored {
-    type Out;
-    fn to_authored(self) -> Self::Out;
-    /// [`ToAuthored::to_authored`] of a copy, without first making the copy: a style patch is tens
-    /// of kilobytes, and a board is built from one converted copy per scope.
-    fn to_authored_ref(&self) -> Self::Out;
-}
-
-impl<T: Clone> ToAuthored for Option<T> {
-    type Out = Option<T>;
-    fn to_authored(self) -> Self::Out {
-        self
-    }
-    fn to_authored_ref(&self) -> Self::Out {
-        self.clone()
-    }
-}
-
-impl ToAuthored for () {
-    type Out = ();
-    fn to_authored(self) -> Self::Out {}
-    fn to_authored_ref(&self) -> Self::Out {}
-}
-
-impl<P: ToAuthored> ToAuthored for Box<P> {
-    type Out = Box<P::Out>;
-    fn to_authored(self) -> Self::Out {
-        Box::new((*self).to_authored())
-    }
-    fn to_authored_ref(&self) -> Self::Out {
-        Box::new((**self).to_authored_ref())
-    }
-}
-
-impl<P: ToAuthored> ToAuthored for IndexMap<String, P> {
-    type Out = IndexMap<String, P::Out>;
-    fn to_authored(self) -> Self::Out {
-        self.into_iter()
-            .map(|(k, v)| (k, v.to_authored()))
-            .collect()
-    }
-    fn to_authored_ref(&self) -> Self::Out {
-        self.iter()
-            .map(|(k, v)| (k.clone(), v.to_authored_ref()))
-            .collect()
-    }
-}
-
-/// [`tri_to_patch`], the other way.
-pub fn tri_to_authored<P>(slot: crate::Tri<P::Value>) -> crate::Tri<<P::Out as Lift>::Value>
-where
-    P: Lift + ToAuthored,
-    P::Out: Lift,
-{
-    match slot {
-        crate::Tri::Unset => crate::Tri::Unset,
-        crate::Tri::Null => crate::Tri::Null,
-        crate::Tri::Value(v) => match P::put(v).to_authored().lift() {
-            Some(v) => crate::Tri::Value(v),
-            None => crate::Tri::Unset,
-        },
     }
 }
 

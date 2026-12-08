@@ -38,7 +38,7 @@ pub fn with_runs(style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, l
     let mut style = style.clone();
     for layer in &mut style.labels {
         let Some(run) = &layer.run else { continue };
-        let Some(format) = crate::plot::value_axis::run_format(run, axis, length)? else { continue };
+        let format = crate::plot::value_axis::run_format(run, axis, length)?;
         let paint = |value: f64| format.paint_house(&locale, value);
         for site in layer.sites.iter_mut().filter(|site| site.text.is_some()) {
             site.text = Some(match site.span.and_then(|span| span.label().lead()) {
@@ -50,7 +50,7 @@ pub fn with_runs(style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, l
     let ends = [style.torn.as_mut().map(|torn| (&torn.run, &mut torn.texts)), style.off_chart.as_mut().map(|off| (&off.run, &mut off.texts))];
     for (run, texts) in ends.into_iter().flatten() {
         let Some(run) = run else { continue };
-        let Some(format) = crate::plot::value_axis::run_format(run, axis, length)? else { continue };
+        let format = crate::plot::value_axis::run_format(run, axis, length)?;
         for (value, text) in texts {
             *text = bind::value_labels::bounded(*value, |end| format.paint_house(&locale, end))?;
         }
@@ -385,13 +385,13 @@ fn clear_label(node: &mut Node, legend: Bounds, horizontal: bool, floor: f64, ca
     if let Shape::Link(children) = &mut node.shape {
         return children.iter_mut().try_for_each(|child| clear_label(child, legend, horizontal, floor, canvas, (under, frame)));
     }
-    let Shape::Text { at, bounds: Some(ink), runs } = &mut node.shape else { return Ok(()) };
+    let Shape::Text { at, bounds: ink, runs } = &mut node.shape else { return Ok(()) };
     if runs.is_empty() || ink.x1 >= legend.x2 || ink.x2 <= legend.x1 || ink.y1 >= legend.y2 || ink.y2 <= legend.y1 {
         return Ok(());
     }
     let drop = legend.y2 + LABEL_FIT_PADDING - ink.y1;
     if horizontal || ink.y2 + drop > floor {
-        node.shape = Shape::Text { at: *at, bounds: None, runs: Vec::new() };
+        node.shape = Shape::Text { at: *at, bounds: Bounds::empty_at(*at), runs: Vec::new() };
         return Ok(());
     }
     at.1 += drop;
@@ -401,7 +401,7 @@ fn clear_label(node: &mut Node, legend: Bounds, horizontal: bool, floor: f64, ca
     let fill = knockout_ink(canvas, &current, under, center)?;
     let ground = ground_at(canvas, under, center)?;
     if dbt_charts_color::wcag_contrast(&fill, &ground).map_err(diag::err_internal)? < LEGIBLE_CONTRAST {
-        node.shape = Shape::Text { at: *at, bounds: None, runs: Vec::new() };
+        node.shape = Shape::Text { at: *at, bounds: Bounds::empty_at(*at), runs: Vec::new() };
     } else {
         node.attrs = std::mem::take(&mut node.attrs).without(&["fill"]).set("fill", &fill);
     }
@@ -438,14 +438,11 @@ pub fn label_node(spot: &LabelSpot, origin: (f64, f64), face: &LabelFace, fill: 
         .set("fill", fill)
         .extend(aria_attrs(aria, ItemRole::TextMark)?)
         .extend(owner);
-    let label = match text {
-        Some(text) => Node::text(Role::Label, at, attrs, text),
-        None => Node::empty_text(Role::Label, at, attrs),
-    };
-    Ok(match ink {
-        Some(ink) => label.with_text_bounds(ink),
-        None => label,
-    })
+    match (text, ink) {
+        (Some(text), Some(ink)) => Ok(Node::text(Role::Label, at, attrs, text, ink)),
+        (Some(_), None) => Err("a drawn value label carries its measured box".to_string()),
+        (None, _) => Ok(Node::empty_text(Role::Label, at, attrs)),
+    }
 }
 
 /// `WARN-VALUE-LABELS-CROWD-WIDTH`'s detection over one painted label set: each ink with the painted width of the
@@ -897,7 +894,7 @@ mod clear_of_floating_legend_tests {
 
     /// One label at `(50, 30)` whose ink is 12 tall, over nothing, in a group stamped as value labels.
     fn labeled(fill: &str, y: f64) -> Vec<Node> {
-        let label = Node::text(Role::Label, (50.0, y), Attrs::new().set("fill", fill), "154k").with_text_bounds(Bounds { x1: 40.0, y1: y - 9.0, x2: 60.0, y2: y + 3.0 });
+        let label = Node::text(Role::Label, (50.0, y), Attrs::new().set("fill", fill), "154k", Bounds { x1: 40.0, y1: y - 9.0, x2: 60.0, y2: y + 3.0 });
         vec![Node::group(Role::Chrome, Attrs::new().set("data-dbt-value-label", "true"), vec![label])]
     }
 
@@ -915,7 +912,7 @@ mod clear_of_floating_legend_tests {
         let mut nodes = labeled(INK, 15.0);
         run(&mut nodes, false, 200.0);
         let Shape::Text { at, bounds, .. } = &only(&nodes).shape else { panic!("text") };
-        let ink = bounds.expect("still measured");
+        let ink = bounds;
         assert_eq!(ink.y1, LEGEND.y2 + LABEL_FIT_PADDING);
         assert_eq!(at.1, 15.0 + ink.y1 - 6.0, "the anchor moves with its ink");
         assert_eq!(only(&nodes).attrs.get("fill"), Some(INK));

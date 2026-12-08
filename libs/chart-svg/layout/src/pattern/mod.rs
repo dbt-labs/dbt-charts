@@ -8,6 +8,7 @@
 pub mod constants;
 pub mod library;
 
+use d3rs::color::{linear_to_rgb, rgb_to_linear};
 use dbt_charts_color::{parse_css_color, rgb01_to_hex};
 use constants::{PATTERN_FULL_TILE_MIN_PX, PATTERN_THREE_QUARTER_TILE_MIN_PX};
 use library::{Library, Mark, Tile};
@@ -181,6 +182,15 @@ impl Paint {
         match self {
             Paint::Color(color) => color,
             Paint::Pattern(pattern) => &pattern.flat,
+        }
+    }
+
+    /// The ink a mark in this paint is read by: a color's own, a pattern's ink. Unlike
+    /// [`Self::for_mark`] it counts no fallback.
+    pub fn ink(&self) -> &str {
+        match self {
+            Paint::Color(color) => color,
+            Paint::Pattern(pattern) => &pattern.ink,
         }
     }
 
@@ -738,21 +748,11 @@ fn mix(a: &str, b: &str, t: f64) -> Result<String, String> {
     Ok(rgb01_to_hex(r, g, bl))
 }
 
-fn linear(channel: f64) -> f64 {
-    let c = channel / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
-fn delinear(y: f64) -> f64 {
-    let y = y.clamp(0.0, 1.0);
-    (if y <= 0.0031308 { y * 12.92 } else { 1.055 * y.powf(1.0 / 2.4) - 0.055 }) * 255.0
-}
-
 /// The color whose linear luminance is `(1 - t) * a + t * b`, what the
 /// eye averages across a tile.
 fn lin_mix(a: &str, b: &str, t: f64) -> Result<String, String> {
     let (a, b) = (rgb255(a)?, rgb255(b)?);
-    let [r, g, bl] = std::array::from_fn(|i| delinear(linear(a[i]) * (1.0 - t) + linear(b[i]) * t) / 255.0);
+    let [r, g, bl] = std::array::from_fn(|i| linear_to_rgb((rgb_to_linear(a[i]) * (1.0 - t) + rgb_to_linear(b[i]) * t).clamp(0.0, 1.0)) / 255.0);
     Ok(rgb01_to_hex(r, g, bl))
 }
 
@@ -772,7 +772,7 @@ impl PatternPlan {
 /// CIE L* of a color.
 #[cfg(test)]
 fn lightness(color: &str) -> Result<f64, String> {
-    let [r, g, b] = rgb255(color)?.map(linear);
+    let [r, g, b] = rgb255(color)?.map(rgb_to_linear);
     let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     Ok(if y > 216.0 / 24389.0 { 116.0 * y.cbrt() - 16.0 } else { y * 24389.0 / 27.0 })
 }

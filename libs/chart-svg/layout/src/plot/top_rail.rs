@@ -4,6 +4,7 @@
 
 use bind::bound::{Orient, Pos, Plane};
 use diagnostic::{diag, Diagnostic};
+use measure::shaped::FontBook;
 use scene::{Attrs, Node, Role};
 
 use crate::contract::{mark_group, series_label_attrs, SERIES_KEY};
@@ -66,7 +67,7 @@ impl<'a> TopRail<'a> {
     }
 
     /// The labels in the card's coordinates, over a plot of `size` at `origin` whose pane's ink reaches `pane` above it.
-    pub fn labels(&self, (origin, size): ((f64, f64), Size), pane: f64) -> Result<Vec<Node>, Diagnostic> {
+    pub fn labels(&self, (origin, size): ((f64, f64), Size), pane: f64, fonts: &FontBook) -> Result<Vec<Node>, Diagnostic> {
         let plane = self.plane;
         let Some((base, [datums])) = plane.layers().first().map(|base| (base, base.panels.as_slice())) else { return Err(diag::err_internal("a top rail stands over one panel of bars")) };
         let y = &linear(&plane.y()[base.y_scale], "y")?.domain;
@@ -83,7 +84,7 @@ impl<'a> TopRail<'a> {
                 Some(field) => attrs.extend(series_label_attrs(field, name).map_err(diag::err_internal)?),
                 None => attrs,
             };
-            labels.push(Node::text(Role::Label, (segment_mid(at(datum.y0), at(datum.y1)), baseline), self.face.press(attrs, name), name));
+            labels.push(crate::text::plain(fonts, Role::Label, (segment_mid(at(datum.y0), at(datum.y1)), baseline), self.face.press(attrs, name), name).map_err(diag::err_internal)?);
         }
         match rail.field {
             Some(_) => Ok(vec![mark_group("text", "concat_0_marks", labels).map_err(diag::err_internal)?]),

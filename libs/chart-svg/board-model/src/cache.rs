@@ -9,7 +9,7 @@
 
 use model_core::{
     build_leaf, Build, Cx, DropNulls, Empty, Fold, FromNode, Keywords, Kind, Leaf, Lift, Merge,
-    Node, ReadScalar, Scalar, SetLeaves, Slot, Spell, ToAuthored, ToPatch, Tri, TypeExpr, Unset,
+    Node, ReadScalar, Scalar, SetLeaves, Slot, Spell, Tri, TypeExpr, Unset,
 };
 use model_derive::Model;
 use regex::Regex;
@@ -45,7 +45,7 @@ fn patterns() -> Option<&'static (Regex, Regex)> {
 /// `parse_duration`: `<number><unit>` segments with units s/m/h/d/w (m = minutes), compound
 /// allowed, case- and whitespace-insensitive, each unit at most once, positive, at most 3650d.
 fn check_duration(text: &str) -> Result<(), String> {
-    let shown = diagnostic::py_str_repr(text);
+    let shown = pyrepr::py_str_repr(text);
     let normalized = text.trim().to_lowercase();
     let Some((full, segment)) = patterns() else {
         return Err("the duration pattern does not compile".to_string());
@@ -130,9 +130,6 @@ impl Spell for CacheTtl {
 }
 
 impl FromNode for CacheTtl {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -148,7 +145,6 @@ const DURATION: TypeExpr = TypeExpr::Keyed(
 
 impl Leaf for CacheTtl {
     type Whole = CacheTtl;
-    type Authored = Option<CacheTtl>;
     type Patch = Option<CacheTtl>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(&TypeExpr::OneOf(&["forever"]), &DURATION);
@@ -273,9 +269,6 @@ impl Spell for CacheLayer {
 }
 
 impl FromNode for CacheLayer {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        CacheSlot(Self::read(node, cx))
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         CacheSlot(Self::read(node, cx))
     }
@@ -336,26 +329,8 @@ impl Fold for CacheSlot {
     }
 }
 
-impl ToPatch for CacheSlot {
-    type Out = CacheSlot;
-    fn to_patch(self) -> CacheSlot {
-        self
-    }
-}
-
-impl ToAuthored for CacheSlot {
-    type Out = CacheSlot;
-    fn to_authored(self) -> CacheSlot {
-        self
-    }
-    fn to_authored_ref(&self) -> CacheSlot {
-        self.clone()
-    }
-}
-
 impl Leaf for CacheLayer {
     type Whole = CacheLayer;
-    type Authored = CacheSlot;
     type Patch = CacheSlot;
     const MERGE: Merge = Merge::Deep;
     /// `CacheInput`'s schema input: the block, `forever`, a boolean or a duration.
@@ -373,9 +348,6 @@ impl Build for CacheLayer {
         slot.0.ok_or_else(|| Unset {
             paths: vec![at.to_string()],
         })
-    }
-    fn build_authored(slot: CacheSlot, at: &model_core::At<'_>) -> Result<Self, Unset> {
-        Self::build(slot, at)
     }
 }
 

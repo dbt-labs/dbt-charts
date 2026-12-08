@@ -9,7 +9,8 @@ use crate::table::resolve_row_roles;
 use crate::table_dates;
 use column_types::{CellRow, CellTag, ColumnType, ColumnTypes};
 use d3rs::native::NULL_DISPLAY;
-use diagnostic::{codes, diag, py_repr, py_str, Diagnostic};
+use diagnostic::{codes, diag, Diagnostic};
+use pyrepr::{py_repr, py_str};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 

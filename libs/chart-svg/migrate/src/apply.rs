@@ -14,7 +14,7 @@ use crate::locate::{
     expansion_locations, is_scalar_key, mapped_json, move_path, move_source_locations,
     positions_along,
 };
-use crate::pyrepr::py_repr;
+use pyrepr::{py_repr, py_str_repr};
 use crate::schema::{Pos, Probe, Schema};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,7 +43,7 @@ pub fn format_path(path: &[String]) -> String {
 
 /// The dotted path as Python's `!r` prints it.
 fn quoted_path(path: &[String]) -> String {
-    py_repr(&format_path(path))
+    py_str_repr(&format_path(path))
 }
 
 #[derive(Default)]
@@ -61,18 +61,9 @@ fn mapped_value(map: &ValueMap, old: &[String], value: &Node) -> Result<Mapped, 
             MigrationError::Other(format!(
                 "Cannot migrate {}: value {} has no entry in the value map. Migrate this field manually.",
                 quoted_path(old),
-                py_value(value)
+                py_repr(&value.to_json())
             ))
         })
-}
-
-fn py_value(n: &Node) -> String {
-    match &n.kind {
-        Kind::Scalar(Value::Str(s)) => py_repr(s),
-        Kind::Scalar(Value::Null) => "None".into(),
-        Kind::Scalar(Value::Bool(b)) => if *b { "True" } else { "False" }.into(),
-        _ => n.to_json().to_string(),
-    }
 }
 
 /// A rewrite sees JSON, where a timestamp is its ISO string. A string it hands
@@ -497,7 +488,7 @@ fn apply_expansion(doc: &mut Node, m: &Move, out: &mut Applied) -> Result<(), Mi
             return other(format!(
                 "Cannot expand {} value {}: {} declares none of its leaves here.",
                 quoted_path(&m.old_path),
-                py_repr(&value),
+                py_str_repr(&value),
                 m.target
             ));
         }
@@ -846,7 +837,7 @@ fn try_conditional_move(
         delete_old(chart, out);
         out.notices.push(
             rule.drop_warning
-                .replace("{chart!r}", &py_repr(chart_id))
+                .replace("{chart!r}", &py_str_repr(chart_id))
                 .replace("{chart}", chart_id),
         );
         return Ok(());
@@ -863,7 +854,7 @@ fn try_conditional_move(
             "Cannot conditionally move {} to {} in chart {}: both fields exist. Choose one value and migrate manually.",
             quoted_path(&rule.old_tail),
             quoted_path(&rule.new_tail),
-            py_repr(chart_id)
+            py_str_repr(chart_id)
         )));
     }
     let (key_span, value_span) = (old_entry.key_span, old_value.span);
@@ -1242,5 +1233,20 @@ fn collect_cond(
             }
         }
         Kind::Scalar(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{from_json, SYNTHETIC};
+
+    #[test]
+    fn a_float_the_value_map_lacks_prints_as_python_repr() {
+        let value = from_json(&serde_json::json!(1e-7), SYNTHETIC);
+        let Err(MigrationError::Other(message)) = mapped_value(&ValueMap::new(), &["a".into(), "b".into()], &value) else {
+            panic!("an empty map covers nothing");
+        };
+        assert_eq!(message, "Cannot migrate 'a.b': value 1e-07 has no entry in the value map. Migrate this field manually.");
     }
 }

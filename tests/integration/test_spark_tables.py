@@ -186,7 +186,7 @@ class TestSparkTableRendering:
             style={
                 "columns": {
                     "task": {},
-                    "progress": {"spark": {"type": "bar-normalize", "max": 100}},
+                    "progress": {"spark": {"type": "bar_normalize", "max": 100}},
                 }
             },
         )
@@ -211,7 +211,7 @@ class TestSparkTableRendering:
                 "columns": {
                     "name": {},
                     "trend": {"spark": "line"},
-                    "progress": {"spark": {"type": "bar-normalize", "max": 100}},
+                    "progress": {"spark": {"type": "bar_normalize", "max": 100}},
                 }
             },
         )
@@ -248,7 +248,7 @@ class TestSparkTableRendering:
         assert "Total Sales" in svg_output
 
     def test_table_with_bar_normalize_thresholds(self) -> None:
-        """Table with bar-normalize thresholds renders correctly."""
+        """Table with bar_normalize thresholds renders correctly."""
         chart = _make_chart(
             title="Threshold Progress",
             style={
@@ -256,7 +256,7 @@ class TestSparkTableRendering:
                     "name": {},
                     "value": {
                         "spark": {
-                            "type": "bar-normalize",
+                            "type": "bar_normalize",
                             "max": 100,
                             "thresholds": {0: "#ef4444", 50: "#f59e0b", 80: "#22c55e"},
                         },
@@ -372,7 +372,7 @@ class TestSparkTableRendering:
 
 
 def _bar_normalize_fractions(scope: ElementTree.Element) -> list[float]:
-    """For `bar-normalize`: ratio of fill-rect width / track-rect width per cell.
+    """For `bar_normalize`: ratio of fill-rect width / track-rect width per cell.
 
     Cells where the fill rect is omitted (fill_width == 0) contribute 0.0.
     Order matches top-to-bottom row order in the rendered table.
@@ -399,14 +399,14 @@ def _bar_fractions(scope: ElementTree.Element) -> list[float]:
 
 
 class TestBarNormalizeExplicitMax:
-    """`bar-normalize` with explicit `max:` — width = value/max."""
+    """`bar_normalize` with explicit `max:` — width = value/max."""
 
     def test_explicit_max_preserved(self) -> None:
         chart = _make_chart(
             style={
                 "columns": {
                     "name": {},
-                    "pct": {"spark": {"type": "bar-normalize", "max": 100}},
+                    "pct": {"spark": {"type": "bar_normalize", "max": 100}},
                 }
             }
         )
@@ -465,7 +465,7 @@ class TestBarAutoMax:
 
         `bar` is magnitude only — there is no track to draw when the data has
         no magnitude. Authors who want a visible 0-state should use
-        `bar-normalize`, where the background track always renders.
+        `bar_normalize`, where the background track always renders.
         """
         chart = _make_chart(
             style={
@@ -654,7 +654,7 @@ class TestBarSignedMidline:
 
 
 class TestBarNormalizeExcludedFromSignedLayout:
-    """HIGH-3: `bar-normalize`'s background track is a fixed "% of max"
+    """HIGH-3: `bar_normalize`'s background track is a fixed "% of max"
     ruler — giving it signed/midline layout would halve the fill against an
     unchanged track (50% would silently read as 25%). It must keep the
     original clamp-to-zero behavior for negatives, table-wide."""
@@ -664,7 +664,7 @@ class TestBarNormalizeExcludedFromSignedLayout:
             style={
                 "columns": {
                     "name": {},
-                    "val": {"spark": {"type": "bar-normalize", "max": 100}},
+                    "val": {"spark": {"type": "bar_normalize", "max": 100}},
                 }
             }
         )
@@ -886,7 +886,7 @@ class TestSparkVerticalCentering:
                     # Narrow column forces wrap on long values.
                     "description": {"width": 90},
                     "progress": {
-                        "spark": {"type": "bar-normalize", "max": 100},
+                        "spark": {"type": "bar_normalize", "max": 100},
                     },
                 }
             },
@@ -958,7 +958,7 @@ class TestSparkVerticalCentering:
                         "name": {},
                         "value": {
                             "spark": {
-                                "type": "bar-normalize",
+                                "type": "bar_normalize",
                                 "max": 100,
                                 "height": spark_h,
                             }

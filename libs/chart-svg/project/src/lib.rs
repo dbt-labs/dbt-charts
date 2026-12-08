@@ -13,7 +13,7 @@
     clippy::indexing_slicing
 )]
 
-use diagnostic::py_str_repr;
+use pyrepr::py_str_repr;
 use std::fmt;
 
 /// Why a string is not a [`ProjectPath`]; `Display` is Python's message.

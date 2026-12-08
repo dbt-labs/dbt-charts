@@ -281,7 +281,7 @@ pub(crate) fn cell_nodes<'c>(heat: &Heatmap, bands: (&[String], &[String]), cell
         let rect = cell_rect(datum, (cx, cy, x.bandwidth, y.bandwidth), &paint).map_err(diag::err_internal)?;
         nodes.push(described(linked(rect), aria.as_deref()).map_err(diag::err_internal)?);
         if let (Some(face), Some(label)) = (&heat.labels, &cell.label) {
-            let (ink, ground) = cell_label_ink(label.ink.as_deref(), canvas, cell_paint.color(), &mark.label_on, label.names_series)?;
+            let (ink, ground) = cell_label_ink(label.ink.as_deref(), &face.neutral, canvas, cell_paint.color(), &mark.label_on, label.names_series)?;
             let text = match &label.text {
                 LabelText::Text(text) => text.clone(),
                 LabelText::Day { day, aware } => legend_date_label(*day, *aware).map_err(diag::err_internal)?,
@@ -304,9 +304,6 @@ pub(crate) fn cell_nodes<'c>(heat: &Heatmap, bands: (&[String], &[String]), cell
     Ok(nodes)
 }
 
-/// The neutral label ink on a light canvas.
-pub const NEUTRAL_INK: &str = "#313233";
-
 /// A label keeps this much clear of its cell's edge, or it is omitted.
 const LABEL_CELL_PADDING: f64 = 2.0;
 
@@ -316,37 +313,27 @@ pub fn hex(color: &str) -> Result<String, String> {
     Ok(dbt_charts_color::rgb01_to_hex(r, g, b))
 }
 
-/// [`NEUTRAL_INK`], moved across `canvas` until it stands as far from it as that ink stands from white: `#313233` itself on a
-/// light canvas, an equally strong light gray on a dark one.
-fn opposite_ink(canvas: &str) -> Result<String, String> {
-    let canvas = hex(canvas)?;
-    let strength = dbt_charts_color::wcag_contrast(NEUTRAL_INK, "#ffffff")?;
-    let reachable = dbt_charts_color::wcag_contrast("#000000", &canvas)?.max(dbt_charts_color::wcag_contrast("#ffffff", &canvas)?);
-    dbt_charts_color::readable_ink_on_fill(NEUTRAL_INK, &canvas, strength.min(reachable))
-}
-
 /// A cell label's ink: the `authored` one (a rule's or the labels' own font color), else whichever of the canvas color and
-/// [`opposite_ink`] reads better on the cell's `fill` (the canvas where it paints none), deepened only where neither clears
-/// the floor.
-pub fn label_ink(authored: Option<&str>, canvas: &str, fill: &str) -> Result<String, String> {
+/// the board's `neutral` text ink reads better on the cell's `fill` (the canvas where it paints none), deepened only where
+/// neither clears the floor.
+pub fn label_ink(authored: Option<&str>, neutral: &str, canvas: &str, fill: &str) -> Result<String, String> {
     if let Some(ink) = authored {
         return Ok(ink.to_string());
     }
     let ground = if fill == "none" { canvas } else { fill };
-    let opposite = opposite_ink(canvas)?;
     let contrast = |ink: &str| dbt_charts_color::wcag_contrast(&hex(ink)?, &hex(ground)?);
-    let pick = if contrast(canvas)? >= contrast(&opposite)? { canvas } else { opposite.as_str() };
+    let pick = if contrast(canvas)? >= contrast(neutral)? { canvas } else { neutral };
     dbt_charts_color::readable_ink_on_fill(pick, ground, dbt_charts_color::label_ink_min_contrast())
 }
 
 /// A cell label's `(ink, ground)`: over a tile the ground is the rectangle the bar value labels' law picks (`pattern_ground`) and the
 /// ink the `authored` one, else what that law picks, except that a label `names_series` on a light tile is the tile's ink as it
 /// reads on the canvas; elsewhere there is no ground and the ink reads on the cell's `fill`.
-pub fn cell_label_ink(authored: Option<&str>, canvas: &str, fill: &str, on: &LabelOn, names_series: bool) -> Result<(String, Option<String>), Diagnostic> {
+pub fn cell_label_ink(authored: Option<&str>, neutral: &str, canvas: &str, fill: &str, on: &LabelOn, names_series: bool) -> Result<(String, Option<String>), Diagnostic> {
     if !matches!(on, LabelOn::DarkPattern { .. } | LabelOn::LightPattern { .. }) {
-        return Ok((label_ink(authored, canvas, fill).map_err(diag::err_internal)?, None));
+        return Ok((label_ink(authored, neutral, canvas, fill).map_err(diag::err_internal)?, None));
     }
-    let neutral = label_ink(authored, canvas, canvas).map_err(diag::err_internal)?;
+    let neutral = label_ink(authored, neutral, canvas, canvas).map_err(diag::err_internal)?;
     let (ink, ground) = pattern_ground(on, &neutral, canvas)?;
     let ink = match (authored, on) {
         (Some(authored), _) => authored.to_string(),
@@ -359,7 +346,7 @@ pub fn cell_label_ink(authored: Option<&str>, canvas: &str, fill: &str, on: &Lab
 /// The `ground` rectangle behind a cell's label `text`, kept inside the `cell` (`x, y, width, height`).
 pub fn cell_label_ground(ground: Option<&str>, text: &Node, cell: (f64, f64, f64, f64), font_size: f64) -> Option<Node> {
     let fill = ground?;
-    let Shape::Text { bounds: Some(ink), .. } = &text.shape else { panic!("a cell label is a text with its ink") };
+    let Shape::Text { bounds: ink, .. } = &text.shape else { panic!("a cell label is a text") };
     let (x, y, w, h) = cell;
     Some(ground_node(fill, ink, &scene::Bounds { x1: x, y1: y, x2: x + w, y2: y + h }, font_size))
 }
@@ -401,7 +388,7 @@ pub fn value_label(cell: (f64, f64, f64, f64), face: &CellLabelFace, label: (&st
         .set("fill", ink)
         .extend(aria_attrs(aria, ItemRole::TextMark)?);
     let at = (x, middle + measure::baseline_shift("middle", face.size));
-    Ok(Some(Node::text(Role::Label, at, attrs, text).with_text_bounds(crate::text_ink::text_ink(x, middle, width, face.size, "center", "middle").into())))
+    Ok(Some(Node::text(Role::Label, at, attrs, text, crate::text_ink::text_ink(x, middle, width, face.size, "center", "middle").into())))
 }
 
 /// The labels of a heatmap's cells as the nodes they draw in: their own `layer_1_marks` group where any cell is described,
@@ -719,7 +706,7 @@ impl HeatmapCard<'_> {
                 let mut planned = band_planned(axis.place(at)?, parts, ("Y", false), (&heat.y.domain, false), (axis.axis.angle().rem_euclid(360.0), &[]));
                 planned.parity = greedy.is_some();
                 let ticks = parts.ticks.as_ref().map(|ticks| y_tick_nodes(&planned, ticks, (ghost_side == Side::Left, at))).unwrap_or_default();
-                Some(axis_group(&planned, ("y-axis", (y_baseline(if ghost_side == Side::Left { Edge::Left } else { Edge::Right }, at.width, 0.0)?, 0.0)), None, (at.height, at.height), false, &Rules::none(), ticks, true)?)
+                Some(axis_group(book, &planned, ("y-axis", (y_baseline(if ghost_side == Side::Left { Edge::Left } else { Edge::Right }, at.width, 0.0)?, 0.0)), None, (at.height, at.height), false, &Rules::none(), ticks, true)?)
             }
             _ => None,
         };
@@ -727,10 +714,10 @@ impl HeatmapCard<'_> {
 
         let mut inner = cell_nodes(heat, (&heat.x.domain, &heat.y.domain), heat.cells.iter().zip(&paints), at, &marks, ghost.is_some(), (&canvas_hex(self.frame), book))?;
         // A grained date axis's title is a mark of the chart after the axis group (`heatmap/layout.rs`); a category axis keeps it inside.
-        let mut x_items = axis_items(&x_planned, None, (at.height, at.height), false, &rules, x_ticks, true)?;
+        let mut x_items = axis_items(book, &x_planned, None, (at.height, at.height), false, &rules, x_ticks, true)?;
         let x_title = (heat.x_grain.is_some() && x_planned.placement.title.is_some() && x_planned.title.is_some()).then(|| x_items.pop()).flatten();
         let x_group = [Some(crate::contract::axis_frame("x-axis", &x_planned.caption, (CRISP, x_baseline(at.height, x_planned.offset, x_planned.above)), x_items)), x_title].into_iter().flatten();
-        let y_group = axis_group(&y_planned, ("y-axis", (y_baseline(y_parts.edge, at.width, 0.0)?, 0.0)), None, (at.height, at.height), false, &rules, y_ticks, true)?;
+        let y_group = axis_group(book, &y_planned, ("y-axis", (y_baseline(y_parts.edge, at.width, 0.0)?, 0.0)), None, (at.height, at.height), false, &rules, y_ticks, true)?;
         // A mirrored y axis lists its primary ahead of the x axis and the ghost after it.
         match ghost {
             Some(ghost) => {

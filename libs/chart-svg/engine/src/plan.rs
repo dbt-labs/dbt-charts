@@ -92,10 +92,10 @@ pub mod links;
 
 use board_model::board::layout::{Layout, LayoutItem};
 use board_model::board::value::Visible;
-use board_model::chart::{ChartAuthored, ChartLink};
+use board_model::chart::{ChartPatch, ChartLink};
 use board_model::board::{items, Board, BoardBody};
 use board_model::ids::{ItemId, QueryId};
-use board_model::query::{Query, QueryAuthored};
+use board_model::query::{Query, QueryPatch};
 use board_model::variable::{Enabled, OptionsQuery, Variable, VariableQuery};
 use board_model::variable_value::{Atom, VariableValue};
 use diagnostic::{diag, Diagnostic};
@@ -741,7 +741,7 @@ impl Walk<'_> {
         let chart = self
             .compiled
             .structure
-            .patch
+            .patch()
             .body
             .charts
             .get(id)
@@ -797,7 +797,7 @@ impl Walk<'_> {
                 .find(|(chart, _)| chart.as_str() == id)
                 .map(|(_, public)| public.clone())
                 .ok_or_else(|| diag::err_internal(format!("the chart {id} has no public id")))?;
-            if let (Some(own), Some(field), ChartAuthored::Bar(bar)) =
+            if let (Some(own), Some(field), ChartPatch::Bar(bar)) =
                 (own.as_ref(), chart.categorical_color_field(), chart)
             {
                 if let Tri::Value(ChartLink::On(spec)) = bar.cartesian.shared.base.link.as_ref() {
@@ -836,7 +836,7 @@ impl Walk<'_> {
                 .iter()
                 .find(|(_, public)| *public == id)
                 .map(|(key, _)| key.as_str())
-                .filter(|key| matches!(structure.patch.body.charts.get(*key), Some(Some(_))));
+                .filter(|key| matches!(structure.patch().body.charts.get(*key), Some(Some(_))));
             let Some(key) = key else {
                 let mut available: Vec<&str> = structure
                     .index
@@ -1081,8 +1081,8 @@ fn spelled_text(leaf: &impl Spell) -> Result<String, Diagnostic> {
 
 /// A values query's declared column types, read off its authored literals.
 fn declared_values(compiled: &CompiledBoard, key: &str) -> Result<Map<String, Value>, Diagnostic> {
-    match compiled.structure.patch.body.queries.get(key).and_then(Option::as_ref) {
-        Some(QueryAuthored::Values(q)) => normalize::values_kinds::values_schema(q),
+    match compiled.structure.patch().body.queries.get(key).and_then(Option::as_ref) {
+        Some(QueryPatch::Values(q)) => normalize::values_kinds::values_schema(q),
         _ => Err(diag::err_internal(format!("the values query {key} is not in the folded board"))),
     }
 }
@@ -1091,7 +1091,7 @@ fn declared_values(compiled: &CompiledBoard, key: &str) -> Result<Map<String, Va
 fn authored(compiled: &CompiledBoard, key: &str) -> Result<Value, Diagnostic> {
     let query = compiled
         .structure
-        .patch
+        .patch()
         .body
         .queries
         .get(key)

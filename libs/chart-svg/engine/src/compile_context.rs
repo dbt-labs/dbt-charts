@@ -121,9 +121,9 @@ pub enum Focus {
 enum HtmlPolicyName {
     #[serde(rename = "none")]
     Escaped,
-    #[serde(rename = "safe-subset")]
+    #[serde(rename = "safe_subset")]
     SafeSubset,
-    #[serde(rename = "trusted-raw")]
+    #[serde(rename = "trusted_raw")]
     TrustedRaw,
 }
 

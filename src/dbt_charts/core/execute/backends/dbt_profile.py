@@ -57,7 +57,11 @@ def _read_profiles_yml(
 _DBT_KEYS_DBT_CHARTS_READS: dict[str, dict[str, str]] = {
     # backends/dbt_core builds BigQuery's default_dataset from project/dataset;
     # database/schema are dbt's canonical names for the same two fields.
-    "bigquery": {"database": "project", "schema": "dataset"},
+    "bigquery": {
+        "database": "project",
+        "schema": "dataset",
+        "timeout_seconds": "job_execution_timeout_seconds",
+    },
     # normalize_duckdb_config reads duckdb_config; dbt-duckdb spells it config_options.
     "duckdb": {"config_options": "duckdb_config"},
 }

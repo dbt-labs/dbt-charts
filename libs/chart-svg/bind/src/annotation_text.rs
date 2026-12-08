@@ -6,7 +6,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use diagnostic::{diag, py_str_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_str_repr;
 use column_types::ColumnType;
 use minijinja::value::Value;
 use minijinja::{Error, ErrorKind};

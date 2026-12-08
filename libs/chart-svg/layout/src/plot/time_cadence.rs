@@ -16,7 +16,7 @@ use bind::temporal::TimeUnit;
 use bind::time_format::AuthoredTimeFormat;
 use board_model::style::font::LetterCase;
 use diagnostic::{diag, Diagnostic};
-use crate::plot::tilt::{fits_flat, pick_tilt};
+use crate::plot::tilt::{fits_flat, pick_tilt, tilt_or_flat};
 use crate::time_labels::{
     self, visibility_fits,
     generic_layout, is_opener, openers_at, pair_reach,
@@ -230,13 +230,7 @@ impl Ladder<'_> {
             .map(|&i| measure(&self.dates[i].2.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         let band = self.crowding.usable_width / widths.len() as f64;
-        let (angle, fits) = match self.crowding.tilt {
-            Some(angles) => {
-                let pick = pick_tilt(&widths, band, angles, self.crowding.font_size);
-                (pick.angle, pick.fits)
-            }
-            None => (0.0, fits_flat(&widths, band)),
-        };
+        let (angle, fits) = tilt_or_flat(&widths, band, self.crowding.tilt, self.crowding.font_size, fits_flat(&widths, band));
         Ok(Cadence {
             angle,
             collision: (!fits).then_some(widths.len()),
@@ -374,13 +368,7 @@ impl Ladder<'_> {
         }
         let widths = self.widths(&visible, promoted, measure)?;
         let band = usable_width / widths.len().max(1) as f64;
-        let (angle, fits) = match tilt {
-            Some(angles) => {
-                let pick = pick_tilt(&widths, band, angles, font_size);
-                (pick.angle, pick.fits)
-            }
-            None => (0.0, parity && fits_flat(&widths, band)),
-        };
+        let (angle, fits) = tilt_or_flat(&widths, band, tilt, font_size, parity && fits_flat(&widths, band));
         Ok(Cadence {
             year_step: 1,
             ..cadence(parity, angle, (!fits).then_some(widths.len()))

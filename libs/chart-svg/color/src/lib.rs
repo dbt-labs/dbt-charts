@@ -97,6 +97,11 @@ fn function_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)^(rgba?|hsla?)\(\s*(.+?)\s*\)\n?$").unwrap())
 }
 
+fn cie_function_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^(oklch|oklab|lab|lch)\(\s*(.+?)\s*\)\n?$").unwrap())
+}
+
 fn color_token_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -314,9 +319,82 @@ fn hex_byte(digits: &str, at: usize) -> Result<f64, String> {
         })
 }
 
+/// A CSS Color 4 `lab()`, `lch()`, `oklab()` or `oklch()` as gamma-encoded sRGB (r, g, b, a),
+/// each channel clipped to 0-1. Space-separated channels only; `none` is 0; a hue is degrees,
+/// bare or `deg`. `lab`/`lch` are CIE Lab under D50, adapted to sRGB's D65 by CSS's Bradford matrix.
+fn cie_color(name: &str, body: &str) -> Result<Rgba, String> {
+    if body.contains(',') {
+        return Err(format!("{name}() takes space-separated channels: {body:?}"));
+    }
+    let (channels, alpha_token) = split_function_channels(body)?;
+    let a = alpha_token.map_or(Ok(1.0), parse_unit_interval)?;
+    // A channel's number, a percentage scaled to `full` at 100%, or `none`.
+    let number = |token: &str, full: f64| -> Result<f64, String> {
+        if token.eq_ignore_ascii_case("none") {
+            return Ok(0.0);
+        }
+        match token.strip_suffix('%') {
+            Some(pct) => Ok(finite_float(pct)? / 100.0 * full),
+            None => finite_float(token),
+        }
+    };
+    let hue = |token: &str| -> Result<f64, String> {
+        if token.eq_ignore_ascii_case("none") {
+            return Ok(0.0);
+        }
+        let degrees = token.len().checked_sub(3).filter(|&at| token.get(at..).is_some_and(|unit| unit.eq_ignore_ascii_case("deg"))).map_or(token, |at| &token[..at]);
+        Ok(finite_float(degrees)?.to_radians())
+    };
+    let polar = |c: f64, h: f64| (c * h.cos(), c * h.sin());
+    let linear = match name {
+        "oklab" | "oklch" => {
+            let l = number(channels[0], 1.0)?;
+            let (ca, cb) = if name == "oklab" {
+                (number(channels[1], 0.4)?, number(channels[2], 0.4)?)
+            } else {
+                polar(number(channels[1], 0.4)?.max(0.0), hue(channels[2])?)
+            };
+            oklab_to_lrgb(l, ca, cb)
+        }
+        _ => {
+            let l = number(channels[0], 100.0)?;
+            let (ca, cb) = if name == "lab" {
+                (number(channels[1], 125.0)?, number(channels[2], 125.0)?)
+            } else {
+                polar(number(channels[1], 150.0)?.max(0.0), hue(channels[2])?)
+            };
+            lab_d50_to_lrgb(l, ca, cb)
+        }
+    };
+    let encode = |c: f64| linear_to_srgb(c).clamp(0.0, 1.0);
+    Ok((encode(linear.0), encode(linear.1), encode(linear.2), a))
+}
+
+/// CIE Lab (D50) to linear sRGB: CSS Color 4's `lab_to_xyz`, `D50_to_D65` and `XYZ_to_lin_sRGB`.
+fn lab_d50_to_lrgb(l: f64, a: f64, b: f64) -> (f64, f64, f64) {
+    const KAPPA: f64 = 24389.0 / 27.0;
+    const EPSILON: f64 = 216.0 / 24389.0;
+    let f1 = (l + 16.0) / 116.0;
+    let (f0, f2) = (a / 500.0 + f1, f1 - b / 200.0);
+    let cube = |f: f64| if f.powi(3) > EPSILON { f.powi(3) } else { (116.0 * f - 16.0) / KAPPA };
+    let y = if l > KAPPA * EPSILON { f1.powi(3) } else { l / KAPPA };
+    let (x, z) = (cube(f0) * 0.3457 / 0.3585, cube(f2) * (1.0 - 0.3457 - 0.3585) / 0.3585);
+    let row = |m: [f64; 3], (x, y, z): (f64, f64, f64)| m[0] * x + m[1] * y + m[2] * z;
+    let d65 = (
+        row([0.955473421488075, -0.02309845494876471, 0.06325924320057072], (x, y, z)),
+        row([-0.0283697093338637, 1.0099953980813041, 0.021041441191917323], (x, y, z)),
+        row([0.012314014864481998, -0.020507649298898964, 1.330365926242124], (x, y, z)),
+    );
+    (
+        row([3.2409699419045226, -1.537383177570094, -0.4986107602930034], d65),
+        row([-0.9692436362808796, 1.8759675015077202, 0.04155505740717559], d65),
+        row([0.05563007969699366, -0.20397695888897652, 1.0569715142428786], d65),
+    )
+}
+
 /// `parse_css_color`: hex (3/4/6/8 digits), a CSS keyword name,
-/// `transparent`/`none`, `rgb()`/`rgba()`, `hsl()`/`hsla()` → (r, g, b, a),
-/// each 0-1. `Err` is Python's `InvalidColorError`.
+/// `transparent`/`none`, `rgb()`/`rgba()`, `hsl()`/`hsla()`, `lab()`/`lch()`/`oklab()`/`oklch()`
+/// → (r, g, b, a), each 0-1. `color()` and `var()` do not parse.
 pub fn parse_css_color(value: &str) -> Result<Rgba, String> {
     let stripped = value.trim();
     if matches!(stripped.to_lowercase().as_str(), "transparent" | "none") {
@@ -378,6 +456,12 @@ pub fn parse_css_color(value: &str) -> Result<Rgba, String> {
             }
         })();
         match parsed {
+            Ok(rgba) => return Ok(rgba),
+            Err(reason) => function_reason = Some(reason),
+        }
+    }
+    if let Some(m) = cie_function_re().captures(stripped) {
+        match cie_color(&m[1].to_lowercase(), &m[2]) {
             Ok(rgba) => return Ok(rgba),
             Err(reason) => function_reason = Some(reason),
         }
@@ -562,11 +646,7 @@ pub fn recede_share(color: &str, canvas: &str, target: f64) -> Result<f64, Strin
 
 /// `wcag_contrast`: WCAG 2.1 contrast ratio between two 6-digit hex colors.
 pub fn wcag_contrast(hex_a: &str, hex_b: &str) -> Result<f64, String> {
-    let (mut l1, mut l2) = (relative_luminance(hex_a)?, relative_luminance(hex_b)?);
-    if l1 < l2 {
-        std::mem::swap(&mut l1, &mut l2);
-    }
-    Ok((l1 + 0.05) / (l2 + 0.05))
+    Ok(contrast_of(relative_luminance(hex_a)?, relative_luminance(hex_b)?))
 }
 
 /// `opacity_for_contrast`: the opacity at which `ink` over `canvas` reaches `target` contrast, so every ink has one apparent
@@ -1009,10 +1089,18 @@ mod tests {
             "#3366cc"
         );
         assert_eq!(ink_canvas(&["rebeccapurple", "#fff"]).unwrap(), "#663399");
-        assert_eq!(
-            ink_canvas(&["oklch(50% 0.1 20)", "#fff"]).unwrap(),
-            "#ffffff"
-        );
+        // CSS Color 4's own worked example: one color in each CIE spelling.
+        for cie in [
+            "lab(29.2345% 39.3825 20.0664)",
+            "lch(29.2345% 44.2 27)",
+            "oklab(40.101% 0.1147 0.0453)",
+            "oklch(40.101% 0.12332 21.555)",
+            "OKLCH(0.40101 30.83% 21.555deg)",
+        ] {
+            assert_eq!(ink_canvas(&[cie, "#fff"]).unwrap(), "#7d2329", "{cie}");
+        }
+        assert_eq!(ink_canvas(&["oklch(30% 0 none / 50%)", "#ffffff"]).unwrap(), "#969696");
+        assert_eq!(ink_canvas(&["var(--ink)", "#fff"]).unwrap(), "#ffffff");
         assert_eq!(ink_canvas(&["#8888", "#ffffff"]).unwrap(), "#c0c0c0");
         assert_eq!(
             ink_canvas(&["rgb(50 %, 0, 0)", "#ffffff"]).unwrap(),
@@ -1126,7 +1214,7 @@ mod tests {
             ("white", "#777676"),
             ("transparent", "transparent"),
             ("rgba(64,99,156,0.5)", "#284980"),
-            ("oklch(50% 0.1 20)", "oklch(50% 0.1 20)"),
+            ("var(--ink)", "var(--ink)"),
             ("currentColor", "currentColor"),
             ("#40639C", "#284980"),
             ("#468", "#2c4d6d"),
@@ -1153,6 +1241,13 @@ mod tests {
         assert_eq!(oklch_to_hex(0.5, 0.3, 250.0).unwrap(), "#0065b0");
         assert_eq!(oklch_to_hex(0.86, 0.05, 100.0).unwrap(), "#d8d2ad");
         assert!(oklch_to_hex(1.2, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn parse_css_color_refuses_a_cie_function_it_cannot_read() {
+        for bad in ["lab(50%, 10, 10)", "oklch(0.5 0.1 1turn)", "lch(50 10)", "oklab(x 0 0)", "color(srgb 1 0 0)"] {
+            assert!(parse_css_color(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

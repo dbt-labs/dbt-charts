@@ -8,9 +8,9 @@
 use crate::board_warnings;
 use crate::sql::QueryFacts;
 use crate::tree::{nested, Nested};
-use board_model::board::value::VisibleAuthored;
+use board_model::board::value::VisiblePatch;
 use board_model::ids::{ChartId, ItemId, QueryId};
-use board_model::variable::{Enabled, OptionsQuery, VariableAuthored, VariablePatch};
+use board_model::variable::{Enabled, OptionsQuery, VariablePatch};
 use diagnostic::{diag, Diagnostic};
 use model_core::Tri;
 use project::ProjectPath;
@@ -71,7 +71,7 @@ pub(crate) fn patch_variable_reads(var: &VariablePatch) -> Vec<(&'static str, St
     variable_reads(options, enabled(&var.enabled))
 }
 
-pub(crate) fn authored_variable_reads(var: &VariableAuthored) -> Vec<(&'static str, String)> {
+pub(crate) fn authored_variable_reads(var: &VariablePatch) -> Vec<(&'static str, String)> {
     let options = match &var.options {
         Tri::Value(o) => match &o.query {
             Tri::Value(q) => Some(q),
@@ -89,9 +89,9 @@ fn enabled(slot: &Tri<Enabled>) -> Option<&Enabled> {
     }
 }
 
-fn probe_query(visible: Option<&VisibleAuthored>) -> Option<&str> {
+fn probe_query(visible: Option<&VisiblePatch>) -> Option<&str> {
     match visible {
-        Some(VisibleAuthored::Probe(p)) => p.query.as_deref(),
+        Some(VisiblePatch::Probe(p)) => p.query.as_deref(),
         _ => None,
     }
 }

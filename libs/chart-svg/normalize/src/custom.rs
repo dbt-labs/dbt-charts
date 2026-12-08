@@ -5,7 +5,7 @@
 use crate::compile::CompileError;
 use crate::files::{ProjectFiles, ReadError};
 use board_model::chart::custom_template::{CustomTemplate, Header, INLINE};
-use board_model::chart::ChartAuthored;
+use board_model::chart::ChartPatch;
 use board_model::ids::ChartId;
 use diagnostic::diag;
 use model_core::Tri;
@@ -24,13 +24,13 @@ fn refuse(
 /// Loads each custom chart's template and checks its fields, returning each chart's template; the
 /// first chart that fails is the refusal, as Python compiles charts in order.
 pub fn check(
-    charts: &indexmap::IndexMap<String, Option<ChartAuthored>>,
+    charts: &indexmap::IndexMap<String, Option<ChartPatch>>,
     public_ids: &BTreeMap<ChartId, String>,
     files: &dyn ProjectFiles,
 ) -> Result<BTreeMap<ChartId, CustomTemplate>, CompileError> {
     let mut templates = BTreeMap::new();
     for (id, chart) in charts {
-        let Some(ChartAuthored::Custom(c)) = chart else {
+        let Some(ChartPatch::Custom(c)) = chart else {
             continue;
         };
         let (key, id) = public_ids

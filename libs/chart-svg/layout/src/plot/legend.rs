@@ -1,7 +1,7 @@
 //! The side legend of a cartesian plot: Vega's symbol legend on a left or right strip,
-//! one column of entries under an optional title, as Vega lays and draws it (`legend_grid`, `legend_from_widths`, `legend_edge_origin`,
-//! `legend_fit_bounds`, `symbol_legend`, and the scatter fit and emission passes for the right strip;
-//! cited by function, since a line number moves).
+//! one column of entries under an optional title.
+//!
+//! A size channel's legend is [`SizeLegend`], one for scatter's plane and for a point map's bound `SizeKey` alike.
 //!
 //! What a plot with a side legend carries: bind's [`Legend`] (ordered, labeled, titled; `legend.values`
 //! and the title's letter case are bind's) and the walked [`AuthoredLegend`] style, whose `auto`
@@ -60,14 +60,14 @@ use crate::chrome::axis_labels::DEFAULT_VL_LABEL_LIMIT;
 use crate::facet::constants::VEGA_SUBTITLE_PADDING;
 use crate::legend_view::{legend_clear, ClearBox, Inset, LegendView};
 use crate::selected::Recede;
-use bind::bound::{AuthoredLegend, GradientKey, Dash, Face, Legend, LineStyle, Mark, MarkLayer, Orient, Panels, Plane, Series, SeriesKey, Shape, Sharing, Toggle, Unfilled};
+use bind::bound::{SizeKey, AuthoredLegend, GradientKey, Dash, Face, Legend, LineStyle, Mark, MarkLayer, Orient, Panels, Plane, Series, SeriesKey, Shape, Sharing, Toggle, Unfilled};
 use board_model::rule::Auto;
 use board_model::style::font::{FontSlant, FontStyle};
 use board_model::facet::FontWeightValue;
 use board_model::style::legend::{LegendAlign, LegendDirection, LegendEdge, LegendStyleBase};
 use d3rs::vega_symbol::{Extents, VegaSymbol};
 use diagnostic::{codes, diag, Diagnostic, ModelPath};
-use measure::shaped::FontBook;
+use measure::shaped::{Font, FontBook};
 use measure::baseline_shift;
 use model_core::Engine;
 use scene::{Attrs, Node, Role};
@@ -578,7 +578,11 @@ pub struct SideLegend {
     side: LegendEdge,
     labels: Ink,
     title: Option<(Ink, String)>,
+    /// The title's measured width, 0 with no title.
+    title_width: f64,
     entries: Vec<(String, String)>,
+    /// What each entry's label measures, drawn.
+    label_widths: Vec<f64>,
     /// Per entry, what its click sets and how it is marked (`bind::legend_view::Press`); empty for a legend that
     /// hides no series, an entry with none a lone series.
     clicks: Vec<Option<Press>>,
@@ -644,7 +648,8 @@ pub struct SideLegend {
 #[derive(Debug, Clone, PartialEq)]
 struct Blocks {
     ink: Ink,
-    heads: Vec<(String, (f64, f64))>,
+    /// Each heading's text, its measured width and its corner.
+    heads: Vec<(String, f64, (f64, f64))>,
     /// Each slot's cell corner.
     spots: Vec<(f64, f64)>,
 }
@@ -1592,8 +1597,8 @@ impl SideLegend {
                 }
                 let across = section.col_x.len().max(1);
                 spots.extend((0..len).map(|slot| (x + section.col_x[slot % across], y + band + section.rows[slot / across])));
-                if let Some((drawn, _)) = head {
-                    heads_at.push((drawn.clone(), (x, y)));
+                if let Some((drawn, width)) = head {
+                    heads_at.push((drawn.clone(), *width, (x, y)));
                 }
                 right = right.max(x + w);
                 line_height = line_height.max(h);
@@ -1624,9 +1629,10 @@ impl SideLegend {
         let full: Vec<Option<String>> = measured_labels.iter().zip(labels).map(|((drawn, _), label)| (drawn != label).then(|| label.trim().to_string())).collect();
         let labels: Vec<&str> = measured_labels.iter().map(|(drawn, _)| drawn.as_str()).collect();
         let (grid, width, _, band, spread) = laid(flow.columns, &measured_labels);
+        let label_widths: Vec<f64> = measured_labels.iter().map(|(_, width)| *width).collect();
         let blocks = spread.zip(head_face).map(|((heads, spots), ink)| Blocks { ink, heads, spots });
         let entries = fills.into_iter().zip(labels).map(|(fill, label)| (fill, label.to_string())).collect();
-        Ok(Self { side, labels: ink_of, title, entries, clicks, recedes: Vec::new(), links: Vec::new(), stamps_series, vertical: flow.vertical, view: None, grid, order, note, hidden: Vec::new(), width, band, stroke, swatch, size: base.symbol.size, halo: base.label.halo.get(), pad, entry_gap: base.entry_gap.get(), backdrop: Backdrop::of(base, placement.overlay), glyphs, line_styles: Vec::new(), line_canvas: String::new(), ahead_of_plot: false, wrapped: None, placement, corners: vec![(placement.edge, placement.align)], full, blocks })
+        Ok(Self { side, labels: ink_of, title, title_width: title_width.map_or(0.0, |(width, _)| width), entries, label_widths, clicks, recedes: Vec::new(), links: Vec::new(), stamps_series, vertical: flow.vertical, view: None, grid, order, note, hidden: Vec::new(), width, band, stroke, swatch, size: base.symbol.size, halo: base.label.halo.get(), pad, entry_gap: base.entry_gap.get(), backdrop: Backdrop::of(base, placement.overlay), glyphs, line_styles: Vec::new(), line_canvas: String::new(), ahead_of_plot: false, wrapped: None, placement, corners: vec![(placement.edge, placement.align)], full, blocks })
     }
 
     /// A map's legend: `entries` (label, fill hex) under an optional `title` on the `side` strip, in `flow`'s columns, each a disc in its fill ringed in `stroke` (bare when none) and measured as Vega shapes it
@@ -1796,12 +1802,12 @@ impl SideLegend {
         let at = (at.0 + self.pad, at.1 + self.pad);
         if let Some((face, text)) = &self.title {
             let at = (at.0, at.1 + baseline_shift("top", face.size));
-            children.push(Node::group(Role::Legend, legend_title_attrs(), vec![Node::text(Role::Legend, at, face.attrs(Some("start")), text.as_str())]));
+            children.push(Node::group(Role::Legend, legend_title_attrs(), vec![Node::text(Role::Legend, at, face.attrs(Some("start")), text.as_str(), crate::text::line_ink(at, self.title_width, face.size, "start"))]));
         }
         if let Some(blocks) = &self.blocks {
-            for (text, (x, y)) in &blocks.heads {
+            for (text, width, (x, y)) in &blocks.heads {
                 let at = (at.0 + x, at.1 + y + baseline_shift("top", blocks.ink.size));
-                children.push(Node::group(Role::Legend, legend_title_attrs(), vec![Node::text(Role::Legend, at, blocks.ink.attrs(Some("start")), text.as_str())]));
+                children.push(Node::group(Role::Legend, legend_title_attrs(), vec![Node::text(Role::Legend, at, blocks.ink.attrs(Some("start")), text.as_str(), crate::text::line_ink(at, *width, blocks.ink.size, "start"))]));
             }
         }
         let top = at.1 + self.band;
@@ -1881,10 +1887,11 @@ impl SideLegend {
             }
             let text_at = (x + if noted { 0.0 } else { self.grid.label_x }, y + c + baseline_shift("middle", self.labels.size));
             let label_attrs = self.labels.attrs(Some("start"));
-            let knockout = (self.halo > 0.0).then(|| Node::text(Role::Legend, text_at, halo(label_attrs.clone(), self.backdrop.ground(canvas), self.halo), label.as_str()));
+            let ink = crate::text::line_ink(text_at, self.label_widths[idx], self.labels.size, "start");
+            let knockout = (self.halo > 0.0).then(|| Node::text(Role::Legend, text_at, halo(label_attrs.clone(), self.backdrop.ground(canvas), self.halo), label.as_str(), ink));
             let full = self.full.get(idx).and_then(Option::as_deref);
             let label_attrs = if noted && !self.hidden.is_empty() { more_series_attrs(label_attrs, &self.hidden) } else { label_attrs };
-            let text = crate::text::text_revealing_full_name(Role::Legend, text_at, receded(label_attrs), label.as_str(), full);
+            let text = crate::text::text_revealing_full_name(Role::Legend, text_at, receded(label_attrs), (label.as_str(), self.label_widths[idx]), self.labels.size, full);
             let key = self.stamps_series.then(|| full.unwrap_or(label.as_str()));
             let button = match self.clicks.get(idx) {
                 Some(Some(press)) => press_attrs(legend_label_attrs(key, false), press),
@@ -2018,8 +2025,10 @@ enum ShapeFill {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShapeLegend {
     title: (Ink, String),
+    title_width: f64,
     labels: Ink,
     entries: Vec<(VegaSymbol, String)>,
+    label_widths: Vec<f64>,
     fill: ShapeFill,
     opacity: f64,
     /// The side of the glyph box (`symbol.size`).
@@ -2098,11 +2107,12 @@ impl ShapeLegend {
         let grid = grid(SHAPE_LABEL_SIZE, SHAPE_LABEL_OFFSET, (authored.style.base.entry_gap.get(), size), &rows, 1, None);
         // The title is measured at the default weight: vl-convert's layout does not re-instance a
         // variable font for its bold.
-        let (width, height, band) = boxed((grid.width, grid.height), grid.rows.is_empty(), Some((advance(&scale.title, &title_ink)?, SHAPE_TITLE_SIZE)));
+        let title_width = advance(&scale.title, &title_ink)?;
+        let (width, height, band) = boxed((grid.width, grid.height), grid.rows.is_empty(), Some((title_width, SHAPE_TITLE_SIZE)));
         let floats = decided(authored, false).overlay;
         let pad = inset(&authored.style.base, floats);
         let backdrop = Backdrop::of(&authored.style.base, floats);
-        Ok(Some(Self { title: (title_ink, scale.title.clone()), labels: labels_ink, entries, fill, opacity: style.opacity, size, grid, width: width + 2.0 * pad, height: height + 2.0 * pad, band, pad, backdrop, leads: !scale.rule_hovers.is_empty() }))
+        Ok(Some(Self { title: (title_ink, scale.title.clone()), title_width, labels: labels_ink, entries, label_widths: rows.iter().map(|(width, _)| *width).collect(), fill, opacity: style.opacity, size, grid, width: width + 2.0 * pad, height: height + 2.0 * pad, band, pad, backdrop, leads: !scale.rule_hovers.is_empty() }))
     }
 
     /// The legend at `at`, as bare marks: Vega-Lite draws no legend group for it.
@@ -2110,19 +2120,19 @@ impl ShapeLegend {
         let (title_ink, title) = &self.title;
         let boxed = self.backdrop.paints(canvas).then(|| self.backdrop.node((self.width, self.height), at));
         let at = (at.0 + self.pad, at.1 + self.pad);
-        let text = |ink: &Ink, weight: Option<&str>, at: (f64, f64), text: &str| {
+        let text = |ink: &Ink, weight: Option<&str>, at: (f64, f64), (text, width): (&str, f64)| {
             let attrs = Attrs::new().vega("font-family", ink.family()).num("font-size", ink.size);
             let attrs = match weight {
                 Some(weight) => attrs.set("font-weight", weight),
                 None => attrs,
             };
-            Node::text(Role::Legend, at, attrs.set("fill", SHAPE_INK), text)
+            Node::text(Role::Legend, at, attrs.set("fill", SHAPE_INK), text, crate::text::line_ink(at, width, ink.size, "start"))
         };
         let mut nodes: Vec<Node> = boxed.into_iter().collect();
-        nodes.push(text(title_ink, Some("bold"), (at.0, at.1 + baseline_shift("top", SHAPE_TITLE_SIZE)), title));
+        nodes.push(text(title_ink, Some("bold"), (at.0, at.1 + baseline_shift("top", SHAPE_TITLE_SIZE)), (title, self.title_width)));
         let top = at.1 + self.band;
         let c = self.grid.size / 2.0;
-        for ((symbol, label), row) in self.entries.iter().zip(&self.grid.rows) {
+        for (((symbol, label), row), width) in self.entries.iter().zip(&self.grid.rows).zip(&self.label_widths) {
             let y = top + row;
             let glyph = match &self.fill {
                 ShapeFill::Mark(color) => Attrs::new().set("fill", color.as_str()),
@@ -2137,7 +2147,7 @@ impl ShapeLegend {
             };
             let glyph = glyph.num("stroke-width", STROKE).num("opacity", self.opacity);
             nodes.push(Node::path(Role::Legend, scene_path(&symbol.draw(self.size.powi(2))), glyph).translate(at.0 + c, y + c));
-            nodes.push(text(&self.labels, None, (at.0 + self.grid.label_x, y + c + baseline_shift("middle", self.labels.size)), label));
+            nodes.push(text(&self.labels, None, (at.0 + self.grid.label_x, y + c + baseline_shift("middle", self.labels.size)), (label, *width)));
         }
         nodes
     }
@@ -2171,16 +2181,19 @@ impl SizeFootnote {
     }
 
     pub(crate) fn node(&self, (x, y): (f64, f64)) -> Node {
-        Node::text(Role::Legend, (x, y + self.bottom + SIZE_FOOTNOTE_GAP + baseline_shift("top", self.face.size)), self.face.attrs(None), self.text.as_str())
+        let at = (x, y + self.bottom + SIZE_FOOTNOTE_GAP + baseline_shift("top", self.face.size));
+        Node::text(Role::Legend, at, self.face.attrs(None), self.text.as_str(), crate::text::line_ink(at, self.width, self.face.size, "start"))
     }
 }
 
 /// How a size legend's circles are painted (`legend/encode.ts` `symbols()`, `SizePaint`): the mark's own constant
 /// fill at its opacity, black beside a color channel, or an unfilled mark's interior under its ring.
 #[derive(Debug, Clone, PartialEq)]
-enum SizePaint {
+pub(crate) enum SizePaint {
     Static(String),
     Field,
+    /// Black beside a color channel, drawn as a point map's marks are: the marks' opacity on the fill and the circle.
+    FieldAtOpacity,
     Ring { interior: String, stroke: Option<String> },
 }
 
@@ -2190,6 +2203,7 @@ enum SizePaint {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizeLegend {
     title: Option<(Ink, String)>,
+    title_width: f64,
     labels: Ink,
     /// Per entry: its label, the symbol's area and its cell in the entries' frame.
     rows: Vec<SizeRow>,
@@ -2209,6 +2223,7 @@ pub struct SizeLegend {
 #[derive(Debug, Clone, PartialEq)]
 struct SizeRow {
     label: String,
+    label_width: f64,
     area: f64,
     cell: SizeCell,
 }
@@ -2253,6 +2268,53 @@ pub fn size_legend_row(sizes: &[f64], label_ws: &[f64], font_size: f64, label_of
     (cells, box_h, width)
 }
 
+/// A size legend before layout: what a scatter's plane and authored legend resolve to, and what bind hands a point map as its
+/// [`SizeKey`]. `entries` are each tick's label and symbol area, bottom of the domain first; `row` lays them in one horizontal
+/// row; `floats` is a legend over the marks, which pads its box.
+struct SizeInput<'a> {
+    title: Option<(Ink, String)>,
+    labels: Ink,
+    entries: Vec<(String, f64)>,
+    symbol: VegaSymbol,
+    paint: SizePaint,
+    opacity: f64,
+    footnote: Option<&'a bind::bound::SizeFootnote>,
+    label_offset: f64,
+    row: bool,
+    base: &'a LegendStyleBase,
+    floats: bool,
+}
+
+impl SizeInput<'_> {
+    fn lay_out(self, book: &FontBook) -> Result<SizeLegend, Diagnostic> {
+        let Self { title, labels, entries, symbol, paint, opacity, footnote, label_offset, row, base, floats } = self;
+        // Vega measures a legend's text by family and size alone, whatever weight it paints at.
+        let advance = |text: &str, ink: &Ink| book.run(text, &Font { weight: None, ..ink.font() }).map(|run| run.advance).map_err(diag::err_internal);
+        let widths = entries.iter().map(|(label, _)| advance(label, &labels)).collect::<Result<Vec<_>, _>>()?;
+        let title_width = title.as_ref().map(|(face, text)| advance(text, face)).transpose()?.unwrap_or(0.0);
+        let font = labels.size;
+        let (cells, laid) = if entries.is_empty() {
+            (Vec::new(), (0.0, 0.0))
+        } else if row {
+            let areas: Vec<f64> = entries.iter().map(|(_, area)| *area).collect();
+            let (cells, height, width) = size_legend_row(&areas, &widths, font, label_offset, symbol.extents(4.0), base.entry_gap.get());
+            (cells, (width, height))
+        } else {
+            let slots: Vec<(f64, Reach)> = entries.iter().zip(&widths).map(|((_, area), width)| (*width, Reach::ringed_at(symbol, *area))).collect();
+            let sizes: Vec<f64> = entries.iter().map(|(_, area)| cell(*area, STROKE, font)).collect();
+            let laid = sized_grid(font, label_offset, base.entry_gap.get(), &slots, &sizes, 1);
+            let cells = sizes.iter().zip(&laid.rows).map(|(size, &y)| SizeCell { y, c: size / 2.0, symbol_x: laid.size / 2.0, label_x: laid.label_x }).collect();
+            (cells, (laid.width, laid.height))
+        };
+        let (width, height, band) = boxed(laid, entries.is_empty(), title.as_ref().map(|(face, _)| (title_width, face.size)));
+        let footnote = footnote.map(|note| SizeFootnote::lay_out(labels.inked(&note.ink), note.text.clone(), height, &advance)).transpose()?;
+        let (width, height) = footnote.as_ref().map_or((width, height), |note| (width.max(note.width.ceil()), height + SizeFootnote::band(font)));
+        let rows = entries.into_iter().zip(cells).zip(&widths).map(|(((label, area), cell), &label_width)| SizeRow { label, label_width, area, cell }).collect();
+        let pad = inset(base, floats);
+        Ok(SizeLegend { title, title_width, labels, rows, footnote, symbol, paint, opacity, band, width: width + 2.0 * pad, height: height + 2.0 * pad, pad, backdrop: Backdrop::of(base, floats) })
+    }
+}
+
 impl SizeLegend {
     /// The legend of the plot's size channel, or `None` where it has none or its legend is hidden. `beside` is the
     /// edge of a side legend naming a color channel, whose strip this legend shares: along a top strip it is one
@@ -2288,7 +2350,6 @@ impl SizeLegend {
             }
         };
         let labels = ink(&base.label.element.font)?;
-        let advance = |text: &str, ink: &Ink| book.run(text, &ink.font()).map(|run| run.advance).map_err(diag::err_internal);
         let ticks = d3rs::ticks::d3_ticks(scale.domain.0, scale.domain.1, SIZE_TICK_COUNT);
         let step = ticks.get(1).map_or(1.0, |&tick| tick - ticks[0]);
         let spec = bind::formats::locale::vega_tick_spec(step);
@@ -2296,41 +2357,42 @@ impl SizeLegend {
             .iter()
             .map(|&tick| Ok((bind::formats::locale::d3_format(&spec, tick).map_err(diag::err_internal)?, scale.area(tick))))
             .collect::<Result<Vec<_>, Diagnostic>>()?;
-        let widths = entries.iter().map(|(label, _)| advance(label, &labels)).collect::<Result<Vec<_>, _>>()?;
         // A top row drops its title unless the title is authored visible.
         let shown = match base.title.visible {
             Engine::Value(visible) => visible,
             _ => !(row && side == LegendEdge::Top),
         };
         let title = shown.then(|| Ok::<_, Diagnostic>((ink(&base.title.element.font)?, scale.title.clone()))).transpose()?;
-        let title_width = title.as_ref().map(|(face, text)| advance(text, face)).transpose()?.unwrap_or(0.0);
-        let font = labels.size;
-        let (cells, laid) = if row {
-            let areas: Vec<f64> = entries.iter().map(|(_, area)| *area).collect();
-            let (cells, height, width) = size_legend_row(&areas, &widths, font, SIZE_LABEL_OFFSET, symbol.extents(4.0), base.entry_gap.get());
-            (cells, (width, height))
-        } else {
-            let slots: Vec<(f64, Reach)> = entries.iter().zip(&widths).map(|((_, area), width)| (*width, Reach::ringed_at(symbol, *area))).collect();
-            let sizes: Vec<f64> = entries.iter().map(|(_, area)| cell(*area, STROKE, font)).collect();
-            let laid = sized_grid(font, SIZE_LABEL_OFFSET, base.entry_gap.get(), &slots, &sizes, 1);
-            let cells = sizes.iter().zip(&laid.rows).map(|(size, &y)| SizeCell { y, c: size / 2.0, symbol_x: laid.size / 2.0, label_x: laid.label_x }).collect();
-            (cells, (laid.width, laid.height))
-        };
-        let (width, height, band) = boxed(laid, entries.is_empty(), title.as_ref().map(|(face, _)| (title_width, face.size)));
-        let footnote = scale.footnote.as_ref().map(|note| SizeFootnote::lay_out(labels.inked(&note.ink), note.text.clone(), height, &advance)).transpose()?;
-        let (width, height) = footnote.as_ref().map_or((width, height), |note| (width.max(note.width.ceil()), height + SizeFootnote::band(font)));
-        let rows = entries.into_iter().zip(cells).map(|((label, area), cell)| SizeRow { label, area, cell }).collect();
         let floats = decided(authored, false).overlay;
-        let pad = inset(base, floats);
-        Ok(Some(Self { title, labels, rows, footnote, symbol, paint, opacity: style.opacity, band, width: width + 2.0 * pad, height: height + 2.0 * pad, pad, backdrop: Backdrop::of(base, floats) }))
+        let input = SizeInput { title, labels, entries, symbol, paint, opacity: style.opacity, footnote: scale.footnote.as_ref(), label_offset: SIZE_LABEL_OFFSET, row, base, floats };
+        input.lay_out(book).map(Some)
+    }
+
+    /// A point map's size legend over the bound key: the circles the map draws, in Vega's own faces, at the marks' `opacity`.
+    pub fn keyed(key: &SizeKey, opacity: f64, book: &FontBook) -> Result<Self, Diagnostic> {
+        let labels = ink(&key.base.label.element.font)?.plain(true);
+        let title = (!key.title.is_empty()).then(|| Ok::<_, Diagnostic>((ink(&key.base.title.element.font)?.plain(true), key.title.clone()))).transpose()?;
+        let paint = match &key.paint {
+            bind::bound::SizePaint::Fill(fill) => SizePaint::Static(fill.clone()),
+            bind::bound::SizePaint::Black => SizePaint::FieldAtOpacity,
+        };
+        let entries = key.labels.iter().cloned().zip(key.areas.iter().copied()).collect();
+        let input = SizeInput { title, labels, entries, symbol: VegaSymbol::Circle, paint, opacity, footnote: key.footnote.as_ref(), label_offset: key.base.label.element.padding, row: false, base: &key.base, floats: false };
+        input.lay_out(book)
+    }
+
+    /// The box `(width, height)`.
+    pub fn size(&self) -> (f64, f64) {
+        (self.width, self.height)
     }
 
     /// The legend at `at`, as bare marks.
-    fn nodes(&self, at: (f64, f64), canvas: &str) -> Vec<Node> {
+    pub fn nodes(&self, at: (f64, f64), canvas: &str) -> Vec<Node> {
         let mut nodes: Vec<Node> = self.backdrop.paints(canvas).then(|| self.backdrop.node((self.width, self.height), at)).into_iter().collect();
         let at = (at.0 + self.pad, at.1 + self.pad);
         if let Some((face, text)) = &self.title {
-            nodes.push(Node::text(Role::Legend, (at.0, at.1 + baseline_shift("top", face.size)), face.attrs(None), text.as_str()));
+            let title_at = (at.0, at.1 + baseline_shift("top", face.size));
+            nodes.push(Node::text(Role::Legend, title_at, face.attrs(None), text.as_str(), crate::text::line_ink(title_at, self.title_width, face.size, "start")));
         }
         let top = at.1 + self.band;
         for row in &self.rows {
@@ -2338,6 +2400,7 @@ impl SizeLegend {
             let attrs = match &self.paint {
                 SizePaint::Static(fill) => Attrs::new().set("fill", fill.as_str()).num("opacity", self.opacity).num("stroke-width", STROKE),
                 SizePaint::Field => Attrs::new().set("fill", "black").set("stroke", "transparent").num("stroke-width", STROKE),
+                SizePaint::FieldAtOpacity => Attrs::new().set("fill", "black").num("fill-opacity", self.opacity).num("stroke-width", STROKE).num("opacity", self.opacity),
                 SizePaint::Ring { interior, stroke } => {
                     let ring = Attrs::new().set("fill", interior.as_str());
                     let ring = match stroke {
@@ -2348,7 +2411,8 @@ impl SizeLegend {
                 }
             };
             nodes.push(Node::path(Role::Legend, scene_path(&self.symbol.draw(row.area)), attrs).translate(at.0 + row.cell.symbol_x, y + c));
-            let text = Node::text(Role::Legend, (at.0 + row.cell.label_x, y + c + baseline_shift("middle", self.labels.size)), self.labels.attrs(None), row.label.as_str());
+            let label_at = (at.0 + row.cell.label_x, y + c + baseline_shift("middle", self.labels.size));
+            let text = Node::text(Role::Legend, label_at, self.labels.attrs(None), row.label.as_str(), crate::text::line_ink(label_at, row.label_width, self.labels.size, "start"));
             nodes.push(Node::group(Role::Legend, legend_label_attrs(None, false), vec![text]));
         }
         nodes.extend(self.footnote.as_ref().map(|note| note.node(at)));
@@ -3080,10 +3144,62 @@ mod tests {
         assert_eq!((laid.size, laid.label_x), (21.0, 29.0));
     }
 
+    fn key(areas: &[f64]) -> SizeKey {
+        let mut base = board_model::fixtures::resolved_style("clarity").unwrap().charts.key.legend.base.clone();
+        base.label.element.font.size = 11.0;
+        SizeKey { title: "Population".into(), labels: areas.iter().map(|area| area.to_string()).collect(), areas: areas.to_vec(), base, paint: bind::bound::SizePaint::Fill("#4c78a8".into()), footnote: None }
+    }
+
+    fn book() -> FontBook {
+        FontBook::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../dbt-charts/src/dbt_charts/core/render/fonts")).expect("served faces")
+    }
+
+    /// A point map's size key lays its rows by the scatter legend's law (`size_rows_pitch_by_their_own_symbol`): one function lays both.
+    #[test]
+    fn a_point_maps_size_key_pitches_its_rows_as_a_scatter_legend_does() {
+        let laid = SizeLegend::keyed(&key(&[4.0, 93.25, 182.5, 271.75, 361.0]), 1.0, &book()).unwrap();
+        let centers: Vec<f64> = laid.rows.iter().map(|row| row.cell.y + row.cell.c).collect();
+        assert_eq!(centers, vec![5.5, 20.0, 38.0, 59.0, 82.5]);
+    }
+
+    /// A key with no entries (no drawn row left its domain) keeps its title alone.
+    #[test]
+    fn a_size_key_with_no_entries_is_its_title_alone() {
+        let laid = SizeLegend::keyed(&key(&[]), 1.0, &book()).unwrap();
+        assert!(laid.rows.is_empty());
+        assert_eq!(laid.size().1, laid.band);
+    }
+
+    /// A size legend measures its title by family and size alone, whatever weight it paints at: a bold title wider than the rows is as wide as a regular one.
+    #[test]
+    fn a_size_legends_title_is_measured_at_the_default_weight() {
+        let regular = key(&[4.0, 361.0]);
+        let mut bold = regular.clone();
+        bold.base.title.element.font.weight = FontWeightValue::Number(700.0);
+        let book = book();
+        let width = |key: &SizeKey| SizeLegend::keyed(key, 1.0, &book).unwrap().size().0;
+        assert!(width(&regular) > 40.0, "the title is the widest element");
+        assert_eq!(width(&bold), width(&regular));
+    }
+
+    /// A legend's authored `padding` surrounds a point map's size legend as it does a color legend's, and a `border` draws its box.
+    #[test]
+    fn a_point_maps_size_key_wears_the_legends_padding_and_border() {
+        let book = book();
+        let bare = SizeLegend::keyed(&key(&[4.0, 361.0]), 1.0, &book).unwrap();
+        let mut styled = key(&[4.0, 361.0]);
+        styled.base.padding = Engine::Value(board_model::unit::Px::try_from(6.0).unwrap());
+        styled.base.border.width = 1.0;
+        let boxed = SizeLegend::keyed(&styled, 1.0, &book).unwrap();
+        assert_eq!(boxed.size(), (bare.size().0 + 14.0, bare.size().1 + 14.0));
+        let canvas = styled.base.background.as_str();
+        assert_eq!(boxed.nodes((0.0, 0.0), canvas).len(), bare.nodes((0.0, 0.0), canvas).len() + 1);
+    }
+
     fn legend(side: LegendEdge, width: f64) -> SideLegend {
         let ink = Ink::of(&Face { family: "x".into(), features: Vec::new(), size: 11.0, weight: board_model::facet::FontWeightValue::Number(400.0), color: "#000".into(), italic: false }).unwrap();
         let theme = board_model::fixtures::resolved_style("clarity").unwrap();
-        SideLegend { size: SQUARE, halo: 0.0, pad: 0.0, entry_gap: COLUMN_PADDING, backdrop: Backdrop::of(&theme.charts.key.legend.base, false), side, labels: ink, title: None, entries: vec![], clicks: vec![], recedes: vec![], links: vec![], stamps_series: false, vertical: false, view: None, grid: grid(11.0, 6.0, (COLUMN_PADDING, SQUARE), &[], 1, None), width, band: 0.0, stroke: None, order: Vec::new(), note: None, hidden: Vec::new(), swatch: Swatch::DISC, glyphs: Vec::new(), line_styles: Vec::new(), line_canvas: String::new(), ahead_of_plot: false, wrapped: None, full: Vec::new(), placement: Placement { edge: side, align: LegendAlign::Start, overlay: false }, corners: vec![(side, LegendAlign::Start)], blocks: None }
+        SideLegend { size: SQUARE, halo: 0.0, pad: 0.0, entry_gap: COLUMN_PADDING, backdrop: Backdrop::of(&theme.charts.key.legend.base, false), side, labels: ink, title: None, entries: vec![], label_widths: vec![], title_width: 0.0, clicks: vec![], recedes: vec![], links: vec![], stamps_series: false, vertical: false, view: None, grid: grid(11.0, 6.0, (COLUMN_PADDING, SQUARE), &[], 1, None), width, band: 0.0, stroke: None, order: Vec::new(), note: None, hidden: Vec::new(), swatch: Swatch::DISC, glyphs: Vec::new(), line_styles: Vec::new(), line_canvas: String::new(), ahead_of_plot: false, wrapped: None, full: Vec::new(), placement: Placement { edge: side, align: LegendAlign::Start, overlay: false }, corners: vec![(side, LegendAlign::Start)], blocks: None }
     }
 
     /// A right strip is drawn 18 px past the ceiled plot-and-axis edge but fits at the unceiled one

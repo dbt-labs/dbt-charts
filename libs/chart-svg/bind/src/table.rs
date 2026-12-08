@@ -11,7 +11,8 @@ use model_core::Tri;
 use board_model::primitives::{ColumnPalette, LinkOpen, LinkSpec};
 use board_model::variable_value::{Atom, VariableValue};
 use column_types::{ColumnType, ColumnTypes, Dataset};
-use diagnostic::{codes, diag, py_str, Diagnostic};
+use diagnostic::{codes, diag, Diagnostic};
+use pyrepr::py_str;
 use serde_json::{json, Value};
 
 use crate::board::declared_query;
@@ -104,7 +105,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         (None, Some(_)) => {
             // `match_column_refs`: a key spelled unlike the result's column takes the result's spelling.
             let available: Vec<&str> = source.dataset.rows.first().map(|row| row.keys().map(String::as_str).collect()).unwrap_or_default();
-            let at = |path: &str| format!("chart {} {path}", diagnostic::py_str_repr(id.as_str()));
+            let at = |path: &str| format!("chart {} {path}", pyrepr::py_str_repr(id.as_str()));
             let mut renamed: IndexMap<String, TableColumnConfig> = IndexMap::new();
             let mut authored: IndexMap<String, &String> = IndexMap::new();
             for (name, patch) in &own.columns {
@@ -457,7 +458,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             if own_link.is_none() && !filter {
                 for row in rows {
                     // `text_format_link`: `str(value)`, so a boolean reads as `True` and a list as its Python text.
-                    let text = row.get(name).filter(|cell| !cell.is_null()).map(|cell| cell.as_str().map_or_else(|| diagnostic::py_str(cell), str::to_string));
+                    let text = row.get(name).filter(|cell| !cell.is_null()).map(|cell| cell.as_str().map_or_else(|| pyrepr::py_str(cell), str::to_string));
                     if let Err(error) = text.map_or(Ok(None), |text| table_text_format::text_format_link(format, &text, &format!("column '{name}'"))) {
                         deferred.get_or_insert_with(|| chart_failure(id, error));
                         break;
@@ -1402,7 +1403,7 @@ fn css_color(color: &str) -> Result<(), Diagnostic> {
     match color::parse_css_color(color) {
         Ok(_) => Ok(()),
         // The parser's message quotes the value with Rust's `{:?}`; Python's quotes it with `repr`.
-        Err(reason) => Err(diag::err_css_color_invalid_at_render(color, reason.replacen(&format!("{color:?}"), &diagnostic::py_str_repr(color), 1))),
+        Err(reason) => Err(diag::err_css_color_invalid_at_render(color, reason.replacen(&format!("{color:?}"), &pyrepr::py_str_repr(color), 1))),
     }
 }
 

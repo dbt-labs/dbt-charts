@@ -5,7 +5,7 @@ the board set is chosen (``board_font_face_css``) rather than where the styleshe
 is assembled:
 
 monochrome     → emoji @font-face declared + font-variant-emoji: text
-system-default → no emoji @font-face (the reader's own emoji font paints)
+system_default → no emoji @font-face (the reader's own emoji font paints)
 disabled       → no emoji @font-face
 
 The text boards are unconditional in all three. They used to ride on the same gate,
@@ -42,11 +42,11 @@ class TestMonochromeMode:
 
 class TestSystemDefaultMode:
     def test_drops_the_emoji_board(self) -> None:
-        assert _NOTO_EMOJI_WOFF2 not in _url_css("system-default")
+        assert _NOTO_EMOJI_WOFF2 not in _url_css("system_default")
 
     def test_drops_font_variant_emoji_rule(self) -> None:
         # No font-variant-emoji: text so disputed codepoints can color-promote
-        styles = generate_svg_styles(emoji_mode="system-default", font_face_css="")
+        styles = generate_svg_styles(emoji_mode="system_default", font_face_css="")
         assert _VARIANT_EMOJI_RULE not in styles
 
 
@@ -81,7 +81,7 @@ class TestEmbedModeCarvesEmojiOutToo:
     def test_system_default_stack_names_no_emoji_family(self) -> None:
         css = board_font_face_css(
             "<text font-family=\"'Inter Variable', system-ui, sans-serif\">x</text>",
-            "system-default",
+            "system_default",
             frozenset(),
             embed=True,
         )
@@ -93,7 +93,7 @@ class TestTextBoardsAreUnconditional:
     """A board that turns emoji off still needs the type it is set in."""
 
     def test_every_mode_declares_the_text_boards(self) -> None:
-        for mode in ("monochrome", "system-default", "disabled"):
+        for mode in ("monochrome", "system_default", "disabled"):
             css = _url_css(mode)
             assert _FONT_FACE_MARKER in css, mode
             assert _INTER_WOFF2 in css, mode
@@ -107,7 +107,7 @@ class TestStylesheetCarriesWhatItIsGiven:
     reintroduced with every test still green.
     """
 
-    @pytest.mark.parametrize("emoji_mode", ["monochrome", "system-default", "disabled"])
+    @pytest.mark.parametrize("emoji_mode", ["monochrome", "system_default", "disabled"])
     def test_font_face_css_is_embedded_verbatim(self, emoji_mode: str) -> None:
         styles = generate_svg_styles(
             emoji_mode=emoji_mode, font_face_css="@font-face { font-family: 'X'; }"

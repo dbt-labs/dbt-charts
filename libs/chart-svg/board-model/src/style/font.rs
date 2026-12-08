@@ -163,7 +163,7 @@ pub mod hook {
         style.font.emoji.as_ref().and_then(emoji_family)
     }
 
-    /// `_EMOJI_MODE_TO_FAMILY`: the bundled emoji family `mode` draws with; `system-default` and
+    /// `_EMOJI_MODE_TO_FAMILY`: the bundled emoji family `mode` draws with; `system_default` and
     /// `disabled` add none.
     pub fn emoji_family(mode: &EmojiMode) -> Option<&'static str> {
         match mode {

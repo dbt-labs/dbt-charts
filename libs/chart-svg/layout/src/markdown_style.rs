@@ -3,7 +3,7 @@
 //! `prose_measure`, `max_chars_to_px`, `readable_measure`) and `board_title_spec`.
 //!
 //! Compile-time sizing measures prose and titles with this style and render paints with it, so both
-//! ask here. [`compact_style`], [`font_slots`], the root title's size and weight, [`char_ratio`] and
+//! ask here. [`compact_style`], the root title's size and weight, [`char_ratio`] and
 //! [`readable_measure`] carry the markdown style laws. A word the theme sets that mdsvg paints differently (a code or
 //! blockquote font beyond its family and color, an upper or lower case) is refused by name.
 
@@ -12,10 +12,9 @@ use board_model::style::font::LetterCase;
 use board_model::style::style::Style;
 use diagnostic::{diag, refuse, Diagnostic};
 use mdsvg::style::{Style as MdsvgStyle, TextAlign as MdAlign};
-use mdsvg::types::{AnyBlock, Heading, OrderedList, Paragraph, Span, SpanType, UnorderedList};
-use measure::font_files::{font_file, registry_face, MONO_FILE};
-use measure::fonts::{css_weight_axis, FontSlot, FontSlots};
-use measure::shaped::FontBook;
+use mdparse::types::{AnyBlock, Heading, OrderedList, Paragraph, Span, SpanType, UnorderedList};
+use measure::fonts::css_weight_axis;
+use measure::shaped::{Font, FontBook};
 use model_core::Engine;
 
 use crate::families::failed::{code_family, code_features, Weight};
@@ -367,37 +366,6 @@ pub fn compact_style(style: &Style, overrides: &Overrides) -> Result<MdsvgStyle,
     })
 }
 
-/// `markdown_font_faces`: the files each run of `style` is measured against, instanced at the weight it paints at
-/// (`_face_for`: a registry row's file, at the weight only a variable font takes). A family the registry has no row for
-/// in a style has no such slot, and mdsvg estimates that run from the regular face; a family outside the registry
-/// measures its regular and heading runs from the stand-in file `get_font_path` names, at no weight.
-pub fn font_slots(book: &FontBook, style: &MdsvgStyle) -> Result<FontSlots, Diagnostic> {
-    let face = |family: &str, italic: bool, weight: &str| -> Result<Option<FontSlot>, Diagnostic> {
-        let Some(row) = registry_face(family, italic) else { return Ok(None) };
-        let weight = if row.variable { css_weight_axis(weight).map_err(diag::err_internal)? } else { None };
-        Ok(Some(FontSlot { weight, ..FontSlot::of(book.file(row.file).map_err(diag::err_internal)?) }))
-    };
-    let stand_in = |family: &str| Ok::<_, Diagnostic>(FontSlot::of(book.file(font_file(family)).map_err(diag::err_internal)?));
-    let text_weight = style.font_weight.as_deref().unwrap_or("400");
-    let regular = match face(&style.font_family, false, text_weight)? {
-        Some(regular) => regular,
-        None => stand_in(&style.font_family)?,
-    };
-    let heading_family = if style.heading_font_family.is_empty() { &style.font_family } else { &style.heading_font_family };
-    let heading = match face(heading_family, false, &style.heading_font_weight)? {
-        Some(heading) => heading,
-        None => stand_in(heading_family)?,
-    };
-    Ok(FontSlots {
-        italic: face(&style.font_family, true, text_weight)?,
-        bold_italic: face(&style.font_family, true, &style.bold_font_weight)?,
-        bold: face(&style.font_family, false, &style.bold_font_weight)?,
-        heading: Some(heading),
-        mono: Some(FontSlot::of(book.file(MONO_FILE).map_err(diag::err_internal)?)),
-        ..FontSlots::new(regular)
-    })
-}
-
 /// `board_title_spec` and `title_renderer`: a board title's size by its semantic `level` (the count of
 /// titled boards from the root down to it, or its authored `style.title.level`) and its weight, in the
 /// title family. Level 1 and an authored level read the heading ramp; a deeper title reads the
@@ -433,8 +401,10 @@ pub fn authored_title_level(style: &Style) -> Option<u32> {
 
 /// The mean width of real prose in the body face, as a fraction of its size.
 pub fn char_ratio(book: &FontBook, style: &MdsvgStyle) -> Result<f64, Diagnostic> {
-    let measurer = font_slots(book, style)?.regular.measurer();
-    Ok(measurer.measure(PROSE_SAMPLE, 1.0) / PROSE_SAMPLE.chars().count() as f64)
+    let weight = css_weight_axis(style.font_weight.as_deref().unwrap_or("400")).map_err(diag::err_internal)?;
+    let font = Font { family: &style.font_family, size: 1.0, weight, italic: false, features: &style.font_features };
+    let advance = book.run(PROSE_SAMPLE, &font).map_err(diag::err_internal)?.advance;
+    Ok(advance / PROSE_SAMPLE.chars().count() as f64)
 }
 
 /// `readable_measure`: `max_chars` (or the default) characters of `char_px` each.

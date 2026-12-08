@@ -91,12 +91,6 @@ EXPECTED_ASSETS: list[tuple[str, str]] = [
         "dbt_charts/core/render/fonts/NOTO_EMOJI_LICENSE.txt",
         "Noto Emoji SIL OFL license",
     ),
-    # Canonical YAML syntax reference — inlined into authoring prompts and the
-    # Playground assistant.
-    (
-        "dbt_charts/DBT_CHARTS_SYNTAX.md",
-        "canonical YAML syntax reference; the single source of truth for the authoring prompts",
-    ),
     # `dct init` templates — read at runtime when scaffolding a new project.
     (
         "dbt_charts/agent_api/_init_templates/dbt_charts.yml",

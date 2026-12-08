@@ -7,7 +7,7 @@ use crate::style::chart_base::GeoChartStyle;
 use crate::style::marks::{GeoshapeMarkStyle, GeoshapeMarkStyleConditional};
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
-use model_core::{Authored, Tri};
+use model_core::{Patch, Tri};
 use model_derive::Model;
 
 /// Geoshape (choropleth)-family mark overrides.
@@ -88,7 +88,7 @@ pub struct GeoshapeChartStyle {
 
 impl GeoshapeChartStyle {
     /// A `default: true` rule is allowed only last in a column's rule list.
-    pub fn default_position(style: &Authored<GeoshapeChartStyle>) -> Vec<Diagnostic> {
+    pub fn default_position(style: &Patch<GeoshapeChartStyle>) -> Vec<Diagnostic> {
         style
             .conditional
             .iter()

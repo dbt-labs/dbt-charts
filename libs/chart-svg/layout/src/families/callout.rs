@@ -21,9 +21,7 @@ use diagnostic::{diag, Diagnostic};
 use crate::legacy;
 use mdsvg::renderer::SVGRenderer;
 use mdsvg::style::Style as MdsvgStyle;
-use measure::font_files::{font_file, MONO_FILE};
 use measure::shaped::FontBook;
-use measure::fonts::{css_weight_axis, FontSlot, FontSlots};
 use scene::{Attrs, Extent, Node, Role, Shape};
 
 use super::failed::{card_rect, code_family, Border, Face, Padding, Weight, LINE_HEIGHT_RATIO, MAX_MESSAGE_LINES, MIN_HEIGHT, MIN_WIDTH};
@@ -147,10 +145,8 @@ pub struct Plan {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// callout.rs:`callout_md_renderer`. Bold paints from the same variable file at `bold_font_weight`;
-/// without that slot mdsvg estimates bold by a width ratio and every run after it lands beside its
-/// painted glyphs.
-fn markdown_renderer(book: &FontBook, style: &CalloutStyle, element: &Element, link_color: &str) -> Result<SVGRenderer, Diagnostic> {
+/// callout.rs:`callout_md_renderer`. Bold paints from the same variable file at `bold_font_weight`.
+fn markdown_renderer<'a>(book: &'a FontBook, style: &CalloutStyle, element: &Element, link_color: &str) -> Result<SVGRenderer<'a>, Diagnostic> {
     let face = &element.face;
     let weight = face.weight.attr();
     // `None if str(coerced_fw).lower() in {"400", "normal"} else coerced_fw`
@@ -167,22 +163,20 @@ fn markdown_renderer(book: &FontBook, style: &CalloutStyle, element: &Element, l
         link_underline: true,
         code_font_family: style.code_family.clone(),
         code_color: face.color.clone(),
+        blockquote_color: face.color.clone(),
         code_background: "rgba(0,0,0,0.07)".to_string(),
         paragraph_spacing: face.size * 0.5,
         list_item_spacing: 2.0,
         ..Default::default()
     };
-    let regular = FontSlot::of(book.file(font_file(&face.family))?);
-    let bold = FontSlot { weight: css_weight_axis(&style.bold_font_weight)?, ..regular.clone() };
-    let mono = FontSlot::of(book.file(MONO_FILE)?);
-    Ok(SVGRenderer::new(md_style, FontSlots { bold: Some(bold), mono: Some(mono), ..FontSlots::new(regular) })
+    Ok(SVGRenderer::new(md_style, book)
         .map_err(crate::markdown_style::mdsvg_error)?
         .with_dash_fit(|dashes, length| crate::dash::fit_pattern(dashes, length, false)))
 }
 
 /// callout.rs:`markdown_block`, over text whose project images `resolved_text` already rewrote.
 fn markdown_block(renderer: &SVGRenderer, text: &str, content_width: f64, scope: &mut mdsvg::StyleScope) -> Result<Block, Diagnostic> {
-    let rendered = renderer.render_content(&mdsvg::parse(text), content_width, 0.0).map_err(crate::markdown_style::mdsvg_error)?;
+    let rendered = renderer.render_content(&mdparse::parse(text), content_width, 0.0).map_err(crate::markdown_style::mdsvg_error)?;
     Ok(Block {
         nodes: mdsvg::indented_nodes(&rendered.elements),
         styles: mdsvg::indented_nodes(scope.style(&rendered.rules).as_slice()),
@@ -197,15 +191,15 @@ fn markdown_block(renderer: &SVGRenderer, text: &str, content_width: f64, scope:
 /// host's broken contract. A rewrite that reshapes the markdown is `ERR-IMAGE-REF-UNRESOLVED`,
 /// naming the first image, else the text's first 40 characters.
 fn resolved_text(text: &str, images: &std::collections::BTreeMap<String, String>, id: &str) -> Result<String, Diagnostic> {
-    mdsvg::parser::rewrite_text_images(text, |url| {
-        if !mdsvg::types::is_local_image(url) {
+    mdparse::parser::rewrite_text_images(text, |url| {
+        if !mdparse::types::is_local_image(url) {
             return Ok(url.to_string());
         }
         images.get(url).cloned().ok_or_else(|| diag::err_internal(format!("the callout image {url} reaches layout with no `data:` URI: the host's `project_images` raises ERR-IMAGE-REF-UNRESOLVED for an image it cannot read")))
     })
     .map_err(|err| match err {
-        mdsvg::parser::TextImageError::Resolve(refusal) => refusal,
-        mdsvg::parser::TextImageError::Reshaped(image) => diag::err_image_ref_unresolved(shortened_ref(image), "the image syntax could not be rewritten without changing other markdown")
+        mdparse::parser::TextImageError::Resolve(refusal) => refusal,
+        mdparse::parser::TextImageError::Reshaped(image) => diag::err_image_ref_unresolved(shortened_ref(image), "the image syntax could not be rewritten without changing other markdown")
             .with_sink_param("chart_id", id.into()),
     })
 }
@@ -217,10 +211,10 @@ fn check_images_written_out(authored: &str, rendered: &str) -> Result<(), Diagno
     if rendered == authored {
         return Ok(());
     }
-    let parsed = mdsvg::parse(authored);
-    let written: Vec<&str> = mdsvg::types::image_urls(&parsed).into_iter().filter(|url| mdsvg::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%")).collect();
-    let filled = mdsvg::parse(rendered);
-    match mdsvg::types::image_urls(&filled).into_iter().find(|url| mdsvg::types::is_local_image(url) && !written.contains(url)) {
+    let parsed = mdparse::parse(authored);
+    let written: Vec<&str> = mdparse::types::image_urls(&parsed).into_iter().filter(|url| mdparse::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%")).collect();
+    let filled = mdparse::parse(rendered);
+    match mdparse::types::image_urls(&filled).into_iter().find(|url| mdparse::types::is_local_image(url) && !written.contains(url)) {
         Some(url) => Err(diag::err_image_ref_unresolved(url, TEMPLATED_IMAGE)),
         None => Ok(()),
     }
@@ -319,8 +313,9 @@ fn clip_hash(card: &CalloutCard, plan: &Plan) -> String {
 }
 
 /// callout.rs:`block_nodes`: a block's group, its translation, its clip (`id` and size) when
-/// the block is cut to its cap, and its authored-kind mark.
-fn block_nodes(content: Vec<Node>, (x, y): (f64, f64), clip: Option<(String, f64, f64)>, kind: Option<&str>) -> Vec<Node> {
+/// the block is cut to its cap, with the block's `markdown` as plain words in a hover `<title>`, and
+/// its authored-kind mark.
+fn block_nodes(mut content: Vec<Node>, (x, y): (f64, f64), clip: Option<(String, f64, f64)>, markdown: &str, kind: Option<&str>) -> Vec<Node> {
     let mut nodes = Vec::new();
     let mut attrs = Attrs::new();
     if let Some((id, width, height)) = clip {
@@ -328,6 +323,9 @@ fn block_nodes(content: Vec<Node>, (x, y): (f64, f64), clip: Option<(String, f64
         let clip_path = Node::new(Role::Chrome, Attrs::new().quick("id", &id), Shape::ClipPath(vec![rect]));
         nodes.push(Node::new(Role::Chrome, Attrs::new(), Shape::Defs(vec![clip_path])));
         attrs = attrs.quick("clip-path", format!("url(#{id})"));
+        let words = mdparse::types::plain_text(&mdparse::parse(markdown));
+        let hover = scene::Element { tag: "title".to_string(), attrs: Attrs::new(), children: vec![scene::Child::Text(scene::Chars::new(&words, scene::Escape::Attr))] };
+        content.insert(0, Node::element(hover));
     }
     if let Some(kind) = kind {
         attrs = attrs.quick("data-authored-kind", kind);
@@ -348,16 +346,16 @@ pub fn draw(card: &CalloutCard, plan: Plan, height: f64) -> Vec<Node> {
     let mut children = vec![card_rect(&style.background, &style.border, plan.width, 0.0, h)];
     let mut body = Vec::new();
     let mut current_y = pad.top;
-    if let Some((title, drawn)) = plan.title {
+    if let (Some((title, drawn)), Some(text)) = (plan.title, plan.title_text.as_deref()) {
         let clipped = clip("title", &title, drawn);
         children.extend(title.styles);
-        body.extend(block_nodes(title.nodes, (pad.left, current_y + style.title.y_offset), clipped, Some("title")));
+        body.extend(block_nodes(title.nodes, (pad.left, current_y + style.title.y_offset), clipped, text, Some("title")));
         current_y += drawn + style.section_gap;
     }
     let (message, drawn) = plan.message;
     let clipped = clip("msg", &message, drawn);
     children.extend(message.styles);
-    body.extend(block_nodes(message.nodes, (pad.left, current_y + style.message.y_offset), clipped, None));
+    body.extend(block_nodes(message.nodes, (pad.left, current_y + style.message.y_offset), clipped, &plan.message_text, None));
     children.extend(body);
     let extent = Extent { width: plan.width, height: h };
     vec![Node::new(Role::Chrome, Attrs::new().quick("class", "dbt-chart-callout"), Shape::Svg { extent, children })]

@@ -49,6 +49,7 @@ def test_a_table_cut_by_the_row_limit_says_so_in_its_pager(
 ) -> None:
     svg = _svg(monkeypatch, 5)
     assert "1–2 / 5+ · truncated by row limit" in svg
+    assert "Incomplete" not in svg
 
 
 def test_an_uncut_table_reads_its_exact_total(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -71,14 +72,15 @@ def test_a_cut_page_runtime_table_words_its_range_with_the_cut(
     assert "{total}+" in html
 
 
-def test_a_note_that_does_not_fit_beside_the_pages_leaves_the_total_alone(
+def test_a_note_that_does_not_fit_beside_the_pages_moves_under_the_card(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     svg = _svg(
         monkeypatch, 5, BOARD.replace("title: Probe", "title: Probe\nwidth: 260")
     )
     assert "5+" in svg
-    assert "truncated by" not in svg
+    assert "5+ ·" not in svg
+    assert "Incomplete · truncated by row limit" in svg
 
 
 def test_a_pooled_scrolling_table_counts_its_pages_by_the_viewport(
@@ -91,4 +93,5 @@ def test_a_pooled_scrolling_table_counts_its_pages_by_the_viewport(
     )
     html = _svg(monkeypatch, 5, board, "html")
     assert "{total}+" in html
-    assert "truncated by" not in html
+    assert "{total}+ ·" not in html
+    assert "Incomplete · truncated by row limit" in html

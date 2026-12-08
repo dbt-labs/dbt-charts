@@ -28,7 +28,7 @@ use diagnostic::Diagnostic;
 /// `title_line_box`).
 #[derive(Clone, Copy)]
 pub(crate) struct TitlePasses {
-    /// The title-inline check resolved it once first.
+    /// The title_inline check resolved it once first.
     pub checked: bool,
     /// Its variables share the title's band, which resolves it five times (the widths, `render_title`,
     /// `get_title_height`, `title_line_box`, `title_baseline_offset`) in place of the three.

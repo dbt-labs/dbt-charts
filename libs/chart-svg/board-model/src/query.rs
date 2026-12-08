@@ -26,7 +26,7 @@
 //! Dissolved validators: the incremental rules are [`Incremental`]'s read;
 //! a schema query's no-Jinja rule is [`LiteralText`]; the schema query's `Requires` rules are
 //! `requires` constraints, as are the SQL query's `sql` and the values query's two shapes: one
-//! table, read by the JSON Schema and, over a folded query, by [`QueryAuthored::violation`];
+//! table, read by the JSON Schema and, over a folded query, by [`QueryPatch::violation`];
 //! `normalize_query_value` is the query union's tag inference
 //! plus the board's `QueryOrRef` accept arm (bare SQL string, `{ref}`), not ported here.
 
@@ -35,7 +35,8 @@ use crate::facet::{facet, DisplayText, Facet, FormatName};
 use crate::names::WarningCode;
 use crate::string_enum;
 use indexmap::IndexMap;
-use diagnostic::{diag, py_repr, Diagnostic};
+use diagnostic::{diag, Diagnostic};
+use pyrepr::py_repr;
 use model_core::{
     first_violation, Cx, FromNode, Keyed, Keywords, Leaf, Merge, Model as _, ModelInfo, Node,
     MapRead, ReadScalar, Scalar, Spell, State, Tri, TypeExpr, Unanswerable,
@@ -107,9 +108,6 @@ impl Spell for Cell {
 }
 
 impl FromNode for Cell {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -120,7 +118,6 @@ impl FromNode for Cell {
 
 impl Leaf for Cell {
     type Whole = Cell;
-    type Authored = Option<Cell>;
     type Patch = Option<Cell>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Scalar(Scalar::Json);
@@ -165,9 +162,6 @@ impl Spell for Incremental {
 }
 
 impl FromNode for Incremental {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -178,7 +172,6 @@ impl FromNode for Incremental {
 
 impl Leaf for Incremental {
     type Whole = Incremental;
-    type Authored = Option<Incremental>;
     type Patch = Option<Incremental>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
@@ -257,9 +250,6 @@ impl Spell for Row {
 }
 
 impl FromNode for Row {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
     fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
         Self::read(node, cx)
     }
@@ -270,7 +260,6 @@ impl FromNode for Row {
 
 impl Leaf for Row {
     type Whole = Row;
-    type Authored = Option<Row>;
     type Patch = Option<Row>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Map(&TypeExpr::Scalar(Scalar::Json));
@@ -421,7 +410,7 @@ fn written<T>(slot: &Option<T>) -> State {
     }
 }
 
-fn base_state(base: &QueryBaseAuthored, key: &str) -> Option<State> {
+fn base_state(base: &QueryBasePatch, key: &str) -> Option<State> {
     Some(match key {
         "source" => tri(&base.source),
         "notes" => tri(&base.notes),
@@ -432,7 +421,7 @@ fn base_state(base: &QueryBaseAuthored, key: &str) -> Option<State> {
     })
 }
 
-impl Keyed for SqlQueryAuthored {
+impl Keyed for SqlQueryPatch {
     fn state(&self, key: &str) -> Option<State> {
         Some(match key {
             "sql" => written(&self.sql),
@@ -443,7 +432,7 @@ impl Keyed for SqlQueryAuthored {
     }
 }
 
-impl Keyed for ValuesQueryAuthored {
+impl Keyed for ValuesQueryPatch {
     fn state(&self, key: &str) -> Option<State> {
         Some(match key {
             "rows" => written(&self.rows),
@@ -454,7 +443,7 @@ impl Keyed for ValuesQueryAuthored {
     }
 }
 
-impl Keyed for SchemaQueryAuthored {
+impl Keyed for SchemaQueryPatch {
     fn state(&self, key: &str) -> Option<State> {
         Some(match key {
             "schema" => tri(&self.schema),
@@ -466,7 +455,7 @@ impl Keyed for SchemaQueryAuthored {
     }
 }
 
-impl QueryAuthored {
+impl QueryPatch {
     /// The first rule of its type's declared constraints that this query breaks, as the message
     /// the constraint carries with `{query}` filled by `name`. Python reads a query another file
     /// declares through the normalized model alone, which gives a values query no rule, so

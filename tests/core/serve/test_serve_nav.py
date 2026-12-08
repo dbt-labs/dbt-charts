@@ -114,7 +114,7 @@ def test_served_board_includes_nav(tmp_path: Path) -> None:
     ) as client:
         response = client.get("/overview")
     assert response.status_code == 200
-    assert "dbt-nav" in response.text
+    assert 'class="dbt-nav"' in response.text
 
 
 def test_server_nav_false_omits_nav(tmp_path: Path) -> None:
@@ -127,7 +127,7 @@ def test_server_nav_false_omits_nav(tmp_path: Path) -> None:
     ) as client:
         response = client.get("/overview")
     assert response.status_code == 200
-    assert "dbt-nav" not in response.text
+    assert 'class="dbt-nav"' not in response.text
     # Sibling folders are no longer appended inline with pipes.
     assert "/support/" not in response.text
 
@@ -213,7 +213,7 @@ def test_served_nested_board_includes_breadcrumb(tmp_path: Path) -> None:
     ) as client:
         response = client.get("/support/tickets")
     assert response.status_code == 200
-    assert "dbt-nav" in response.text
+    assert 'class="dbt-nav"' in response.text
     # Breadcrumb links back up to the containing directory.
     assert "/support/" in response.text
 
@@ -304,7 +304,7 @@ def test_no_format_param_returns_html_board(tmp_path: Path) -> None:
         response = client.get("/overview")
     assert response.status_code == 200
     assert response.headers.get("content-type", "").startswith("text/html")
-    assert "dbt-nav" in response.text
+    assert 'class="dbt-nav"' in response.text
 
 
 def test_nav_contains_data_link(tmp_path: Path) -> None:
@@ -349,7 +349,7 @@ def test_directory_listing_includes_nav(tmp_path: Path) -> None:
     ) as client:
         response = client.get("/")
     assert response.status_code == 200
-    assert "dbt-nav" in response.text
+    assert 'class="dbt-nav"' in response.text
     # The nav's /data/ link is present on the listing too, same as on a board.
     assert 'class="dbt-nav-data" href="/data/"' in response.text
 
@@ -364,7 +364,7 @@ def test_directory_listing_nav_omits_download(tmp_path: Path) -> None:
         listing = client.get("/")
         board = client.get("/overview")
     assert listing.status_code == 200
-    assert "dbt-nav" in listing.text
+    assert 'class="dbt-nav"' in listing.text
     # The download <select> and its format options are absent on the listing.
     # (The .dbt-nav-download* CSS selectors live in nav.css and are always
     # included, so assert on the control's option markup, not the class name.)
@@ -385,7 +385,7 @@ def test_directory_listing_nav_omitted_when_server_nav_false(tmp_path: Path) -> 
     ) as client:
         response = client.get("/")
     assert response.status_code == 200
-    assert "dbt-nav" not in response.text
+    assert 'class="dbt-nav"' not in response.text
 
 
 def test_nested_directory_listing_includes_breadcrumb(tmp_path: Path) -> None:
@@ -399,7 +399,7 @@ def test_nested_directory_listing_includes_breadcrumb(tmp_path: Path) -> None:
     ) as client:
         response = client.get("/reports/")
     assert response.status_code == 200
-    assert "dbt-nav" in response.text
+    assert 'class="dbt-nav"' in response.text
     strip, sidebar = response.text.split('class="dbt-sidebar"')
     assert strip.count(">reports<") == 1
     assert 'href="/reports/" aria-current="page"' in sidebar
@@ -507,7 +507,7 @@ def test_nav_failure_does_not_break_the_board(
     # The board renders despite the nav raising; the nav is simply absent.
     assert response.status_code == 200
     assert "<svg" in response.text
-    assert "dbt-nav" not in response.text
+    assert 'class="dbt-nav"' not in response.text
 
 
 _BROKEN_BOARD = "notes: Broken\n"  # notes alone are no content: fails validation
@@ -524,7 +524,7 @@ def test_error_page_includes_nav(tmp_path: Path) -> None:
     ) as client:
         response = client.get("/broken")
     assert response.status_code == 422
-    assert "dbt-nav" in response.text
+    assert 'class="dbt-nav"' in response.text
     assert 'href="/overview"' in response.text
 
 
@@ -539,7 +539,7 @@ def test_error_page_omits_nav_when_server_nav_false(tmp_path: Path) -> None:
     ) as client:
         response = client.get("/broken")
     assert response.status_code == 422
-    assert "dbt-nav" not in response.text
+    assert 'class="dbt-nav"' not in response.text
 
 
 def test_download_error_page_includes_nav(tmp_path: Path) -> None:
@@ -556,7 +556,7 @@ def test_download_error_page_includes_nav(tmp_path: Path) -> None:
     ) as client:
         response = client.get("/broken.svg")
     assert response.status_code == 422
-    assert "dbt-nav" in response.text
+    assert 'class="dbt-nav"' in response.text
     assert 'href="/overview"' in response.text
 
 
@@ -575,7 +575,7 @@ def test_download_error_page_omits_nav_when_server_nav_false(tmp_path: Path) -> 
     ) as client:
         response = client.get("/broken.svg")
     assert response.status_code == 422
-    assert "dbt-nav" not in response.text
+    assert 'class="dbt-nav"' not in response.text
 
 
 def test_embed_param_serves_the_board_without_nav(tmp_path: Path) -> None:
@@ -655,4 +655,4 @@ def test_root_listing_shows_the_sidebar(tmp_path: Path) -> None:
 def test_server_nav_false_has_no_sidebar(tmp_path: Path) -> None:
     project = _two_board_project(tmp_path)
     (project / "dbt_charts.yml").write_text("server:\n  nav: false\n")
-    assert "dbt-sidebar" not in _get(project, "/a/")
+    assert 'class="dbt-sidebar"' not in _get(project, "/a/")

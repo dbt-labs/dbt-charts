@@ -322,6 +322,8 @@ pub struct ResolvedFormat {
     pub raw: Option<String>,
     /// Set by resolve on a run of value labels that joins its value axis's unit ([`Self::paint_bare`]). Never authored.
     pub bare: Option<BareRun>,
+    /// Set by resolve on a run of value labels that each carry their own SI letter ([`Self::paint_house`]). Never authored.
+    pub suffixed: Option<d3rs::numeral_scale::SuffixedRun>,
 }
 
 /// A run of value labels printing bare digits in `10^exponent` units (`-2` for percent), no symbol and no letter. The
@@ -486,6 +488,7 @@ pub fn resolve_format_parts(input: &AuthoredFormat, formats: Formats<'_>) -> Res
         repeat: option(input.repeat, input, formats, |c| c.repeat, |_| None),
         raw,
         bare: None,
+        suffixed: None,
     })
 }
 
@@ -678,6 +681,7 @@ fn merge_tiers(
         sign_placement: resolved.iter().find_map(|f| f.sign_placement),
         repeat: resolved.iter().find_map(|f| f.repeat),
         bare: None,
+        suffixed: None,
     })
 }
 

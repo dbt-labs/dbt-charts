@@ -144,13 +144,14 @@ impl Frame {
 /// The group Vega draws around a facet header (`role-title-text`), holding its text. The
 /// authored-kind stamp is the converter's regex over every such group, so a header carries the
 /// chart-title kind exactly as the chart's own title does.
-pub fn header_node(label: &str, at: (f64, f64), anchor: &str, font_family: &str) -> Result<Node, String> {
-    let text = Node::text(
+pub fn header_node(fonts: &impl crate::plot::rail::RailFonts, label: &str, at: (f64, f64), anchor: &str, font_family: &str) -> Result<Node, String> {
+    let text = crate::text::plain(
+        fonts,
         Role::Title,
         at,
         Attrs::new().set("text-anchor", anchor).vega("font-family", font_family).num("font-size", HEADER_FONT_SIZE).set("fill", HEADER_COLOR),
         label,
-    );
+    )?;
     let attrs = Attrs::new()
         .set("class", "mark-text role-title-text")
         .set("data-authored-kind", "title")

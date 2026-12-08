@@ -31,10 +31,11 @@ pub fn recolored(plan: &PatternPlan, plot: &Plane, series: usize, hue: Option<&s
     let hue = hue.unwrap_or(&own);
     match drawn.key {
         SeriesKey::Value(_) => {
-            let rung = plot.series()[..series].iter().filter(|before| matches!(before.key, SeriesKey::Value(_))).count();
+            let position = plot.series()[..series].iter().filter(|before| matches!(before.key, SeriesKey::Value(_))).count();
+            let (rung, count) = drawn.rung.unwrap_or((position, values));
             match recolor {
-                Some(color) => plan.recolored(drawn.slot, rung, values, color),
-                None => plan.category(drawn.slot, rung, values, hue),
+                Some(color) => plan.recolored(drawn.slot, rung, count, color),
+                None => plan.category(drawn.slot, rung, count, hue),
             }
             .map_err(Diagnostic::from)
         }
